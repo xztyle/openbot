@@ -648,12 +648,14 @@
  * The tickets that wait on the reader in a DM: the newest in full, the rest behind one row. The
  * stack never takes more than 40% of the screen (35% on a phone), so the chat and the composer stay.
  */
+/* It never shrinks below its content (the chat below gives way), and the cap alone bounds it. */
 .ws-agent-dm-waits {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   flex-direction: column;
-  min-height: 0;
   max-height: 40dvh;
+  padding-bottom: var(--openbot-space-2);
+  border-bottom: 1px solid var(--openbot-border);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

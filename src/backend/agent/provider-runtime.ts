@@ -258,7 +258,7 @@ interface OwnProcess {
   readonly confinement?: ProcessConfinement;
   readonly account?: StoredProviderAccount;
   /** The agent's jail, which `#startConfined` plans before the process starts. */
-  readonly jail?: { readonly agentId: string; readonly cwd: string };
+  readonly jail?: { readonly agentId: string; readonly cwd: string; readonly untrusted?: true };
 }
 
 /**
@@ -313,6 +313,8 @@ export interface ProviderHooks {
   sharedRoot(agentId: string): string;
   /** The workspaces of the agent's teammates in its space, which its jail lets it read. */
   teammateWorkspaces?(agentId: string): string[];
+  /** Whether the agent is untrusted (`src/backend/untrusted`): its jail then has the proxy as its only network. */
+  untrusted?(agentId: string): boolean;
   /** Runs after a CLI replacement, so deliveries held back during it are delivered. */
   onProviderResumed(provider: AgentProvider): void;
   /**
@@ -2393,7 +2395,15 @@ export class ProviderRuntime implements ProviderPort {
         ? { confinement: { writableRoots: workspaceWritableRoots(agent, this.#hooks.sharedRoot(agent.id)) } }
         : {}),
       ...(account ? { account } : {}),
-      ...(jailed ? { jail: { agentId: agent.id, cwd: agent.workspacePath } } : {}),
+      ...(jailed
+        ? {
+            jail: {
+              agentId: agent.id,
+              cwd: agent.workspacePath,
+              ...(this.#hooks.untrusted?.(agent.id) ? { untrusted: true as const } : {}),
+            },
+          }
+        : {}),
     };
   }
 
@@ -2417,21 +2427,28 @@ export class ProviderRuntime implements ProviderPort {
       ...this.#credentials.agentEnvironment?.(),
       ...accountEnvironment,
     };
-    const commands = this.#credentials
-      .mcpServers()
-      .flatMap((server) => (server.enabled && server.transport === "stdio" && server.command ? [server.command] : []));
+    const untrusted = own.jail.untrusted === true;
+    // An untrusted agent starts no MCP server: its tools are the host's.
+    const commands = untrusted
+      ? []
+      : this.#credentials
+          .mcpServers()
+          .flatMap((server) =>
+            server.enabled && server.transport === "stdio" && server.command ? [server.command] : [],
+          );
     const plan = yield* Effect.tryPromise({
       try: () =>
         jail.prepare({
           agentId,
           cwd,
           writableRoots,
-          readRoots: this.#hooks.teammateWorkspaces?.(agentId) ?? [],
+          readRoots: untrusted ? [] : (this.#hooks.teammateWorkspaces?.(agentId) ?? []),
           executable: cli.executable,
           readFiles: [],
           linkFolders: [],
           commands,
           environment,
+          ...(untrusted ? { untrusted: true } : {}),
         }),
       catch: (cause) =>
         new ProviderOperationFailed({
@@ -2457,6 +2474,7 @@ export class ProviderRuntime implements ProviderPort {
       own.confinement?.writableRoots ?? null,
       own.account?.id ?? null,
       own.jail?.cwd ?? null,
+      ...(own.jail?.untrusted ? ["untrusted"] : []),
     ]);
   }
 

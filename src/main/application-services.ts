@@ -152,6 +152,7 @@ import { StorageHygieneService } from "../backend/storage-hygiene";
 import { processStorageHygieneWorker } from "../backend/storage-hygiene-worker";
 import { StorageUsageScanner, StorageUsageService } from "../backend/storage-usage";
 import { TeamChatStore } from "../backend/team-chat-store";
+import { UntrustedEgressProxy } from "../backend/untrusted/egress-proxy";
 import { WorkspaceThumbnails } from "../backend/workspace-thumbnails";
 import { AGENT_ACCESS_FILE, AgentAccessStore } from "./agent-access-store";
 import { AgentCreationLimitPreferenceStore } from "./agent-creation-limit-preference-store";
@@ -1170,6 +1171,8 @@ export async function createApplicationServices({
     hostMemory.start();
     teardown.push(TEARDOWN_ORDER.serverMemory, "the server memory reading", () => Effect.runPromise(hostMemory.stop()));
   }
+  // The only network of an untrusted agent's jail: a CONNECT proxy to the model services.
+  const untrustedEgress = new UntrustedEgressProxy();
   // On a Linux server each agent's provider process runs in a jail of its own folders: the other
   // agents' keys, the other spaces, main's data and /proc of main stay out of its reach.
   const agentJail =
@@ -1184,6 +1187,7 @@ export async function createApplicationServices({
           userDataPath: app.getPath("userData"),
           openbotRoot: dirname(store.sharedRoot),
           downloadsRoot: store.downloadsRoot,
+          untrustedProxyPort: () => untrustedEgress.port(),
         })
       : undefined;
   const browserProfileStore = new BrowserProfileStore(store.database);
@@ -3676,6 +3680,11 @@ export async function createApplicationServices({
         announceRestart: (state) => host.announceRestart(state, null),
         cloudBench: () => cloudBackups.bench(),
         mailboxes: () => connectorsReady?.mail ?? null,
+        untrusted: {
+          view: (agentId) => service.untrusted.view(agentId),
+          save: (settings, by) => service.saveUntrusted(settings, by),
+          poll: (agentId, capabilityId) => service.untrusted.poll(agentId, capabilityId),
+        },
         // The same parse and create as the Team API agent route, as the signed-in owner.
         createAgent: async (body) => {
           const { spaceId, reportsToAgentId } = body;

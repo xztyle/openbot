@@ -49,6 +49,10 @@
  *   mailboxes, for an operator who sets up the mail Worker from the server. The secret answer is the
  *   only time the new secret leaves the host; the old one stops at once.
  *
+ * - `GET /v1/agents/<agentId>/trust` answers the agent's trust settings and drafts (`view`, JSON);
+ *   `POST` replaces them with a JSON body of `AgentTrustSettings`, as the owner does in the agent
+ *   settings; `POST /v1/agents/<agentId>/trust/poll` `{ capabilityId }` reads one inbound capability now.
+ *
  * A body is JSON or form fields. Every action is logged without the text. The resume route keeps the
  * deliveries it handled in a small file, so a second call, or a call after another restart, does not
  * send the note again.
@@ -66,6 +70,11 @@ import {
   type AgentMailboxInput,
 } from "@openbot/contracts/team-protocol/agent-mailboxes-v1";
 import type { HostRestartState } from "@openbot/contracts/team-protocol/host-update-v1";
+import {
+  type AgentTrustSettings,
+  normalizeAgentTrustSettings,
+  type UntrustedAgentsView,
+} from "@openbot/contracts/untrusted-agents";
 import { Effect, Result } from "effect";
 import type { HumanBackfillReport } from "./motion-events/motion-human-backfill";
 
@@ -140,6 +149,12 @@ export interface ServerAgentOperationsDependencies {
   createAgent?: (body: DynamicRecord) => Promise<{ agentId: string; name: string }>;
   /** The agent mailboxes (`AgentMail`), as the Secrets page changes them; null before the connectors start. */
   mailboxes?: () => OperatorMailboxes | null;
+  /** The untrusted agents' settings, as the owner changes them in the agent settings. */
+  untrusted?: {
+    view(agentId: string): UntrustedAgentsView;
+    save(settings: AgentTrustSettings, by: string): Promise<UntrustedAgentsView>;
+    poll(agentId: string, capabilityId: string): Promise<number>;
+  };
 }
 
 /** The parts of `AgentMail` that the operator routes use. */
@@ -197,6 +212,53 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
     noticeTimer.unref?.();
   }
 
+  /**
+   * `GET /v1/agents/<id>/trust` answers the agent's trust settings and drafts; `POST` replaces them
+   * with the JSON body (`AgentTrustSettings`) as the owner would; `POST /v1/agents/<id>/trust/poll`
+   * `{ capabilityId }` reads one inbound capability now.
+   */
+  async function trustRoute(
+    method: string | undefined,
+    agentId: string,
+    poll: boolean,
+    rawBody: string,
+  ): Promise<ControlAnswer> {
+    const untrusted = dependencies.untrusted;
+    if (!untrusted) return failure(404, "not_found");
+    if (!dependencies.agentIds().includes(agentId)) return failure(404, "unknown_agent");
+    try {
+      if (poll) {
+        if (method !== "POST") return failure(405, "method_not_allowed");
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          // Not JSON.
+        }
+        const capabilityId = isDynamicRecord(parsed) && isString(parsed.capabilityId) ? parsed.capabilityId : "";
+        if (!capabilityId) return failure(400, "capabilityId_required");
+        const delivered = await untrusted.poll(agentId, capabilityId);
+        dependencies.log(`Operator read an untrusted agent's source: ${delivered} new items.`);
+        return { status: 200, lines: { delivered } };
+      }
+      if (method === "GET") return { status: 200, lines: { view: JSON.stringify(untrusted.view(agentId)) } };
+      if (method !== "POST") return failure(405, "method_not_allowed");
+      let body: unknown;
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return failure(400, "invalid_json");
+      }
+      const settings = normalizeAgentTrustSettings(isDynamicRecord(body) ? { ...body, agentId } : null);
+      if (!settings) return failure(400, "invalid_settings");
+      const view = await untrusted.save(settings, "operator");
+      dependencies.log("Operator changed an untrusted agent's settings.");
+      return { status: 200, lines: { view: JSON.stringify(view) } };
+    } catch (error) {
+      return failure(400, error instanceof Error ? error.message.slice(0, 200) : "failed");
+    }
+  }
+
   async function route(method: string | undefined, path: string, rawBody: string): Promise<ControlAnswer | null> {
     if (path === "/v1/agents") {
       if (method !== "POST") return failure(405, "method_not_allowed");
@@ -212,6 +274,9 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
       if (method !== "POST") return failure(405, "method_not_allowed");
       return updateSettings(decodeURIComponent(settings[1]), rawBody);
     }
+    const trust = path.match(/^\/v1\/agents\/([^/]+)\/trust(\/poll)?$/u);
+    if (trust?.[1] !== undefined)
+      return trustRoute(method, decodeURIComponent(trust[1]), trust[2] !== undefined, rawBody);
     const routine = path.match(/^\/v1\/agents\/([^/]+)\/routines\/([^/]+)$/u);
     if (routine?.[1] !== undefined && routine[2] !== undefined) {
       if (method !== "POST") return failure(405, "method_not_allowed");

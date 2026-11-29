@@ -46,6 +46,8 @@ import {
   usableMcpServers,
 } from "../mcp-provider-shapes";
 import { decodeRecordResponse, decodeThreadResponse, getString, type ResponseDecoder } from "../protocol";
+import type { UntrustedRestriction } from "../untrusted/untrusted-agents";
+import { UNTRUSTED_PROVIDERS, untrustedThreadParams } from "../untrusted/untrusted-thread";
 import { TimeoutError, withTimeout } from "../with-timeout";
 import type { AgentMemories } from "./agent-memories";
 import { readCodexMcpConfig } from "./codex-mcp-config";
@@ -170,6 +172,11 @@ export interface ThreadLifecycleOptions {
   channelThread?: (threadId: string) => boolean;
   /** One line per goal of the agent's space, read at each start and resume of a session. */
   goalLines?: (agentId: string) => readonly string[];
+  /**
+   * What an untrusted agent's session gets instead of the usual tools and instructions, or null for a
+   * trusted agent (`src/backend/untrusted`). Read at each start and resume.
+   */
+  untrusted?: (agentId: string) => UntrustedRestriction | null;
 }
 
 /**
@@ -203,6 +210,7 @@ export class ThreadLifecycle {
   readonly #sectionTeammates: (agentId: string) => SectionTeammates | null;
   readonly #goalLines: (agentId: string) => readonly string[];
   readonly #channelThread: (threadId: string) => boolean;
+  readonly #untrusted: (agentId: string) => UntrustedRestriction | null;
   readonly #pendingHandoffs = new Map<string, string>();
   readonly #pendingRuntimeRefreshes = new Set<string>();
   /**
@@ -238,7 +246,67 @@ export class ThreadLifecycle {
     this.#sectionTeammates = options.sectionTeammates ?? (() => null);
     this.#goalLines = options.goalLines ?? (() => []);
     this.#channelThread = options.channelThread ?? (() => false);
+    this.#untrusted = options.untrusted ?? (() => null);
   }
+
+  /**
+   * The parameters of an untrusted agent's session, or the same ones for a trusted agent. A provider
+   * whose tools Atelier cannot narrow, or a Codex process outside the jail, does not start.
+   */
+  readonly #restricted = Effect.fn("ThreadLifecycle.restricted")(function* (
+    this: ThreadLifecycle,
+    agentId: string,
+    client: AgentClient,
+    params: DynamicRecord,
+    withTools: boolean,
+  ) {
+    const restriction = this.#untrusted(agentId);
+    if (!restriction) return params;
+    if (!UNTRUSTED_PROVIDERS.includes(client.provider))
+      return yield* new ThreadOperationFailed({ cause: new Error(sourceText("error.agent.untrustedProvider")) });
+    // Claude checks its own jail at spawn (`claude-client.ts`); every other provider runs in its own jailed process.
+    if (client.provider !== "claude" && !clientRunsJailed(client))
+      return yield* new ThreadOperationFailed({ cause: new Error(sourceText("error.agent.untrustedNeedsJail")) });
+    return untrustedThreadParams(params, restriction, client.provider, withTools);
+  });
+
+  private trustMarkerPath(sessionId: string): string {
+    return join(
+      this.#store.database.userDataPath,
+      "provider-trust",
+      createHash("sha256").update(sessionId).digest("hex"),
+    );
+  }
+
+  /**
+   * Whether a provider session was started for the agent's trust settings as they are now. An
+   * untrusted session records its fingerprint; a trusted one records nothing, so every session from
+   * before untrusted agents existed still matches a trusted agent.
+   */
+  readonly #trustMatches = Effect.fn("ThreadLifecycle.trustMatches")(function* (
+    this: ThreadLifecycle,
+    agentId: string,
+    sessionId: string,
+  ) {
+    const expected = this.#untrusted(agentId)?.fingerprint ?? null;
+    const stored = yield* Effect.result(threadIo(() => readFile(this.trustMarkerPath(sessionId), "utf8")));
+    if (Result.isFailure(stored) && !missingSessionFile(stored.failure.cause)) return yield* stored.failure;
+    const recorded = Result.isSuccess(stored) ? stored.success.trim() || null : null;
+    return recorded === expected;
+  });
+
+  readonly #writeTrustMarker = Effect.fn("ThreadLifecycle.writeTrustMarker")(function* (
+    this: ThreadLifecycle,
+    agentId: string,
+    sessionId: string,
+  ) {
+    const fingerprint = this.#untrusted(agentId)?.fingerprint;
+    if (!fingerprint) return;
+    yield* threadIo(() =>
+      mkdir(join(this.#store.database.userDataPath, "provider-trust"), { recursive: true, mode: 0o700 }),
+    );
+    yield* threadIo(() => writeFile(this.trustMarkerPath(sessionId), fingerprint, { mode: 0o600 }));
+  });
 
   /**
    * The runtimes the MCP servers may use right now. Read at each use: a runtime that finished
@@ -397,6 +465,22 @@ export class ThreadLifecycle {
       );
       if (Result.isSuccess(handoff)) this.#pendingHandoffs.set(session.externalSessionId, handoff.success);
       else if (!missingSessionFile(handoff.failure.cause)) return yield* handoff.failure;
+      // A change of the trust settings starts a new provider session: an untrusted agent never
+      // continues a session that had other tools or other instructions, and the reverse.
+      if (!(yield* this.#trustMatches(currentAgent.id, session.externalSessionId))) {
+        const replacement = yield* this.startProviderThread(
+          currentAgent,
+          client,
+          publicThreadId,
+          "configuration-change",
+        );
+        yield* this.#releaseProviderSession(session.externalSessionId, client);
+        yield* threadStep(() => {
+          this.retireProviderSession(currentAgent, session.externalSessionId);
+          this.#hooks.logRecovery(currentAgent.id, client.provider, "replaced");
+        });
+        return replacement;
+      }
       // A Codex tool/config change replaces only the provider session, never the public thread.
       if (
         client.provider === "codex" &&
@@ -593,7 +677,8 @@ export class ThreadLifecycle {
       serviceName: "openbot",
       dynamicTools: VISIBLE_DYNAMIC_TOOLS,
     };
-    return { agent, mcpServers, toolRuntimes, own, environment, section, proxy, params };
+    const restricted = yield* this.#restricted(agent.id, client, params, true);
+    return { agent, mcpServers, toolRuntimes, own, environment, section, proxy, params: restricted };
   });
 
   readonly #startProviderThread = Effect.fn("ThreadLifecycle.prepareProviderThread")(function* (
@@ -638,10 +723,14 @@ export class ThreadLifecycle {
             approvals,
           );
         }
+        yield* this.#writeTrustMarker(agent.id, externalThreadId);
         // The handoff reads the store synchronously. A failure there must also clean up this session.
-        const handoff = yield* this.buildProviderHandoff(agent.id, publicThreadId).pipe(
-          Effect.catchDefect((cause) => Effect.fail(new ThreadOperationFailed({ cause }))),
-        );
+        // An untrusted agent starts with nothing: no history of a session that had other tools.
+        const handoff = this.#untrusted(agent.id)
+          ? null
+          : yield* this.buildProviderHandoff(agent.id, publicThreadId).pipe(
+              Effect.catchDefect((cause) => Effect.fail(new ThreadOperationFailed({ cause }))),
+            );
         if (handoff) {
           yield* threadIo(() =>
             mkdir(join(this.#store.database.userDataPath, "provider-handoffs"), { recursive: true, mode: 0o700 }),
@@ -1130,7 +1219,7 @@ export class ThreadLifecycle {
     const agent = this.#sessionAgent(owner, publicThreadId);
     const configs = this.#agentMcpServers(agent, publicThreadId);
     const toolRuntimes = this.#toolRuntimes();
-    return {
+    const params: DynamicRecord = {
       threadId: externalThreadId,
       mcpChatId: publicThreadId,
       model: agent.model,
@@ -1163,6 +1252,7 @@ export class ThreadLifecycle {
         this.#agentEnvironment(),
       )),
     };
+    return yield* this.#restricted(agent.id, client, params, client.provider !== "codex");
   }).bind(this);
 
   readonly resumeThread = Effect.fn("ThreadLifecycle.resumeThread")(function* (

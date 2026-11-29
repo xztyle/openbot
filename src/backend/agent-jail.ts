@@ -163,6 +163,8 @@ export interface AgentJailHost {
   readonly downloadsRoot: string;
   /** Main's `XDG_RUNTIME_DIR`, with the control socket and the keyring. */
   readonly runtimeDirectory: string | undefined;
+  /** The port of the egress proxy on 127.0.0.1, the only network of an untrusted agent. */
+  readonly untrustedProxyPort?: () => Promise<number>;
 }
 
 export interface AgentJailRequest {
@@ -187,9 +189,21 @@ export interface AgentJailRequest {
   readonly commands: readonly string[];
   /** The environment the provider would start with unjailed. */
   readonly environment: NodeJS.ProcessEnv;
+  /**
+   * The jail of an untrusted agent (`src/backend/untrusted`): no key folder, no teammate, no shared
+   * folder, no linked home, no temporary folder of the machine, nothing to run but the provider, and a
+   * network of the egress proxy on `proxyPort` alone. See `--untrusted` in `agent-jail.py`.
+   */
+  readonly untrusted?: boolean;
 }
 
-export type AgentJailRuleKind = "read" | "write" | "device";
+/** `view` reads without running: the system folders of an untrusted agent. */
+export type AgentJailRuleKind = "read" | "view" | "write" | "device";
+
+/** The dynamic loaders an ELF program starts through, which Landlock checks as a run. */
+const DYNAMIC_LOADERS = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"];
+/** The variables an untrusted agent's process never gets, as `agent-jail.py --untrusted` drops them. */
+const UNTRUSTED_DROPPED_PREFIXES = ["GH_", "GITHUB_", "GIT_"];
 export interface AgentJailRule {
   readonly kind: AgentJailRuleKind;
   readonly path: string;
@@ -284,9 +298,14 @@ export class AgentJail {
     const runtime = join(own, "run");
     for (const folder of [home, temporary, runtime]) await mkdir(folder, { recursive: true, mode: 0o700 });
     const protectedRoots = await this.#protectedRoots();
-    const linked = await linkHome(this.#host.home, home, protectedRoots);
     const rules: AgentJailRule[] = [];
     const add = (kind: AgentJailRuleKind, path: string) => rules.push({ kind, path });
+    if (request.untrusted) {
+      const port = await this.#host.untrustedProxyPort?.();
+      if (!port) throw new AgentJailUnavailableError("This server has no egress proxy for an untrusted agent.");
+      return this.#untrustedPlan(request, port, { own, home, temporary, runtime }, protectedRoots);
+    }
+    const linked = await linkHome(this.#host.home, home, protectedRoots);
     for (const root of SYSTEM_READ) for (const path of await uncovered(root, protectedRoots)) add("read", path);
     add("device", "/dev");
     for (const path of SYSTEM_WRITE) add("write", path);
@@ -326,9 +345,58 @@ export class AgentJail {
     if (xauthority && isAbsolute(xauthority)) add("read", xauthority);
     const kept = await safeRules(rules, protectedRoots);
     const environment = jailEnvironment(request.environment, this.#host.home, home, temporary, runtime);
+    return this.#plan(kept, environment, protectedRoots, { home, temporary, runtime }, []);
+  }
+
+  /**
+   * The plan of an untrusted agent: the system folders to read and never run, its own folders, the
+   * provider's folder and program, and the files main wrote for this start. Nothing else.
+   */
+  async #untrustedPlan(
+    request: AgentJailRequest,
+    proxyPort: number,
+    folders: { own: string; home: string; temporary: string; runtime: string },
+    protectedRoots: readonly string[],
+  ): Promise<AgentJailPlan> {
+    const rules: AgentJailRule[] = [];
+    const add = (kind: AgentJailRuleKind, path: string) => rules.push({ kind, path });
+    for (const root of SYSTEM_READ) for (const path of await uncovered(root, protectedRoots)) add("view", path);
+    add("device", "/dev");
+    for (const path of [folders.own, request.cwd]) add("write", path);
+    if (request.providerHome) add("write", request.providerHome);
+    for (const path of request.readFiles) add("view", path);
+    for (const command of [request.executable, ...request.commands]) {
+      if (!isAbsolute(command)) continue;
+      add("read", command);
+      const real = await realpath(command).catch(() => null);
+      if (real) add("read", real);
+    }
+    for (const loader of DYNAMIC_LOADERS) {
+      const real = await realpath(loader).catch(() => null);
+      if (real) add("read", real);
+    }
+    for (const path of nodeRequires(request.environment.NODE_OPTIONS)) add("view", path);
+    const kept = await safeRules(rules, protectedRoots);
+    const environment = untrustedJailEnvironment(
+      jailEnvironment(request.environment, this.#host.home, folders.home, folders.temporary, folders.runtime),
+      proxyPort,
+    );
+    return this.#plan(kept, environment, protectedRoots, folders, ["--untrusted", String(proxyPort)]);
+  }
+
+  async #plan(
+    kept: readonly AgentJailRule[],
+    environment: NodeJS.ProcessEnv,
+    protectedRoots: readonly string[],
+    { home, temporary, runtime }: { home: string; temporary: string; runtime: string },
+    extraFlags: readonly string[],
+  ): Promise<AgentJailPlan> {
     const { python, launcher } = this.#host;
     const realHome = await realOrResolved(this.#host.home);
-    const flags = (list: readonly AgentJailRule[]) => list.flatMap((rule) => [`--${rule.kind}`, rule.path]);
+    const flags = (list: readonly AgentJailRule[]) => [
+      ...list.flatMap((rule) => [`--${rule.kind}`, rule.path]),
+      ...extraFlags,
+    ];
     return {
       rules: kept,
       environment,
@@ -606,6 +674,37 @@ export function jailEnvironment(
 }
 
 /**
+ * The environment of an untrusted agent's process: no GitHub connection or file key, every request
+ * through the egress proxy, and no telemetry. `agent-jail.py --untrusted` applies the same rules to a
+ * process whose environment main does not make.
+ */
+export function untrustedJailEnvironment(environment: NodeJS.ProcessEnv, proxyPort: number): NodeJS.ProcessEnv {
+  const proxy = `http://127.0.0.1:${proxyPort}`;
+  const kept = Object.fromEntries(
+    Object.entries(environment).filter(
+      ([name]) =>
+        !UNTRUSTED_DROPPED_PREFIXES.some((prefix) => name.startsWith(prefix)) &&
+        !name.endsWith("_FILE") &&
+        name !== "NO_PROXY" &&
+        name !== "no_proxy",
+    ),
+  );
+  return {
+    ...kept,
+    HTTPS_PROXY: proxy,
+    https_proxy: proxy,
+    HTTP_PROXY: proxy,
+    http_proxy: proxy,
+    ALL_PROXY: proxy,
+    all_proxy: proxy,
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    OPENBOT_AGENT_UNTRUSTED: "1",
+  };
+}
+
+/**
  * Starts the jailed process for the Claude Agent SDK, which reads stdin and stdout. The launcher
  * writes why it could not make the jail to stderr and exits with 125; the log gets that line.
  */
@@ -707,6 +806,7 @@ export function createAgentJail(options: {
   userDataPath: string;
   openbotRoot: string;
   downloadsRoot: string;
+  untrustedProxyPort?: () => Promise<number>;
 }): AgentJail | undefined {
   if (options.platform !== "linux" || !agentJailEnabled(options.environment)) return undefined;
   return new AgentJail({
@@ -719,6 +819,7 @@ export function createAgentJail(options: {
     jailRoot: join(options.userDataPath, "agent-jail"),
     downloadsRoot: options.downloadsRoot,
     runtimeDirectory: options.environment.XDG_RUNTIME_DIR?.trim() || undefined,
+    ...(options.untrustedProxyPort ? { untrustedProxyPort: options.untrustedProxyPort } : {}),
   });
 }
 

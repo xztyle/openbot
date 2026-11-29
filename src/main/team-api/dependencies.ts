@@ -6,6 +6,7 @@ import type { OwnerAwayService } from "../../backend/owner-away";
 import type { SecurityAuditLog } from "../../backend/security-audit-log";
 import type { SpaceService } from "../../backend/spaces/space-service";
 import type { TrustService } from "../../backend/trust/trust-service";
+import type { UntrustedAgents } from "../../backend/untrusted/untrusted-agents";
 import type { AcpRegistry } from "../acp-registry";
 import type { AgentAccessStore } from "../agent-access-store";
 import type { AgentAdminSettingsService } from "../agent-admin-settings";
@@ -198,6 +199,9 @@ export type TeamApiAgents = TeamApiAgentMethods & {
   >;
   /** workspace-fleet-v1 (`fork-host-v1`): the agent key store, for the owner and the admins. */
   secrets: Pick<WorkspaceSecretsService, "list" | "read" | "save" | "remove" | "vault">;
+  /** untrusted-agents-v1 (`fork-host-v1`): the trust settings of an agent and its drafts. */
+  untrusted: Pick<UntrustedAgents, "view">;
+  saveUntrusted: AgentService["saveUntrusted"];
   /** workspace-loops-v1 (`fork-host-v1`): the loops of each space. */
   loops?: Pick<LoopService, "board" | "apply">;
   /** workspace-insight-v1 (`fork-host-v1`): goals, money, costs, the briefing and the timeline of a request. */

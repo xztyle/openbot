@@ -86,13 +86,20 @@ import {
   spaceMemoryToolSchema,
 } from "../openbot-tools";
 import type { OwnerAwayService } from "../owner-away";
-import { type AppServerRequest, type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
+import {
+  type AppServerRequest,
+  type DynamicToolCallParams,
+  type DynamicToolResult,
+  getString,
+  isRecord,
+} from "../protocol";
 import { handleRoutineFlowTool, type RoutineFlowTools } from "../routine-flows/routine-flow-tools";
 import { auditActor, NO_SECURITY_AUDIT, type SecurityAuditSink } from "../security-audit-log";
 import { agentSeesChannel, crossSpaceRefusal } from "../spaces/space-scope";
 import type { StoredStateFailure } from "../stored-state-effects";
 import type { TrustService } from "../trust/trust-service";
 import { TRUST_CHECK_METHOD, TrustToolGate, withEscalation } from "../trust/trust-tool-gate";
+import type { UntrustedAgents } from "../untrusted/untrusted-agents";
 import type { SharePreviewDrawer } from "../workspace-thumbnails";
 import { AgentInterruptTool } from "./agent-interrupt-tool";
 import type { AgentMemories } from "./agent-memories";
@@ -294,6 +301,8 @@ export interface OpenBotToolRouterHooks {
 }
 
 export interface OpenBotToolRouterOptions {
+  /** The untrusted agents (`src/backend/untrusted`): every request of one is answered by `#handleUntrusted`. */
+  untrusted?: UntrustedAgents | null;
   capturedSteps?: (session: ProviderSession) => Effect.Effect<Map<string, string> | null, ToolOperationFailed>;
   store: AgentStore;
   mailbox: MailboxStore;
@@ -460,6 +469,7 @@ export class OpenBotToolRouter {
   readonly #trust: TrustToolGate | null;
   readonly #guardrails: GuardrailsService | null;
   readonly #approvals: ApprovalRouter | null;
+  readonly #untrusted: UntrustedAgents | null;
 
   constructor(options: OpenBotToolRouterOptions) {
     this.#history = new HistoryTools({
@@ -546,6 +556,7 @@ export class OpenBotToolRouter {
       : null;
     this.#guardrails = options.guardrails ?? null;
     this.#approvals = options.approvals ?? null;
+    this.#untrusted = options.untrusted ?? null;
     this.#interruptTool = new AgentInterruptTool({
       store: options.store,
       mailbox: options.mailbox,
@@ -560,6 +571,60 @@ export class OpenBotToolRouter {
       },
     });
   }
+
+  /** The untrusted agent that sent a request, by the thread it names, or null. */
+  #untrustedAgentOf(request: AppServerRequest): string | null {
+    const untrusted = this.#untrusted;
+    if (!untrusted) return null;
+    const threadId = getString(request.params, "threadId") ?? getString(request.params, "conversationId");
+    const agentId = threadId ? this.#conversation.agentForThread(threadId) : undefined;
+    return agentId && untrusted.isUntrusted(agentId) ? agentId : null;
+  }
+
+  /**
+   * Every request of an untrusted agent, whatever its provider: its own capability tools run on the
+   * host; a command, a file change, more permissions, a question or any other tool is refused.
+   */
+  readonly #handleUntrusted = Effect.fn("OpenBotToolRouter.handleUntrusted")(function* (
+    this: OpenBotToolRouter,
+    client: AgentClient,
+    request: AppServerRequest,
+    agentId: string,
+  ) {
+    const untrusted = this.#untrusted;
+    if (!untrusted) return;
+    const refused = "Not available to this agent.";
+    switch (request.method) {
+      case "item/commandExecution/requestApproval":
+      case "item/fileChange/requestApproval":
+        client.respond(request.id, { decision: "decline" });
+        return;
+      case "item/permissions/requestApproval":
+        client.respond(request.id, { permissions: {}, scope: "turn" });
+        return;
+      case "applyPatchApproval":
+      case "execCommandApproval":
+        client.respond(request.id, { decision: { denied: { rejection: refused } } });
+        return;
+      case "item/tool/call": {
+        const params = request.params;
+        if (!isDynamicToolCall(params) || params.namespace !== "openbot") {
+          client.respond(request.id, openBotToolFailure(refused));
+          return;
+        }
+        const result = yield* Effect.promise(() =>
+          untrusted
+            .callTool(agentId, params.tool, params.arguments)
+            .catch(() => ({ ok: false, text: "The tool failed. Try again later." })),
+        );
+        if (request.signal?.aborted || !client.running) return;
+        client.respond(request.id, result.ok ? openBotToolResult(result.text) : openBotToolFailure(result.text));
+        return;
+      }
+      default:
+        client.respondError(request.id, { code: -32601, message: refused });
+    }
+  });
 
   readonly handle = Effect.fn("OpenBotToolRouter.handle")(function* (
     this: OpenBotToolRouter,
@@ -618,6 +683,8 @@ export class OpenBotToolRouter {
         if (!toolCall) this.#hooks.emitError("server_request_failed", error, context.agentId);
       });
     return yield* Effect.gen({ self: this }, function* () {
+      const untrustedAgent = this.#untrustedAgentOf(request);
+      if (untrustedAgent) return yield* this.#handleUntrusted(client, request, untrustedAgent);
       switch (request.method) {
         case "item/commandExecution/requestApproval":
           if (yield* this.#answeredMoneyCommand(client, request)) return;

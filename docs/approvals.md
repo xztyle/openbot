@@ -86,6 +86,12 @@ create-agent default to `manager`. Pay, ad launches and deletions are always `ow
 decision (`ownerOnlyClassOf`) put it in a class; the manager can still escalate what slips through.
 The judge that reads a waiting Motion ticket answers `owner_only` the same way.
 
+## Untrusted agents
+
+The drafts of an untrusted agent (`docs/untrusted-agents.md`) follow the approval policy that the
+owner sets per capability: approver agents in order, then the owner, or the owner always in draft-only
+mode. Changing who an agent trusts is tier 2 (security): only the owner.
+
 ## Deletions
 
 A deletion goes to a tier by what it deletes, not by the word "delete" (`deletionTier` and

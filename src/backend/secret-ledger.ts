@@ -78,6 +78,8 @@ export interface LedgerAgent {
   id: string;
   name?: string;
   spaceId?: string | null;
+  /** An untrusted agent (`src/backend/untrusted`) reads no key at all: not its own, a grant or a shared one. */
+  untrusted?: boolean;
 }
 
 interface StoredValue {
@@ -614,6 +616,7 @@ export class SecretLedger {
    * list of a folder the key sits in (a folder's access reaches every key under it).
    */
   #allowed(entry: Entry, agentId: string): boolean {
+    if (this.#agents().some((agent) => agent.id === agentId && agent.untrusted)) return false;
     const kind = secretScopeKind(entry.scope);
     if (kind === "agent" && entry.scope === agentId) return true;
     if (kind === "shared" && entry.access.everyone) return true;

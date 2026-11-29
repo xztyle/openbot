@@ -149,4 +149,11 @@ export const messages = defineMessages("error.agent", {
     "{provider} compacted the context again and again, and each time it stayed too full to continue, so Atelier stopped this turn. Turn off the MCP servers or computer use that this agent does not need, then send a message. If you or the agent changed when {provider} compacts, undo that change.",
   "error.agent.compactionConnectionLost":
     "The connection stopped while the agent compacted its context, so the task stopped. Check your internet connection, then send a message to continue.",
+  "error.agent.untrustedProvider":
+    "An agent with restricted access runs only on Claude or Codex. Choose one of them in its settings.",
+  "error.agent.untrustedNeedsJail": "An agent with restricted access runs only on a server that isolates its agents.",
+  "error.agent.untrustedOwnerOnly": "Only the owner can change who an agent trusts and what it may do.",
+  "error.agent.untrustedApprover": "An agent that approves for a restricted agent must have restricted access itself.",
+  "error.agent.untrustedApproverInUse":
+    "This agent approves for a restricted agent. Remove it from that agent's approvers first.",
 });

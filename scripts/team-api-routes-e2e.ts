@@ -408,6 +408,8 @@ const fakeAgents: TeamApiAgents = {
     remove: unused("secrets.remove"),
     vault: unused("secrets.vault"),
   },
+  untrusted: { view: unused("untrusted.view") },
+  saveUntrusted: unused("saveUntrusted"),
 };
 
 const mailbox: TeamApiMailbox = {

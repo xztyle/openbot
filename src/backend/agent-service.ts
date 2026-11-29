@@ -165,6 +165,15 @@ import { OWNER_MESSAGE_ITEM_TYPE } from "@openbot/contracts/owner-conversation";
 import { CLAUDE_API_KEY_ACCOUNT_ID } from "@openbot/contracts/team-protocol/claude-api-key-v1";
 import { ContextResetBusyError } from "@openbot/contracts/team-protocol/context-reset-v1";
 import type { QueueEditRequest } from "@openbot/contracts/team-protocol/queue-edit-v1";
+import {
+  normalizeUiBlockSpec,
+  OWNER_DECISION_BLOCK_PREFIX,
+  OWNER_DECISION_FIELD,
+  UI_BLOCK_LIMITS,
+  UI_BLOCK_TEXT_ACTION_ID,
+  type UiBlockResponse,
+} from "@openbot/contracts/ui-blocks";
+import type { AgentTrustSettings, UntrustedAgentsView } from "@openbot/contracts/untrusted-agents";
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger } from "@openbot/logging";
 import { classifyFailure } from "@openbot/telemetry";
@@ -221,7 +230,7 @@ import {
 import { ModelPolicy, tierModel } from "./agent/model-policy";
 import { OpenBotToolRouter } from "./agent/openbot-tool-router";
 import type { OrderCardsPort } from "./agent/order-tools";
-import { PAST_DECISIONS_FILE, PastDecisions } from "./agent/past-decisions";
+import { PAST_DECISIONS_FILE, type PastDecision, PastDecisions } from "./agent/past-decisions";
 import { ProfileClients } from "./agent/profile-clients";
 import {
   GenerationUsageLimitError,
@@ -324,6 +333,7 @@ import type { McpSignInOpener } from "./mcp-oauth-provider";
 import type { McpEndpoint, McpEndpointRefusal } from "./mcp-provider-shapes";
 import { McpServerStore } from "./mcp-server-store";
 import { MessagingThreads, toMessagingThreadFailed } from "./messaging/messaging-threads";
+import { REQUEST_DECISION_ACTIONS } from "./openbot-tools";
 import type { OwnerAwayService } from "./owner-away";
 import type { PasswordVault } from "./password-vault";
 import type { PortfolioService } from "./portfolio/portfolio-service";
@@ -342,6 +352,8 @@ import type { SidebarLayoutStore } from "./sidebar-layout-store";
 import { agentSeesChannel } from "./spaces/space-scope";
 import { SpaceService } from "./spaces/space-service";
 import type { TrustService } from "./trust/trust-service";
+import { MetaGraph } from "./untrusted/meta-comments";
+import { type OwnerCardInput, UntrustedAgents } from "./untrusted/untrusted-agents";
 import type { VaultItems } from "./vault-items";
 import type { WorkflowRunEnd } from "./workflows/workflows";
 import { WorkspaceInsights, type WorkspaceInsightsOptions } from "./workspace-insights";
@@ -594,6 +606,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly workspace: WorkspaceInsights;
   /** The Secrets view: the agent key store, for the owner and the admins. */
   readonly secrets: WorkspaceSecretsService;
+  /** Untrusted agents: their trust mode, sheet, capabilities and the approvals of their drafts. */
+  readonly untrusted: UntrustedAgents;
   /** The spaces, and the space of each agent and channel. Agents see and reach only their own space. */
   readonly spaces: SpaceService;
   /** The owner's loops (pipelines) of each space, their items, experiments and decisions. */
@@ -994,6 +1008,33 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       emitError: (code, error, agentId) => this.#emitError(code, error, agentId),
       isStopping: () => this.#stopping,
     });
+    this.untrusted = new UntrustedAgents({
+      userDataPath: store.database.userDataPath,
+      agents: () => this.#store.list(),
+      deliver: (agentId, text, key) =>
+        Effect.runPromise(
+          this.sendMessage(
+            { agentId, text, clientMessageId: key.slice(0, 200) },
+            undefined,
+            undefined,
+            "operator-note",
+          ),
+        ).then(() => undefined),
+      ownerCard: async (card) => this.#untrustedOwnerCard(card),
+      closeOwnerCard: (blockId) => this.#attention.closeHostDecision(blockId),
+      record: (entry) => options.trust?.record(entry),
+      meta: new MetaGraph({
+        // The host reads the shared Meta key itself; the agent never gets it.
+        token: async () =>
+          options.agentApiKeys?.readNow("shared", null, "META_ACCESS_TOKEN", {
+            kind: "host",
+            name: "untrusted-agents",
+          }) ?? null,
+        baseUrl: process.env.META_GRAPH_BASE_URL,
+      }),
+      jailed: options.credentials?.agentJail !== undefined,
+      ownerLocale: () => (/^(es|spanish|español)/iu.test(this.ownerLanguage()) ? "es" : "en"),
+    });
     this.#providers = new ProviderRuntime({
       offProviders: options.offProviders ?? [],
       ...(options.providerAccounts ? { accounts: options.providerAccounts } : {}),
@@ -1105,6 +1146,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             .list()
             .filter((other) => other.id !== agentId && this.#store.spaces.sameSpace(agentId, other.id))
             .map((other) => other.workspacePath),
+        untrusted: (agentId) => this.untrusted.isUntrusted(agentId),
         isStopping: () => this.#stopping,
         isProviderBusy: (provider) => this.#isProviderBusy(provider),
         isProviderBusyApartFrom: (provider, agentId) => this.#isProviderBusyApartFrom(provider, agentId),
@@ -1369,6 +1411,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       hasTakeover: (agentId) => this.#attention.hasBrowserTakeoverForAgent(agentId),
     });
     this.#threads = new ThreadLifecycle({
+      untrusted: (agentId) => this.untrusted.restriction(agentId),
       store,
       mailbox,
       conversation: this.#conversation,
@@ -1967,6 +2010,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         id: agent.id,
         name: agent.name,
         spaceId: store.spaces.agentSpaceId(agent.id) || null,
+        ...(this.untrusted.isUntrusted(agent.id) ? { untrusted: true } : {}),
       })),
     );
     this.secrets.setRequests({
@@ -2020,6 +2064,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             const threadIds = yield* lifecycleStep("list agent tasks", () => this.#tasks.threadIdsForAgent(agentId));
             for (const threadId of threadIds) yield* this.#forgetExecutionThread(threadId);
             yield* lifecycleStep("delete agent tasks", () => this.#tasks.deleteForAgent(agentId));
+            // Its trust settings and what it received go with it; the audit trail keeps its proposals.
+            yield* Effect.promise(() => this.untrusted.removeAgent(agentId));
           }).pipe(Effect.mapError((failure) => new AgentRemovalFailed({ cause: failure.cause }))),
         stopAgentProcess: (agentId) =>
           this.#memoryReview
@@ -2052,6 +2098,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
     });
     this.#tools = new OpenBotToolRouter({
+      untrusted: this.untrusted,
       capturedSteps: (session) => this.#threads.capturedWorkSteps(session).pipe(toToolOperationFailed),
       store,
       mailbox,
@@ -2179,12 +2226,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // The owner answers a decision card after the agent's call ended: the agent gets it as a message
     // from the owner, which starts its turn.
     this.#attention.onPastDecisionAnswered((decision, response, responder) =>
-      Effect.suspend(() =>
-        this.sendMessage(
-          { agentId: decision.agentId, text: this.#tools.pastDecisionAnswered(decision, response, responder) },
-          responder?.sender,
-        ),
-      ).pipe(Effect.asVoid),
+      decision.meta.untrustedProposal
+        ? this.#untrustedOwnerAnswered(decision, response, responder)
+        : Effect.suspend(() =>
+            this.sendMessage(
+              { agentId: decision.agentId, text: this.#tools.pastDecisionAnswered(decision, response, responder) },
+              responder?.sender,
+            ),
+          ).pipe(Effect.asVoid),
     );
     this.#guardrails?.connect(
       guardrailsRuntime({
@@ -2475,6 +2524,68 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   /** The language the owner reads, for text the host writes for them; the host sets it at start. */
   ownerLanguage: () => string = () => process.env.OPENBOT_OWNER_LANGUAGE?.trim() || "Spanish";
+
+  /**
+   * Saves an untrusted agent's settings (the caller checked that the owner saves) and writes the key
+   * files again, so an agent that became untrusted loses its grants at once. Its provider session
+   * starts again at its next turn (`ThreadLifecycle`), and so does its own process.
+   */
+  async saveUntrusted(settings: AgentTrustSettings, by: string): Promise<UntrustedAgentsView> {
+    const view = await this.untrusted.save(settings, by);
+    try {
+      this.#agentApiKeys?.ledger.project();
+    } catch (error) {
+      this.#emitError("untrusted_keys_projection_failed", error, settings.agentId);
+    }
+    return view;
+  }
+
+  /** The owner's decision card of an untrusted agent's draft, in the agent's chat. Answers its block id. */
+  #untrustedOwnerCard(card: OwnerCardInput): string {
+    const agent = this.#store.list().find((candidate) => candidate.id === card.agentId);
+    if (!agent?.threadId) throw new Error("The agent has no chat for the card.");
+    const blockId = `${OWNER_DECISION_BLOCK_PREFIX}${randomUUID()}`;
+    const spec = normalizeUiBlockSpec({
+      type: "confirm",
+      title: card.title.slice(0, UI_BLOCK_LIMITS.title),
+      fields: [
+        { label: card.approveLabel, value: card.approveConsequence },
+        { label: card.declineLabel, value: card.declineConsequence },
+        { label: OWNER_DECISION_FIELD.askedBy, value: agent.name.slice(0, 200) },
+      ],
+      preview: card.preview.slice(0, UI_BLOCK_LIMITS.preview),
+      actions: [
+        { id: "option1", label: card.approveLabel, style: "primary" },
+        { id: REQUEST_DECISION_ACTIONS.no, label: card.declineLabel, style: "ghost" },
+      ],
+    });
+    if (spec?.type !== "confirm") throw new Error("The card of the draft is not valid.");
+    const shown = this.#attention.surfaceHostDecision({
+      agentId: agent.id,
+      threadId: agent.threadId,
+      blockId,
+      spec,
+      meta: { untrustedProposal: card.proposalId },
+    });
+    if (!shown) throw new Error("The card of the draft could not be shown.");
+    return blockId;
+  }
+
+  /** The owner answered the card of an untrusted agent's draft: the first option sends it, anything else declines. */
+  #untrustedOwnerAnswered(
+    decision: PastDecision,
+    response: UiBlockResponse,
+    responder: PromptResponder | undefined,
+  ): Effect.Effect<void, unknown> {
+    const proposalId = decision.meta.untrustedProposal;
+    if (!proposalId) return Effect.void;
+    // Only the owner or an admin decides what leaves on the company's name: the card stays open.
+    if (!responder?.privileged) return Effect.fail(new Error("Only the owner decides this draft."));
+    const approve = response.actionId === "option1";
+    const note = response.actionId === UI_BLOCK_TEXT_ACTION_ID ? (response.text ?? "").trim() : "";
+    const by = responder?.sender?.name ?? "owner";
+    return Effect.promise(() => this.untrusted.ownerAnswered(proposalId, approve, note, by));
+  }
 
   generateReviewText(input: { agentId: string; important: boolean; prompt: string; timeoutMs?: number | undefined }) {
     return Effect.suspend(() => {
@@ -5438,6 +5549,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     options: { heldRoutines?: RoutineHoldWindow | undefined } = {},
   ) {
     this.#stopping = false;
+    // Before any agent runs: an untrusted agent must never start as a trusted one.
+    yield* Effect.promise(() => this.untrusted.start());
     yield* this.#store
       .initialize()
       .pipe(

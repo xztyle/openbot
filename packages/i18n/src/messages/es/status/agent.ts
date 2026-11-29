@@ -107,4 +107,24 @@ export const messages = {
     "Primer correo a {address}. Apruébalo para enviarlo; los siguientes a esta persona no necesitan tu OK.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} quiere enviar este correo a {address}. Cada correo de esta dirección espera tu OK: no sale nada sin tu aprobación.",
+  "status.agent.untrusted.card.titleReply": "¿Publicar esta respuesta a un comentario en Facebook?",
+  "status.agent.untrusted.card.titleMessage": "¿Entregar este mensaje a {agent}?",
+  "status.agent.untrusted.card.commentFrom": "Comentario de {name}:",
+  "status.agent.untrusted.card.comment": "El comentario del cliente:",
+  "status.agent.untrusted.card.proposedReply": "Respuesta propuesta:",
+  "status.agent.untrusted.card.proposedMessage": "Mensaje propuesto:",
+  "status.agent.untrusted.card.reviewApproved": "{name} lo revisó y está de acuerdo: {note}",
+  "status.agent.untrusted.card.reviewDeclined": "{name} lo revisó y no lo recomienda: {note}",
+  "status.agent.untrusted.card.reviewEscalated": "{name} no pudo decidir: {note}",
+  "status.agent.untrusted.card.reviewBlind":
+    "El revisor solo vio la respuesta y los datos del curso, no el comentario del cliente.",
+  "status.agent.untrusted.card.draftOnly": "Modo borrador: nada sale sin tu OK.",
+  "status.agent.untrusted.card.approveReply": "Publicar la respuesta",
+  "status.agent.untrusted.card.approveReplyConsequence":
+    "La respuesta aparece bajo el comentario, a nombre de tu página.",
+  "status.agent.untrusted.card.approveMessage": "Entregarlo",
+  "status.agent.untrusted.card.approveMessageConsequence": "El otro agente recibe el mensaje.",
+  "status.agent.untrusted.card.decline": "No enviar",
+  "status.agent.untrusted.card.declineConsequence":
+    "No sale nada. El agente recibe tu motivo y puede escribir otra mejor.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -10,6 +10,10 @@
  * `?routines=1` also serves the event routines, the event checks and the schedule of the host, with a
  * routine for Chief, so its routines, its checks and the Schedule page show (`scripts/agent-flows-settings-e2e.ts`).
  *
+ * The untrusted agents routes answer for every agent, from one setting in memory, so the Trust and
+ * access section shows (`scripts/untrusted-agents-ui-e2e.ts`); `window.untrustedHarnessSaves` holds
+ * what the client saved.
+ *
  * `?role=member` signs in as a member, so the check sees what a member does not get.
  * `?theme=light` shows the light theme.
  * `?workspace=off` is a host without the workspace, so a channel opens in the older channel view with
@@ -33,7 +37,9 @@ import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host
 import { HOST_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_BACKUPS_ROUTES, type HostBackupsOverview } from "@openbot/contracts/team-protocol/host-backups-v1";
 import { HOST_CLOUD_BACKUPS_ROUTES } from "@openbot/contracts/team-protocol/host-cloud-backups-v1";
+import { UNTRUSTED_AGENTS_ROUTES } from "@openbot/contracts/team-protocol/untrusted-agents-v1";
 import { WORKSPACE_ROUTES } from "@openbot/contracts/team-protocol/workspace-v1";
+import { type AgentTrustSettings, trustedSettings } from "@openbot/contracts/untrusted-agents";
 import { Toaster } from "@openbot/ui";
 import { render } from "@solidjs/web";
 import { WebWorkspace } from "../src/features/web-client/WebWorkspace";
@@ -51,6 +57,8 @@ declare global {
   interface Window {
     /** The admin routes the client asked for, in order, for the check. */
     settingsHarnessCalls?: string[];
+    /** The trust settings the client saved, in order. */
+    untrustedHarnessSaves?: unknown[];
   }
 }
 
@@ -183,6 +191,13 @@ function adminRuntime(mock: ReturnType<typeof createMockOpenBot>): WebAdminRunti
   let body: unknown;
   // Chief moves to a smaller model when a usage limit holds it, and asks first.
   let backupModels: unknown = { automatic: false, order: [{ provider: "codex", model: "gpt-5.6-terra" }] };
+  const trust = new Map<string, AgentTrustSettings>();
+  window.untrustedHarnessSaves = [];
+  const trustView = (agentId: string) => ({
+    settings: trust.get(agentId) ?? trustedSettings(agentId),
+    proposals: [],
+    available: true,
+  });
   const request: WebAdminRuntime["request"] = async (_method, path, decode, sent) => {
     window.settingsHarnessCalls?.push(path);
     body = sent;
@@ -291,6 +306,16 @@ function adminRuntime(mock: ReturnType<typeof createMockOpenBot>): WebAdminRunti
         });
       case WORKSPACE_ROUTES.settings:
         return decode(DEFAULT_WORKSPACE_SETTINGS);
+      case UNTRUSTED_AGENTS_ROUTES.get: {
+        const agentId = input()?.agentId;
+        return decode(trustView(typeof agentId === "string" ? agentId : "chief"));
+      }
+      case UNTRUSTED_AGENTS_ROUTES.save: {
+        const settings = input()?.settings;
+        window.untrustedHarnessSaves?.push(settings);
+        trust.set(settings.agentId, settings);
+        return decode(trustView(settings.agentId));
+      }
       case AGENT_EFFICIENCY_ROUTES.reviews:
         return decode({ reviews: [REVIEW] });
       case AGENT_EFFICIENCY_ROUTES.runReview:

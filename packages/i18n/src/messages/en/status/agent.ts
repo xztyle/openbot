@@ -102,4 +102,24 @@ export const messages = defineMessages("status.agent", {
     "First mail to {address}. Approve it to send it; later mails to this person need no OK.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} wants to send this mail to {address}. Every mail from this address waits for your OK: nothing leaves unless you approve it.",
+  "status.agent.untrusted.card.titleReply": "Post this reply to a comment on Facebook?",
+  "status.agent.untrusted.card.titleMessage": "Deliver this message to {agent}?",
+  "status.agent.untrusted.card.commentFrom": "Comment from {name}:",
+  "status.agent.untrusted.card.comment": "The customer's comment:",
+  "status.agent.untrusted.card.proposedReply": "Proposed reply:",
+  "status.agent.untrusted.card.proposedMessage": "Proposed message:",
+  "status.agent.untrusted.card.reviewApproved": "{name} checked it and agrees: {note}",
+  "status.agent.untrusted.card.reviewDeclined": "{name} checked it and advises against it: {note}",
+  "status.agent.untrusted.card.reviewEscalated": "{name} could not decide: {note}",
+  "status.agent.untrusted.card.reviewBlind":
+    "The reviewer saw only the reply and the course facts, not the customer's comment.",
+  "status.agent.untrusted.card.draftOnly": "Draft-only mode: nothing goes out without your OK.",
+  "status.agent.untrusted.card.approveReply": "Post the reply",
+  "status.agent.untrusted.card.approveReplyConsequence":
+    "The reply appears under the comment, in the name of your page.",
+  "status.agent.untrusted.card.approveMessage": "Deliver it",
+  "status.agent.untrusted.card.approveMessageConsequence": "The other agent gets the message.",
+  "status.agent.untrusted.card.decline": "Do not send",
+  "status.agent.untrusted.card.declineConsequence":
+    "Nothing goes out. The agent gets your reason and can write a better one.",
 });

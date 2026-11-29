@@ -1443,3 +1443,43 @@
     padding-inline: var(--openbot-space-1) var(--openbot-space-3);
   }
 }
+
+/* Trust and access: the fact sheet, each task of a restricted agent, and its chips of agents. */
+.agent-trust-sheet {
+  padding: var(--openbot-space-4) var(--openbot-space-5);
+}
+
+.agent-trust-sheet textarea,
+.agent-trust-task textarea {
+  width: 100%;
+}
+
+.agent-trust-sheet textarea {
+  min-height: 12rem;
+}
+
+.agent-trust-task {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--openbot-space-3);
+  border-top: 1px solid var(--openbot-border);
+}
+
+.agent-trust-task:first-child {
+  border-top: 0;
+}
+
+.agent-trust-task > .ui-settings-row {
+  min-height: 60px;
+  padding: var(--openbot-space-4) var(--openbot-space-5);
+}
+
+.agent-trust-task > .ui-settings-help {
+  padding: 0 var(--openbot-space-5);
+}
+
+.agent-trust-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--openbot-space-2);
+}

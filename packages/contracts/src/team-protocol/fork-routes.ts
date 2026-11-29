@@ -7,6 +7,7 @@ import { GUARDRAILS_ROUTES } from "./guardrails-v1";
 import { OWNER_AWAY_ROUTES } from "./owner-away-v1";
 import { PORTFOLIO_ROUTES } from "./portfolio-v1";
 import { TRUST_CONTROL_ROUTES } from "./trust-control-v1";
+import { UNTRUSTED_AGENTS_ROUTES } from "./untrusted-agents-v1";
 import { decodeTeamProtocolV2Json, type TeamProtocolV2Json } from "./v2";
 
 /**
@@ -24,6 +25,7 @@ export const FORK_OWNER_ROUTES: ReadonlySet<string> = new Set<string>([
   ...Object.values(OWNER_AWAY_ROUTES),
   ...Object.values(CONNECTOR_ACCESS_ROUTES),
   ...Object.values(AGENT_MAILBOXES_ROUTES),
+  ...Object.values(UNTRUSTED_AGENTS_ROUTES),
 ]);
 
 /**

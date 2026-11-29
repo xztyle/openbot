@@ -43,6 +43,7 @@ const loadAgentSettingsPanel = () => import("./AgentSettingsPanel");
 
 import { Portal } from "@solidjs/web";
 import { createEffect, createMemo, createProjection, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import { hostUntrustedCalls, type UntrustedCalls } from "../untrusted/untrusted-port";
 import { conversationPort } from "./conversation-port";
 
 /** The voice conversation with the agent that is open when the pane opens. */
@@ -184,6 +185,23 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
     if (!serverHasForkOwnerRoutes(server)) return undefined;
     const serverId = server.id;
     return hostEfficiencyCalls(() => desktopForkRequest(() => serverId));
+  });
+  /**
+   * The trust settings calls of the host: the web client's own, or main's fork route to a joined
+   * server, over the same calls (`hostUntrustedCalls`). Owners and admins see the section; only the
+   * owner changes it.
+   */
+  const trust = createMemo((): { calls: UntrustedCalls; owner: boolean } | undefined => {
+    if (!serverCanAdminister(props.server, FORK_HOST_CAPABILITY)) return undefined;
+    const owner = props.server.kind === "local" || props.server.role === "owner";
+    if (props.runtime) {
+      const calls = props.runtime.admin?.untrusted;
+      return calls ? { calls, owner } : undefined;
+    }
+    const server = props.server;
+    if (!serverHasForkOwnerRoutes(server)) return undefined;
+    const serverId = server.id;
+    return { calls: hostUntrustedCalls(() => desktopForkRequest(() => serverId)), owner };
   });
   let browserPreviewTrigger: HTMLButtonElement | undefined;
   /** The panes this chat can open. The web client has no Files pane, and a chat without a thread has no files. */
@@ -628,6 +646,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
               routines={props.runtime?.routines}
               channelDefaults={channelDefaults()}
               efficiency={efficiency()}
+              trust={trust()}
             />
           </Loading>
         )}

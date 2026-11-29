@@ -21,6 +21,11 @@ export interface OwnerDecisionMeta {
   amount?: { value: number; currency: string; platform?: string };
   ticket?: string;
   previewUrl?: string;
+  /**
+   * A card that the host made for an untrusted agent's proposal (`src/backend/untrusted`): the owner's
+   * answer goes to that proposal, not to the agent as a message.
+   */
+  untrustedProposal?: string;
 }
 
 /** An owner decision card that waits for the owner, also once the agent's call ended. */
@@ -56,6 +61,7 @@ function decodeMeta(value: unknown): OwnerDecisionMeta {
     };
   if (isString(value.ticket)) meta.ticket = value.ticket;
   if (isString(value.previewUrl)) meta.previewUrl = value.previewUrl;
+  if (isString(value.untrustedProposal)) meta.untrustedProposal = value.untrustedProposal;
   return meta;
 }
 

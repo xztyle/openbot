@@ -34,6 +34,8 @@ import { AgentMemorySection, AgentSettingsHistorySection } from "../efficiency/A
 import type { EfficiencyCalls } from "../efficiency/efficiency-port";
 import { type AgentFilesOptions, AgentFilesSettings } from "../files/AgentFilesSettings";
 import { createStorageUsage } from "../files/storage-usage";
+import { AgentTrustSection } from "../untrusted/AgentTrustSection";
+import type { UntrustedCalls } from "../untrusted/untrusted-port";
 import { AgentChannelDefaults, type AgentChannelDefaultsApi } from "./AgentChannelDefaults";
 import { AgentMemoriesModal } from "./AgentMemoriesModal";
 import { AgentRoutinesSettings, type RoutineSelectionRequest } from "./AgentRoutinesSettings";
@@ -103,6 +105,8 @@ interface AgentSettingsPanelProps
   channelDefaults?: AgentChannelDefaultsApi | undefined;
   /** The sleep and review calls of the host, for an owner or admin of a fork host. */
   efficiency?: EfficiencyCalls | undefined;
+  /** The trust settings calls of the host, for an owner or admin of a fork host; only the owner changes them. */
+  trust?: { calls: UntrustedCalls; owner: boolean } | undefined;
 }
 
 export type { AgentSkillsMode };
@@ -534,6 +538,16 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
       }
       sections={
         <>
+          <Show when={props.trust}>
+            {(trust) => (
+              <AgentTrustSection
+                agent={props.agent}
+                calls={trust().calls}
+                owner={trust().owner}
+                agents={props.agents ?? []}
+              />
+            )}
+          </Show>
           <Show when={props.efficiency}>
             {(calls) => <AgentReviewSection agentId={props.agent.id} calls={calls()} />}
           </Show>

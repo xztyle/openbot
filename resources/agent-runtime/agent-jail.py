@@ -15,6 +15,12 @@
 # profile refuses the mounts that bubblewrap needs. `--probe` prints the Landlock version of the
 # kernel, or 0. A problem stops the start with exit code 125, so the provider never runs unjailed
 # from here. Standard library only.
+#
+# `--view PATH` can be read but not run. `--untrusted PORT` is the jail of an untrusted agent
+# (src/backend/untrusted): the process may open a TCP connection only to PORT, the host's egress
+# proxy on 127.0.0.1, and bind none (Landlock 4); it cannot reach abstract UNIX sockets (Landlock 6);
+# a seccomp filter refuses UDP, raw and packet sockets and io_uring, which Landlock does not cover;
+# and the environment keeps no GitHub or file-key variable and sends every request through the proxy.
 import ctypes
 import os
 import stat
@@ -27,6 +33,12 @@ RESTRICT_SELF = 446
 RULE_PATH_BENEATH = 1
 CREATE_RULESET_VERSION = 1
 PR_SET_NO_NEW_PRIVS = 38
+PR_SET_SECCOMP = 22
+SECCOMP_MODE_FILTER = 2
+RULE_NET_PORT = 2
+NET_BIND_TCP = 1 << 0
+NET_CONNECT_TCP = 1 << 1
+SCOPE_ABSTRACT_UNIX_SOCKET = 1 << 0
 
 EXECUTE = 1 << 0
 WRITE_FILE = 1 << 1
@@ -70,18 +82,25 @@ def handled_rights(version):
 def parse(argv):
     rules = []
     jail_env = None
+    untrusted = None
     index = 0
     while index < len(argv):
         flag = argv[index]
         if flag == "--":
-            return rules, jail_env, argv[index + 1 :]
+            return rules, jail_env, untrusted, argv[index + 1 :]
+        if flag == "--untrusted":
+            if index + 1 >= len(argv) or not argv[index + 1].isdigit() or not 0 < int(argv[index + 1]) < 65536:
+                fail("--untrusted takes the port of the egress proxy")
+            untrusted = int(argv[index + 1])
+            index += 2
+            continue
         if flag == "--jail-env":
             if index + 4 >= len(argv):
                 fail("--jail-env takes the real home, the agent's home, its temporary and its runtime folders")
             jail_env = argv[index + 1 : index + 5]
             index += 5
             continue
-        if flag not in ("--read", "--write", "--device") or index + 1 >= len(argv):
+        if flag not in ("--read", "--view", "--write", "--device") or index + 1 >= len(argv):
             fail("unknown argument %r" % flag)
         rules.append((flag[2:], argv[index + 1]))
         index += 2
@@ -119,16 +138,111 @@ def rights_of(kind, handled):
     read = EXECUTE | READ_FILE | READ_DIR
     if kind == "read":
         return read
+    if kind == "view":
+        return READ_FILE | READ_DIR
     if kind == "device":
         return (read | WRITE_FILE | TRUNCATE | IOCTL_DEV) & handled
     return handled
+
+
+# The variables an untrusted agent's process never gets: the GitHub connection and file keys.
+UNTRUSTED_DROPPED_PREFIXES = ("GH_", "GITHUB_", "GIT_")
+PROXY_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+def untrusted_environment(environment, port):
+    result = {
+        name: value
+        for name, value in environment.items()
+        if not name.startswith(UNTRUSTED_DROPPED_PREFIXES) and not name.endswith("_FILE")
+    }
+    for name in ("NO_PROXY", "no_proxy"):
+        result.pop(name, None)
+    proxy = "http://127.0.0.1:%d" % port
+    for name in PROXY_NAMES:
+        result[name] = proxy
+    result.update(
+        DISABLE_TELEMETRY="1",
+        DISABLE_ERROR_REPORTING="1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        OPENBOT_AGENT_UNTRUSTED="1",
+    )
+    return result
+
+
+# seccomp: the BPF program that refuses non-stream internet sockets, packet sockets and io_uring.
+AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
+SOCKET_NR = {"x86_64": 41, "aarch64": 198}
+IO_URING_SETUP_NR = 425
+X32_BIT = 0x40000000
+AF_INET, AF_INET6, AF_PACKET = 2, 10, 17
+SOCK_STREAM = 1
+RET_ALLOW = 0x7FFF0000
+RET_EPERM = 0x00050000 | 1
+
+
+def install_seccomp():
+    machine = os.uname().machine
+    arch = AUDIT_ARCH.get(machine)
+    if arch is None:
+        fail("no seccomp filter for this machine (%s)" % machine)
+    socket_nr = SOCKET_NR[machine]
+    LD, JEQ, JGE, RET, AND = 0x20, 0x15, 0x35, 0x06, 0x54
+    labels = {}
+    code = []
+
+    def emit(op, k, jt=None, jf=None):
+        code.append([op, jt, jf, k])
+
+    # Each jump names a label; they are resolved below.
+    emit(LD, 4)
+    emit(JEQ, arch, "abi", "refuse")
+    labels["abi"] = len(code)
+    emit(LD, 0)
+    emit(JGE, X32_BIT, "refuse", "native")
+    labels["native"] = len(code)
+    emit(JEQ, IO_URING_SETUP_NR, "refuse", "not_uring")
+    labels["not_uring"] = len(code)
+    emit(JEQ, socket_nr, "socket", "allow")
+    labels["socket"] = len(code)
+    emit(LD, 16)
+    emit(JEQ, AF_PACKET, "refuse", "not_packet")
+    labels["not_packet"] = len(code)
+    emit(JEQ, AF_INET, "inet", "not_inet")
+    labels["not_inet"] = len(code)
+    emit(JEQ, AF_INET6, "inet", "allow")
+    labels["inet"] = len(code)
+    emit(LD, 24)
+    emit(AND, 0xF)
+    emit(JEQ, SOCK_STREAM, "allow", "refuse")
+    labels["refuse"] = len(code)
+    emit(RET, RET_EPERM)
+    labels["allow"] = len(code)
+    emit(RET, RET_ALLOW)
+    packed = b""
+    for index, (op, jt, jf, k) in enumerate(code):
+        relative = []
+        for target in (jt, jf):
+            if target is None:
+                relative.append(0)
+                continue
+            offset = labels[target] - index - 1
+            if not 0 <= offset < 256:
+                fail("seccomp jump out of range")
+            relative.append(offset)
+        packed += struct.pack("=HBBI", op, relative[0], relative[1], k)
+    filter_buffer = ctypes.create_string_buffer(packed, len(packed))
+    program = struct.pack("=HxxxxxxQ", len(code), ctypes.addressof(filter_buffer))
+    program_buffer = ctypes.create_string_buffer(program, len(program))
+    if libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, program_buffer, 0, 0) != 0:
+        fail("cannot install the seccomp filter (errno %d)" % ctypes.get_errno())
 
 
 def main():
     if sys.argv[1:] == ["--probe"]:
         print(abi())
         return
-    rules, jail_env, command = parse(sys.argv[1:])
+    rules, jail_env, untrusted, command = parse(sys.argv[1:])
     if not command:
         fail("no command after --")
     version = abi()
@@ -140,8 +254,15 @@ def main():
     # Version 6 keeps signals inside the jail. Abstract UNIX sockets stay open: X11 clients reach
     # the agent display through one first and do not fall back to the socket file when refused.
     scoped = SCOPE_SIGNAL if version >= 6 else 0
+    handled_net = 0
+    if untrusted is not None:
+        # An untrusted agent has no display, and its network is the proxy alone.
+        if version < 6:
+            fail("an untrusted agent needs Landlock 6 or newer (%d)" % version)
+        handled_net = NET_BIND_TCP | NET_CONNECT_TCP
+        scoped |= SCOPE_ABSTRACT_UNIX_SOCKET
     size = 24 if version >= 6 else 16 if version >= 4 else 8
-    attr = ctypes.create_string_buffer(struct.pack("=QQQ", handled, 0, scoped)[:size], size)
+    attr = ctypes.create_string_buffer(struct.pack("=QQQ", handled, handled_net, scoped)[:size], size)
     ruleset = libc.syscall(CREATE_RULESET, attr, ctypes.c_size_t(size), ctypes.c_uint32(0))
     if ruleset < 0:
         fail("cannot make a Landlock ruleset (errno %d)" % ctypes.get_errno())
@@ -160,14 +281,22 @@ def main():
         os.close(fd)
         if result < 0:
             fail("cannot add %s (errno %d)" % (path, error))
+    if untrusted is not None:
+        rule = ctypes.create_string_buffer(struct.pack("=QQ", NET_CONNECT_TCP, untrusted), 16)
+        if libc.syscall(ADD_RULE, ctypes.c_int(ruleset), ctypes.c_int(RULE_NET_PORT), rule, ctypes.c_uint32(0)) < 0:
+            fail("cannot allow the egress proxy port (errno %d)" % ctypes.get_errno())
     if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         fail("cannot set no_new_privs (errno %d)" % ctypes.get_errno())
     if libc.syscall(RESTRICT_SELF, ctypes.c_int(ruleset), ctypes.c_uint32(0)) < 0:
         fail("cannot enter the jail (errno %d)" % ctypes.get_errno())
     os.close(ruleset)
+    if untrusted is not None:
+        install_seccomp()
     environment = dict(os.environ)
     if jail_env:
         environment = jailed_environment(environment, *jail_env)
+    if untrusted is not None:
+        environment = untrusted_environment(environment, untrusted)
     try:
         # A name without a slash is found on the PATH of the process, as a spawn finds it.
         os.execvpe(command[0], command, environment)

@@ -39,6 +39,7 @@ import { parseTwoStepKey, twoStepCode } from "@openbot/contracts/two-step-code";
 import {
   type ConversationUiBlock,
   normalizeConversationUiBlock,
+  OWNER_DECISION_BLOCK_PREFIX,
   ownerDecisionView,
   pastDecisionBlockId,
   pastDecisionRequestId,
@@ -49,6 +50,7 @@ import {
   type UiBlockResponse,
   type UiBlockSpec,
   type UiBlockState,
+  type UiConfirmBlock,
   uiBlockActionIsPrivileged,
   uiBlockAnswersFromResponse,
   uiBlockFallbackQuestions,
@@ -208,6 +210,8 @@ interface PendingApproval {
 type ToolApprovalDecision = "accept" | "decline" | "cancel";
 
 const TOOL_APPROVAL_METHOD = "openbot/tool-approval";
+/** The turn of a decision card that the host made with no tool call behind it. */
+const HOST_DECISION_TURN = "host-decision";
 /** The agent reads this, not the user: it says how to ask in a Slack, Discord or Telegram turn. */
 const MESSAGING_QUESTION_REFUSED =
   "This conversation is in Slack, Discord or Telegram, where nobody can answer a question card. Ask the question in your answer: the person replies in the conversation.";
@@ -1958,6 +1962,63 @@ export class AttentionRegistry {
    * caller has checked the spec and refused a channel. With `autoAnswer`, the host answers that action
    * itself after `afterMs` when nobody answered first.
    */
+  /**
+   * A decision card that the host shows the owner in an agent's chat, with no tool call behind it: the
+   * draft of an untrusted agent. It waits as a past decision (Needs you, Today, the chat), and the
+   * owner's answer goes to `onPastDecisionAnswered`. False when the card cannot be shown.
+   */
+  surfaceHostDecision(input: {
+    agentId: string;
+    threadId: string;
+    blockId: string;
+    spec: UiConfirmBlock;
+    meta: OwnerDecisionMeta;
+  }): boolean {
+    const questions = uiBlockFallbackQuestions(input.spec);
+    const uiBlock = normalizeConversationUiBlock({
+      version: UI_BLOCK_VERSION,
+      blockId: input.blockId,
+      spec: input.spec,
+      state: { status: "pending" },
+    });
+    if (!uiBlock || !validPromptQuestions(questions) || !input.blockId.startsWith(OWNER_DECISION_BLOCK_PREFIX))
+      return false;
+    const turnId = HOST_DECISION_TURN;
+    const messageId = this.#persistQuestionPrompt(
+      input.agentId,
+      input.threadId,
+      turnId,
+      pastDecisionRequestId(input.blockId),
+      questions,
+      uiBlock,
+    );
+    this.#pastDecisions?.add({
+      blockId: input.blockId,
+      agentId: input.agentId,
+      threadId: input.threadId,
+      turnId,
+      messageId,
+      spec: input.spec,
+      meta: input.meta,
+      createdAt: new Date().toISOString(),
+    });
+    this.#emitRuntimeSnapshot();
+    return true;
+  }
+
+  /** Takes back a host decision card that no longer waits: the chat shows it as closed. */
+  closeHostDecision(blockId: string): void {
+    const decision = this.#pastDecisions?.get(blockId);
+    if (!decision) return;
+    this.#pastDecisions?.remove(blockId);
+    try {
+      this.#freezePastDecision(decision, {}, null, undefined);
+    } catch (error) {
+      this.#emitError("prompt_persistence_failed", error, decision.agentId);
+    }
+    this.#emitRuntimeSnapshot();
+  }
+
   surfaceUiBlock(
     client: AgentClient,
     request: AppServerRequest,

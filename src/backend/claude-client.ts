@@ -155,6 +155,7 @@ import {
 } from "./provider-client-effects";
 import type { ReadProviderHistory } from "./provider-history";
 import { classifyToolUse, TRUST_CHECK_METHOD } from "./trust/trust-classifier";
+import { UNTRUSTED_TOOL_DEFINITIONS } from "./untrusted/capability-registry";
 
 const execFileAsync = promisify(execFile);
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -259,6 +260,8 @@ const WEB_RESEARCH_TOOLS = ["WebSearch", "WebFetch"];
 export interface ClaudeAgentQueryConfig {
   developerInstructions: string;
   profileGeneration?: boolean;
+  /** An untrusted agent: no built-in tool, no setting file, only OpenBot's instructions. */
+  untrusted?: boolean;
   /** With `profileGeneration`: the generation may search and read the web, and use nothing else. */
   webResearch?: boolean;
   workspaceOnly?: boolean;
@@ -305,6 +308,7 @@ export function withClaudeClientLabels(environment: NodeJS.ProcessEnv): NodeJS.P
  * `scripts/claude-prompt-tokens-bench.ts` measures a request with these options.
  */
 export function claudeAgentQueryOptions(config: ClaudeAgentQueryConfig) {
+  if (config.untrusted) return claudeUntrustedQueryOptions(config.developerInstructions);
   const user: NonNullable<Options["settingSources"]> = config.userSetup ? ["user"] : [];
   const ownSkills = config.ownSkills ?? new Set<string>();
   const overrides: Array<[string, "off" | "name-only"]> = [
@@ -351,6 +355,25 @@ export function claudeAgentQueryOptions(config: ClaudeAgentQueryConfig) {
   } satisfies Options;
 }
 
+/**
+ * The options of an untrusted agent's query (`src/backend/untrusted`): its own system prompt, no
+ * built-in tool (no Bash, no file, no web), no user, project or local settings, no skills. Its only
+ * tools are OpenBot's in-process server with the host's capability tools; `canUseTool` refuses any
+ * other name, and the jail is the backstop.
+ */
+export function claudeUntrustedQueryOptions(developerInstructions: string) {
+  const tools: string[] = [];
+  const settingSources: NonNullable<Options["settingSources"]> = [];
+  return {
+    systemPrompt: developerInstructions,
+    tools,
+    settingSources,
+    strictMcpConfig: true,
+    settings: {} satisfies Settings,
+    env: { ...OPENBOT_CLAUDE_CLIENT, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+  } satisfies Options;
+}
+
 interface ClientEvents {
   notification: [notification: AppServerNotification];
   request: [request: AppServerRequest];
@@ -380,6 +403,8 @@ interface ThreadConfig {
   jailAgentId?: string;
   /** The workspaces of the agent's teammates in its space, which its jail reads. */
   jailReadRoots?: string[];
+  /** An untrusted agent's tool names (`src/backend/untrusted`). Present: nothing else is given. */
+  untrustedTools?: string[];
 }
 
 interface ActiveTurn {
@@ -1060,6 +1085,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   ) {
     const jail = this.#jail;
     const agentId = config.jailAgentId;
+    // An untrusted agent never runs outside its jail.
+    if (config.untrustedTools && (!jail || !agentId))
+      return yield* providerFailure(new Error(sourceText("error.agent.untrustedNeedsJail")));
     if (!jail || !agentId) return null;
     const home = homedir();
     const providerHome = environment.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
@@ -1074,6 +1102,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         executable: this.#sdkLaunch.pathToClaudeCodeExecutable ?? this.#cli.executable,
         ...files,
         environment: { ...environment, CLAUDE_CONFIG_DIR: providerHome },
+        ...(config.untrustedTools ? { untrusted: true } : {}),
       }),
     ).pipe(
       Effect.mapError((error) =>
@@ -1208,6 +1237,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             return config.webResearch && WEB_RESEARCH_TOOLS.includes(toolName)
               ? { behavior: "allow", updatedInput: toolInput }
               : { behavior: "deny", message: "Profile generation has no tools." };
+          if (config.untrustedTools)
+            return config.untrustedTools.some((name) => toolName === `mcp__openbot__${name}`)
+              ? { behavior: "allow", updatedInput: toolInput }
+              : { behavior: "deny", message: "You do not have that tool." };
           if (config.workspaceOnly) {
             const outside = yield* claudeWriteOutsideRoots(
               toolName,
@@ -1242,22 +1275,23 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     // OpenBot's own servers spread last: Claude keys this record by name, so a user configuration
     // that reached one of those names would take the agent's own tools away. Profile generation
     // asks one question and must not act, so it gets neither set.
-    const handoff = config.profileGeneration
-      ? null
-      : claudeMcpServers(
-          yield* usableMcpServers(
-            agentMcpServers(this.#mcpServers(config.mcpChatId), config.computerUse),
-            this.#mcpToolRuntimes?.(),
-            this.#mcpEndpoint,
-          ).pipe(toProviderClientOperationError),
-        );
+    const handoff =
+      config.profileGeneration || config.untrustedTools
+        ? null
+        : claudeMcpServers(
+            yield* usableMcpServers(
+              agentMcpServers(this.#mcpServers(config.mcpChatId), config.computerUse),
+              this.#mcpToolRuntimes?.(),
+              this.#mcpEndpoint,
+            ).pipe(toProviderClientOperationError),
+          );
     const stateDirectory = this.#stateDirectory;
-    const userSetup = !config.profileGeneration && this.#userSetup();
+    const userSetup = !config.profileGeneration && !config.untrustedTools && this.#userSetup();
     const configDirectory =
       this.#agentEnvironment?.().CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
     const userSettings = yield* readClaudeSettingsFile(join(configDirectory, "settings.json"));
     const projectSettings =
-      config.workspaceOnly || config.profileGeneration
+      config.workspaceOnly || config.profileGeneration || config.untrustedTools
         ? []
         : yield* Effect.forEach(
             [join(config.cwd, ".claude", "settings.json"), join(config.cwd, ".claude", "settings.local.json")],
@@ -1273,13 +1307,16 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         for (const skill of Object.keys(file.skillOverrides)) ownSkills.add(skill);
     const queryOptions = claudeAgentQueryOptions({
       ...config,
+      untrusted: config.untrustedTools !== undefined,
       userSetup,
       ownSkills,
       ownAttribution: ownSettings.some((file) => "attribution" in file || "includeCoAuthoredBy" in file),
       configDirectory,
     });
     const skillPlugin =
-      config.workspaceOnly && stateDirectory ? yield* claudeWorkspaceSkillPlugin(stateDirectory, config.cwd) : null;
+      config.workspaceOnly && stateDirectory && !config.untrustedTools
+        ? yield* claudeWorkspaceSkillPlugin(stateDirectory, config.cwd)
+        : null;
     const homeSkillPlugin =
       stateDirectory && userSetup
         ? yield* claudeHomeSkillPlugin(stateDirectory, configDirectory, config.cwd).pipe(
@@ -1317,9 +1354,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             ),
           )
         : null;
-    const mcpServers = handoff
-      ? { ...(mcpConfigFile ? {} : handoff.servers), ...this.#createOpenBotServers(threadId) }
-      : {};
+    const mcpServers = config.untrustedTools
+      ? this.#createUntrustedServers(threadId, config.untrustedTools)
+      : handoff
+        ? { ...(mcpConfigFile ? {} : handoff.servers), ...this.#createOpenBotServers(threadId) }
+        : {};
     const nodeOptions = this.#agentEnvironment?.().NODE_OPTIONS;
     // The SDK deletes NODE_OPTIONS from the environment of the CLI. On a server the agent environment
     // has the CPU limit module there (`agentProcessEnvironment`), so it goes into the flag settings,
@@ -1327,7 +1366,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     // The `env` of a settings file wins over the process environment in the CLI. A name that the agent
     // environment sets, such as a provider variable of this server, is left out, so that value applies.
     const signInSettings =
-      userSetup || config.profileGeneration
+      userSetup || config.profileGeneration || config.untrustedTools
         ? {}
         : claudeSignInSettings(userSettings, new Set(Object.keys(this.#agentEnvironment?.() ?? {})));
     const flagSettings: Settings = {
@@ -1421,19 +1460,21 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           persistSession: config.persistSession,
           additionalDirectories: config.additionalDirectories,
           canUseTool,
-          ...(config.workspaceOnly
-            ? {
-                sandbox: claudeWorkspaceSandbox(config.additionalDirectories),
-                hooks: {
-                  PreToolUse: [
-                    ...(claudeWorkspaceHooks(config.cwd, config.additionalDirectories).PreToolUse ?? []),
-                    trustHooks,
-                  ],
-                  PostToolUse: [untrustedHooks],
-                },
-                managedSettings: CLAUDE_WORKSPACE_MANAGED_SETTINGS,
-              }
-            : { hooks: { PreToolUse: [trustHooks], PostToolUse: [untrustedHooks] } }),
+          ...(config.untrustedTools
+            ? { hooks: {} }
+            : config.workspaceOnly
+              ? {
+                  sandbox: claudeWorkspaceSandbox(config.additionalDirectories),
+                  hooks: {
+                    PreToolUse: [
+                      ...(claudeWorkspaceHooks(config.cwd, config.additionalDirectories).PreToolUse ?? []),
+                      trustHooks,
+                    ],
+                    PostToolUse: [untrustedHooks],
+                  },
+                  managedSettings: CLAUDE_WORKSPACE_MANAGED_SETTINGS,
+                }
+              : { hooks: { PreToolUse: [trustHooks], PostToolUse: [untrustedHooks] } }),
           ...(plugins.length ? { plugins } : {}),
           mcpServers,
           env: jail?.environment ?? environment,
@@ -2491,6 +2532,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return { thread: { id: threadId, turns } };
   });
 
+  /** An untrusted agent's only server: the host's capability tools, under the name `openbot`. */
+  #createUntrustedServers(threadId: string, names: readonly string[]) {
+    return {
+      openbot: claudeUntrustedServer(names, (name, args) =>
+        runCauseEffect(this.#callDynamicTool(threadId, "openbot", name, args)),
+      ),
+    };
+  }
+
   #createOpenBotServers(threadId: string) {
     const call = (namespace: string, name: string, args: unknown) =>
       runCauseEffect(this.#callDynamicTool(threadId, namespace, name, args));
@@ -2727,6 +2777,20 @@ export function claudeOpenBotServer(call: (name: string, args: unknown) => Promi
   });
 }
 
+/** The in-process server of an untrusted agent: only its capability tools (`UNTRUSTED_TOOL_DEFINITIONS`). */
+export function claudeUntrustedServer(
+  names: readonly string[],
+  call: (name: string, args: unknown) => Promise<CallToolResult>,
+) {
+  return createSdkMcpServer({
+    name: "openbot",
+    version: "0.1.0",
+    tools: UNTRUSTED_TOOL_DEFINITIONS.filter((definition) => names.includes(definition.name)).map((definition) =>
+      tool(definition.name, definition.description, definition.shape, (args) => call(definition.name, args)),
+    ),
+  });
+}
+
 function claudeSdkLaunch(executable: string): ClaudeSdkLaunch {
   if (!cliSpawnTarget(executable, []).windowsVerbatimArguments) return { pathToClaudeCodeExecutable: executable };
   const target = NPM_WRAPPER_TARGET.exec(readWrapper(executable))?.[1];
@@ -2944,6 +3008,9 @@ function readThreadConfig(params: unknown): ThreadConfig {
     computerUse: computerUseParam(params),
     workspaceOnly: isRecord(params) && params.workspaceOnly === true,
     ...(jailAgentId ? { jailAgentId, jailReadRoots } : {}),
+    ...(isRecord(params) && Array.isArray(params.untrustedTools)
+      ? { untrustedTools: params.untrustedTools.filter((value): value is string => isString(value)) }
+      : {}),
   };
 }
 

@@ -255,12 +255,11 @@ export class ThreadLifecycle {
    */
   readonly #restricted = Effect.fn("ThreadLifecycle.restricted")(function* (
     this: ThreadLifecycle,
-    agentId: string,
+    restriction: UntrustedRestriction | null,
     client: AgentClient,
     params: DynamicRecord,
     withTools: boolean,
   ) {
-    const restriction = this.#untrusted(agentId);
     if (!restriction) return params;
     if (!UNTRUSTED_PROVIDERS.includes(client.provider))
       return yield* new ThreadOperationFailed({ cause: new Error(sourceText("error.agent.untrustedProvider")) });
@@ -295,12 +294,15 @@ export class ThreadLifecycle {
     return recorded === expected;
   });
 
+  /**
+   * Records the trust settings a new session was started with: the ones its parameters were read
+   * with, never the ones of now. A save between the two then reads as a change at the next turn.
+   */
   readonly #writeTrustMarker = Effect.fn("ThreadLifecycle.writeTrustMarker")(function* (
     this: ThreadLifecycle,
-    agentId: string,
     sessionId: string,
+    fingerprint: string | null,
   ) {
-    const fingerprint = this.#untrusted(agentId)?.fingerprint;
     if (!fingerprint) return;
     yield* threadIo(() =>
       mkdir(join(this.#store.database.userDataPath, "provider-trust"), { recursive: true, mode: 0o700 }),
@@ -677,8 +679,19 @@ export class ThreadLifecycle {
       serviceName: "openbot",
       dynamicTools: VISIBLE_DYNAMIC_TOOLS,
     };
-    const restricted = yield* this.#restricted(agent.id, client, params, true);
-    return { agent, mcpServers, toolRuntimes, own, environment, section, proxy, params: restricted };
+    const restriction = this.#untrusted(agent.id);
+    const restricted = yield* this.#restricted(restriction, client, params, true);
+    return {
+      agent,
+      mcpServers,
+      toolRuntimes,
+      own,
+      environment,
+      section,
+      proxy,
+      params: restricted,
+      trustFingerprint: restriction?.fingerprint ?? null,
+    };
   });
 
   readonly #startProviderThread = Effect.fn("ThreadLifecycle.prepareProviderThread")(function* (
@@ -688,11 +701,8 @@ export class ThreadLifecycle {
     publicThreadId: string,
     reason?: "configuration-change" | "missing-session",
   ) {
-    const { agent, mcpServers, toolRuntimes, own, environment, section, proxy, params } = yield* this.#startParams(
-      owner,
-      client,
-      publicThreadId,
-    );
+    const { agent, mcpServers, toolRuntimes, own, environment, section, proxy, params, trustFingerprint } =
+      yield* this.#startParams(owner, client, publicThreadId);
     const response = yield* client
       .request("thread/start", { ...params, ephemeral: false }, decodeThreadResponse)
       .pipe(toThreadOperationFailed);
@@ -723,10 +733,10 @@ export class ThreadLifecycle {
             approvals,
           );
         }
-        yield* this.#writeTrustMarker(agent.id, externalThreadId);
+        yield* this.#writeTrustMarker(externalThreadId, trustFingerprint);
         // The handoff reads the store synchronously. A failure there must also clean up this session.
         // An untrusted agent starts with nothing: no history of a session that had other tools.
-        const handoff = this.#untrusted(agent.id)
+        const handoff = trustFingerprint
           ? null
           : yield* this.buildProviderHandoff(agent.id, publicThreadId).pipe(
               Effect.catchDefect((cause) => Effect.fail(new ThreadOperationFailed({ cause }))),
@@ -1252,7 +1262,7 @@ export class ThreadLifecycle {
         this.#agentEnvironment(),
       )),
     };
-    return yield* this.#restricted(agent.id, client, params, client.provider !== "codex");
+    return yield* this.#restricted(this.#untrusted(agent.id), client, params, client.provider !== "codex");
   }).bind(this);
 
   readonly resumeThread = Effect.fn("ThreadLifecycle.resumeThread")(function* (

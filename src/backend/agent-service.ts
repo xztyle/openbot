@@ -2531,7 +2531,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * starts again at its next turn (`ThreadLifecycle`), and so does its own process.
    */
   async saveUntrusted(settings: AgentTrustSettings, by: string): Promise<UntrustedAgentsView> {
+    const before = this.untrusted.restriction(settings.agentId)?.fingerprint ?? null;
     const view = await this.untrusted.save(settings, by);
+    // A turn that runs now was started with the settings of before: it stops, so nothing runs on
+    // them once the owner changed who the agent trusts. The next turn starts a new session.
+    const after = this.untrusted.restriction(settings.agentId)?.fingerprint ?? null;
+    const turnId = this.#conversation.anyWorkingSnapshot(settings.agentId)?.activeTurnId;
+    if (before !== after && turnId)
+      await Effect.runPromise(
+        this.interrupt(settings.agentId, turnId).pipe(
+          Effect.catch((failure) =>
+            Effect.sync(() => this.#emitError("untrusted_interrupt_failed", failure.cause, settings.agentId)),
+          ),
+        ),
+      );
     try {
       this.#agentApiKeys?.ledger.project();
     } catch (error) {

@@ -1249,6 +1249,9 @@ export const messages = defineMessages("workspace", {
   "workspace.today.technicalDetails": "Technical details",
   "workspace.needsYou.plain.ifYes": "If you say yes: {text}",
   "workspace.needsYou.plain.ifNo": "If you say no: {text}",
+  "workspace.needsYou.stack.more": "{count} more waiting for you",
+  "workspace.needsYou.stack.showAll": "See all",
+  "workspace.needsYou.stack.hide": "Hide",
   "workspace.needsYou.escalatedBy": "{name} passed this to you.",
   "workspace.agentDecisions.title": "Decided by agents",
   "workspace.agentDecisions.description":

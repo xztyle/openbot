@@ -202,6 +202,29 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
     if (detail === "secret") secret();
     if (detail === "resolve") resolve();
     if (detail === "ticket") emit({ type: "agent-attention-changed", items: [TICKET] });
+    // Four tickets of one agent at once, the newest last made first: the stack of the DM.
+    if (detail === "tickets-many") {
+      const now = Date.now();
+      emit({
+        type: "agent-attention-changed",
+        items: [
+          { ...TICKET, createdAt: new Date(now - 3_000).toISOString() },
+          { ...REVIEW_TICKET, createdAt: new Date(now - 2_000).toISOString() },
+          {
+            ...TICKET,
+            requestId: "motion:issue-man-6",
+            summary: "MAN-6 · Approve affiliation: Easter decorations",
+            createdAt: new Date(now - 1_000).toISOString(),
+          },
+          {
+            ...TICKET,
+            requestId: "motion:issue-man-7",
+            summary: "MAN-7 · Approve affiliation: Summer decorations",
+            createdAt: new Date(now).toISOString(),
+          },
+        ],
+      });
+    }
     if (detail === "ticket-review") emit({ type: "agent-attention-changed", items: [REVIEW_TICKET] });
     if (detail === "money-approval") {
       emit({ type: "approval", approval: { ...MONEY_APPROVAL } });
@@ -298,7 +321,7 @@ const root = document.getElementById("root");
 if (root)
   render(
     () => (
-      <StaticI18nProvider locale="en">
+      <StaticI18nProvider locale={new URLSearchParams(window.location.search).get("lang") === "es" ? "es" : "en"}>
         <div class="web-app">
           <Toaster />
           <WebWorkspace

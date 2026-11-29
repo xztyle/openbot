@@ -1237,6 +1237,9 @@ export const messages = {
   "workspace.today.technicalDetails": "Ver detalles técnicos",
   "workspace.needsYou.plain.ifYes": "Si dices que sí: {text}",
   "workspace.needsYou.plain.ifNo": "Si dices que no: {text}",
+  "workspace.needsYou.stack.more": "{count} más esperando por ti",
+  "workspace.needsYou.stack.showAll": "Ver todas",
+  "workspace.needsYou.stack.hide": "Ocultar",
   "workspace.needsYou.escalatedBy": "{name} te lo pasa a ti.",
   "workspace.agentDecisions.title": "Decidido por agentes",
   "workspace.agentDecisions.description":

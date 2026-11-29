@@ -643,6 +643,69 @@
  * Today and the chat, with the amber edge of "needs you". Who asks is the chat's agent; the title is
  * what the ticket asks in plain words; the buttons answer it; Motion is one labelled button away.
  */
+
+/*
+ * The tickets that wait on the reader in a DM: the newest in full, the rest behind one row. The
+ * stack never takes more than 40% of the screen (35% on a phone), so the chat and the composer stay.
+ */
+.ws-agent-dm-waits {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 40dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 640px) {
+  .ws-agent-dm-waits {
+    max-height: 35dvh;
+  }
+}
+
+.ws-agent-dm-waits-more,
+.ws-agent-dm-waits-line {
+  display: flex;
+  flex: 0 0 auto;
+  min-height: var(--openbot-control-md);
+  align-items: center;
+  gap: var(--openbot-space-2);
+  margin: var(--openbot-space-2) var(--openbot-space-4) 0;
+  padding: var(--openbot-space-1) var(--openbot-space-3);
+  border: 1px solid var(--openbot-border);
+  border-radius: var(--openbot-radius-card);
+  background: var(--openbot-bg-surface);
+  color: var(--openbot-text-primary);
+  font: inherit;
+  font-size: var(--openbot-text-sm);
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.ws-agent-dm-waits-more {
+  justify-content: space-between;
+}
+
+.ws-agent-dm-waits-more > strong {
+  color: var(--openbot-warning-text);
+  font-weight: var(--openbot-weight-semibold);
+}
+
+.ws-agent-dm-waits-line > svg {
+  flex: 0 0 auto;
+  width: var(--openbot-icon-sm);
+  height: var(--openbot-icon-sm);
+  color: var(--openbot-warning-text);
+}
+
+.ws-agent-dm-waits-line span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ws-agent-dm-wait {
   display: flex;
   flex: 0 0 auto;

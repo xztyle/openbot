@@ -73,6 +73,7 @@ import { eventCheckIpcHandlers } from "./ipc/event-check-handlers";
 import { eventsIpcHandlers } from "./ipc/events-handlers";
 import { forkRouteIpcHandlers } from "./ipc/fork-route-handlers";
 import { githubConnectorIpcHandlers } from "./ipc/github-connector-handlers";
+import { googleFlowConnectorIpcHandlers } from "./ipc/google-flow-connector-handlers";
 import { hostAdminIpcHandlers } from "./ipc/host-admin-handlers";
 import { hostedServerIpcHandlers } from "./ipc/hosted-server-handlers";
 import { hostedSiteIpcHandlers } from "./ipc/hosted-site-handlers";
@@ -581,6 +582,7 @@ function registerIpcHandlers({
   githubConnector,
   onePasswordConnector,
   bitwardenConnector,
+  googleFlowConnector,
   vault,
   billing,
   license,
@@ -676,6 +678,7 @@ function registerIpcHandlers({
     ...githubConnectorIpcHandlers({ githubConnector, remoteServers, openExternal: openLink }),
     ...onePasswordConnectorIpcHandlers({ onePasswordConnector, remoteServers }),
     ...bitwardenConnectorIpcHandlers({ bitwardenConnector, remoteServers }),
+    ...googleFlowConnectorIpcHandlers({ googleFlowConnector, remoteServers }),
     ...vaultIpcHandlers({ vault, getMainWindow: getDialogParent, translate: language.translate }),
     ...billingIpcHandlers({ billing }),
     ...licenseIpcHandlers({ license }),

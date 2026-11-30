@@ -34,4 +34,15 @@ export const messages = {
   "error.connector.bitwardenCliInstallFailed":
     "No se pudo instalar la CLI de Bitwarden en este servidor. Comprueba su conexión de red y conecta de nuevo.",
   "error.connector.bitwardenFileUnreadable": "El archivo de conexión de Bitwarden no se puede leer.",
+  "error.connector.googleFlowOwnerOnly": "Solo el propietario puede cambiar la conexión con Google Flow.",
+  "error.connector.googleFlowAddressInvalid":
+    "La dirección de transcripción debe empezar por https:// (o http:// solo para este mismo servidor).",
+  "error.connector.googleFlowCheckFailed":
+    "Atelier no pudo comprobar Google Flow ahora. Inténtalo de nuevo en unos minutos.",
+  "error.connector.googleFlowExpired": "El inicio de sesión de Google Flow ha caducado. Vuelve a iniciar sesión.",
+  "error.connector.googleFlowSignInTimeout":
+    "El inicio de sesión tardó demasiado y se detuvo. Empiézalo de nuevo cuando quieras.",
+  "error.connector.googleFlowSignInClosed": "La página de inicio de sesión se cerró antes de terminar.",
+  "error.connector.googleFlowNotAccepted":
+    "Google Flow no aceptó el inicio de sesión. Vuelve a iniciar sesión y espera a que se abra Flow, con tus proyectos.",
 } as const satisfies PartialTranslation<typeof source>;

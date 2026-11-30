@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import type { SetAgentsSleepingInput, SetAgentsSleepingResult, SleepTarget } from "@openbot/contracts/agent-efficiency";
 import { agentManagers } from "@openbot/contracts/agent-org";
 import { chatVisualItemType } from "@openbot/contracts/chat-visual";
@@ -60,10 +59,23 @@ import {
 } from "../collaboration-limits";
 import type { ProviderSession } from "../database/provider-sessions";
 import type { EventCheckScheduler } from "../event-check-scheduler";
+import type { GoogleFlowCli } from "../google-flow/google-flow-cli";
+import {
+  type FlowPaidRequest,
+  GoogleFlowError,
+  isGoogleFlowPaidTool,
+  isGoogleFlowTool,
+  parseFlowPaidRequest,
+  runFlowInfoTool,
+  runFlowTool,
+  stageFlowInputs,
+} from "../google-flow/google-flow-tools";
 import type { GuardrailsService } from "../guardrails/guardrails-service";
 import type { LoopService } from "../loops/loop-service";
 import type { MailboxStore } from "../mailbox-store";
 import { agentMcpServers } from "../mcp-provider-shapes";
+import { MediaGrants, ownerAskedForMedia, type PaidMediaKind } from "../media/paid-media-approval";
+import { WorkspaceMediaError, workspaceMediaFolder } from "../media/workspace-media";
 import type { MessagingThreads } from "../messaging/messaging-threads";
 import { MESSAGING_OUTBOUND_TOOLS } from "../messaging/messaging-tools";
 import {
@@ -77,7 +89,6 @@ import {
   runMinimaxInfoTool,
   weeklyPlanSharePercent,
 } from "../minimax/minimax-media";
-import { MediaGrants, ownerAskedForMedia } from "../minimax/minimax-media-approval";
 import { MINIMAX_KEY_NAME } from "../minimax/minimax-text";
 import {
   ACKNOWLEDGE_REQUEST_ACTIONS,
@@ -201,6 +212,33 @@ const MEDIA_CARD_ACTION = {
   video: "status.agent.mediaCard.video",
   speech: "status.agent.mediaCard.speech",
 } as const;
+
+/** The action line of a Google Flow card, by what the call does. */
+const FLOW_CARD_ACTION = {
+  image: "status.agent.flowCard.image",
+  video: "status.agent.flowCard.video",
+  extend: "status.agent.flowCard.extend",
+  upscale: "status.agent.flowCard.upscale",
+} as const;
+
+/** What the owner's card for one paid media call says, and how the trust audit records it. */
+interface PaidMediaCard {
+  kind: PaidMediaKind;
+  /** The service and kind that a yes for a set covers, such as `flow:video`. */
+  set: string;
+  count: number;
+  batch: number;
+  purpose: string;
+  ownerAsked: boolean;
+  /** The card's action line, for the whole set. */
+  action: string;
+  /** The card's money line, for the whole set. */
+  amount: string;
+  reason: string;
+  /** The trust audit label and the card's technical details, such as `minimax.generate_image`. */
+  label: string;
+  detail: string;
+}
 
 /** How long the plan card of `acknowledge_request` waits before the host presses its start button. */
 const ACKNOWLEDGE_START_MS = 10_000;
@@ -368,6 +406,8 @@ export interface OpenBotToolRouterOptions {
   mcpServers?: AgentMcpServers | null | undefined;
   /** The API keys that users saved for agents; null where nothing can save them. */
   apiKeys?: AgentApiKeys | null | undefined;
+  /** gflow-cli for the Google Flow tools; null where the host has none. */
+  googleFlow?: GoogleFlowCli | null | undefined;
   /** `hold_for_owner`, `alert_owner` and `share_preview`; absent, they answer that this host has none. */
   ownerAway?: OwnerAwayService | null | undefined;
   /** Draws the pages of `share_preview`; null where no window can draw one. */
@@ -491,8 +531,9 @@ export class OpenBotToolRouter {
   readonly #guardrails: GuardrailsService | null;
   readonly #approvals: ApprovalRouter | null;
   readonly #untrusted: UntrustedAgents | null;
-  /** The rest of each set of MiniMax generations that the owner approved. */
+  /** The rest of each set of paid media generations (MiniMax, Google Flow) that the owner approved. */
   readonly #mediaGrants = new MediaGrants();
+  readonly #googleFlow: GoogleFlowCli | null;
 
   constructor(options: OpenBotToolRouterOptions) {
     this.#history = new HistoryTools({
@@ -532,6 +573,7 @@ export class OpenBotToolRouter {
     this.#screenCapture = options.screenCapture ?? null;
     this.#mcpServers = options.mcpServers ?? null;
     this.#apiKeys = options.apiKeys ?? null;
+    this.#googleFlow = options.googleFlow ?? null;
     this.#hooks = options.hooks;
     this.#ownerTools = new OwnerTools({
       ownerAway: options.ownerAway ?? null,
@@ -898,6 +940,12 @@ export class OpenBotToolRouter {
               this.#acknowledgeRequest(client, toolRequest, toolRequest.params);
               return;
             }
+            // A Google Flow generation spends the owner's Flow credits or allowance: the same rule as MiniMax.
+            if (isGoogleFlowTool(toolRequest.params.tool)) {
+              const result = yield* this.#googleFlowTool(client, toolRequest, toolRequest.params);
+              if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, result);
+              return;
+            }
             // A MiniMax generation costs money: the owner's card first, unless the owner asked for it.
             if (isMediaTool(toolRequest.params.tool)) {
               const result = yield* this.#mediaTool(client, toolRequest, toolRequest.params);
@@ -1057,12 +1105,6 @@ export class OpenBotToolRouter {
           ? pictures.failure.message
           : "The reference pictures could not be read. Check the paths and retry.",
       );
-    const starters = this.#mailbox.findDeliveriesByTurn(agentId, params.turnId).map((context) => ({
-      sender: context.delivery.sender.kind,
-      notice: context.notice !== undefined || context.eventCheck !== undefined,
-      text: context.delivery.text,
-    }));
-    const asked = ownerAskedForMedia(media.kind, media.ownerAsked, starters);
     const label = `minimax.${params.tool}`;
     const record = (outcome: "approved" | "declined" | "allowed", answeredByOwner: boolean) =>
       this.#trust?.recordMedia({
@@ -1071,60 +1113,45 @@ export class OpenBotToolRouter {
         turnId: params.turnId,
         label,
         summary: `${media.purpose} · ${media.detail}`,
-        amountUsd: media.costUsd,
+        amount: media.costUsd,
         outcome,
         answeredByOwner,
       });
-    let outcome: "approved" | "allowed" = "allowed";
-    if (!asked && !this.#mediaGrants.consume(agentId, media.kind, media.count)) {
-      const unitCost = media.costUsd / media.count;
-      const total = unitCost * media.batch;
-      const usd = total.toFixed(2);
-      const share = weeklyPlanSharePercent(total);
-      const command = trustCardText({
-        purpose: { text: media.purpose, by: "agent" },
-        action: [sourceText(MEDIA_CARD_ACTION[media.kind], { count: media.batch })],
-        amount:
-          share > 0
-            ? sourceText("status.agent.mediaCard.costShare", { usd, share })
-            : sourceText("status.agent.mediaCard.cost", { usd }),
-        details: `${label}: ${media.detail}`,
-      });
-      const answer = yield* this.#attention.awaitToolApproval(
-        client,
-        request,
-        {
-          requestId: request.id,
-          agentId,
-          threadId: this.#conversation.publicThreadId(agentId, params.threadId),
-          turnId: params.turnId,
-          kind: "permissions",
-          command,
-          cwd: null,
-          reason: sourceText("status.agent.mediaCard.reason"),
-          grantRoot: null,
-          permissions: null,
-        },
-        // Money is the owner's: no manager and no full access answers it.
-        { ownerOnly: true },
+    const total = (media.costUsd / media.count) * media.batch;
+    const usd = total.toFixed(2);
+    const share = weeklyPlanSharePercent(total);
+    const decision = yield* this.#paidMediaApproval(client, request, params, agentId, {
+      kind: media.kind,
+      set: `minimax:${media.kind}`,
+      count: media.count,
+      batch: media.batch,
+      purpose: media.purpose,
+      ownerAsked: media.ownerAsked,
+      action: sourceText(MEDIA_CARD_ACTION[media.kind], { count: media.batch }),
+      amount:
+        share > 0
+          ? sourceText("status.agent.mediaCard.costShare", { usd, share })
+          : sourceText("status.agent.mediaCard.cost", { usd }),
+      reason: sourceText("status.agent.mediaCard.reason"),
+      label,
+      detail: media.detail,
+    });
+    if (decision !== "approved" && decision !== "allowed") {
+      record("declined", decision === "decline");
+      return openBotToolFailure(
+        "The owner did not approve this MiniMax generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
       );
-      if (answer !== "accept") {
-        record("declined", answer === "decline");
-        return openBotToolFailure(
-          "The owner did not approve this MiniMax generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
-        );
-      }
-      this.#mediaGrants.grant(agentId, media.kind, media.batch - media.count);
-      outcome = "approved";
     }
+    const outcome = decision;
     const agent = own;
     const pollMs = Number.parseInt(process.env.OPENBOT_MINIMAX_POLL_MS ?? "", 10);
     const run = yield* Effect.result(
       Effect.tryPromise({
-        try: (signal) =>
+        try: async (signal) =>
           runMediaRequest(media, {
             key,
-            folder: join(agent.workspacePath, "media"),
+            // A media folder that is a link out of the workspace is refused: the host writes only there.
+            folder: await workspaceMediaFolder(agent.workspacePath),
             workspacePath: agent.workspacePath,
             agentId,
             signal,
@@ -1141,7 +1168,9 @@ export class OpenBotToolRouter {
         message: cause instanceof Error ? redactText(cause.message).slice(0, 300) : "unknown",
       });
       return openBotToolFailure(
-        cause instanceof MiniMaxMediaError ? cause.message : "MiniMax did not make it. Try again later.",
+        cause instanceof MiniMaxMediaError || cause instanceof WorkspaceMediaError
+          ? cause.message
+          : "MiniMax did not make it. Try again later.",
       );
     }
     record(outcome, outcome === "approved");
@@ -1157,6 +1186,201 @@ export class OpenBotToolRouter {
         ? "The files are saved in your workspace and attached to your answer, with their previews. Do not attach them again."
         : "The files are saved in your workspace. Attach them with attach_files_to_response.",
     });
+  });
+
+  /**
+   * The owner's approval of one paid media call (docs/approvals.md, "Media generation"): `allowed` when
+   * the owner asked for it in the message that started the turn or an approved set still covers it,
+   * else an owner-only card: `approved` on a yes (the rest of the set is kept for 3 hours), and the
+   * answer otherwise. Routines, teammates, Motion wakes and mails never count as the owner asking.
+   */
+  readonly #paidMediaApproval = Effect.fn("OpenBotToolRouter.paidMediaApproval")(function* (
+    this: OpenBotToolRouter,
+    client: AgentClient,
+    request: AppServerRequest,
+    params: DynamicToolCallParams,
+    agentId: string,
+    card: PaidMediaCard,
+  ) {
+    const starters = this.#mailbox.findDeliveriesByTurn(agentId, params.turnId).map((context) => ({
+      sender: context.delivery.sender.kind,
+      notice: context.notice !== undefined || context.eventCheck !== undefined,
+      text: context.delivery.text,
+    }));
+    if (ownerAskedForMedia(card.kind, card.ownerAsked, starters)) return "allowed" as const;
+    if (this.#mediaGrants.consume(agentId, card.set, card.count)) return "allowed" as const;
+    const command = trustCardText({
+      purpose: { text: card.purpose, by: "agent" },
+      action: [card.action],
+      amount: card.amount,
+      details: `${card.label}: ${card.detail}`,
+    });
+    const answer = yield* this.#attention.awaitToolApproval(
+      client,
+      request,
+      {
+        requestId: request.id,
+        agentId,
+        threadId: this.#conversation.publicThreadId(agentId, params.threadId),
+        turnId: params.turnId,
+        kind: "permissions",
+        command,
+        cwd: null,
+        reason: card.reason,
+        grantRoot: null,
+        permissions: null,
+      },
+      // Money is the owner's: no manager and no full access answers it.
+      { ownerOnly: true },
+    );
+    if (answer !== "accept") return answer;
+    this.#mediaGrants.grant(agentId, card.set, card.batch - card.count);
+    return "approved" as const;
+  });
+
+  /**
+   * A Google Flow tool (`src/backend/google-flow`). The free ones run at once. A paid one (pictures,
+   * clips, longer clips, upscales) first checks its files, then follows the MiniMax rule
+   * (`#paidMediaApproval`): no card when the owner asked for it in their own message, else an owner-only
+   * card with the purpose, how many and the Flow credit cap. The host runs gflow with the owner's
+   * Google session, which no agent can reach, and puts the files in the agent's media folder.
+   */
+  readonly #googleFlowTool = Effect.fn("OpenBotToolRouter.googleFlowTool")(function* (
+    this: OpenBotToolRouter,
+    client: AgentClient,
+    request: AppServerRequest,
+    params: DynamicToolCallParams,
+  ) {
+    const agentId = this.#conversation.agentForThread(params.threadId);
+    if (!agentId) throw new Error("The calling Atelier agent is unknown.");
+    const cli = this.#googleFlow;
+    if (!cli?.available())
+      return openBotToolFailure(
+        "Google Flow is not installed on this Atelier server. Tell the owner in plain words; use MiniMax or another way.",
+      );
+    const correctable = (error: unknown) =>
+      openBotToolFailure(
+        error instanceof z.ZodError
+          ? `${z.prettifyError(error)}\nCorrect the arguments and retry.`
+          : error instanceof GoogleFlowError
+            ? error.message
+            : "Google Flow did not answer. Try again later.",
+      );
+    if (params.tool === "flow_status" || params.tool === "flow_models") {
+      const info = yield* Effect.result(
+        Effect.tryPromise({
+          try: (signal) => runFlowInfoTool(cli, params.tool, params.arguments, signal),
+          catch: (cause) => cause,
+        }),
+      );
+      return Result.isFailure(info) ? correctable(info.failure) : openBotToolResult(info.success);
+    }
+    let paid: FlowPaidRequest | null = null;
+    let input: unknown = params.arguments;
+    if (isGoogleFlowPaidTool(params.tool)) {
+      try {
+        paid = parseFlowPaidRequest(params.tool, params.arguments);
+        input = paid.input;
+      } catch (error) {
+        return correctable(error);
+      }
+    }
+    const own = this.#requireAgent(agentId);
+    const place = { agentId, workspacePath: own.workspacePath };
+    // The files must be the agent's own: a wrong path fails before the owner is asked.
+    const staged = yield* Effect.result(
+      Effect.tryPromise({
+        try: () => stageFlowInputs(cli, params.tool, input, place),
+        catch: (cause) => cause,
+      }),
+    );
+    if (Result.isFailure(staged)) return correctable(staged.failure);
+    const runDir = staged.success.runDir;
+    return yield* Effect.gen({ self: this }, function* () {
+      const label = `google-flow.${params.tool}`;
+      let outcome: "approved" | "allowed" = "allowed";
+      const record = (result: "approved" | "declined" | "allowed", answeredByOwner: boolean, credits: number) =>
+        paid &&
+        this.#trust?.recordMedia({
+          agentId,
+          threadId: params.threadId,
+          turnId: params.turnId,
+          label,
+          summary: `${paid.purpose} · ${paid.detail}`,
+          amount: credits,
+          currency: "CREDITS",
+          platform: "google-flow",
+          outcome: result,
+          answeredByOwner,
+        });
+      if (paid) {
+        const action = sourceText(FLOW_CARD_ACTION[paid.action], { count: paid.batch });
+        const perCall = paid.cost.kind === "credits" ? paid.cost.credits : 0;
+        const amount =
+          paid.cost.kind === "allowance"
+            ? sourceText("status.agent.flowCard.allowance")
+            : paid.cost.kind === "free"
+              ? sourceText("status.agent.flowCard.free")
+              : sourceText(
+                  paid.cost.estimate ? "status.agent.flowCard.creditsAbout" : "status.agent.flowCard.credits",
+                  {
+                    credits: perCall * paid.batch,
+                  },
+                );
+        const decision = yield* this.#paidMediaApproval(client, request, params, agentId, {
+          kind: paid.kind,
+          set: `flow:${paid.tool}`,
+          count: paid.count,
+          batch: paid.batch,
+          purpose: paid.purpose,
+          ownerAsked: paid.ownerAsked,
+          action,
+          amount,
+          reason: sourceText("status.agent.flowCard.reason"),
+          label,
+          detail: paid.detail,
+        });
+        if (decision !== "approved" && decision !== "allowed") {
+          record("declined", decision === "decline", 0);
+          return openBotToolFailure(
+            "The owner did not approve this Google Flow generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
+          );
+        }
+        outcome = decision;
+      }
+      const run = yield* Effect.result(
+        Effect.tryPromise({
+          try: (signal) =>
+            runFlowTool(cli, params.tool, input, staged.success, { ...place, signal }, paid?.purpose ?? params.tool),
+          catch: (cause) => cause,
+        }),
+      );
+      if (Result.isFailure(run)) {
+        const cause = run.failure;
+        if (!(cause instanceof GoogleFlowError))
+          logger.warn("A Google Flow tool failed.", {
+            tool: params.tool,
+            agentId,
+            message: cause instanceof Error ? redactText(cause.message).slice(0, 300) : "unknown",
+          });
+        return correctable(cause);
+      }
+      const done = run.success;
+      record(outcome, outcome === "approved", done.credits ?? paid?.maxCredits ?? 0);
+      const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
+      const attached = yield* Effect.result(this.#attachments.attachFiles(agentId, params, done.files, messageId));
+      return openBotToolResult({
+        status: "done",
+        files: done.files,
+        ...(done.mediaIds.length > 0 ? { mediaIds: done.mediaIds } : {}),
+        ...(done.credits !== null ? { credits: done.credits } : {}),
+        ...(done.warnings.length > 0 ? { warnings: done.warnings } : {}),
+        attached: Result.isSuccess(attached),
+        note: Result.isSuccess(attached)
+          ? "The files are saved in your media folder and attached to your answer, with their previews. Do not attach them again."
+          : "The files are saved in your media folder. Attach them with attach_files_to_response.",
+      });
+    }).pipe(Effect.ensuring(Effect.promise(() => cli.removeRunDir(runDir))));
   });
 
   /**

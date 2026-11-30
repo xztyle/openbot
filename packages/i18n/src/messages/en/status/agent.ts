@@ -104,6 +104,28 @@ export const messages = defineMessages("status.agent", {
     "about {usd} USD, roughly {share}% of this week's MiniMax allowance, while it has room",
   "status.agent.mediaCard.reason":
     "Making images, videos or voice costs money from your MiniMax plan. You did not ask for this in your message, so the agent asks first. Yes: it makes them now. No: it makes nothing.",
+  "status.agent.flowCard.image": {
+    one: "Make {count} picture with Google Flow",
+    other: "Make {count} pictures with Google Flow",
+  },
+  "status.agent.flowCard.video": {
+    one: "Make {count} video clip with Google Flow",
+    other: "Make {count} video clips with Google Flow",
+  },
+  "status.agent.flowCard.extend": {
+    one: "Make {count} video clip longer with Google Flow",
+    other: "Make {count} video clips longer with Google Flow",
+  },
+  "status.agent.flowCard.upscale": {
+    one: "Get {count} video clip in higher quality from Google Flow",
+    other: "Get {count} video clips in higher quality from Google Flow",
+  },
+  "status.agent.flowCard.credits": "at most {credits} Flow credits from your Google account",
+  "status.agent.flowCard.creditsAbout": "about {credits} Flow credits from your Google account",
+  "status.agent.flowCard.allowance": "no Flow credits: it uses the daily picture allowance of your Google account",
+  "status.agent.flowCard.free": "no Flow credits",
+  "status.agent.flowCard.reason":
+    "Pictures and videos from Google Flow use your Google account's Flow credits or its daily allowance. You did not ask for this in your message, so the agent asks first. Yes: it makes them now. No: it makes nothing.",
   "status.agent.trustAskAfterUntrusted":
     "{agent} read outside content (a web page, an email or a webhook) in this turn, and the security check could not clear this payment. You decide.",
   "status.agent.escalatedBy": "{by} sent this to you: {reason}",

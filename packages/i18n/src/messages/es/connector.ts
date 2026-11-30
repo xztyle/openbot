@@ -408,6 +408,66 @@ export const messages = {
     "{host} se conecta con un token de cuenta de servicio. En 1Password.com, crea una cuenta de servicio que solo pueda leer la bóveda que compartes con OpenBot y pega aquí su token. {host} comprueba el token y lo guarda; este equipo no. Los agentes nunca ven una contraseña.",
   "connector.onePassword.disconnectSummaryHost":
     "{host} olvida el token. La bóveda y la cuenta de servicio permanecen en 1Password; elimínalas allí si ya no las necesitas.",
+  "connector.googleFlow.title": "Google Flow",
+  "connector.googleFlow.description":
+    "Deja que tus agentes creen vídeos con sonido (Veo) e imágenes (Nano Banana) con Google Flow en tu cuenta de Google.",
+  "connector.googleFlow.descriptionHost":
+    "Deja que los agentes de {host} creen vídeos con sonido (Veo) e imágenes (Nano Banana) con Google Flow en tu cuenta de Google.",
+  "connector.googleFlow.connected": "Conectado",
+  "connector.googleFlow.disconnected": "Sin conectar",
+  "connector.googleFlow.expired": "Sesión caducada",
+  "connector.googleFlow.problem": "Requiere atención",
+  "connector.googleFlow.checking": "Comprobando",
+  "connector.googleFlow.signingIn": "Iniciando sesión",
+  "connector.googleFlow.unavailable": "No instalado",
+  "connector.googleFlow.notInstalled": "Google Flow no está instalado en este servidor.",
+  "connector.googleFlow.problemTitle": "Google Flow requiere atención",
+  "connector.googleFlow.actionFailed": "Atelier no pudo cambiar la conexión con Google Flow.",
+  "connector.googleFlow.accountTitle": "Tu cuenta de Google",
+  "connector.googleFlow.accountDescription":
+    "Los agentes usan los créditos de Flow de esta cuenta para los vídeos. Apruebas cada vídeo o grupo de vídeos, salvo que lo hayas pedido tú.",
+  "connector.googleFlow.account": "Cuenta de Google",
+  "connector.googleFlow.signIn": "Iniciar sesión",
+  "connector.googleFlow.signInAgain": "Volver a entrar",
+  "connector.googleFlow.renew": "Renovar",
+  "connector.googleFlow.credits": "Créditos de Flow",
+  "connector.googleFlow.creditsValue": "Quedan {credits} créditos",
+  "connector.googleFlow.creditsUnknown": "No se pudo leer el saldo ahora.",
+  "connector.googleFlow.checkAgain": "Comprobar",
+  "connector.googleFlow.ownerOnly": "Solo el propietario puede iniciar o cerrar sesión o cambiar estos ajustes.",
+  "connector.googleFlow.signInTitle": "Iniciar sesión en Google",
+  "connector.googleFlow.signInHelp":
+    "Inicia sesión con tu cuenta de Google en la página de abajo, incluido el código que te envíe Google. Sigue hasta que Flow se abra con tus proyectos. Después Atelier termina solo.",
+  "connector.googleFlow.savingHelp":
+    "Atelier está comprobando tu inicio de sesión con Google Flow. Tarda hasta un minuto.",
+  "connector.googleFlow.signInNoView":
+    "La página de inicio de sesión está abierta en el servidor, pero esta pantalla no puede mostrarla. Abre estos ajustes en la app web de Atelier.",
+  "connector.googleFlow.extrasTitle": "Extras opcionales",
+  "connector.googleFlow.extrasDescription":
+    "Los agentes ya pueden narrar con voces gratuitas y unir clips. Esto añade más. Se guarda en el servidor y los agentes nunca lo ven.",
+  "connector.googleFlow.voicesTitle": "Voces de Google",
+  "connector.googleFlow.voicesDescription":
+    "Con una clave de Gemini, los agentes también pueden narrar con las voces Gemini de Google. Sin ella usan voces gratuitas de Microsoft.",
+  "connector.googleFlow.geminiKey": "Clave de voces Gemini",
+  "connector.googleFlow.transcribeTitle": "Subtítulos",
+  "connector.googleFlow.transcribeDescription":
+    "Para escribir subtítulos de lo que se dice en un vídeo, añade un servicio de transcripción: OpenAI, Groq o tu propio servidor Whisper.",
+  "connector.googleFlow.transcribeUrl": "Dirección del servicio de transcripción",
+  "connector.googleFlow.transcribeKey": "Clave del servicio de transcripción",
+  "connector.googleFlow.transcribeModel": "Modelo de transcripción (opcional)",
+  "connector.googleFlow.keySaved": "Guardada",
+  "connector.googleFlow.keyNotSet": "Sin configurar",
+  "connector.googleFlow.remove": "Quitar",
+  "connector.googleFlow.save": "Guardar",
+  "connector.googleFlow.privacy":
+    "Tu inicio de sesión de Google se queda en este servidor. Los agentes nunca lo ven: se lo piden a Atelier, y Atelier crea los vídeos y las imágenes por ellos.",
+  "connector.googleFlow.unofficial":
+    "Google Flow se usa con una herramienta no oficial, bajo las condiciones de tu cuenta de Google. A veces Google rechaza peticiones que le parecen raras; entonces los agentes esperan y lo intentan más tarde.",
+  "connector.googleFlow.summaryConnected": "{account}, quedan {credits} créditos",
+  "connector.googleFlow.signOut": "Cerrar sesión",
+  "connector.googleFlow.signOutTitle": "Cerrar sesión en Google Flow",
+  "connector.googleFlow.signOutSummary":
+    "Atelier olvida el inicio de sesión de Google. Los agentes no podrán crear vídeos ni imágenes con Flow hasta que vuelvas a entrar.",
   "connector.bitwarden.title": "Bitwarden",
   "connector.bitwarden.description": "Llena los inicios de sesión del navegador desde Bitwarden.",
   "connector.bitwarden.setup":

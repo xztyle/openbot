@@ -25,6 +25,8 @@ export const HOTMART_SKILL_SLUG = "openbot-hotmart";
 export const RENDER_SITES_SKILL_SLUG = "openbot-render-sites";
 /** How agents use Motion, the team's work board, through the motion MCP connection. */
 export const MOTION_SKILL_SLUG = "openbot-motion";
+/** How agents make pictures, videos, narration and ads with Google Flow and MiniMax. */
+export const MEDIA_SKILL_SLUG = "openbot-media-generation";
 /** The skills OpenBot writes into every agent workspace. Add a new managed skill here too. */
 export const MANAGED_SKILL_SLUGS: ReadonlySet<string> = new Set([
   MANAGED_SKILL_SLUG,
@@ -38,6 +40,7 @@ export const MANAGED_SKILL_SLUGS: ReadonlySet<string> = new Set([
   HOTMART_SKILL_SLUG,
   RENDER_SITES_SKILL_SLUG,
   MOTION_SKILL_SLUG,
+  MEDIA_SKILL_SLUG,
 ]);
 export const OWNERSHIP_MARKER = ".openbot-managed.json";
 /** The workspace skill folders OpenBot writes. Each provider reads at least one of them. */

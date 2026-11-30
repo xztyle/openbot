@@ -14,6 +14,7 @@ import { EventCheckApiReader } from "../backend/event-check-api-reader";
 import { EventCheckEnvironment } from "../backend/event-check-environment";
 import { EventCheckStore } from "../backend/event-check-store";
 import { EventCheckTemplates } from "../backend/event-check-templates";
+import { GoogleFlowCli } from "../backend/google-flow/google-flow-cli";
 import { GuardrailEventLog } from "../backend/guardrails/guardrail-event-log";
 import { GuardrailsService } from "../backend/guardrails/guardrails-service";
 import { DiscordConnectFailed, toDiscordConnectFailed } from "../backend/messaging/discord/discord-connect";
@@ -230,6 +231,7 @@ import { FileRenditions } from "./file-renditions";
 import { githubAppConfig } from "./github-connector-config";
 import { GitHubConnectorService } from "./github-connector-service";
 import { GitHubConnectorStore } from "./github-connector-store";
+import { GoogleFlowConnectorService } from "./google-flow-connector-service";
 import { HermesImportService } from "./hermes-import-service";
 import { HostBackups } from "./host-backups";
 import { HostEventsRuntime } from "./host-events-runtime";
@@ -626,6 +628,7 @@ export interface ApplicationServices {
   githubConnector: GitHubConnectorService;
   onePasswordConnector: OnePasswordConnectorService;
   bitwardenConnector: BitwardenConnectorService;
+  googleFlowConnector: GoogleFlowConnectorService;
   vault: VaultService;
   mailbox: MailboxStore;
   storageUsage: StorageUsageService;
@@ -1202,6 +1205,13 @@ export async function createApplicationServices({
   const minimaxProxy = new MiniMaxKeyProxy(readMiniMaxKey);
   await minimaxProxy.start();
   teardown.push(TEARDOWN_ORDER.service, "the MiniMax key proxy", () => minimaxProxy.stop());
+  // Google Flow (gflow-cli): the host runs it with the owner's Google session, which lives in this
+  // folder of Atelier's own data, out of every agent's jail. Its optional keys are host-only vault keys.
+  const googleFlowCli = new GoogleFlowCli({
+    root: join(app.getPath("userData"), "google-flow"),
+    readKey: (name) => agentApiKeys.readNow("shared", null, name, { kind: "host", name: "Google Flow" }),
+  });
+  teardown.push(TEARDOWN_ORDER.service, "the Google Flow display", () => googleFlowCli.close());
   const browser = new BrowserHost(mainWindow, store.downloadsRoot, join(app.getPath("userData"), BROWSER_STATE_FILE), {
     memoryLow: () => (hostMemory?.level() ?? "ok") !== "ok",
     ...(hostMemory ? { tabLimit: () => hostMemory.browserTabLimit() } : {}),
@@ -2026,6 +2036,7 @@ export async function createApplicationServices({
     ]),
     vaultItems: vault.items,
     agentApiKeys,
+    googleFlow: googleFlowCli,
     localSkillTools: () => localSkillTools(skills),
     routineFlowTools: () => routineFlowRuntime,
     // `events` is built later, after the account service and the relay.
@@ -2781,6 +2792,21 @@ export async function createApplicationServices({
   });
   const mcpHostSignIns = new McpHostSignIns({ service, browser });
   const providerSignIns = new ProviderHostSignIns({ service, browser });
+  const googleFlowConnector = new GoogleFlowConnectorService({
+    cli: googleFlowCli,
+    browser,
+    keys: {
+      read: (name) => agentApiKeys.readNow("shared", null, name),
+      save: (name, value, actor) => agentApiKeys.ledger.save("shared", name, value, actor),
+      remove: (name, actor) => {
+        agentApiKeys.ledger.remove("shared", name, actor);
+      },
+    },
+    sessionScript: app.isPackaged
+      ? join(process.resourcesPath, "google-flow", "google-flow-session.py")
+      : resolve(__dirname, "../../resources/google-flow/google-flow-session.py"),
+  });
+  teardown.push(TEARDOWN_ORDER.service, "the Google Flow sign-in", () => googleFlowConnector.close());
   const providerAccountsHost = new ProviderAccountsHost({ service, browser });
   // The flows end with the sign-ins they relay, which `mcpHostSignIns`, `providerSignIns` and
   // `providerAccountsHost` close.
@@ -2887,6 +2913,9 @@ export async function createApplicationServices({
     // Present, so the host advertises `bitwarden-connector-v1`. An owner or admin connects it with an
     // API key and the master password: a session key from their computer cannot open this vault.
     bitwardenConnector,
+    // Present, so the host advertises `google-flow-connector-v1`. Owners and admins read it; only the
+    // owner changes it.
+    googleFlowConnector,
     // Present on Linux, so the host advertises `provider-host-sign-in-v1`. The routes are admin-only.
     providerHostSignIns,
     // Present, so the host advertises `provider-accounts-v1`. The routes are admin-only.
@@ -3842,6 +3871,7 @@ export async function createApplicationServices({
     githubConnector,
     onePasswordConnector,
     bitwardenConnector,
+    googleFlowConnector,
     vault,
     mailbox,
     storageUsage,

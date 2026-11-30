@@ -37,6 +37,7 @@ import {
   app,
   type BrowserWindow,
   type BrowserWindowConstructorOptions,
+  type Cookie,
   clipboard,
   type Input,
   Menu,
@@ -925,6 +926,20 @@ export class BrowserHost {
     const privateSession = session.fromPartition(`openbot-private-${randomUUID()}`, { cache: false });
     this.#configureSession(privateSession);
     return yield* this.#open(url, null, null, false, privateSession);
+  }).bind(this);
+
+  /**
+   * The cookies of the private session that `openPrivate` opened as `tabId`, for a sign-in whose session
+   * a program on this host keeps (Google Flow's Chrome profile). Only main reads them; no agent tool and
+   * no client route can. Closing the tab clears the session.
+   */
+  readonly privateCookies = Effect.fn("BrowserHost.privateCookies")(function* (
+    this: BrowserHost,
+    tabId: string,
+  ): Effect.fn.Return<Cookie[], BrowserOperationError> {
+    const privateSession = this.#tabs.get(tabId)?.privateSession;
+    if (!privateSession) return yield* browserFailure(new Error("The sign-in page is closed."));
+    return yield* browserCall(() => privateSession.cookies.get({}));
   }).bind(this);
 
   readonly #open = Effect.fn("BrowserHost.openTab")(function* (

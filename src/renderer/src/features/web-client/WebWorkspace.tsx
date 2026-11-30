@@ -329,6 +329,7 @@ import { createWebConversationRuntime } from "./web-conversation-runtime";
 import { createWebConversationView } from "./web-conversation-view";
 import { createWebFileSaver } from "./web-file-download";
 import { webGitHubConnectorPort } from "./web-github-connector";
+import { webGoogleFlowConnectorPort } from "./web-google-flow-connector";
 import { createWebHostedServers } from "./web-hosted-server-state";
 import {
   formatWebLocation,
@@ -1183,6 +1184,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const githubPort = webGitHubConnectorPort(() => hostRequest());
   const onePasswordPort = webOnePasswordConnectorPort(() => hostRequest());
   const bitwardenPort = webBitwardenConnectorPort(() => hostRequest());
+  const googleFlowPort = webGoogleFlowConnectorPort(() => hostRequest());
   const webMessaging = webHostMessaging(hostRequest, () =>
     workspace.state.capabilities.includes(DISCORD_ACCESS_CAPABILITY),
   );
@@ -1194,6 +1196,13 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
         github: () => githubPort,
         onePassword: () => onePasswordPort,
         bitwarden: () => bitwardenPort,
+        googleFlow: {
+          port: () => googleFlowPort,
+          liveView: () => ({
+            runtime: workspace.runtime.browser,
+            clipboard: workspace.state.capabilities.includes("browser-view-clipboard"),
+          }),
+        },
         messaging: hostMessagingApi(
           () => connectorTarget()?.id,
           () => webMessaging.api,

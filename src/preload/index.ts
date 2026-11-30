@@ -33,6 +33,7 @@ import {
   decodeChannelSummaries,
   decodeClaudeContextSetting,
   decodeFileReferenceTarget,
+  decodeGoogleFlowConnectorStatus,
   decodeHermesImportPreview,
   decodeHermesImportResult,
   decodeHostAgentMemoryLimit,
@@ -901,6 +902,15 @@ const openbotApi: OpenBotDesktopApi = {
     hostStatus: decodeBitwardenConnectorStatus,
     hostConnect: decodeBitwardenConnectorStatus,
     hostDisconnect: decodeBitwardenConnectorStatus,
+  }),
+  googleFlowConnector: bridgeGroup(IPC_ENDPOINTS.googleFlowConnector, {
+    status: decodeGoogleFlowConnectorStatus,
+    refresh: decodeGoogleFlowConnectorStatus,
+    signIn: decodeGoogleFlowConnectorStatus,
+    cancelSignIn: decodeGoogleFlowConnectorStatus,
+    renew: decodeGoogleFlowConnectorStatus,
+    signOut: decodeGoogleFlowConnectorStatus,
+    saveKeys: decodeGoogleFlowConnectorStatus,
   }),
   vault: bridgeGroup(IPC_ENDPOINTS.vault, {
     list: decodeVaultState,

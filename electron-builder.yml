@@ -53,6 +53,9 @@ extraResources:
   # `cpu-limit.cjs` makes os.cpus() follow the CPU limit for the Node programs of agents on a server.
   - from: resources/agent-runtime
     to: agent-runtime
+  # `google-flow-session.py` puts the owner's Google sign-in into gflow's Chrome profile and checks it.
+  - from: resources/google-flow
+    to: google-flow
   - from: build/icon-production.png
     to: icons/icon-production.png
   - from: build/icon-dev.png

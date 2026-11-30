@@ -1243,6 +1243,26 @@ to MiniMax with the request; a path outside the workspace is refused. `openbot.l
 `openbot.minimax_quota` only read the voice list and the plan's remaining usage. MiniMax's terms apply:
 <https://platform.minimax.io/>.
 
+### Google Flow
+
+On a server whose image has gflow-cli (an unofficial command-line tool for Google Flow), the owner can
+connect their Google account in Settings, Connectors, Google Flow. The owner signs in to Google and
+Flow on a private page of the host's browser, which they see and use through the live view. When Flow
+has opened, the host copies that page's Google, Flow and Labs cookies into a Chrome profile in its own
+data folder (`<userData>/google-flow`), closes the page (which clears it), and asks Flow whether the
+profile works. Agents never reach that folder, the cookies or the private page. Sign out deletes the
+profile. The optional Gemini voice key and the transcription address, key and model are shared vault
+keys that only the host reads (`GFLOW_CLI_*`); only the gflow process gets them.
+
+The `openbot.flow_*` tools run gflow on the host. Generation and status tools send the prompt, and the
+pictures or clips that the agent names from its own workspace (a path outside it is refused), to
+Google Flow (`labs.google`, `flow.google.com`, `aisandbox-pa.googleapis.com`) with the owner's session,
+and download the result into the agent's `media` folder. `flow_narrate` sends the text to Microsoft's
+Edge voice service, or to Google's Gemini voice service with the owner's Gemini key. `flow_captions`
+without a subtitle file and `flow_transcribe` send the clip's sound to the transcription service the
+owner set. `flow_assemble` runs only on the host. gflow's own usage counters and update check are
+turned off. Google's terms apply to the account: <https://labs.google/terms>.
+
 ### Local model servers
 
 When Server settings shows the Providers section of this computer, and once on the onboarding

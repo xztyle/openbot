@@ -42,6 +42,7 @@ import { EVENT_CHECKS_CAPABILITY } from "./event-checks-v1";
 import { EVENTS_CAPABILITY } from "./events-v1";
 import { FOCUS_USE_CAPABILITY } from "./focus-use-v1";
 import { FORK_HOST_CAPABILITY } from "./fork-host-v1";
+import { GOOGLE_FLOW_CONNECTOR_CAPABILITY } from "./google-flow-connector-v1";
 import { TEAM_HISTORY_EXTENT_CAPABILITY } from "./history-extent-v1";
 import { HOST_ADMIN_CAPABILITY } from "./host-admin-v1";
 import { HOST_MEMBER_UPDATE_CAPABILITY } from "./host-member-update-v1";
@@ -159,6 +160,7 @@ export {
   DISCORD_ACCESS_CAPABILITY,
   EVENTS_CAPABILITY,
   FOCUS_USE_CAPABILITY,
+  GOOGLE_FLOW_CONNECTOR_CAPABILITY,
   HOST_ADMIN_CAPABILITY,
   HOST_MEMBER_UPDATE_CAPABILITY,
   HOST_RELEASE_CAPABILITY,
@@ -319,6 +321,7 @@ export const TEAM_CURRENT_CAPABILITIES = [
   PROVIDER_ACCOUNT_POOL_CAPABILITY,
   PROVIDER_ENVIRONMENT_CAPABILITY,
   WORKSPACE_TYPING_STATES_CAPABILITY,
+  GOOGLE_FLOW_CONNECTOR_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -440,7 +443,8 @@ export const TEAM_BOOTSTRAP_CAPABILITIES = TEAM_CURRENT_CAPABILITIES.filter(
     capability !== HOST_TURN_LIMITS_CAPABILITY &&
     capability !== PROVIDER_ACCOUNT_POOL_CAPABILITY &&
     capability !== PROVIDER_ENVIRONMENT_CAPABILITY &&
-    capability !== WORKSPACE_TYPING_STATES_CAPABILITY,
+    capability !== WORKSPACE_TYPING_STATES_CAPABILITY &&
+    capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY,
 );
 // A v7 host does not know the v8 markers, so a client sends them only after it negotiates protocol 8.
 const TEAM_PROTOCOL_V7_CURRENT_CAPABILITIES = TEAM_CURRENT_CAPABILITIES.filter(
@@ -505,6 +509,7 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== HOST_TURN_LIMITS_CAPABILITY &&
       capability !== PROVIDER_ACCOUNT_POOL_CAPABILITY &&
       capability !== PROVIDER_ENVIRONMENT_CAPABILITY &&
-      capability !== WORKSPACE_TYPING_STATES_CAPABILITY,
+      capability !== WORKSPACE_TYPING_STATES_CAPABILITY &&
+      capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY,
   );
 }

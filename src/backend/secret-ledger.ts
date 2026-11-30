@@ -77,9 +77,17 @@ const BUNDLE_FORMAT = "atelier-secrets";
 /**
  * Shared keys that only the host reads, for a provider or a tool that the host runs itself: no agent
  * gets a file of one, a grant of one or its value, whatever its access says. `MINIMAX_API_KEY` is the
- * owner's MiniMax plan key: the host's key proxy and media tools add it to MiniMax's requests.
+ * owner's MiniMax plan key: the host's key proxy and media tools add it to MiniMax's requests. The
+ * `GFLOW_CLI_*` keys are Google Flow's optional voice and transcription settings.
  */
-export const HOST_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set(["MINIMAX_API_KEY"]);
+export const HOST_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set([
+  "MINIMAX_API_KEY",
+  // Google Flow's optional keys: only the host's gflow process gets them (src/backend/google-flow).
+  "GFLOW_CLI_GEMINI_TTS_API_KEY",
+  "GFLOW_CLI_LLM_BASE_URL",
+  "GFLOW_CLI_LLM_API_KEY",
+  "GFLOW_CLI_TRANSCRIBE_MODEL",
+]);
 
 function hostOnly(entry: { scope: string; name: string }): boolean {
   return entry.scope === "shared" && HOST_ONLY_SECRET_NAMES.has(entry.name);

@@ -7,6 +7,8 @@ import { connectorAccess } from "./connector-access";
 import type { ConnectorController } from "./connector-controller";
 import { createGitHubConnector } from "./github-connector";
 import type { GitHubConnectorPort } from "./github-connector-port";
+import { createGoogleFlowConnector } from "./google-flow-connector";
+import type { GoogleFlowConnectorPort, GoogleFlowLiveView } from "./google-flow-connector-port";
 import { createMessagingConnector, type MessagingApi, type MessagingConnectorOptions } from "./messaging-connector";
 import { createOnePasswordConnector } from "./onepassword-connector";
 import { type OnePasswordConnectorPort, onePasswordConnectorPort } from "./onepassword-connector-port";
@@ -20,6 +22,8 @@ export interface ConnectorTransports {
   onePassword?: () => OnePasswordConnectorPort;
   bitwarden?: () => BitwardenConnectorPort;
   messaging?: MessagingApi;
+  /** Google Flow of the server, and how this client shows the host's sign-in page. */
+  googleFlow?: { port: () => GoogleFlowConnectorPort; liveView: () => GoogleFlowLiveView | undefined };
 }
 
 /** This computer's transports, through main. */
@@ -43,6 +47,12 @@ export function createConnectorSet(transports: ConnectorTransports, options: Mes
   if (transports.github) set.github = createGitHubConnector(transports.github, options.hostName);
   if (transports.onePassword) set.onepassword = createOnePasswordConnector(transports.onePassword, options.hostName);
   if (transports.bitwarden) set.bitwarden = createBitwardenConnector(transports.bitwarden, options.hostName);
+  if (transports.googleFlow)
+    set["google-flow"] = createGoogleFlowConnector(
+      transports.googleFlow.port,
+      options.hostName ?? (() => undefined),
+      transports.googleFlow.liveView,
+    );
   return set;
 }
 

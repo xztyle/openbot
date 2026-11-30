@@ -14,6 +14,10 @@
  * access section shows (`scripts/untrusted-agents-ui-e2e.ts`); `window.untrustedHarnessSaves` holds
  * what the client saved.
  *
+ * `?flow=1` serves Google Flow under Connectors (`google-flow-connector-v1`), from one status in
+ * memory: Sign in shows the host page for two reads, then the account and its credits
+ * (`scripts/web-google-flow-e2e.ts`); `window.googleFlowHarnessSaves` holds the settings it saved.
+ *
  * `?role=member` signs in as a member, so the check sees what a member does not get.
  * `?theme=light` shows the light theme.
  * `?workspace=off` is a host without the workspace, so a channel opens in the older channel view with
@@ -21,7 +25,12 @@
  */
 import type { PerformanceReview } from "@openbot/contracts/agent-efficiency";
 import type { SettingsCheckpoint } from "@openbot/contracts/agent-learning";
-import { DEFAULT_WORKSPACE_SETTINGS, type Routine, type TeamRole } from "@openbot/contracts/ipc";
+import {
+  DEFAULT_WORKSPACE_SETTINGS,
+  type GoogleFlowConnectorStatus,
+  type Routine,
+  type TeamRole,
+} from "@openbot/contracts/ipc";
 import {
   AGENT_BACKUP_MODELS_CAPABILITY,
   AGENT_BACKUP_MODELS_ROUTES,
@@ -34,6 +43,10 @@ import { EVENT_CHECK_API_ROUTES } from "@openbot/contracts/team-protocol/event-c
 import { EVENT_CHECKS_CAPABILITY, EVENT_CHECKS_ROUTES } from "@openbot/contracts/team-protocol/event-checks-v1";
 import { EVENTS_CAPABILITY, EVENTS_ROUTES } from "@openbot/contracts/team-protocol/events-v1";
 import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host-v1";
+import {
+  GOOGLE_FLOW_CONNECTOR_CAPABILITY,
+  GOOGLE_FLOW_CONNECTOR_ROUTES,
+} from "@openbot/contracts/team-protocol/google-flow-connector-v1";
 import { HOST_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_BACKUPS_ROUTES, type HostBackupsOverview } from "@openbot/contracts/team-protocol/host-backups-v1";
 import { HOST_CLOUD_BACKUPS_ROUTES } from "@openbot/contracts/team-protocol/host-cloud-backups-v1";
@@ -59,6 +72,8 @@ declare global {
     settingsHarnessCalls?: string[];
     /** The trust settings the client saved, in order. */
     untrustedHarnessSaves?: unknown[];
+    /** The Google Flow settings the client saved, in order. */
+    googleFlowHarnessSaves?: unknown[];
   }
 }
 
@@ -67,6 +82,7 @@ const roleParam = params.get("role");
 const role: TeamRole = roleParam === "member" || roleParam === "admin" ? roleParam : "owner";
 const withoutWorkspace = params.get("workspace") === "off";
 const routines = params.get("routines") === "1";
+const flow = params.get("flow") === "1";
 if (params.get("theme") === "light") document.documentElement.dataset.openbotColorScheme = "light";
 
 const BACKUPS: HostBackupsOverview = {
@@ -198,9 +214,53 @@ function adminRuntime(mock: ReturnType<typeof createMockOpenBot>): WebAdminRunti
     proposals: [],
     available: true,
   });
+  let flowStatus: GoogleFlowConnectorStatus = {
+    state: "not-connected",
+    account: null,
+    credits: null,
+    signInTabId: null,
+    error: null,
+    keys: { geminiTts: false, transcribeUrl: null, transcribeKey: false, transcribeModel: null },
+    canManage: role === "owner",
+  };
+  let signInReads = 0;
+  window.googleFlowHarnessSaves = [];
   const request: WebAdminRuntime["request"] = async (_method, path, decode, sent) => {
     window.settingsHarnessCalls?.push(path);
     body = sent;
+    if (flow && Object.values(GOOGLE_FLOW_CONNECTOR_ROUTES).some((route) => route === path)) {
+      if (path === GOOGLE_FLOW_CONNECTOR_ROUTES.signIn)
+        flowStatus = { ...flowStatus, state: "signing-in", signInTabId: "tab-google-flow", error: null };
+      else if (path === GOOGLE_FLOW_CONNECTOR_ROUTES.status && flowStatus.state === "signing-in") {
+        signInReads += 1;
+        if (signInReads > 2)
+          flowStatus = {
+            ...flowStatus,
+            state: "connected",
+            signInTabId: null,
+            account: "dueña@panaderia.es",
+            credits: 1250,
+          };
+      } else if (path === GOOGLE_FLOW_CONNECTOR_ROUTES.signOut)
+        flowStatus = { ...flowStatus, state: "not-connected", account: null, credits: null };
+      else if (path === GOOGLE_FLOW_CONNECTOR_ROUTES.saveKeys) {
+        const saved = input() ?? {};
+        window.googleFlowHarnessSaves?.push(saved);
+        const text = (name: string) => (typeof saved[name] === "string" ? saved[name].trim() : undefined);
+        const keys = flowStatus.keys;
+        flowStatus = {
+          ...flowStatus,
+          keys: {
+            geminiTts: text("geminiTts") === undefined ? keys.geminiTts : Boolean(text("geminiTts")),
+            transcribeUrl: text("transcribeUrl") === undefined ? keys.transcribeUrl : text("transcribeUrl") || null,
+            transcribeKey: text("transcribeKey") === undefined ? keys.transcribeKey : Boolean(text("transcribeKey")),
+            transcribeModel:
+              text("transcribeModel") === undefined ? keys.transcribeModel : text("transcribeModel") || null,
+          },
+        };
+      }
+      return decode(flowStatus);
+    }
     if (routines) {
       const runs = /^\/v1\/agents\/([^/]+)\/routines(?:\/([^/]+)\/runs)?/u.exec(path);
       if (runs?.[1] && !runs[2]) return decode(await mock.api.agent.listRoutines(decodeURIComponent(runs[1])));
@@ -438,6 +498,7 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
       ...(withoutWorkspace ? [] : [FORK_HOST_CAPABILITY]),
       HOST_ADMIN_CAPABILITY,
       ...(routines ? [EVENTS_CAPABILITY, EVENT_CHECKS_CAPABILITY, AGENT_BACKUP_MODELS_CAPABILITY] : []),
+      ...(flow ? [GOOGLE_FLOW_CONNECTOR_CAPABILITY] : []),
     ],
     withoutWorkspace,
   });

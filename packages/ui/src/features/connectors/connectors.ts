@@ -2,6 +2,7 @@ import { CONNECTOR_IDS, type ConnectorId } from "@openbot/contracts/ipc";
 import { BITWARDEN_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/bitwarden-connector-v1";
 import { CONNECTORS_CAPABILITY } from "@openbot/contracts/team-protocol/connectors-v1";
 import type { TeamCurrentCapability } from "@openbot/contracts/team-protocol/current";
+import { GOOGLE_FLOW_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/google-flow-connector-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
 
 export { CONNECTOR_IDS, type ConnectorId } from "@openbot/contracts/ipc";
@@ -21,6 +22,7 @@ export const CONNECTORS: Readonly<Record<ConnectorId, ConnectorDefinition>> = {
   github: { server: CONNECTORS_CAPABILITY },
   onepassword: { server: ONEPASSWORD_CONNECTOR_CAPABILITY },
   bitwarden: { server: BITWARDEN_CONNECTOR_CAPABILITY },
+  "google-flow": { server: GOOGLE_FLOW_CONNECTOR_CAPABILITY },
 };
 
 const CONNECTOR_ID_SET = new Set<string>(CONNECTOR_IDS);

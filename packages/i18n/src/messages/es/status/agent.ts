@@ -112,6 +112,28 @@ export const messages = {
     "unos {usd} USD, más o menos el {share}% del cupo semanal de MiniMax, mientras le quede cupo",
   "status.agent.mediaCard.reason":
     "Crear imágenes, vídeos o voz cuesta dinero de tu plan MiniMax. No lo pediste en tu mensaje, así que el agente pregunta antes. Sí: los crea ahora. No: no crea nada.",
+  "status.agent.flowCard.image": {
+    one: "Crear {count} imagen con Google Flow",
+    other: "Crear {count} imágenes con Google Flow",
+  },
+  "status.agent.flowCard.video": {
+    one: "Crear {count} vídeo con Google Flow",
+    other: "Crear {count} vídeos con Google Flow",
+  },
+  "status.agent.flowCard.extend": {
+    one: "Alargar {count} vídeo con Google Flow",
+    other: "Alargar {count} vídeos con Google Flow",
+  },
+  "status.agent.flowCard.upscale": {
+    one: "Pasar {count} vídeo a más calidad con Google Flow",
+    other: "Pasar {count} vídeos a más calidad con Google Flow",
+  },
+  "status.agent.flowCard.credits": "como mucho {credits} créditos de Flow de tu cuenta de Google",
+  "status.agent.flowCard.creditsAbout": "unos {credits} créditos de Flow de tu cuenta de Google",
+  "status.agent.flowCard.allowance": "sin créditos de Flow: usa el cupo diario de imágenes de tu cuenta de Google",
+  "status.agent.flowCard.free": "sin créditos de Flow",
+  "status.agent.flowCard.reason":
+    "Las imágenes y los vídeos de Google Flow usan los créditos de Flow de tu cuenta de Google o su cupo diario. No lo pediste en tu mensaje, así que el agente pregunta antes. Sí: los crea ahora. No: no crea nada.",
   "status.agent.trustAskAfterUntrusted":
     "{agent} leyó contenido externo (una web, un email o un webhook) en este turno y el control de seguridad no pudo validar este pago. Decides tú.",
   "status.agent.escalatedBy": "{by} te lo pasa a ti: {reason}",

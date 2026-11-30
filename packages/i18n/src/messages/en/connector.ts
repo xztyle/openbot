@@ -436,6 +436,65 @@ export const messages = defineMessages("connector", {
     "{host} connects with a service account token. On 1Password.com, create a service account that can read only the vault you share with OpenBot, then paste its token here. {host} checks the token and keeps it; this computer does not. Agents never see a password.",
   "connector.onePassword.disconnectSummaryHost":
     "{host} forgets the token. The vault and the service account stay in 1Password; remove them there if you no longer need them.",
+  "connector.googleFlow.title": "Google Flow",
+  "connector.googleFlow.description":
+    "Let your agents make videos with sound (Veo) and pictures (Nano Banana) with Google Flow on your Google account.",
+  "connector.googleFlow.descriptionHost":
+    "Let the agents on {host} make videos with sound (Veo) and pictures (Nano Banana) with Google Flow on your Google account.",
+  "connector.googleFlow.connected": "Connected",
+  "connector.googleFlow.disconnected": "Not connected",
+  "connector.googleFlow.expired": "Sign-in expired",
+  "connector.googleFlow.problem": "Needs attention",
+  "connector.googleFlow.checking": "Checking",
+  "connector.googleFlow.signingIn": "Signing in",
+  "connector.googleFlow.unavailable": "Not installed",
+  "connector.googleFlow.notInstalled": "Google Flow is not installed on this server.",
+  "connector.googleFlow.problemTitle": "Google Flow needs attention",
+  "connector.googleFlow.actionFailed": "Atelier could not change the Google Flow connection.",
+  "connector.googleFlow.accountTitle": "Your Google account",
+  "connector.googleFlow.accountDescription":
+    "Agents use this account's Flow credits for videos. You approve each video or set of videos unless you asked for it yourself.",
+  "connector.googleFlow.account": "Google account",
+  "connector.googleFlow.signIn": "Sign in",
+  "connector.googleFlow.signInAgain": "Sign in again",
+  "connector.googleFlow.renew": "Renew",
+  "connector.googleFlow.credits": "Flow credits",
+  "connector.googleFlow.creditsValue": "{credits} credits left",
+  "connector.googleFlow.creditsUnknown": "Could not read the balance right now.",
+  "connector.googleFlow.checkAgain": "Check again",
+  "connector.googleFlow.ownerOnly": "Only the owner can sign in, sign out or change these settings.",
+  "connector.googleFlow.signInTitle": "Sign in to Google",
+  "connector.googleFlow.signInHelp":
+    "Sign in with your Google account on the page below, including any code Google sends you. Keep going until Flow opens with your projects. Atelier then finishes by itself.",
+  "connector.googleFlow.savingHelp": "Atelier is checking your sign-in with Google Flow. This takes up to a minute.",
+  "connector.googleFlow.signInNoView":
+    "The sign-in page is open on the server, but this screen cannot show it. Open these settings in the Atelier web app.",
+  "connector.googleFlow.extrasTitle": "Optional extras",
+  "connector.googleFlow.extrasDescription":
+    "Agents can already narrate with free voices and join clips. These add more. They stay on the server and agents never see them.",
+  "connector.googleFlow.voicesTitle": "Google voices",
+  "connector.googleFlow.voicesDescription":
+    "With a Gemini key, agents can also narrate with Google's Gemini voices. Without it they use free Microsoft voices.",
+  "connector.googleFlow.geminiKey": "Gemini voice key",
+  "connector.googleFlow.transcribeTitle": "Subtitles",
+  "connector.googleFlow.transcribeDescription":
+    "To write subtitles from what is said in a video, add a transcription service: OpenAI, Groq or your own Whisper server.",
+  "connector.googleFlow.transcribeUrl": "Transcription service address",
+  "connector.googleFlow.transcribeKey": "Transcription service key",
+  "connector.googleFlow.transcribeModel": "Transcription model (optional)",
+  "connector.googleFlow.keySaved": "Saved",
+  "connector.googleFlow.keyNotSet": "Not set",
+  "connector.googleFlow.remove": "Remove",
+  "connector.googleFlow.save": "Save",
+  "connector.googleFlow.privacy":
+    "Your Google sign-in stays on this server. Agents never see it; they ask Atelier, and Atelier makes the videos and pictures for them.",
+  "connector.googleFlow.unofficial":
+    "Google Flow is used through an unofficial tool, under your Google account's terms. Google sometimes refuses requests it finds unusual; agents then wait and try later.",
+  "connector.googleFlow.summaryConnected": "{account}, {credits} credits left",
+  "connector.googleFlow.signOut": "Sign out",
+  "connector.googleFlow.signOutTitle": "Sign out of Google Flow",
+  "connector.googleFlow.signOutSummary":
+    "Atelier forgets the Google sign-in. Agents can no longer make videos or pictures with Flow until you sign in again.",
   "connector.bitwarden.title": "Bitwarden",
   "connector.bitwarden.description": "Fill browser logins from Bitwarden.",
   "connector.bitwarden.setup":

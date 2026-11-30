@@ -64,6 +64,7 @@ import {
   DISCORD_ACCESS_CAPABILITY,
   EVENTS_CAPABILITY,
   FOCUS_USE_CAPABILITY,
+  GOOGLE_FLOW_CONNECTOR_CAPABILITY,
   HOST_ADMIN_CAPABILITY,
   HOST_MEMBER_UPDATE_CAPABILITY,
   HOST_RELEASE_CAPABILITY,
@@ -234,6 +235,7 @@ import { routeEvents } from "./team-api/route-events";
 import { routeFileReferences } from "./team-api/route-file-references";
 import { routeFiles } from "./team-api/route-files";
 import { routeFocusUse } from "./team-api/route-focus-use";
+import { routeGoogleFlowConnector } from "./team-api/route-google-flow-connector";
 import { routeGuardrails } from "./team-api/route-guardrails";
 import { routeHostAdmin } from "./team-api/route-host-admin";
 import { routeHostBackups } from "./team-api/route-host-backups";
@@ -1008,6 +1010,7 @@ export class TeamApiServer {
       if ((await routeDiscordChannels(context, this.#options.connectors)) === "handled") return;
       if ((await routeOnePasswordConnector(context, this.#options.onePasswordConnector)) === "handled") return;
       if ((await routeBitwardenConnector(context, this.#options.bitwardenConnector)) === "handled") return;
+      if ((await routeGoogleFlowConnector(context, this.#options.googleFlowConnector)) === "handled") return;
       if ((await routeProviderHostSignIn(context, this.#options.providerHostSignIns)) === "handled") return;
       if ((await routeProviderAccounts(context, this.#options.providerAccounts)) === "handled") return;
       if ((await routeProviderAccountPool(context, this.#options.providerAccounts)) === "handled") return;
@@ -2358,6 +2361,7 @@ export class TeamApiServer {
         if (capability === DISCORD_ACCESS_CAPABILITY) return this.#options.connectors !== undefined;
         if (capability === ONEPASSWORD_CONNECTOR_CAPABILITY) return this.#options.onePasswordConnector !== undefined;
         if (capability === BITWARDEN_CONNECTOR_CAPABILITY) return this.#options.bitwardenConnector !== undefined;
+        if (capability === GOOGLE_FLOW_CONNECTOR_CAPABILITY) return this.#options.googleFlowConnector !== undefined;
         if (capability === PROVIDER_HOST_SIGN_IN_CAPABILITY) return this.#options.providerHostSignIns !== undefined;
         if (capability === PROVIDER_ACCOUNTS_CAPABILITY) return this.#options.providerAccounts !== undefined;
         if (capability === PROVIDER_ACCOUNT_POOL_CAPABILITY) return this.#options.providerAccounts !== undefined;

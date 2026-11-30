@@ -83,6 +83,7 @@ import type { BrowserViewGateway } from "../browser-view-gateway";
 import type { DownloadTickets } from "../download-tickets";
 import type { FileRenditions } from "../file-renditions";
 import type { GitHubConnectorService } from "../github-connector-service";
+import type { GoogleFlowConnectorService } from "../google-flow-connector-service";
 import type { HostedSiteDesktopService } from "../hosted-site-service";
 import type { InstanceTransferService } from "../instance-transfer-service";
 import type { McpToolRuntimePreparation } from "../ipc/mcp-server-handlers";
@@ -548,6 +549,12 @@ export type TeamApiOnePasswordConnector = Pick<
 /** `bitwarden-connector-v1`: the Bitwarden connection of this host, by an API key and the master password. */
 export type TeamApiBitwardenConnector = Pick<BitwardenConnectorService, "status" | "connectWithApiKey" | "disconnect">;
 
+/** `google-flow-connector-v1`: Google Flow on this host; only the owner changes it. */
+export type TeamApiGoogleFlowConnector = Pick<
+  GoogleFlowConnectorService,
+  "status" | "refresh" | "signIn" | "cancelSignIn" | "renew" | "signOut" | "saveKeys"
+>;
+
 export type TeamApiAgentAccess = Pick<AgentAccessStore, "copyAgent" | "get" | "levels" | "set" | "subscribe">;
 
 export interface TeamApiOptions {
@@ -560,6 +567,7 @@ export interface TeamApiOptions {
   connectors?: TeamApiConnectors | undefined;
   onePasswordConnector?: TeamApiOnePasswordConnector | undefined;
   bitwardenConnector?: TeamApiBitwardenConnector | undefined;
+  googleFlowConnector?: TeamApiGoogleFlowConnector | undefined;
   providerHostSignIns?: TeamApiProviderHostSignIns | undefined;
   providerAccounts?: TeamApiProviderAccounts | undefined;
   providerUsageResets?: TeamApiProviderUsageResets | undefined;

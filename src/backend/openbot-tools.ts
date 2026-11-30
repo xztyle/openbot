@@ -50,6 +50,7 @@ import {
   listWaitsToolSchema,
 } from "./agent-waits/agent-waits";
 import { CHANNEL_TOOL_DEFINITIONS } from "./channel-tools";
+import { GOOGLE_FLOW_TOOL_DEFINITIONS } from "./google-flow/google-flow-tools";
 import { MESSAGING_TOOL_DEFINITIONS } from "./messaging/messaging-tools";
 import { MINIMAX_MEDIA_TOOL_DEFINITIONS } from "./minimax/minimax-media";
 import { ROUTINE_FLOW_TOOL_DEFINITIONS } from "./routine-flows/routine-flow-tools";
@@ -644,6 +645,7 @@ export const OPENBOT_TOOL_DEFINITIONS: readonly OpenBotToolDefinition[] = [
   ...EVENT_CHECK_TOOL_DEFINITIONS,
   ...CHANNEL_ADMIN_TOOL_DEFINITIONS,
   ...MINIMAX_MEDIA_TOOL_DEFINITIONS,
+  ...GOOGLE_FLOW_TOOL_DEFINITIONS,
   ...CHANNEL_TOOL_DEFINITIONS,
   ...MESSAGING_TOOL_DEFINITIONS,
   ...HISTORY_TOOL_DEFINITIONS,

@@ -1,6 +1,6 @@
 import type { SkillCategory } from "@openbot/contracts/ipc";
 import type { AppTextKey } from "@openbot/i18n";
-import { Lock } from "@openbot/ui";
+import { Film, Lock } from "@openbot/ui";
 import type { JSX } from "@solidjs/web";
 import { DiscordMark, GitHubMark, OnePasswordMark, SlackMark, TelegramMark } from "../settings/brand-marks";
 import type { ConnectorId } from "./connectors";
@@ -52,5 +52,11 @@ export const CONNECTOR_LISTINGS: Readonly<Record<ConnectorId, ConnectorListing>>
     tagline: "connector.bitwarden.description",
     category: "productivity",
     Mark: () => <Lock aria-hidden="true" />,
+  },
+  "google-flow": {
+    title: "connector.googleFlow.title",
+    tagline: "connector.googleFlow.description",
+    category: "design",
+    Mark: () => <Film aria-hidden="true" />,
   },
 };

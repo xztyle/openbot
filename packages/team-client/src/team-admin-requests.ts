@@ -74,6 +74,7 @@ import {
   decodeClaudeContextSetting,
   decodeCustomProviderResult,
   decodeCustomProviderSummaries,
+  decodeGoogleFlowConnectorStatus,
   decodeHostAddedAgent,
   decodeHostAgentMemoryLimit,
   decodeHostAgentTemplatePreview,
@@ -110,6 +111,8 @@ import {
   decodeStorageUsage,
   type GetStorageUsageInput,
   type GitHubConnectorRepositories,
+  type GoogleFlowConnectorKeysInput,
+  type GoogleFlowConnectorStatus,
   type HostAddMessagingOrchestratorInput,
   type HostAgentMemoryLimit,
   type HostedSiteList,
@@ -203,6 +206,7 @@ import { AGENT_UPDATE_ROUTES } from "@openbot/contracts/team-protocol/agent-upda
 import { BITWARDEN_CONNECTOR_ROUTES } from "@openbot/contracts/team-protocol/bitwarden-connector-v1";
 import { CONNECTORS_ROUTES } from "@openbot/contracts/team-protocol/connectors-v1";
 import { EVENTS_ROUTES } from "@openbot/contracts/team-protocol/events-v1";
+import { GOOGLE_FLOW_CONNECTOR_ROUTES } from "@openbot/contracts/team-protocol/google-flow-connector-v1";
 import { HOST_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_UPDATE_ROUTES } from "@openbot/contracts/team-protocol/host-update-v1";
 import { HOSTED_SITES_ROUTES } from "@openbot/contracts/team-protocol/hosted-sites-v1";
@@ -1260,6 +1264,20 @@ export function bitwardenConnectorRequest(
 ): Effect.Effect<BitwardenConnectorStatus, TeamAdminRequestError> {
   return adminCall(() =>
     request("POST", BITWARDEN_CONNECTOR_ROUTES[route], decodeHostBitwardenConnectorStatus, { ...body }),
+  );
+}
+
+/**
+ * Google Flow on the host (`google-flow-connector-v1`): read it, sign in on a host page, renew, sign
+ * out, or change the optional settings. No answer carries a cookie or a key value.
+ */
+export function googleFlowConnectorRequest(
+  request: TeamApiRequest,
+  route: keyof typeof GOOGLE_FLOW_CONNECTOR_ROUTES,
+  body: GoogleFlowConnectorKeysInput | Record<string, never> = {},
+): Effect.Effect<GoogleFlowConnectorStatus, TeamAdminRequestError> {
+  return adminCall(() =>
+    request("POST", GOOGLE_FLOW_CONNECTOR_ROUTES[route], decodeGoogleFlowConnectorStatus, { ...body }),
   );
 }
 

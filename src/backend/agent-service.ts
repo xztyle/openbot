@@ -320,6 +320,7 @@ import type { EventCheckReader } from "./event-check-reader";
 import type { EventCheckScheduler } from "./event-check-scheduler";
 import type { EventCheckTemplates } from "./event-check-templates";
 import { FileReferenceRefused, FileReferenceResolver, fileMentions } from "./file-references";
+import type { GoogleFlowCli } from "./google-flow/google-flow-cli";
 import { guardrailsRuntime } from "./guardrails/guardrails-runtime";
 import type { GuardrailsService } from "./guardrails/guardrails-service";
 import type { HostMemory } from "./host-memory";
@@ -537,6 +538,8 @@ export interface AgentServiceOptions {
   /** The cards and contact info of the Vault, or `null`. The browser fills cards from it. */
   vaultItems?: VaultItems | null;
   /** Where the API keys that users enter through `request_api_key` are saved, or `null`. */
+  /** gflow-cli for the Google Flow tools; null where the host has none. */
+  googleFlow?: GoogleFlowCli | null;
   agentApiKeys?: AgentApiKeys | null;
   /**
    * The memory of a server, or `null` on a desktop computer. With it, no new turn starts
@@ -2137,6 +2140,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...(options.screenCapture === undefined ? {} : { screenCapture: options.screenCapture }),
       mcpServers: mcpServersFromGateway(this.#mcp, options.prepareMcpTest),
       apiKeys: options.agentApiKeys ?? null,
+      googleFlow: options.googleFlow ?? null,
       trust: options.trust ?? null,
       guardrails: options.guardrails ?? null,
       approvals: options.approvals ?? null,

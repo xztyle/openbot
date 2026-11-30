@@ -466,14 +466,20 @@ export class TrustToolGate {
     return result.allowed ? null : openBotToolFailure(result.message);
   });
 
-  /** Records a MiniMax generation: what it made, its estimated cost, and who said yes. */
+  /**
+   * Records a paid media generation (MiniMax, Google Flow): what it made, its cost, and who said yes.
+   * MiniMax costs are US dollars; Google Flow costs are Flow credits (`CREDITS`), which no dollar
+   * budget counts.
+   */
   recordMedia(entry: {
     agentId: string;
     threadId: string;
     turnId: string;
     label: string;
     summary: string;
-    amountUsd: number;
+    amount: number;
+    currency?: "USD" | "CREDITS";
+    platform?: string;
     outcome: "approved" | "declined" | "allowed";
     answeredByOwner: boolean;
   }): void {
@@ -483,9 +489,9 @@ export class TrustToolGate {
       category: "spend",
       action: entry.label,
       summary: trustSummary(entry.summary),
-      amount: Math.round(entry.amountUsd * 100) / 100,
-      currency: "USD",
-      platform: normalizeTrustPlatform("minimax"),
+      amount: Math.round(entry.amount * 100) / 100,
+      currency: entry.currency ?? "USD",
+      platform: normalizeTrustPlatform(entry.platform ?? "minimax"),
       agentId: entry.agentId,
       threadId: this.#options.publicThreadId(entry.agentId, entry.threadId),
       turnId: entry.turnId,

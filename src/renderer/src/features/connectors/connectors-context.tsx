@@ -1,14 +1,16 @@
 import type { ServerSummary } from "@openbot/contracts/ipc";
 import { BITWARDEN_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/bitwarden-connector-v1";
+import { GOOGLE_FLOW_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/google-flow-connector-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
 import { createMemo } from "solid-js";
 import { createSimpleContext } from "../../simple-context";
 import { resolveCreationModel } from "../agents/agent-creation-model";
 import { useAgents } from "../agents/agents-context";
+import { conversationPort } from "../conversation/conversation-port";
 import { useCustomAgents } from "../custom-agents/custom-agents-context";
 import { useCustomProviders } from "../custom-providers/custom-providers-context";
 import { useSetup } from "../onboarding/onboarding-context";
-import { remoteAdminServer } from "../servers/server-capabilities";
+import { remoteAdminServer, serverSupportsCapability } from "../servers/server-capabilities";
 import { useServerSettings } from "../servers/server-settings";
 import { useServers } from "../servers/servers-context";
 import { useSidebar } from "../sidebar/sidebar-context";
@@ -20,6 +22,7 @@ import {
   LOCAL_CONNECTOR_TRANSPORTS,
 } from "./connector-registry";
 import { githubConnectorPort, hostGitHubConnectorPort } from "./github-connector-port";
+import { hostGoogleFlowConnectorPort } from "./google-flow-connector-port";
 import { hostMessagingApi } from "./host-messaging-port";
 import { localMessagingApi, type MessagingConnectorOptions } from "./messaging-connector";
 import { hostOnePasswordConnectorPort } from "./onepassword-connector-port";
@@ -53,8 +56,20 @@ const context = createSimpleContext({
         customAgents: localAgents.customAgents(),
       };
     };
+    // This computer's Google Flow, when gflow-cli is installed here; its sign-in page opens in this
+    // computer's own browser, which the live view shows like any local tab.
+    const localServerId = () => (activeServer()?.kind === "local" ? activeServer()?.id : undefined);
+    const localGoogleFlow = hostGoogleFlowConnectorPort(localServerId);
     const computer = createConnectorSet(
-      { github: githubConnectorPort, ...LOCAL_CONNECTOR_TRANSPORTS, messaging: localMessagingApi() },
+      {
+        github: githubConnectorPort,
+        ...LOCAL_CONNECTOR_TRANSPORTS,
+        messaging: localMessagingApi(),
+        googleFlow: {
+          port: () => localGoogleFlow,
+          liveView: () => ({ runtime: conversationPort().browser, clipboard: true }),
+        },
+      },
       {
         agents: agentList,
         models,
@@ -75,6 +90,7 @@ const context = createSimpleContext({
       // A separate capability: a host that serves `connectors-v1` can be older than the 1Password routes.
       const onePasswordTarget = createMemo(() => remoteAdminServer(server(), ONEPASSWORD_CONNECTOR_CAPABILITY));
       const bitwardenTarget = createMemo(() => remoteAdminServer(server(), BITWARDEN_CONNECTOR_CAPABILITY));
+      const googleFlowTarget = createMemo(() => remoteAdminServer(server(), GOOGLE_FLOW_CONNECTOR_CAPABILITY));
       const options: MessagingConnectorOptions = {
         agents: agentList,
         hostName: () => (target() ?? onePasswordTarget() ?? bitwardenTarget())?.name,
@@ -83,12 +99,26 @@ const context = createSimpleContext({
       const github = hostGitHubConnectorPort(() => target()?.id);
       const onePassword = hostOnePasswordConnectorPort(() => onePasswordTarget()?.id);
       const bitwarden = hostBitwardenConnectorPort(() => bitwardenTarget()?.id);
+      const googleFlow = hostGoogleFlowConnectorPort(() => googleFlowTarget()?.id);
       const host = createConnectorSet(
         {
           github: () => github,
           onePassword: () => onePassword,
           bitwarden: () => bitwarden,
           messaging: hostMessagingApi(() => target()?.id),
+          googleFlow: {
+            port: () => googleFlow,
+            // The live view streams the server on screen only.
+            liveView: () => {
+              const shown = googleFlowTarget();
+              return shown && shown.id === activeServer()?.id
+                ? {
+                    runtime: conversationPort().browser,
+                    clipboard: serverSupportsCapability(shown, "browser-view-clipboard"),
+                  }
+                : undefined;
+            },
+          },
         },
         options,
       );

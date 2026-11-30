@@ -51,6 +51,8 @@ MiniMax agents run in the Claude Code CLI too, but an untrusted agent cannot use
 process holds only the host key proxy's loopback address, which the untrusted jail cannot reach (its
 only TCP port is the egress proxy's), and adding `api.minimax.io` to the egress list would mean giving
 the MiniMax key to the untrusted agent's own process. `UNTRUSTED_PROVIDERS` stays Claude and Codex.
+The host media tools (MiniMax's and Google Flow's `openbot.flow_*`) are not capabilities, so
+`#handleUntrusted` refuses them for an untrusted agent like any other tool.
 
  at the next turn (a fingerprint marker per
 session in `<userData>/provider-trust`), with no hand-off of the old history. A host that does not jail

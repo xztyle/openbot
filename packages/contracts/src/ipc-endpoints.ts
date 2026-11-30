@@ -303,6 +303,7 @@ import type {
   ExternalLinkPreference,
 } from "./ipc-external-links";
 import type { GitHubConnectorRepositories, GitHubConnectorStatus } from "./ipc-github-connector";
+import type { GoogleFlowConnectorKeysInput, GoogleFlowConnectorStatus } from "./ipc-google-flow-connector";
 import type { ApplyHermesImportInput, HermesImportPreview } from "./ipc-hermes-import";
 import type { HiddenAgentsSnapshot, SetAgentHiddenInput } from "./ipc-hidden-agents";
 import type { HostAnalytics, HostAnalyticsInput } from "./ipc-host-analytics";
@@ -1250,6 +1251,19 @@ export const IPC_ENDPOINTS = {
     ),
     hostDisconnect: scopedQuery<BitwardenConnectorStatus, "required">()("bitwarden-connector:host-disconnect"),
   },
+  // Google Flow on a server (`google-flow-connector-v1`), or on this computer when gflow-cli is
+  // installed here. Every answer is the status only: no cookie, session file or key value.
+  googleFlowConnector: {
+    status: scopedQuery<GoogleFlowConnectorStatus, "required">()("google-flow-connector:status"),
+    refresh: scopedQuery<GoogleFlowConnectorStatus, "required">()("google-flow-connector:refresh"),
+    signIn: scopedQuery<GoogleFlowConnectorStatus, "required">()("google-flow-connector:sign-in"),
+    cancelSignIn: scopedQuery<GoogleFlowConnectorStatus, "required">()("google-flow-connector:cancel-sign-in"),
+    renew: scopedQuery<GoogleFlowConnectorStatus, "required">()("google-flow-connector:renew"),
+    signOut: scopedQuery<GoogleFlowConnectorStatus, "required">()("google-flow-connector:sign-out"),
+    saveKeys: scopedRequest<GoogleFlowConnectorKeysInput, GoogleFlowConnectorStatus, "required">()(
+      "google-flow-connector:save-keys",
+    ),
+  },
   // The Vault of this computer. Lists carry no password, card number or security code: `reveal`
   // returns one when the user asks, and `copy` writes one to the clipboard in main.
   vault: {
@@ -2033,6 +2047,7 @@ export const IPC_GROUP_PATHS = {
   githubConnector: "githubConnector",
   onePasswordConnector: "onePasswordConnector",
   bitwardenConnector: "bitwardenConnector",
+  googleFlowConnector: "googleFlowConnector",
   vault: "vault",
   hostedSites: "hostedSites",
   routineFeed: "routineFeed",

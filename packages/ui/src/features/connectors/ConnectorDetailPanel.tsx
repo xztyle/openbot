@@ -6,6 +6,11 @@ import {
   bitwardenStatus,
 } from "../settings/BitwardenConnectorPanel";
 import { GITHUB_STATUS, GitHubConnectorPanel, type GitHubConnectorPanelProps } from "../settings/GitHubConnectorPanel";
+import {
+  GoogleFlowConnectorPanel,
+  type GoogleFlowConnectorPanelProps,
+  googleFlowStatus,
+} from "../settings/GoogleFlowConnectorPanel";
 import { type IntegrationStatus, UNKNOWN_STATUS } from "../settings/IntegrationLayout";
 import type { IntegrationAgent } from "../settings/IntegrationsHub";
 import {
@@ -36,6 +41,7 @@ export type ConnectorDetail =
   | { id: "github"; props: GitHubConnectorPanelProps }
   | { id: "onepassword"; props: OnePasswordConnectorPanelProps }
   | { id: "bitwarden"; props: BitwardenConnectorPanelProps }
+  | { id: "google-flow"; props: GoogleFlowConnectorPanelProps }
   | { id: "slack" | "discord"; props: SlackIntegrationPanelProps }
   | { id: "telegram"; props: TelegramIntegrationPanelProps };
 
@@ -96,6 +102,24 @@ export function connectorSummary(detail: ConnectorDetail, t: TextValue["t"]): Co
         status: header.status,
         statusLabel: t(header.label),
         summary: host ? t("connector.bitwarden.descriptionHost", { host }) : t("connector.bitwarden.description"),
+      };
+    }
+    case "google-flow": {
+      if (detail.props.statusError) return unknownSummary(t);
+      const header = googleFlowStatus(detail.props);
+      const status = detail.props.status;
+      const host = detail.props.hostName;
+      return {
+        status: header.status,
+        statusLabel: t(header.label),
+        summary:
+          status.state === "connected" && status.account
+            ? status.credits === null
+              ? status.account
+              : t("connector.googleFlow.summaryConnected", { account: status.account, credits: status.credits })
+            : host
+              ? t("connector.googleFlow.descriptionHost", { host })
+              : t("connector.googleFlow.description"),
       };
     }
     case "slack":
@@ -163,6 +187,7 @@ export function ConnectorDetailPanel(props: { detail: ConnectorDetail }) {
   const github = () => (props.detail.id === "github" ? props.detail : undefined);
   const onePassword = () => (props.detail.id === "onepassword" ? props.detail : undefined);
   const bitwarden = () => (props.detail.id === "bitwarden" ? props.detail : undefined);
+  const googleFlow = () => (props.detail.id === "google-flow" ? props.detail : undefined);
   const workspace = () => (props.detail.id === "slack" || props.detail.id === "discord" ? props.detail : undefined);
   const telegram = () => (props.detail.id === "telegram" ? props.detail : undefined);
   return (
@@ -170,6 +195,7 @@ export function ConnectorDetailPanel(props: { detail: ConnectorDetail }) {
       <Match when={github()}>{(detail) => <GitHubConnectorPanel {...detail().props} />}</Match>
       <Match when={onePassword()}>{(detail) => <OnePasswordConnectorPanel {...detail().props} />}</Match>
       <Match when={bitwarden()}>{(detail) => <BitwardenConnectorPanel {...detail().props} />}</Match>
+      <Match when={googleFlow()}>{(detail) => <GoogleFlowConnectorPanel {...detail().props} />}</Match>
       <Match when={workspace()}>
         {(detail) => <SlackIntegrationPanel {...detail().props} platform={detail().id} />}
       </Match>

@@ -14,7 +14,7 @@ import { minimaxApiHost } from "./minimax-text";
  *
  * - the key stays in the host: an MCP server would run in the agent's jail with the key in its
  *   environment, where the agent's commands can read it;
- * - each generation costs money, so the host decides before the call leaves (`minimax-media-approval.ts`);
+ * - each generation costs money, so the host decides before the call leaves (`media/paid-media-approval.ts`);
  * - the files go straight into the agent's workspace and onto the answer with their previews;
  * - the MCP server's tools name the older models (image-01, Hailuo-02), and the plan's models are on
  *   the newer endpoints (MiniMax recommends its CLI over the MCP server for the plan).

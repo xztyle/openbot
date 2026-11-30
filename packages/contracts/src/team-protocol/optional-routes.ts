@@ -40,6 +40,7 @@ import { EVENTS_CODECS } from "./events-v1";
 import { FILE_REFERENCES_CODECS } from "./file-references-v1";
 import { FILE_TICKETS_CODECS } from "./file-tickets-v1";
 import { FOCUS_USE_CODECS } from "./focus-use-v1";
+import { GOOGLE_FLOW_CONNECTOR_CODECS } from "./google-flow-connector-v1";
 import { GUARDRAILS_CODECS } from "./guardrails-v1";
 import { HOST_ADMIN_CODECS } from "./host-admin-v1";
 import { HOST_BACKUPS_CODECS } from "./host-backups-v1";
@@ -154,6 +155,7 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...AGENT_TASKS_CODECS,
   ...AGENT_TASK_LIMIT_CODECS,
   ...BITWARDEN_CONNECTOR_CODECS,
+  ...GOOGLE_FLOW_CONNECTOR_CODECS,
   ...BROWSER_PAGE_STATE_CODECS,
   ...BROWSER_PROFILES_CODECS,
   ...BROWSER_SIGN_IN_CODECS,

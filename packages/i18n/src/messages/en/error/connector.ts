@@ -35,4 +35,14 @@ export const messages = defineMessages("error.connector", {
   "error.connector.bitwardenCliInstallFailed":
     "Could not install the Bitwarden CLI on this server. Check its network connection, then connect again.",
   "error.connector.bitwardenFileUnreadable": "The Bitwarden connection file is unreadable.",
+  "error.connector.googleFlowOwnerOnly": "Only the owner can change the Google Flow connection.",
+  "error.connector.googleFlowAddressInvalid":
+    "The transcription address must start with https:// (or http:// only for this server itself).",
+  "error.connector.googleFlowCheckFailed": "Atelier could not check Google Flow right now. Try again in a few minutes.",
+  "error.connector.googleFlowExpired": "The Google Flow sign-in has expired. Sign in again.",
+  "error.connector.googleFlowSignInTimeout":
+    "The sign-in took too long, so it stopped. Start it again when you are ready.",
+  "error.connector.googleFlowSignInClosed": "The sign-in page was closed before the sign-in finished.",
+  "error.connector.googleFlowNotAccepted":
+    "Google Flow did not accept the sign-in. Sign in again and wait until Flow itself opens, with your projects.",
 });

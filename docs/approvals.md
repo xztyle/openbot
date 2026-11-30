@@ -108,6 +108,18 @@ they are tier 2. The host decides at the tool layer, before the call leaves:
 - `openbot.list_voices` and `openbot.minimax_quota` only read from MiniMax and spend nothing, so they
   never ask.
 
+Google Flow (`openbot.flow_generate_image`, `flow_generate_video`, `flow_extend_video`,
+`flow_upscale_video`, `src/backend/google-flow/`) follows the same rule, through the same code
+(`OpenBotToolRouter.#paidMediaApproval`, `media/paid-media-approval.ts`): no card only when the owner's
+own message asked for that media, one Yes covers the set for 3 hours, routines always ask, and the
+card is owner-only. A set covers one service and kind (`flow:flow_generate_video`), so a Yes for
+MiniMax pictures never pays for Flow clips. The card's amount is the Flow credit cap: the agent sets
+`maxCredits` per clip and gflow refuses a quote above it before anything is spent; pictures use the
+account's daily allowance (the card says so), a 4K upscale about 50 credits. The trust audit records
+each run in `CREDITS` with Flow's quote when gflow reports it. The files a call names must be the
+agent's own; a wrong path fails before any card. `flow_status`, `flow_models`, `flow_narrate`,
+`flow_assemble`, `flow_captions` and `flow_transcribe` spend no Flow credits and never ask.
+
 
 
 The drafts of an untrusted agent (`docs/untrusted-agents.md`) follow the approval policy that the

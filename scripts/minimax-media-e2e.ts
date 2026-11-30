@@ -11,16 +11,25 @@
 // 3. a set approved once ("batch": 3) covers the next calls of the set without a second card;
 // 4. an owner message that asks for an image, a video or a voice recording runs at once, with no card;
 // 5. a routine run that asks for an image still raises a card;
-// 6. the key is in no tool result, no chat message and no file of the agent.
+// 6. the key is in no tool result, no chat message and no file of the agent;
+// 7. reference pictures reach MiniMax as data addresses: image edits, a video's first and last frame,
+//    subject references; a path outside the agent's workspace (absolute, "..", or a link out) is refused
+//    before any card and before MiniMax;
+// 8. the new options reach MiniMax: image shape, size, count and prompt optimizer; video resolution,
+//    length, sound and camera; voice, speed, pitch, volume, emotion, language, file type and model; a
+//    long text is read in parts and joined;
+// 9. `list_voices` and `minimax_quota` read from MiniMax with no card, and the card of a paid call shows
+//    its share of the weekly plan;
+// 10. the approval rule does not change with pictures or options.
 // `bun scripts/minimax-media-e2e.ts`. Writes .openbot-build/minimax-media-e2e/report.json.
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AGENT_PROVIDERS, type AgentEvent } from "@openbot/contracts/ipc";
-import { isDynamicRecord } from "@openbot/contracts/runtime-values";
+import { type DynamicRecord, isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { Effect } from "effect";
 import type { AgentBrowserHost } from "../src/backend/agent/turn-lifecycle";
 
@@ -58,12 +67,15 @@ const { OpenBotDatabase } = await import("../src/backend/openbot-database");
 interface MiniMaxBody {
   model?: string;
   n?: number;
+  /** The whole JSON body, for the checks of options. */
+  raw: DynamicRecord;
 }
 
 function readBody(text: string): MiniMaxBody {
   const value = text ? JSON.parse(text) : {};
-  if (!isDynamicRecord(value)) return {};
+  if (!isDynamicRecord(value)) return { raw: {} };
   return {
+    raw: value,
     ...(typeof value.model === "string" ? { model: value.model } : {}),
     ...(typeof value.n === "number" ? { n: value.n } : {}),
   };
@@ -71,14 +83,15 @@ function readBody(text: string): MiniMaxBody {
 
 /** What a fake model call passes to the tool. `__tool` names it. */
 interface MediaArgs {
-  __tool: "generate_image" | "generate_video" | "generate_speech";
+  __tool: "generate_image" | "generate_video" | "generate_speech" | "list_voices" | "minimax_quota";
   prompt?: string;
   text?: string;
-  purpose: string;
-  ownerAsked: boolean;
+  purpose?: string;
+  ownerAsked?: boolean;
   count?: number;
   batch?: number;
   durationSeconds?: number;
+  [option: string]: unknown;
 }
 
 /** The fake MiniMax API: what it was asked, and its answers. */
@@ -100,7 +113,40 @@ const minimax = createServer((request, response) => {
       response.writeHead(401, { "content-type": "application/json" }).end('{"error":{"message":"invalid key"}}');
       return;
     }
-    if (path === "/v1/images/generations") {
+    if (path === "/v1/token_plan/remains")
+      return json({
+        model_remains: [
+          {
+            model_name: "MiniMax-H3",
+            current_interval_total_count: 0,
+            current_weekly_total_count: 1000,
+            current_weekly_remaining_percent: 93,
+            weekly_end_time: 1_788_000_000_000,
+          },
+          {
+            model_name: "MiniMax-M3.1-Flash",
+            current_interval_total_count: 500,
+            current_interval_remaining_percent: 80,
+            current_weekly_total_count: 5000,
+            current_weekly_remaining_percent: 97,
+          },
+          { model_name: "music-3", current_interval_total_count: 0, current_weekly_total_count: 0 },
+        ],
+        base_resp: { status_code: 0, status_msg: "success" },
+      });
+    if (path === "/v1/get_voice")
+      return json({
+        system_voice: [
+          {
+            voice_id: "English_expressive_narrator",
+            voice_name: "Expressive Narrator",
+            description: ["English", "male"],
+          },
+          { voice_id: "Spanish_Kind-heartedGirl", voice_name: "Kind-hearted Girl", description: ["Spanish", "female"] },
+        ],
+        base_resp: { status_code: 0, status_msg: "success" },
+      });
+    if (path === "/v1/images/generations" || path === "/v1/images/edits") {
       const n = body.n ?? 1;
       return json({
         created: 1,
@@ -505,6 +551,310 @@ try {
   pass(
     "A routine run asks the owner before it makes an image",
     cards.length > cardsBeforeRun && minimaxCalls.length === minimaxBeforeRun,
+  );
+
+  // 7. Reference pictures: read by the host, sent as data addresses; paths outside the workspace refused.
+  mkdirSync(mediaFolder, { recursive: true });
+  writeFileSync(join(mediaFolder, "ref.png"), PNG);
+  writeFileSync(join(mediaFolder, "first.jpg"), PNG);
+  writeFileSync(join(mediaFolder, "last.webp"), PNG);
+  writeFileSync(join(root, "outside.png"), PNG);
+  symlinkSync(join(root, "outside.png"), join(mediaFolder, "link.png"));
+  writeFileSync(join(mediaFolder, "notes.txt"), "not a picture");
+  const dataUrl = (value: unknown) => (typeof value === "string" ? value : "");
+  const pngDataUrl = `data:image/png;base64,${PNG.toString("base64")}`;
+  const lastBody = () => minimaxCalls.at(-1)?.body.raw ?? {};
+  cardAnswer = "decline";
+  const edit = await call("image edit with a reference", agent.id, "Genera una imagen con este producto.", {
+    __tool: "generate_image",
+    prompt: "The product of image 1 on a beach",
+    purpose: "Product on the beach",
+    ownerAsked: true,
+    referenceImages: ["media/ref.png"],
+    count: 2,
+    aspectRatio: "3:2",
+    size: "1K",
+    promptOptimizer: false,
+  });
+  const editBody = lastBody();
+  pass(
+    "An image reference goes to the edit endpoint as a data address of the file, with the new options",
+    !edit.card &&
+      edit.success === true &&
+      minimaxCalls.at(-1)?.path === "/v1/images/edits" &&
+      Array.isArray(editBody.images) &&
+      editBody.images.length === 1 &&
+      isDynamicRecord(editBody.images[0]) &&
+      dataUrl(editBody.images[0].image_url) === pngDataUrl &&
+      editBody.n === 2 &&
+      editBody.aspect_ratio === "3:2" &&
+      editBody.area === "1K" &&
+      editBody.disable_prompt_enhanced === true,
+    JSON.stringify({ ...editBody, images: "…" }),
+  );
+  const plain = await call("image without a reference", agent.id, "Genera una imagen.", image());
+  pass(
+    "An image without a reference keeps the text endpoint and the optimizer on",
+    plain.success === true &&
+      minimaxCalls.at(-1)?.path === "/v1/images/generations" &&
+      lastBody().images === undefined &&
+      lastBody().disable_prompt_enhanced === undefined,
+  );
+
+  for (const [name, path] of [
+    ["an absolute path outside", "/etc/hostname"],
+    ["a path with ..", "../../../etc/passwd"],
+    ["a link that leads out", "media/link.png"],
+    ["a file that is not a picture", "media/notes.txt"],
+    ["a missing file", "media/nothing.png"],
+  ] as const) {
+    cardAnswer = "accept";
+    const refused = await call(`reference: ${name}`, agent.id, "Prepare the menu for Friday.", {
+      __tool: "generate_video",
+      prompt: "A slow pan over the menu card.",
+      purpose: "Menu card shot",
+      ownerAsked: false,
+      firstFrameImage: path,
+    });
+    pass(
+      `A reference picture that is ${name} is refused before any card or any call to MiniMax`,
+      !refused.card && refused.minimaxCalls === 0 && refused.success === false,
+      refused.text,
+    );
+    if (name === "an absolute path outside" || name === "a link that leads out")
+      pass(
+        `The refusal for ${name} says it is outside the workspace`,
+        refused.text.includes("outside your own workspace"),
+        refused.text,
+      );
+  }
+
+  cardAnswer = "decline";
+  const frames = await call("video first and last frame", agent.id, "Make a video of the apple.", {
+    __tool: "generate_video",
+    prompt: "The apple rolls across the table.",
+    purpose: "Apple transition",
+    ownerAsked: true,
+    firstFrameImage: "media/first.jpg",
+    lastFrameImage: "media/last.webp",
+    durationSeconds: 8,
+    resolution: "2K",
+    withAudio: false,
+    camera: "[zoom] slow push in, then [static]",
+  });
+  const videoCreate = minimaxCalls.find(
+    (entry, index) => index >= minimaxCalls.length - 6 && entry.path === "/v2/video_generation",
+  );
+  const frameBody = videoCreate?.body.raw ?? {};
+  const content = Array.isArray(frameBody.content) ? frameBody.content.filter(isDynamicRecord) : [];
+  pass(
+    "A video's first and last frame go as pictures with their roles, and the options pass through",
+    frames.success === true &&
+      !frames.card &&
+      content.length === 3 &&
+      content[0]?.type === "text" &&
+      String(content[0]?.text).includes("[zoom] slow push in") &&
+      content[1]?.role === "first_frame" &&
+      isDynamicRecord(content[1]?.image_url) &&
+      dataUrl(content[1].image_url.url) === `data:image/jpeg;base64,${PNG.toString("base64")}` &&
+      content[2]?.role === "last_frame" &&
+      isDynamicRecord(content[2]?.image_url) &&
+      dataUrl(content[2].image_url.url) === `data:image/webp;base64,${PNG.toString("base64")}` &&
+      frameBody.resolution === "2K" &&
+      frameBody.duration === 8 &&
+      frameBody.generate_audio === false &&
+      frameBody.ratio === "adaptive" &&
+      frameBody.model === "MiniMax-H3",
+    JSON.stringify({ ...frameBody, content: "…" }),
+  );
+  const subject = await call("video with subject references", agent.id, "Make a video of the apple.", {
+    __tool: "generate_video",
+    prompt: "The apple of image 1 and the apple of image 2 dance.",
+    purpose: "Dancing apples",
+    ownerAsked: true,
+    referenceImages: ["media/ref.png", "media/first.jpg"],
+    aspectRatio: "9:16",
+  });
+  const refVideoCall = [...minimaxCalls].reverse().find((entry) => entry.path === "/v2/video_generation");
+  const refContent = Array.isArray(refVideoCall?.body.raw.content)
+    ? refVideoCall.body.raw.content.filter(isDynamicRecord)
+    : [];
+  pass(
+    "Subject reference pictures go as reference_image items with the chosen shape",
+    subject.success === true &&
+      refContent.filter((item) => item.role === "reference_image").length === 2 &&
+      refVideoCall?.body.raw.ratio === "9:16",
+  );
+  const mixed = await call("video: frames and references together", agent.id, "Make a video.", {
+    __tool: "generate_video",
+    prompt: "Mixed.",
+    purpose: "Mixed",
+    ownerAsked: true,
+    firstFrameImage: "media/first.jpg",
+    referenceImages: ["media/ref.png"],
+  });
+  pass("Frames and references together are refused with no call", mixed.success === false && mixed.minimaxCalls === 0);
+  const textOnly = await call("video text only", agent.id, "Make a video.", {
+    __tool: "generate_video",
+    prompt: "A plain clip.",
+    purpose: "Plain",
+    ownerAsked: true,
+  });
+  const textBody = [...minimaxCalls].reverse().find((entry) => entry.path === "/v2/video_generation")?.body.raw ?? {};
+  pass(
+    "A text-only video keeps the defaults: 16:9, 768P, 6 seconds, sound on",
+    textOnly.success === true &&
+      textBody.ratio === "16:9" &&
+      textBody.resolution === "768P" &&
+      textBody.duration === 6 &&
+      textBody.generate_audio === undefined,
+  );
+
+  // 8. Speech options, and a long text read in parts.
+  const voice = await call("speech with options", agent.id, "Hazme un audio con voz.", {
+    __tool: "generate_speech",
+    text: "Bienvenidos.",
+    purpose: "Welcome",
+    ownerAsked: true,
+    voiceId: "Spanish_Kind-heartedGirl",
+    model: "speech-2.8-turbo",
+    speed: 1.2,
+    pitch: -2,
+    volume: 3,
+    emotion: "calm",
+    languageBoost: "Spanish",
+    format: "wav",
+  });
+  const speechBody = lastBody();
+  const voiceSetting = isDynamicRecord(speechBody.voice_setting) ? speechBody.voice_setting : {};
+  const audioSetting = isDynamicRecord(speechBody.audio_setting) ? speechBody.audio_setting : {};
+  pass(
+    "Speech options pass through to MiniMax",
+    voice.success === true &&
+      speechBody.model === "speech-2.8-turbo" &&
+      speechBody.language_boost === "Spanish" &&
+      voiceSetting.voice_id === "Spanish_Kind-heartedGirl" &&
+      voiceSetting.speed === 1.2 &&
+      voiceSetting.pitch === -2 &&
+      voiceSetting.vol === 3 &&
+      voiceSetting.emotion === "calm" &&
+      audioSetting.format === "wav" &&
+      audioSetting.bitrate === undefined &&
+      filesUnder(mediaFolder).some((path) => path.endsWith(".wav")),
+    JSON.stringify(speechBody),
+  );
+  const longText = `${"Una frase de prueba que se repite. ".repeat(160)}\n`.repeat(3);
+  const speechCallsBefore = minimaxCalls.filter((entry) => entry.path === "/v1/t2a_v2").length;
+  const filesBefore = filesUnder(mediaFolder).filter((path) => path.endsWith(".mp3")).length;
+  const long = await call("long speech", agent.id, "Hazme un audio con voz.", {
+    __tool: "generate_speech",
+    text: longText,
+    purpose: "Long narration",
+    ownerAsked: true,
+  });
+  const parts = minimaxCalls.filter((entry) => entry.path === "/v1/t2a_v2").length - speechCallsBefore;
+  const longFile = filesUnder(mediaFolder)
+    .filter((path) => path.endsWith(".mp3"))
+    .map((path) => ({ path, size: statSync(path).size }))
+    .find((file) => file.size === MP3.length * parts);
+  pass(
+    "A text over 9,000 characters is read in parts and joined in one file",
+    long.success === true &&
+      parts >= 2 &&
+      longText.length > 9_000 &&
+      filesUnder(mediaFolder).filter((path) => path.endsWith(".mp3")).length === filesBefore + 1 &&
+      longFile !== undefined,
+    `${parts} parts`,
+  );
+  const longWav = await call("long speech as wav", agent.id, "Hazme un audio con voz.", {
+    __tool: "generate_speech",
+    text: longText,
+    purpose: "Long narration",
+    ownerAsked: true,
+    format: "wav",
+  });
+  pass(
+    "A long text in a format that cannot be joined is refused with no call",
+    longWav.success === false && longWav.minimaxCalls === 0,
+  );
+
+  // 9. The read-only tools ask nobody, and the card of a paid call shows its share of the plan.
+  cardAnswer = "decline";
+  const voices = await call("list voices", agent.id, "Prepare the menu for Friday.", {
+    __tool: "list_voices",
+    search: "spanish female",
+  });
+  pass(
+    "list_voices answers with no card, finds voices by words and spends nothing",
+    !voices.card &&
+      voices.success === true &&
+      voices.text.includes("Spanish_Kind-heartedGirl") &&
+      !voices.text.includes("English_expressive_narrator") &&
+      minimaxCalls.at(-1)?.path === "/v1/get_voice",
+    voices.text,
+  );
+  const quota = await call("quota", agent.id, "Prepare the menu for Friday.", { __tool: "minimax_quota" });
+  pass(
+    "minimax_quota answers with no card, with what is left per model in the plan",
+    !quota.card &&
+      quota.success === true &&
+      minimaxCalls.at(-1)?.path === "/v1/token_plan/remains" &&
+      minimaxCalls.at(-1)?.authorization === `Bearer ${KEY}` &&
+      quota.text.includes('"weeklyLeftPercent":93') &&
+      quota.text.includes("MiniMax-H3") &&
+      !quota.text.includes("music-3"),
+    quota.text,
+  );
+  const costly = await call("costly video not asked", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_video",
+    prompt: "A long sequence of the menu.",
+    purpose: "Long menu sequence",
+    ownerAsked: true,
+    durationSeconds: 15,
+    firstFrameImage: "media/first.jpg",
+  });
+  pass(
+    "A paid call with a picture that the owner did not ask for raises the card, with its share of the week",
+    costly.card &&
+      costly.minimaxCalls === 0 &&
+      costly.success === false &&
+      cards.at(-1)?.command.includes("Amount: about 1.20 USD, roughly 7% of this week's MiniMax allowance") === true,
+    cards.at(-1)?.command,
+  );
+  cardAnswer = "accept";
+  const approvedFrames = await call("costly video approved", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_video",
+    prompt: "A long sequence of the menu.",
+    purpose: "Long menu sequence",
+    ownerAsked: true,
+    durationSeconds: 15,
+    firstFrameImage: "media/first.jpg",
+    batch: 2,
+  });
+  pass("On Yes the call with a picture reaches MiniMax", approvedFrames.card && approvedFrames.success === true);
+  const secondOfSet = await call("costly video, rest of the set", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_video",
+    prompt: "Another sequence of the menu.",
+    purpose: "Long menu sequence",
+    ownerAsked: true,
+    referenceImages: ["media/ref.png"],
+  });
+  pass(
+    "The rest of an approved set runs with no card, pictures or not",
+    !secondOfSet.card && secondOfSet.success === true,
+  );
+  const routineRefs = cards.length;
+  const speechNotAsked = await call("speech with options not asked", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_speech",
+    text: "Hola.",
+    purpose: "Hello",
+    ownerAsked: true,
+    emotion: "happy",
+    pitch: 3,
+  });
+  pass(
+    "Options do not change the rule: a voice the owner did not ask for raises a card",
+    speechNotAsked.card && cards.length === routineRefs + 1,
   );
 
   // 6. The key is nowhere the agent or the chat can read.

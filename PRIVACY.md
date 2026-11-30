@@ -1237,7 +1237,11 @@ of MiniMax agents in a folder of its own under the provider state folder, apart 
 
 The media tools (`openbot.generate_image`, `generate_video`, `generate_speech`) send their prompt or
 text, with the same key, from the host to `api.minimax.io`, and download the result into the agent's
-workspace. MiniMax's terms apply: <https://platform.minimax.io/>.
+workspace. When the agent names reference pictures (a first or last video frame, subject pictures, or
+pictures for an image edit), the host reads those files from the agent's own workspace and sends them
+to MiniMax with the request; a path outside the workspace is refused. `openbot.list_voices` and
+`openbot.minimax_quota` only read the voice list and the plan's remaining usage. MiniMax's terms apply:
+<https://platform.minimax.io/>.
 
 ### Local model servers
 

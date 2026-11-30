@@ -101,6 +101,12 @@ they are tier 2. The host decides at the tool layer, before the call leaves:
 - One Yes covers a set that the agent describes (`batch`, such as 3 images): the next calls of the
   same agent and kind take from it for 3 hours, without a second card.
 - Each generation goes to the trust audit trail as a spend, with its estimated cost.
+- Options and reference pictures (a first or last frame, subject pictures, voice settings) do not
+  change the rule. The pictures must be files in the agent's own workspace; a path outside it is
+  refused before any card. The card shows the estimate in US dollars and, when it is 1% or more, as a
+  share of the plan's weekly allowance.
+- `openbot.list_voices` and `openbot.minimax_quota` only read from MiniMax and spend nothing, so they
+  never ask.
 
 
 

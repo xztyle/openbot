@@ -100,6 +100,8 @@ export const messages = defineMessages("status.agent", {
     other: "Make {count} voice recordings with MiniMax",
   },
   "status.agent.mediaCard.cost": "about {usd} USD from your MiniMax plan, while it has room",
+  "status.agent.mediaCard.costShare":
+    "about {usd} USD, roughly {share}% of this week's MiniMax allowance, while it has room",
   "status.agent.mediaCard.reason":
     "Making images, videos or voice costs money from your MiniMax plan. You did not ask for this in your message, so the agent asks first. Yes: it makes them now. No: it makes nothing.",
   "status.agent.trustAskAfterUntrusted":

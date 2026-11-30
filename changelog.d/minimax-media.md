@@ -1,0 +1,3 @@
+### Added
+
+- Agents can now use more of the MiniMax plan in their own media tools. Videos can start from a picture, end on one, or keep a character or product looking the same from reference pictures. Images can be made from reference pictures, with a shape, a size and up to 10 at once. Voice recordings take a voice, speed, pitch, volume, emotion, language and file type, and long texts are read in parts. Agents can list the voices and check how much of the plan is left before a big job. The approval card now also says what share of this week's plan a job takes, and the rule for when it asks you has not changed.

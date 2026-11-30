@@ -67,11 +67,15 @@ import { agentMcpServers } from "../mcp-provider-shapes";
 import type { MessagingThreads } from "../messaging/messaging-threads";
 import { MESSAGING_OUTBOUND_TOOLS } from "../messaging/messaging-tools";
 import {
+  checkMediaPictures,
   isMediaTool,
   type MediaRequest,
+  MINIMAX_INFO_TOOLS,
   MiniMaxMediaError,
   parseMediaRequest,
   runMediaRequest,
+  runMinimaxInfoTool,
+  weeklyPlanSharePercent,
 } from "../minimax/minimax-media";
 import { MediaGrants, ownerAskedForMedia } from "../minimax/minimax-media-approval";
 import { MINIMAX_KEY_NAME } from "../minimax/minimax-text";
@@ -1023,6 +1027,7 @@ export class OpenBotToolRouter {
   ) {
     const agentId = this.#conversation.agentForThread(params.threadId);
     if (!agentId) throw new Error("The calling Atelier agent is unknown.");
+    if (MINIMAX_INFO_TOOLS.has(params.tool)) return yield* this.#minimaxInfoTool(params);
     let media: MediaRequest;
     try {
       media = parseMediaRequest(params.tool, params.arguments);
@@ -1037,6 +1042,20 @@ export class OpenBotToolRouter {
     if (!key)
       return openBotToolFailure(
         "MiniMax is not connected: the owner has not saved the MiniMax plan key (MINIMAX_API_KEY) in Keys and passwords. Tell the owner in plain words; never ask for the key in the chat.",
+      );
+    // Reference pictures must be the agent's own files: refuse a wrong path before the owner is asked.
+    const own = this.#requireAgent(agentId);
+    const pictures = yield* Effect.result(
+      Effect.tryPromise({
+        try: () => checkMediaPictures(media, { workspacePath: own.workspacePath, agentId }),
+        catch: (cause) => cause,
+      }),
+    );
+    if (Result.isFailure(pictures))
+      return openBotToolFailure(
+        pictures.failure instanceof MiniMaxMediaError
+          ? pictures.failure.message
+          : "The reference pictures could not be read. Check the paths and retry.",
       );
     const starters = this.#mailbox.findDeliveriesByTurn(agentId, params.turnId).map((context) => ({
       sender: context.delivery.sender.kind,
@@ -1059,11 +1078,16 @@ export class OpenBotToolRouter {
     let outcome: "approved" | "allowed" = "allowed";
     if (!asked && !this.#mediaGrants.consume(agentId, media.kind, media.count)) {
       const unitCost = media.costUsd / media.count;
-      const usd = (unitCost * media.batch).toFixed(2);
+      const total = unitCost * media.batch;
+      const usd = total.toFixed(2);
+      const share = weeklyPlanSharePercent(total);
       const command = trustCardText({
         purpose: { text: media.purpose, by: "agent" },
         action: [sourceText(MEDIA_CARD_ACTION[media.kind], { count: media.batch })],
-        amount: sourceText("status.agent.mediaCard.cost", { usd }),
+        amount:
+          share > 0
+            ? sourceText("status.agent.mediaCard.costShare", { usd, share })
+            : sourceText("status.agent.mediaCard.cost", { usd }),
         details: `${label}: ${media.detail}`,
       });
       const answer = yield* this.#attention.awaitToolApproval(
@@ -1093,7 +1117,7 @@ export class OpenBotToolRouter {
       this.#mediaGrants.grant(agentId, media.kind, media.batch - media.count);
       outcome = "approved";
     }
-    const agent = this.#requireAgent(agentId);
+    const agent = own;
     const pollMs = Number.parseInt(process.env.OPENBOT_MINIMAX_POLL_MS ?? "", 10);
     const run = yield* Effect.result(
       Effect.tryPromise({
@@ -1101,6 +1125,8 @@ export class OpenBotToolRouter {
           runMediaRequest(media, {
             key,
             folder: join(agent.workspacePath, "media"),
+            workspacePath: agent.workspacePath,
+            agentId,
             signal,
             ...(Number.isFinite(pollMs) && pollMs > 0 ? { pollMs } : {}),
           }),
@@ -1131,6 +1157,38 @@ export class OpenBotToolRouter {
         ? "The files are saved in your workspace and attached to your answer, with their previews. Do not attach them again."
         : "The files are saved in your workspace. Attach them with attach_files_to_response.",
     });
+  });
+
+  /**
+   * `list_voices` and `minimax_quota`: they read from MiniMax and spend nothing, so they ask nobody. The
+   * host holds the key; the answer has no key in it.
+   */
+  readonly #minimaxInfoTool = Effect.fn("OpenBotToolRouter.minimaxInfoTool")(function* (
+    this: OpenBotToolRouter,
+    params: DynamicToolCallParams,
+  ) {
+    const key = this.#apiKeys?.readNow("shared", null, MINIMAX_KEY_NAME, { kind: "host", name: "MiniMax" }) ?? null;
+    if (!key)
+      return openBotToolFailure(
+        "MiniMax is not connected: the owner has not saved the MiniMax plan key (MINIMAX_API_KEY) in Keys and passwords. Tell the owner in plain words; never ask for the key in the chat.",
+      );
+    const run = yield* Effect.result(
+      Effect.tryPromise({
+        try: (signal) => runMinimaxInfoTool(params.tool, params.arguments, { key, signal }),
+        catch: (cause) => cause,
+      }),
+    );
+    if (Result.isFailure(run)) {
+      const cause = run.failure;
+      return openBotToolFailure(
+        cause instanceof z.ZodError
+          ? `${z.prettifyError(cause)}\nCorrect the arguments and retry.`
+          : cause instanceof MiniMaxMediaError
+            ? cause.message
+            : "MiniMax did not answer. Try again later.",
+      );
+    }
+    return openBotToolResult(run.success);
   });
 
   /**

@@ -108,6 +108,8 @@ export const messages = {
     other: "Crear {count} grabaciones de voz con MiniMax",
   },
   "status.agent.mediaCard.cost": "unos {usd} USD de tu plan MiniMax, mientras le quede cupo",
+  "status.agent.mediaCard.costShare":
+    "unos {usd} USD, más o menos el {share}% del cupo semanal de MiniMax, mientras le quede cupo",
   "status.agent.mediaCard.reason":
     "Crear imágenes, vídeos o voz cuesta dinero de tu plan MiniMax. No lo pediste en tu mensaje, así que el agente pregunta antes. Sí: los crea ahora. No: no crea nada.",
   "status.agent.trustAskAfterUntrusted":

@@ -19,6 +19,8 @@ export interface BrowserPreviewPage {
 }
 
 export interface BrowserHostTab {
+  /** How many live views watch the tab now. A watched tab stays painted when it is not on screen. */
+  watchers?: number;
   id: string;
   view: WebContentsView;
   /** WebContentsView clears its property after native destruction. Keep the handle for cleanup. */

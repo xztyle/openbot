@@ -1958,6 +1958,20 @@ export class BrowserHost {
     };
     tab.viewInvalidations.add(invalidate);
     if (onCursor) tab.contents.on("cursor-changed", cursorChanged);
+    // A tab that is not the one on this host's own screen is a hidden page: Chromium paints no frame
+    // for it and drops the pointer input sent to it, so the view would show one still picture. While
+    // someone watches it, the tab's view is shown outside the window (`#showWatchedViews`), so the page
+    // counts as visible and nothing shows on this host's own screen.
+    let watching = true;
+    tab.watchers = (tab.watchers ?? 0) + 1;
+    this.#showWatchedViews(viewport);
+    const releaseCapture = () => {
+      if (!watching) return;
+      watching = false;
+      tab.watchers = Math.max(0, (tab.watchers ?? 1) - 1);
+      if (tab.watchers === 0 && tab.view !== this.#attachedView && !tab.contents.isDestroyed())
+        tab.view.setVisible(false);
+    };
     return yield* Effect.gen({ self: this }, function* () {
       const stop = yield* tab.engine.startScreencast(
         {
@@ -1971,6 +1985,7 @@ export class BrowserHost {
         (error) => {
           tab.viewInvalidations.delete(invalidate);
           stopCursor();
+          releaseCapture();
           logger.warn("The live browser view stopped.", { error: toLogValue(error) });
           onEnded?.("The live browser view stopped. Open a new view to continue.");
         },
@@ -1980,6 +1995,7 @@ export class BrowserHost {
         Effect.gen({ self: this }, function* () {
           tab.viewInvalidations.delete(invalidate);
           stopCursor();
+          releaseCapture();
           if (stopped) return;
           stopped = true;
           tab.engine.releaseViewButton();
@@ -1993,6 +2009,7 @@ export class BrowserHost {
           const error = operationFailure.cause;
           tab.viewInvalidations.delete(invalidate);
           stopCursor();
+          releaseCapture();
           return yield* browserFailure(error);
         }),
       ),
@@ -3357,6 +3374,26 @@ export class BrowserHost {
     };
   }
 
+  /**
+   * Shows each watched tab that is not on this host's screen outside the window: a hidden page paints
+   * nothing and takes no pointer input, which a live view needs. Run after the attached view changes,
+   * because that hides the view it replaces.
+   */
+  #showWatchedViews(viewport?: { width: number; height: number }): void {
+    for (const tab of this.#tabs.values()) {
+      if (!tab.watchers || tab.closing || tab.contents.isDestroyed() || tab.view === this.#attachedView) continue;
+      const window = this.#mountedViews.get(tab.view);
+      if (!window || window.isDestroyed()) this.#mountView(tab.view);
+      tab.view.setBounds({
+        x: -20_000,
+        y: 0,
+        width: Math.max(320, Math.round(viewport?.width ?? 1280)),
+        height: Math.max(320, Math.round(viewport?.height ?? 800)),
+      });
+      tab.view.setVisible(true);
+    }
+  }
+
   #syncAttachedView(): void {
     const tab = this.#activeTabId ? this.#tabs.get(this.#activeTabId) : null;
     const targetWindow = this.#target === "picture-in-picture" ? this.#pictureInPictureWindow : this.#window;
@@ -3372,6 +3409,7 @@ export class BrowserHost {
     ) {
       this.#attachedView?.setVisible(false);
       this.#mainPageListener?.(null);
+      this.#showWatchedViews();
       return;
     }
 
@@ -3398,6 +3436,7 @@ export class BrowserHost {
     tab.view.setVisible(true);
     tab.contents.invalidate();
     this.#raisePictureInPictureOverlay();
+    this.#showWatchedViews();
     this.#mainPageListener?.(this.#target === "main" ? { tabId: tab.id, bounds, zoomFactor } : null);
     if (tab.focusOnVisible) {
       tab.focusOnVisible = false;

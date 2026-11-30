@@ -9,17 +9,33 @@
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { BrowserLiveViewInput } from "@openbot/contracts/ipc";
 import { translateFor } from "@openbot/i18n";
 import { createOpenBotLogger } from "@openbot/logging";
 import solidPlugin from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
-import { type Browser, type BrowserContext, chromium, devices, type Page } from "playwright-core";
+import { type Browser, type BrowserContext, type CDPSession, chromium, devices, type Page } from "playwright-core";
 import { createServer, type Plugin } from "vite";
+import { buttonMask, namedKey, SHIFT_MODIFIER } from "../src/backend/browser-cdp-input";
 
 declare global {
   interface Window {
     /** The Google Flow settings the harness was sent, in order. */
     googleFlowHarnessSaves?: unknown[];
+    googleFlowSignedIn?: boolean;
+    googleFlowLiveHost?: {
+      start(tabId: string, viewport?: { width: number; height: number }): Promise<void>;
+      stop(): Promise<void>;
+      input(input: BrowserLiveViewInput): Promise<void>;
+    };
+    googleFlowLiveBridge?: {
+      frame(tabId: string, sequence: number, width: number, height: number, base64: string): void;
+    };
+    googleFlowLiveStart?: (tabId: string, viewport?: { width: number; height: number }) => Promise<void>;
+    googleFlowLiveStop?: () => Promise<void>;
+    googleFlowLiveInput?: (input: BrowserLiveViewInput) => Promise<void>;
+    /** What the sign-in page saw: its consent button and its email field. */
+    signInPage?: { agreed: boolean; email: string };
   }
 }
 
@@ -142,6 +158,204 @@ async function fitsWidth(page: Page): Promise<void> {
   assert.ok(overflow <= 1, `The page is ${overflow} px wider than the screen.`);
 }
 
+/** Google's page as the host's browser shows it: a consent button and an email field. */
+const SIGN_IN_HTML = `<!doctype html><html><body style="margin:0;font:20px sans-serif;background:#fff">
+<div style="padding:40px"><p>Before you continue to Google</p>
+<button id="agree" style="width:240px;height:60px;font-size:22px" onclick="window.signInPage.agreed=true">Agree</button>
+<p><input id="email" style="width:420px;height:50px;font-size:22px" placeholder="Email or phone"
+ oninput="window.signInPage.email=this.value"></p>
+<div style="height:1400px"></div></div>
+<script>window.signInPage={agreed:false,email:""}</script></body></html>`;
+const PAGE_SIZE = { width: 1280, height: 800 };
+
+/**
+ * The host side of the live view (as `scripts/web-live-view-e2e.ts`): the screencast of the sign-in page
+ * goes to the client, and the client's input goes to the page as the host dispatches it.
+ */
+class SignInHost {
+  readonly inputs: BrowserLiveViewInput[] = [];
+  #cdp: CDPSession | null = null;
+  #sequence = 0;
+  #sizes = new Map<number, { width: number; height: number }>();
+  #button: "left" | "middle" | "right" | null = null;
+
+  constructor(
+    readonly tab: Page,
+    readonly client: Page,
+  ) {}
+
+  async install(): Promise<void> {
+    await this.client.exposeFunction(
+      "googleFlowLiveStart",
+      (tabId: string, viewport?: { width: number; height: number }) => this.start(tabId, viewport),
+    );
+    await this.client.exposeFunction("googleFlowLiveStop", () => this.stop());
+    await this.client.exposeFunction("googleFlowLiveInput", (input: BrowserLiveViewInput) => this.input(input));
+    await this.client.addInitScript(() => {
+      window.googleFlowLiveHost = {
+        start: async (tabId, viewport) => window.googleFlowLiveStart?.(tabId, viewport),
+        stop: async () => window.googleFlowLiveStop?.(),
+        input: async (input) => window.googleFlowLiveInput?.(input),
+      };
+    });
+  }
+
+  async start(tabId: string, viewport?: { width: number; height: number }): Promise<void> {
+    if (viewport) await this.tab.setViewportSize(viewport);
+    await this.stop();
+    const cdp = await this.tab.context().newCDPSession(this.tab);
+    this.#cdp = cdp;
+    cdp.on("Page.screencastFrame", (frame) => {
+      void cdp.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => undefined);
+      if (this.#cdp !== cdp) return;
+      const sequence = ++this.#sequence;
+      const size = { width: Math.round(frame.metadata.deviceWidth), height: Math.round(frame.metadata.deviceHeight) };
+      this.#sizes.set(sequence, size);
+      void this.client
+        .evaluate(
+          ([tab, number, width, height, data]) => window.googleFlowLiveBridge?.frame(tab, number, width, height, data),
+          [tabId, sequence, size.width, size.height, frame.data] as const,
+        )
+        .catch(() => undefined);
+    });
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 70, maxWidth: 1280, maxHeight: 800 });
+  }
+
+  async stop(): Promise<void> {
+    const cdp = this.#cdp;
+    this.#cdp = null;
+    if (!cdp) return;
+    await cdp.send("Page.stopScreencast").catch(() => undefined);
+    await cdp.detach().catch(() => undefined);
+  }
+
+  async input(input: BrowserLiveViewInput): Promise<void> {
+    this.inputs.push(input);
+    const cdp = this.#cdp;
+    if (!cdp || input.type === "ack" || input.type === "copy" || input.type === "cut") return;
+    if (input.type === "paste") {
+      await cdp.send("Input.insertText", { text: input.text });
+      return;
+    }
+    if (input.type === "key") {
+      const modifiers = input.modifiers ?? 0;
+      if (input.action === "char") {
+        await cdp.send("Input.dispatchKeyEvent", { type: "char", modifiers, text: input.text ?? "" });
+        return;
+      }
+      const { text, ...codes } = namedKey(input.key);
+      const character = input.action === "down" && (modifiers & ~SHIFT_MODIFIER) === 0 ? text : undefined;
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: input.action === "up" ? "keyUp" : character === undefined ? "rawKeyDown" : "keyDown",
+        modifiers,
+        key: input.key,
+        code: input.code,
+        ...codes,
+        ...(character === undefined ? {} : { text: character, unmodifiedText: character }),
+      });
+      return;
+    }
+    const size = (input.sequence === undefined ? undefined : this.#sizes.get(input.sequence)) ?? PAGE_SIZE;
+    const x = input.x * size.width;
+    const y = input.y * size.height;
+    if (input.action === "wheel") {
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x,
+        y,
+        deltaX: input.deltaX ?? 0,
+        deltaY: input.deltaY ?? 0,
+      });
+      return;
+    }
+    const held = this.#button;
+    if (input.action === "down") this.#button = input.button;
+    if (input.action === "up") this.#button = null;
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: input.action === "move" ? "mouseMoved" : input.action === "down" ? "mousePressed" : "mouseReleased",
+      x,
+      y,
+      button: input.action === "move" ? (held ?? "none") : input.button,
+      buttons:
+        input.action === "down" ? buttonMask(input.button) : input.action === "move" && held ? buttonMask(held) : 0,
+      clickCount: input.action === "move" ? 0 : (input.clickCount ?? 1),
+    });
+  }
+}
+
+const liveView = (page: Page) => page.getByRole("img", { name: t("browser.liveView.label") }).last();
+
+/** Where an element of the sign-in page is on the client's screen: the view letterboxes the frame. */
+async function onScreen(page: Page, tab: Page, selector: string) {
+  await liveView(page).evaluate((element) => element.scrollIntoView({ block: "center" }));
+  const target = await tab.locator(selector).boundingBox();
+  const view = await liveView(page).boundingBox();
+  assert.ok(target && view, `No box for ${selector} or for the live view.`);
+  const size = tab.viewportSize() ?? PAGE_SIZE;
+  const scale = Math.min(view.width / size.width, view.height / size.height);
+  const left = view.x + (view.width - size.width * scale) / 2;
+  const top = view.y + (view.height - size.height * scale) / 2;
+  return { x: left + (target.x + target.width / 2) * scale, y: top + (target.y + target.height / 2) * scale };
+}
+
+async function signInPage(tab: Page) {
+  return await tab.evaluate(() => window.signInPage ?? { agreed: false, email: "" });
+}
+
+/**
+ * The owner signs in through the live view: the view is large, a click (or a tap) on Agree reaches
+ * the page, and typing reaches its email field, then the sign-in ends.
+ */
+async function liveSignIn(browser: Browser, context: BrowserContext, touch: boolean, label: string) {
+  const tabContext = await browser.newContext({ viewport: PAGE_SIZE, deviceScaleFactor: 1 });
+  const tab = await tabContext.newPage();
+  await tab.setContent(SIGN_IN_HTML);
+  const page = await context.newPage();
+  page.on("pageerror", (error) => report.pageErrors.push(error.stack ?? error.message));
+  const host = new SignInHost(tab, page);
+  await host.install();
+  await step(page, `${label}: a click and typing in the sign-in view reach the page`, async () => {
+    await openFlow(page, origin, "&flowHold=1");
+    const signIn = page.getByRole("button", { name: t("connector.googleFlow.signIn"), exact: true });
+    if (touch) await signIn.tap();
+    else await signIn.click();
+    await liveView(page).waitFor({ timeout: UI_WAIT_MS });
+    await page.waitForFunction(() => document.querySelector("canvas")?.width, undefined, { timeout: UI_WAIT_MS });
+    const view = await liveView(page).boundingBox();
+    const screen = page.viewportSize();
+    assert.ok(
+      view && screen && view.width >= screen.width * (touch ? 0.85 : 0.6),
+      `The view is small: ${JSON.stringify(view)}.`,
+    );
+    await screenshot(page, OUT, `${label}-sign-in-view`);
+    const agree = await onScreen(page, tab, "#agree");
+    if (touch) await page.touchscreen.tap(agree.x, agree.y);
+    else await page.mouse.click(agree.x, agree.y);
+    await tab.waitForFunction(() => window.signInPage?.agreed === true, undefined, { timeout: UI_WAIT_MS });
+    const email = await onScreen(page, tab, "#email");
+    if (touch) {
+      await page.touchscreen.tap(email.x, email.y);
+      await page.getByRole("button", { name: t("browser.liveView.keyboard") }).tap();
+      await page.waitForFunction(
+        (name) => document.activeElement?.getAttribute("aria-label") === name,
+        t("browser.liveView.keyboardInput"),
+        { timeout: UI_WAIT_MS },
+      );
+    } else await page.mouse.click(email.x, email.y);
+    await page.keyboard.type("duena@panaderia.es");
+    await tab.waitForFunction(() => window.signInPage?.email === "duena@panaderia.es", undefined, {
+      timeout: UI_WAIT_MS,
+    });
+    assert.deepEqual(await signInPage(tab), { agreed: true, email: "duena@panaderia.es" });
+    await page.evaluate(() => {
+      window.googleFlowSignedIn = true;
+    });
+    await page.getByText("dueña@panaderia.es", { exact: true }).first().waitFor({ timeout: UI_WAIT_MS });
+  });
+  await page.close();
+  await tabContext.close();
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 const server = await createServer({
@@ -192,8 +406,14 @@ try {
 
   await step(page, "Sign in shows the host's page, then the account and the credits", async () => {
     await page.getByRole("button", { name: t("connector.googleFlow.signIn"), exact: true }).click();
-    await page.getByText(t("connector.googleFlow.signInTitle"), { exact: true }).waitFor({ timeout: UI_WAIT_MS });
-    await page.getByText(t("connector.googleFlow.signInHelp"), { exact: true }).waitFor({ timeout: UI_WAIT_MS });
+    await page
+      .getByText(t("connector.googleFlow.signInTitle"), { exact: true })
+      .first()
+      .waitFor({ timeout: UI_WAIT_MS });
+    await page
+      .getByText(t("connector.googleFlow.signInHelp"), { exact: true })
+      .first()
+      .waitFor({ timeout: UI_WAIT_MS });
     await screenshot(page, OUT, "1440-signing-in");
     await page.getByText("dueña@panaderia.es", { exact: true }).first().waitFor({ timeout: UI_WAIT_MS });
     await page
@@ -262,6 +482,9 @@ try {
     await screenshot(phonePage, OUT, "390-connected");
   });
   await phonePage.close();
+
+  await liveSignIn(browser, desktop, false, "1440");
+  await liveSignIn(browser, phone, true, "390");
 
   const adminPage = await phone.newPage();
   adminPage.on("pageerror", (error) => report.pageErrors.push(error.stack ?? error.message));

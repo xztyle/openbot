@@ -26,6 +26,8 @@
 import type { PerformanceReview } from "@openbot/contracts/agent-efficiency";
 import type { SettingsCheckpoint } from "@openbot/contracts/agent-learning";
 import {
+  type BrowserLiveViewEvent,
+  type BrowserLiveViewInput,
   DEFAULT_WORKSPACE_SETTINGS,
   type GoogleFlowConnectorStatus,
   type Routine,
@@ -74,6 +76,21 @@ declare global {
     untrustedHarnessSaves?: unknown[];
     /** The Google Flow settings the client saved, in order. */
     googleFlowHarnessSaves?: unknown[];
+    /**
+     * With `?flow=1`, the host side of the live view of the sign-in page, which the script gives
+     * (`scripts/web-google-flow-e2e.ts`): it streams a real page and dispatches the client's input there.
+     */
+    googleFlowLiveHost?: {
+      start(tabId: string, viewport?: { width: number; height: number }): Promise<void>;
+      stop(): Promise<void>;
+      input(input: BrowserLiveViewInput): Promise<void>;
+    };
+    /** With `?flowHold=1`, the sign-in ends only once the script sets this. */
+    googleFlowSignedIn?: boolean;
+    /** The frames of that page, which the script sends to the client. */
+    googleFlowLiveBridge?: {
+      frame(tabId: string, sequence: number, width: number, height: number, base64: string): void;
+    };
   }
 }
 
@@ -233,7 +250,8 @@ function adminRuntime(mock: ReturnType<typeof createMockOpenBot>): WebAdminRunti
         flowStatus = { ...flowStatus, state: "signing-in", signInTabId: "tab-google-flow", error: null };
       else if (path === GOOGLE_FLOW_CONNECTOR_ROUTES.status && flowStatus.state === "signing-in") {
         signInReads += 1;
-        if (signInReads > 2)
+        // `flowHold=1` keeps the page open until the script says the sign-in finished.
+        if (params.get("flowHold") === "1" ? window.googleFlowSignedIn === true : signInReads > 2)
           flowStatus = {
             ...flowStatus,
             state: "connected",
@@ -490,7 +508,7 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
     ],
   });
   if (routines) seedRoutines(mock);
-  return mockWebRuntimeFor(mock, events, {
+  const web = mockWebRuntimeFor(mock, events, {
     role,
     admin: adminRuntime(mock),
     // The fork host capability is the workspace's own, so a host without the workspace has neither.
@@ -502,6 +520,31 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
     ],
     withoutWorkspace,
   });
+  if (!flow) return web;
+  // The sign-in page's live view: frames of the script's real page, and input back to it.
+  const listeners = new Set<(event: BrowserLiveViewEvent) => void>();
+  window.googleFlowLiveBridge = {
+    frame(tabId, sequence, width, height, base64) {
+      const image = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      for (const listener of listeners) listener({ type: "frame", tabId, sequence, width, height, image });
+    },
+  };
+  return {
+    ...web,
+    browser: {
+      ...web.browser,
+      liveViewHoldsViewport: () => window.googleFlowLiveHost !== undefined,
+      startLiveView: async (tabId, options) => {
+        await window.googleFlowLiveHost?.start(tabId, options?.viewport);
+      },
+      stopLiveView: async () => window.googleFlowLiveHost?.stop(),
+      sendLiveViewInput: async (input) => window.googleFlowLiveHost?.input(input),
+      onLiveViewEvent: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  };
 };
 
 const root = document.getElementById("root");

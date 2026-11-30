@@ -8,6 +8,7 @@ import {
   AlertTitle,
   Button,
   Film,
+  FormDialog,
   Input,
   OctagonX,
   SettingsGroup,
@@ -17,8 +18,9 @@ import {
 } from "@openbot/ui";
 import { createSignal, createUniqueId, Show } from "solid-js";
 import { useText } from "../../text";
+import BrowserLiveView from "../browser/BrowserLiveView";
 import { DangerZone, DetailHeader, type IntegrationStatus, ReadFailedAlert, UNKNOWN_STATUS } from "./IntegrationLayout";
-import { McpSignInPage, type McpSignInPageSource } from "./McpSignInPage";
+import type { McpSignInPageSource } from "./McpSignInPage";
 
 /** The live view of the host's page, which the client shows while the owner signs in. */
 export type GoogleFlowSignInView = Omit<McpSignInPageSource, "tabId">;
@@ -213,12 +215,42 @@ export function GoogleFlowConnectorPanel(props: GoogleFlowConnectorPanelProps) {
                 </Show>
               }
             >
+              {/* The page itself fills a wide window, as a takeover does: Google's sign-in needs room. */}
               <Show
                 when={signingIn() && props.status.signInTabId && props.signInView ? props.status.signInTabId : null}
               >
                 {(tabId) => (
                   <Show when={props.signInView}>
-                    {(view) => <McpSignInPage page={{ ...view(), tabId: tabId() }} />}
+                    {(view) => (
+                      <FormDialog
+                        open
+                        onOpenChange={(open) => {
+                          if (!open && manage()) props.onCancelSignIn();
+                        }}
+                        size="lg"
+                        class="mcp-connect-dialog google-flow-sign-in-dialog"
+                        title={t("connector.googleFlow.signInTitle")}
+                        description={t("connector.googleFlow.signInHelp")}
+                      >
+                        {/* The view fills the window; the host sizes Google's page to it, as for a takeover. */}
+                        <div class="google-flow-sign-in-page">
+                          <BrowserLiveView
+                            runtime={view().runtime}
+                            tabId={tabId()}
+                            active
+                            clipboard={view().clipboard}
+                          />
+                        </div>
+                        <Show when={manage()}>
+                          <div class="mcp-sign-in-page-footer">
+                            <span />
+                            <Button type="button" variant="outline" size="sm" onClick={() => props.onCancelSignIn()}>
+                              {t("common.cancel")}
+                            </Button>
+                          </div>
+                        </Show>
+                      </FormDialog>
+                    )}
                   </Show>
                 )}
               </Show>

@@ -679,7 +679,9 @@ export class InsightService {
     const language = state.briefing.language;
     const goals = state.goals.map((goal) => {
       if (goal.source === "manual" || goal.source === "motion-closed") return goal;
-      const from = goal.createdAt.slice(0, 10);
+      // The day the goal began in the briefing's zone, as the money rows are dated: the UTC day is a
+      // day later in the evening of a zone west of UTC, and the day's sales were then left out.
+      const from = analyticsDate(new Date(goal.createdAt), this.#zone());
       const until = goal.deadline ?? today;
       const rows = state.money.filter(
         (entry) => entry.spaceId === goal.spaceId && entry.date >= from && entry.date <= until,

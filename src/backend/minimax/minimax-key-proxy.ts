@@ -56,6 +56,8 @@ export class MiniMaxKeyProxy {
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
+    // A proxy left running by a service that did not stop it must not keep the process alive.
+    server.unref();
     const address = server.address();
     this.#port = typeof address === "object" && address ? address.port : null;
     this.#server = server;

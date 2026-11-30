@@ -293,13 +293,22 @@ export class GoogleFlowConnectorService {
       : null;
   }
 
-  async #session(args: string[]): Promise<{ outcome: string; authenticated: boolean; email: string | null }> {
+  async #session(args: string[]): Promise<{
+    outcome: string;
+    authenticated: boolean;
+    email: string | null;
+    given: number | null;
+    kept: number | null;
+  }> {
     const run = await this.#deps.cli.runPython(this.#deps.sessionScript, args, { timeoutMs: 4 * 60_000 });
     const record = isDynamicRecord(run.json) ? run.json : {};
+    const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
     return {
       outcome: isString(record.outcome) ? record.outcome : "error",
       authenticated: record.authenticated === true,
       email: isString(record.email) && record.email.length <= 320 ? record.email : null,
+      given: count(record.given),
+      kept: count(record.kept),
     };
   }
 
@@ -374,6 +383,11 @@ export class GoogleFlowConnectorService {
       // A sign-in after a sign-out or with another account replaces the old profile.
       await rm(this.#deps.cli.profileDir, { recursive: true, force: true });
       const result = await this.#session(["import", this.#deps.cli.profileDir, file]);
+      logger.info("Google Flow sign-in handed to gflow's profile.", {
+        outcome: result.outcome,
+        given: result.given,
+        kept: result.kept,
+      });
       await this.#endSignIn(signIn);
       if (result.authenticated) {
         const credits = await this.#readCredits();

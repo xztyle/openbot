@@ -145,11 +145,13 @@ export function GoogleFlowConnectorPanel(props: GoogleFlowConnectorPanelProps) {
                 description={
                   props.status.account ??
                   t(
-                    state() === "checking"
-                      ? "connector.googleFlow.checking"
-                      : signingIn() || state() === "saving"
-                        ? "connector.googleFlow.signingIn"
-                        : "connector.googleFlow.disconnected",
+                    connected()
+                      ? "connector.googleFlow.accountUnknown"
+                      : state() === "checking"
+                        ? "connector.googleFlow.checking"
+                        : signingIn() || state() === "saving"
+                          ? "connector.googleFlow.signingIn"
+                          : "connector.googleFlow.disconnected",
                   )
                 }
               >

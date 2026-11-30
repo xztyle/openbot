@@ -427,6 +427,7 @@ export const messages = {
   "connector.googleFlow.accountDescription":
     "Los agentes usan los créditos de Flow de esta cuenta para los vídeos. Apruebas cada vídeo o grupo de vídeos, salvo que lo hayas pedido tú.",
   "connector.googleFlow.account": "Cuenta de Google",
+  "connector.googleFlow.accountUnknown": "Sesión iniciada",
   "connector.googleFlow.signIn": "Iniciar sesión",
   "connector.googleFlow.signInAgain": "Volver a entrar",
   "connector.googleFlow.renew": "Renovar",

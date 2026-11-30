@@ -455,6 +455,7 @@ export const messages = defineMessages("connector", {
   "connector.googleFlow.accountDescription":
     "Agents use this account's Flow credits for videos. You approve each video or set of videos unless you asked for it yourself.",
   "connector.googleFlow.account": "Google account",
+  "connector.googleFlow.accountUnknown": "Signed in",
   "connector.googleFlow.signIn": "Sign in",
   "connector.googleFlow.signInAgain": "Sign in again",
   "connector.googleFlow.renew": "Renew",

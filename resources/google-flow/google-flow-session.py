@@ -18,10 +18,12 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
 # gflow's library logs go to stdout when no CLI configured them: send everything but the answer to stderr.
+SESSION_DAYS = 30
 ANSWER = sys.stdout
 sys.stdout = sys.stderr
 
@@ -44,8 +46,10 @@ def cookie_for_playwright(raw):
     if same_site in ("Strict", "Lax", "None"):
         cookie["sameSite"] = same_site
     expires = raw.get("expires")
-    if isinstance(expires, (int, float)) and expires > 0:
-        cookie["expires"] = float(expires)
+    # A session cookie (no expiry) lives only while one browser runs: Chrome drops it when the import
+    # closes, and Flow's own app session is one. It gets 30 days here; Google and Flow renew their
+    # cookies on each visit, as `gflow auth renew` does.
+    cookie["expires"] = float(expires) if isinstance(expires, (int, float)) and expires > 0 else time.time() + SESSION_DAYS * 86400
     return cookie
 
 
@@ -80,8 +84,19 @@ async def import_cookies(profile_dir, cookies_file):
             await context.add_cookies(cookies)
         finally:
             await context.close()
+        # What Chrome kept on disk, read by a new launch: the count the next gflow run will see.
+        context = await playwright.chromium.launch_persistent_context(
+            **login_launch_kwargs(profile_dir, headless=True, channel="chrome")
+        )
+        try:
+            kept = len(await context.cookies())
+        finally:
+            await context.close()
     (profile_dir / ".gflow_browser_strategy").write_text("chrome", encoding="utf-8")
-    return await check(profile_dir)
+    result = await check(profile_dir)
+    result["given"] = len(cookies)
+    result["kept"] = kept
+    return result
 
 
 def main():

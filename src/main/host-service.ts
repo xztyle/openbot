@@ -48,6 +48,7 @@ import { createOpenBotLogger, toLogValue } from "@openbot/logging";
 import { agentEventAttentionChannel } from "@openbot/team-client/agent-notifications";
 import { Cause, Context, Deferred, Effect, Fiber, Layer, ManagedRuntime, Result, Semaphore } from "effect";
 import type { AgentService } from "../backend/agent-service";
+import { BrowserOperationError } from "../backend/browser-effects";
 import type { ChannelService } from "../backend/channel-service";
 import { type ChannelViewer, canSeeChannel, channelViewer } from "../backend/channel-visibility";
 import type { TeamChatStore } from "../backend/team-chat-store";
@@ -337,8 +338,25 @@ export class HostService extends EventEmitter<HostEvents> {
         }
       },
     });
+    // Google Flow's sign-in window is not a tab of this browser; its live view is routed to it.
+    const signInWindow = options.googleFlowConnector;
     this.#browserView = new BrowserViewGateway({
-      browser: options.browser,
+      browser: signInWindow
+        ? {
+            startView: (tabId, onFrame, onEnded, viewOptions) =>
+              signInWindow.ownsView(tabId)
+                ? signInWindow
+                    .startView(tabId, onFrame, onEnded, viewOptions)
+                    .pipe(Effect.mapError(({ cause }) => new BrowserOperationError({ cause })))
+                : options.browser.startView(tabId, onFrame, onEnded, viewOptions),
+            dispatchViewInput: (tabId, input, onContextMenu) =>
+              signInWindow.ownsView(tabId)
+                ? signInWindow.dispatchViewInput(tabId, input)
+                : options.browser.dispatchViewInput(tabId, input, onContextMenu),
+            copyViewSelection: (tabId, max) =>
+              signInWindow.ownsView(tabId) ? Effect.succeed(null) : options.browser.copyViewSelection(tabId, max),
+          }
+        : options.browser,
       authenticate: (token) => options.store.authenticate(token),
       onInput: () => {
         this.#lastBrowserViewInputAt = Date.now();

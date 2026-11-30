@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, rm } from "node:fs/promises";
@@ -150,6 +150,15 @@ export class GoogleFlowCli {
     );
     this.#sessionQueue = next.catch(() => undefined);
     return next;
+  }
+
+  /**
+   * Starts a long-running Python script of gflow's environment with pipes, such as the sign-in window
+   * (`google-flow-session.py signin`). It gets the same clean environment and display as a gflow run.
+   */
+  async spawnPython(script: string, args: readonly string[]): Promise<ChildProcessWithoutNullStreams> {
+    const env = await this.#env(undefined);
+    return spawn(this.python, ["-I", script, ...args], { cwd: join(this.root, "home"), env, stdio: "pipe" });
   }
 
   async close(): Promise<void> {

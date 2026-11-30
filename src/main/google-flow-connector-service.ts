@@ -2,58 +2,30 @@
 // the optional keys (`google-flow-connector-v1`, Settings > Connectors > Google Flow).
 
 import { existsSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { GoogleFlowConnectorKeysInput, GoogleFlowConnectorStatus, SecretActor } from "@openbot/contracts/ipc";
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, registerSecretValue, toLogValue } from "@openbot/logging";
 import { Effect, Schema } from "effect";
-import { runCauseEffect } from "../backend/effect-boundary";
+import type { BrowserScreencastFrame, BrowserViewportInput } from "../backend/browser-cdp";
 import {
   GOOGLE_FLOW_KEY_NAMES,
   GOOGLE_FLOW_PROFILE,
   type GoogleFlowCli,
   type GoogleFlowKey,
 } from "../backend/google-flow/google-flow-cli";
+import { type GoogleFlowSignInResult, GoogleFlowSignInWindow } from "./google-flow-sign-in-window";
 
 const logger = createOpenBotLogger("google-flow-connector");
 
-/** Flow's own page: Google's sign-in, then the Flow editor. gflow's login opens the same address. */
-const FLOW_URL = "https://labs.google/fx/tools/flow?hl=en";
-const SIGN_IN_POLL_MS = 2_000;
-/** After the session cookies appear, Google and Flow still set a few: wait before taking them. */
-const SIGN_IN_SETTLE_MS = 4_000;
 const SIGN_IN_LIMIT_MS = 20 * 60_000;
-/** The cookies of the sign-in that gflow's profile keeps: Google's and Flow's own. */
-const KEPT_DOMAINS = /(?:^|\.)(?:google\.com|labs\.google|googleapis\.com|googleusercontent\.com)$/u;
 
 type State = "unavailable" | "not-connected" | "checking" | "signing-in" | "saving" | "connected" | "expired" | "error";
 
-/** A cookie of the sign-in page, as the host's browser reads it. */
-export interface GoogleFlowSignInCookie {
-  name: string;
-  value: string;
-  domain?: string | undefined;
-  path?: string | undefined;
-  secure?: boolean | undefined;
-  httpOnly?: boolean | undefined;
-  session?: boolean | undefined;
-  expirationDate?: number | undefined;
-  sameSite?: string | undefined;
-}
-
-/** What the sign-in needs of the host's browser (`BrowserHost`): a private page, its cookies, its close. */
-export interface GoogleFlowSignInBrowser {
-  openPrivate(url: string): Effect.Effect<{ id: string }, { readonly cause: unknown }>;
-  privateTab(tabId: string): string | null;
-  privateCookies(tabId: string): Effect.Effect<readonly GoogleFlowSignInCookie[], { readonly cause: unknown }>;
-  close(tabId: string): Effect.Effect<void, { readonly cause: unknown }>;
-}
-
 export interface GoogleFlowConnectorDependencies {
   cli: GoogleFlowCli;
-  browser: GoogleFlowSignInBrowser;
   /** The shared vault keys that only the host reads. */
   keys: {
     read: (name: string) => string | null;
@@ -65,9 +37,8 @@ export interface GoogleFlowConnectorDependencies {
 }
 
 interface SignIn {
-  tabId: string;
-  timer: ReturnType<typeof setTimeout> | null;
-  deadline: number;
+  window: GoogleFlowSignInWindow;
+  timer: ReturnType<typeof setTimeout>;
   stopped: boolean;
 }
 
@@ -80,12 +51,12 @@ export class GoogleFlowConnectorFailed extends Schema.TaggedError<GoogleFlowConn
 const failed = (text: string) => Effect.fail(new GoogleFlowConnectorFailed({ cause: new Error(text) }));
 
 /**
- * The owner signs in to Google and Flow on a private page of this host's browser, which they watch and
- * use through its live view: the same page and view as a provider's sign-in on a server. The live view
- * shows only this browser's own pages, so gflow's own sign-in window (`gflow auth login`) cannot be
- * shown; instead, once Google and Flow have set their session cookies, the host hands them to gflow's
- * Chrome profile (`google-flow-session.py import`), closes the page (which clears its session), and
- * asks Flow whether the profile works. The cookies never leave the host and never reach an agent.
+ * The owner signs in with gflow's own Chrome, as `gflow auth login --browser chrome` does, on the
+ * host's private display (`GoogleFlowSignInWindow`). Atelier's live view shows that window and takes
+ * the owner's pointer and keys, like a takeover of Atelier's own browser, so the session, its cookies
+ * and Flow's own app state are made in gflow's profile and never copied from another browser. Once
+ * Flow shows its app, the host closes Chrome (it writes its cookies) and asks Flow whether the profile
+ * works. The session never leaves the host and never reaches an agent.
  */
 export class GoogleFlowConnectorService {
   readonly #deps: GoogleFlowConnectorDependencies;
@@ -122,13 +93,23 @@ export class GoogleFlowConnectorService {
     if (!canManage) return yield* failed(sourceText("error.connector.googleFlowOwnerOnly"));
     if (!this.#deps.cli.available()) return this.status(canManage);
     if (this.#signIn) return this.status(canManage);
-    const tab = yield* this.#deps.browser
-      .openPrivate(FLOW_URL)
-      .pipe(Effect.mapError((error) => new GoogleFlowConnectorFailed({ cause: error.cause })));
-    this.#signIn = { tabId: tab.id, timer: null, deadline: Date.now() + SIGN_IN_LIMIT_MS, stopped: false };
+    // A new sign-in replaces the profile: an old or half-made session must not mix with it.
+    yield* Effect.promise(() => rm(this.#deps.cli.profileDir, { recursive: true, force: true }));
+    const process = yield* Effect.tryPromise({
+      try: () => this.#deps.cli.spawnPython(this.#deps.sessionScript, ["signin", this.#deps.cli.profileDir]),
+      catch: (cause) => new GoogleFlowConnectorFailed({ cause }),
+    });
+    const signIn: SignIn = {
+      window: new GoogleFlowSignInWindow(process, () => void this.#finish(signIn)),
+      timer: setTimeout(() => void this.#timeOut(signIn), SIGN_IN_LIMIT_MS),
+      stopped: false,
+    };
+    signIn.timer.unref?.();
+    this.#signIn = signIn;
     this.#state = "signing-in";
     this.#error = null;
-    this.#schedule(this.#signIn, SIGN_IN_POLL_MS);
+    this.#account = null;
+    this.#credits = null;
     return this.status(canManage);
   }).bind(this);
 
@@ -221,7 +202,7 @@ export class GoogleFlowConnectorService {
 
   #snapshot(state: State, canManage: boolean): GoogleFlowConnectorStatus {
     const read = (key: GoogleFlowKey) => this.#deps.keys.read(GOOGLE_FLOW_KEY_NAMES[key])?.trim() || null;
-    const signInTab = this.#signIn ? this.#deps.browser.privateTab(this.#signIn.tabId) : null;
+    const signInTab = this.#signIn && !this.#signIn.window.ended ? this.#signIn.window.tabId : null;
     return {
       state,
       account: state === "connected" || state === "expired" ? this.#account : null,
@@ -293,103 +274,26 @@ export class GoogleFlowConnectorService {
       : null;
   }
 
-  async #session(args: string[]): Promise<{
-    outcome: string;
-    authenticated: boolean;
-    email: string | null;
-    given: number | null;
-    kept: number | null;
-  }> {
+  async #session(args: string[]): Promise<GoogleFlowSignInResult> {
     const run = await this.#deps.cli.runPython(this.#deps.sessionScript, args, { timeoutMs: 4 * 60_000 });
     const record = isDynamicRecord(run.json) ? run.json : {};
-    const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
     return {
       outcome: isString(record.outcome) ? record.outcome : "error",
       authenticated: record.authenticated === true,
       email: isString(record.email) && record.email.length <= 320 ? record.email : null,
-      given: count(record.given),
-      kept: count(record.kept),
     };
   }
 
-  #schedule(signIn: SignIn, delay: number): void {
-    signIn.timer = setTimeout(() => void this.#poll(signIn), delay);
-    signIn.timer.unref?.();
-  }
-
-  /** Watches the sign-in page until Google and Flow have set their session. */
-  async #poll(signIn: SignIn): Promise<void> {
+  /** Flow shows its app: close Chrome so it writes the session, then check the profile. */
+  async #finish(signIn: SignIn): Promise<void> {
     if (signIn.stopped || this.#signIn !== signIn) return;
-    if (Date.now() > signIn.deadline) {
-      await this.#endSignIn();
-      this.#state = this.#account ? "expired" : "not-connected";
-      this.#error = sourceText("error.connector.googleFlowSignInTimeout");
-      return;
-    }
-    const cookies = await runCauseEffect(this.#deps.browser.privateCookies(signIn.tabId)).catch(() => null);
-    if (signIn.stopped || this.#signIn !== signIn) return;
-    if (!cookies) {
-      await this.#endSignIn();
-      this.#state = "not-connected";
-      this.#error = sourceText("error.connector.googleFlowSignInClosed");
-      void this.#startCheck();
-      return;
-    }
-    const google = cookies.some(
-      (cookie) => cookie.name === "SAPISID" && /(?:^|\.)google\.com$/u.test(cookie.domain ?? ""),
-    );
-    const flow = cookies.some(
-      (cookie) =>
-        ((cookie.name === "OSID" || cookie.name === "__Secure-OSID") &&
-          /flow\.google\.com$/u.test(cookie.domain ?? "")) ||
-        (cookie.name === "__Secure-next-auth.session-token" && /labs\.google$/u.test(cookie.domain ?? "")),
-    );
-    if (!google || !flow) {
-      this.#schedule(signIn, SIGN_IN_POLL_MS);
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, SIGN_IN_SETTLE_MS));
-    if (signIn.stopped || this.#signIn !== signIn) return;
-    const final = (await runCauseEffect(this.#deps.browser.privateCookies(signIn.tabId)).catch(() => null)) ?? cookies;
+    signIn.stopped = true;
+    clearTimeout(signIn.timer);
     this.#state = "saving";
-    await this.#handOver(signIn, final);
-  }
-
-  /** Puts the sign-in's cookies into gflow's profile, closes the page and checks the session. */
-  async #handOver(signIn: SignIn, cookies: readonly GoogleFlowSignInCookie[]): Promise<void> {
-    const kept = cookies
-      .filter((cookie) => KEPT_DOMAINS.test((cookie.domain ?? "").replace(/^\./u, "")))
-      .map((cookie) => ({
-        name: cookie.name,
-        value: cookie.value,
-        domain: cookie.domain ?? "",
-        path: cookie.path ?? "/",
-        secure: cookie.secure === true,
-        httpOnly: cookie.httpOnly === true,
-        sameSite:
-          cookie.sameSite === "strict"
-            ? "Strict"
-            : cookie.sameSite === "lax"
-              ? "Lax"
-              : cookie.sameSite === "no_restriction"
-                ? "None"
-                : undefined,
-        ...(cookie.session || !cookie.expirationDate ? {} : { expires: cookie.expirationDate }),
-      }));
-    const runDir = await this.#deps.cli.makeRunDir();
     try {
-      const file = join(runDir, "in", "cookies.json");
-      await writeFile(file, JSON.stringify(kept), { mode: 0o600 });
-      // A sign-in after a sign-out or with another account replaces the old profile.
-      await rm(this.#deps.cli.profileDir, { recursive: true, force: true });
-      const result = await this.#session(["import", this.#deps.cli.profileDir, file]);
-      logger.info("Google Flow sign-in handed to gflow's profile.", {
-        outcome: result.outcome,
-        given: result.given,
-        kept: result.kept,
-      });
-      await this.#endSignIn(signIn);
-      if (result.authenticated) {
+      const result = await signIn.window.close();
+      logger.info("Google Flow sign-in window closed.", { outcome: result?.outcome ?? "none" });
+      if (result?.authenticated) {
         const credits = await this.#readCredits();
         this.#state = "connected";
         this.#account = result.email;
@@ -401,27 +305,55 @@ export class GoogleFlowConnectorService {
         this.#credits = null;
         this.#error = sourceText("error.connector.googleFlowNotAccepted");
       }
-    } catch (error) {
-      logger.warn("Google Flow sign-in hand-over failed.", { error: toLogValue(error) });
-      await this.#endSignIn(signIn);
-      this.#state = "error";
-      this.#error = sourceText("error.connector.googleFlowNotAccepted");
     } finally {
       this.#checked = true;
-      await this.#deps.cli.removeRunDir(runDir);
+      if (this.#signIn === signIn) this.#signIn = null;
     }
   }
 
-  async #endSignIn(only?: SignIn): Promise<void> {
+  async #timeOut(signIn: SignIn): Promise<void> {
+    if (signIn.stopped || this.#signIn !== signIn) return;
+    await this.#endSignIn();
+    this.#state = "not-connected";
+    this.#error = sourceText("error.connector.googleFlowSignInTimeout");
+  }
+
+  async #endSignIn(): Promise<void> {
     const signIn = this.#signIn;
-    if (!signIn || (only && only !== signIn)) return;
+    if (!signIn) return;
     signIn.stopped = true;
-    if (signIn.timer) clearTimeout(signIn.timer);
+    clearTimeout(signIn.timer);
     this.#signIn = null;
     if (this.#state === "signing-in" || this.#state === "saving") this.#state = "checking";
-    // Closing the page clears its private session: the cookies stay only in gflow's profile.
-    await runCauseEffect(this.#deps.browser.close(signIn.tabId)).catch(() => undefined);
+    await signIn.window.cancel();
   }
+
+  /** The live view of the sign-in window, which the host's view gateway routes here by its id. */
+  ownsView(tabId: string): boolean {
+    return this.#signIn?.window.tabId === tabId && !this.#signIn.window.ended;
+  }
+
+  readonly startView = (
+    tabId: string,
+    onFrame: (frame: BrowserScreencastFrame) => void,
+    onEnded?: (reason: string) => void,
+    options: { viewport?: { width: number; height: number } | undefined } = {},
+  ) =>
+    Effect.suspend(() => {
+      const window = this.#signIn?.window;
+      if (!window || window.tabId !== tabId || window.ended)
+        return Effect.fail(
+          new GoogleFlowConnectorFailed({ cause: new Error(sourceText("error.connector.googleFlowSignInClosed")) }),
+        );
+      const stop = window.startView(onFrame, onEnded, options.viewport);
+      return Effect.succeed(() => Effect.sync(stop));
+    });
+
+  readonly dispatchViewInput = (tabId: string, input: BrowserViewportInput) =>
+    Effect.sync(() => {
+      const window = this.#signIn?.window;
+      if (window?.tabId === tabId) window.input(input);
+    });
 }
 
 /** gflow takes https, or plain http only for this computer (a local Whisper server). */

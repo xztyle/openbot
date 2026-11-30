@@ -1,56 +1,48 @@
 # The Google session of gflow-cli's Chrome profile, for Atelier's Google Flow connector
-# (src/backend/google-flow/google-flow-account.ts). It runs with the Python of gflow's own
-# environment, which has Playwright and gflow_cli:
+# (src/main/google-flow-connector-service.ts). It runs with the Python of gflow's own environment,
+# which has Playwright and gflow_cli:
 #
-#   python -I google-flow-session.py import PROFILE_DIR COOKIES_FILE
+#   python -I google-flow-session.py signin PROFILE_DIR
 #   python -I google-flow-session.py status PROFILE_DIR
 #
-# `import` puts the cookies of a finished Google and Flow sign-in into the profile with the system
-# Chrome that gflow uses, so Chrome stores them itself, marks the profile as a Chrome profile, and
-# then checks it as `status` does. The owner signs in on a private page of Atelier's own browser
-# (its live view), because the live view shows only Atelier's own pages, not gflow's Chrome window.
-# The cookies file is removed as soon as it is read.
+# `signin` is `gflow auth login --browser chrome` with a remote screen: it starts the same system
+# Chrome on the same profile with the same launch settings (gflow's `login_launch_kwargs`), visible
+# on the host's private display, and opens Flow. The owner signs in through Atelier's live view: this
+# process streams the page's frames and dispatches the owner's pointer and keys, as Atelier's own
+# browser does for a takeover. So the whole session (cookies, storage, Flow's own app state) is made
+# by gflow's Chrome itself and stays in its profile; nothing is copied from another browser.
+#
+# The protocol is JSON lines. Atelier sends on stdin:
+#   {"type": "view", "width": W, "height": H}   start the frames at this page size
+#   {"type": "stop"}                             stop the frames
+#   {"type": "cdp", "method": M, "params": P}    one input command (Input.*)
+#   {"type": "close"}                            close Chrome (its cookies are written) and check
+# and reads on stdout:
+#   {"type": "frame", "data": base64 jpeg, "width": W, "height": H}
+#   {"type": "ready"}            Google and Flow are signed in: Flow shows its app, not its public page
+#   {"type": "closed", "outcome": ..., "authenticated": bool, "email": str|null}
+# An end of stdin closes Chrome with no check.
 #
 # `status` asks Flow whether the profile's session works (gflow's own check: no credits) and prints
-# one JSON object: {"outcome": ..., "authenticated": bool, "email": str|null}. Nothing else is
-# printed on stdout, and no cookie value is ever printed.
+# one JSON object: {"outcome": ..., "authenticated": bool, "email": str|null}.
+# No cookie value is ever printed.
 import asyncio
 import json
-import os
 import sys
-import time
 from pathlib import Path
-
+from urllib.parse import urlsplit
 
 # gflow's library logs go to stdout when no CLI configured them: send everything but the answer to stderr.
-SESSION_DAYS = 30
 ANSWER = sys.stdout
 sys.stdout = sys.stderr
 
+FLOW_URL = "https://labs.google/fx/tools/flow?hl=en"
+READY_CHECKS = 3
+
 
 def emit(value):
-    ANSWER.write(json.dumps(value))
+    ANSWER.write(json.dumps(value) + "\n")
     ANSWER.flush()
-
-
-def cookie_for_playwright(raw):
-    cookie = {
-        "name": str(raw["name"]),
-        "value": str(raw["value"]),
-        "domain": str(raw["domain"]),
-        "path": str(raw.get("path") or "/"),
-        "secure": bool(raw.get("secure")),
-        "httpOnly": bool(raw.get("httpOnly")),
-    }
-    same_site = raw.get("sameSite")
-    if same_site in ("Strict", "Lax", "None"):
-        cookie["sameSite"] = same_site
-    expires = raw.get("expires")
-    # A session cookie (no expiry) lives only while one browser runs: Chrome drops it when the import
-    # closes, and Flow's own app session is one. It gets 30 days here; Google and Flow renew their
-    # cookies on each visit, as `gflow auth renew` does.
-    cookie["expires"] = float(expires) if isinstance(expires, (int, float)) and expires > 0 else time.time() + SESSION_DAYS * 86400
-    return cookie
 
 
 async def check(profile_dir):
@@ -63,60 +55,167 @@ async def check(profile_dir):
     return {"outcome": str(result.outcome.value), "authenticated": bool(result.authenticated), "email": email}
 
 
-async def import_cookies(profile_dir, cookies_file):
+def signed_in(cookies, url):
+    """Google's and Flow's session cookies are there, and the tab shows Flow's app, not its public page."""
+    names = {(cookie["name"], cookie["domain"].lstrip(".")) for cookie in cookies}
+    google = any(name == "SAPISID" and domain.endswith("google.com") for name, domain in names)
+    flow = any(name in ("OSID", "__Secure-OSID") and domain == "flow.google.com" for name, domain in names) or any(
+        name == "__Secure-next-auth.session-token" and domain.endswith("labs.google") for name, domain in names
+    )
+    parts = urlsplit(url)
+    app = (parts.hostname == "flow.google.com" and not parts.path.startswith("/about")) or (
+        parts.hostname == "labs.google" and parts.path.startswith("/fx/") and "/about" not in parts.path
+    )
+    return google and flow and app
+
+
+async def read_lines(queue):
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    while True:
+        line = await reader.readline()
+        if not line:
+            await queue.put(None)
+            return
+        try:
+            await queue.put(json.loads(line))
+        except ValueError:
+            continue
+
+
+async def signin(profile_dir):
     from gflow_cli.auth.internal_chromium import login_launch_kwargs
     from playwright.async_api import async_playwright
 
-    try:
-        cookies = [cookie_for_playwright(raw) for raw in json.loads(Path(cookies_file).read_text("utf-8"))]
-    finally:
-        try:
-            os.unlink(cookies_file)
-        except OSError:
-            pass
     profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    queue = asyncio.Queue()
+    reader = asyncio.create_task(read_lines(queue))
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
-            **login_launch_kwargs(profile_dir, headless=True, channel="chrome")
+            **login_launch_kwargs(profile_dir, headless=False, channel="chrome")
         )
-        try:
-            await context.clear_cookies()
-            await context.add_cookies(cookies)
-        finally:
-            await context.close()
-        # What Chrome kept on disk, read by a new launch: the count the next gflow run will see.
-        context = await playwright.chromium.launch_persistent_context(
-            **login_launch_kwargs(profile_dir, headless=True, channel="chrome")
-        )
-        try:
-            kept = len(await context.cookies())
-        finally:
-            await context.close()
+        state = {"page": context.pages[0] if context.pages else await context.new_page(), "cdp": None, "view": None}
+
+        async def on_frame(cdp, frame):
+            try:
+                await cdp.send("Page.screencastFrameAck", {"sessionId": frame["sessionId"]})
+            except Exception:  # noqa: BLE001 - a frame of a page that went away
+                return
+            if state["cdp"] is not cdp:
+                return
+            meta = frame.get("metadata") or {}
+            emit(
+                {
+                    "type": "frame",
+                    "data": frame["data"],
+                    "width": round(meta.get("deviceWidth") or 0),
+                    "height": round(meta.get("deviceHeight") or 0),
+                }
+            )
+
+        async def watch(page):
+            """Streams `page`: the sign-in's own tab, or the popup it opened while that is open."""
+            old = state["cdp"]
+            state["cdp"] = None
+            if old is not None:
+                try:
+                    await old.send("Page.stopScreencast")
+                    await old.detach()
+                except Exception:  # noqa: BLE001
+                    pass
+            state["page"] = page
+            if state["view"] is None or page.is_closed():
+                return
+            cdp = await context.new_cdp_session(page)
+            cdp.on("Page.screencastFrame", lambda frame: asyncio.ensure_future(on_frame(cdp, frame)))
+            width, height = state["view"]
+            await cdp.send(
+                "Emulation.setDeviceMetricsOverride",
+                {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
+            )
+            state["cdp"] = cdp
+            await cdp.send(
+                "Page.startScreencast",
+                {"format": "jpeg", "quality": 70, "maxWidth": 1600, "maxHeight": 1600, "everyNthFrame": 1},
+            )
+
+        def on_page(page):
+            asyncio.ensure_future(watch(page))
+
+            def back(_page=page):
+                if state["page"] is _page:
+                    rest = [other for other in context.pages if not other.is_closed()]
+                    if rest:
+                        asyncio.ensure_future(watch(rest[-1]))
+
+            page.on("close", lambda _p: back())
+
+        context.on("page", on_page)
+        await state["page"].goto(FLOW_URL, wait_until="domcontentloaded")
+
+        async def watch_sign_in():
+            seen = 0
+            while True:
+                await asyncio.sleep(2)
+                try:
+                    pages = [page for page in context.pages if not page.is_closed()]
+                    url = pages[0].url if pages else ""
+                    seen = seen + 1 if signed_in(await context.cookies(), url) else 0
+                except Exception:  # noqa: BLE001 - Chrome is closing
+                    return
+                if seen == READY_CHECKS:
+                    emit({"type": "ready"})
+
+        watcher = asyncio.create_task(watch_sign_in())
+        check_after = False
+        while True:
+            message = await queue.get()
+            if message is None:
+                break
+            kind = message.get("type")
+            if kind == "close":
+                check_after = True
+                break
+            if kind == "view":
+                state["view"] = (max(320, int(message.get("width") or 1280)), max(320, int(message.get("height") or 800)))
+                await watch(state["page"])
+            elif kind == "stop":
+                state["view"] = None
+                await watch(state["page"])
+            elif kind == "cdp" and state["cdp"] is not None and str(message.get("method", "")).startswith("Input."):
+                try:
+                    await state["cdp"].send(message["method"], message.get("params") or {})
+                except Exception:  # noqa: BLE001 - one input that the page did not take
+                    pass
+        watcher.cancel()
+        reader.cancel()
+        # Closing the context closes Chrome the way gflow's login does, and Chrome writes its cookies.
+        await context.close()
+    if not check_after:
+        return None
     (profile_dir / ".gflow_browser_strategy").write_text("chrome", encoding="utf-8")
-    result = await check(profile_dir)
-    result["given"] = len(cookies)
-    result["kept"] = kept
-    return result
+    return await check(profile_dir)
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("import", "status"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("signin", "status"):
         emit({"outcome": "usage", "authenticated": False, "email": None})
         return 2
     profile_dir = Path(sys.argv[2])
     try:
-        if sys.argv[1] == "import":
-            if len(sys.argv) != 4:
-                emit({"outcome": "usage", "authenticated": False, "email": None})
-                return 2
-            result = asyncio.run(import_cookies(profile_dir, sys.argv[3]))
-        else:
-            if not (profile_dir / ".gflow_browser_strategy").exists():
-                emit({"outcome": "no_session", "authenticated": False, "email": None})
-                return 1
-            result = asyncio.run(check(profile_dir))
+        if sys.argv[1] == "signin":
+            result = asyncio.run(signin(profile_dir))
+            if result is None:
+                return 0
+            emit({"type": "closed", **result})
+            return 0 if result["authenticated"] else 1
+        if not (profile_dir / ".gflow_browser_strategy").exists():
+            emit({"outcome": "no_session", "authenticated": False, "email": None})
+            return 1
+        result = asyncio.run(check(profile_dir))
     except Exception as error:  # noqa: BLE001 - one plain answer for the host
-        emit({"outcome": "error", "authenticated": False, "email": None, "error": type(error).__name__})
+        emit({"type": "closed", "outcome": "error", "authenticated": False, "email": None, "error": type(error).__name__})
         return 1
     emit(result)
     return 0 if result["authenticated"] else 1

@@ -29,7 +29,6 @@ import { AGENT_PROVIDERS, type AgentEvent } from "@openbot/contracts/ipc";
 import { teeLogLines } from "@openbot/logging";
 import { Effect } from "effect";
 import type { AgentBrowserHost } from "../src/backend/agent/turn-lifecycle";
-import type { GoogleFlowSignInBrowser } from "../src/main/google-flow-connector-service";
 
 const OUT = resolve(import.meta.dirname, "../.openbot-build/google-flow-e2e");
 const root = await mkdtemp(join(tmpdir(), "openbot-google-flow-"));
@@ -130,21 +129,42 @@ process.exit(2);
 const FAKE_PYTHON = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
-const [, , , , mode, profile, cookies] = process.argv;
-const answer = (value) => process.stdout.write(JSON.stringify(value));
-if (mode === "import") {
-  const list = JSON.parse(fs.readFileSync(cookies, "utf8"));
-  fs.unlinkSync(cookies);
+const [, , , , mode, profile] = process.argv;
+const answer = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+if (mode === "signin") {
+  // gflow's Chrome on the profile: a frame for each view, the owner's input logged, Flow signed in
+  // once a click reached the page, and the session written to the profile when Chrome closes.
   fs.mkdirSync(path.join(profile, "Default"), { recursive: true });
-  fs.writeFileSync(path.join(profile, "Default", "Cookies"), JSON.stringify(list));
-  fs.writeFileSync(path.join(profile, ".gflow_browser_strategy"), "chrome");
-  const ok = list.some((cookie) => cookie.name === "SAPISID") && list.every((cookie) => !/example\\.org/.test(cookie.domain));
+  const log = process.env.OPENBOT_GFLOW_FAKE_LOG + ".signin";
+  let clicked = false;
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let at;
+    while ((at = buffer.indexOf("\\n")) >= 0) {
+      const message = JSON.parse(buffer.slice(0, at));
+      buffer = buffer.slice(at + 1);
+      fs.appendFileSync(log, JSON.stringify(message) + "\\n");
+      if (message.type === "view") answer({ type: "frame", data: Buffer.from("jpeg").toString("base64"), width: message.width, height: message.height });
+      if (message.type === "cdp" && message.params && message.params.type === "mousePressed" && !clicked) {
+        clicked = true;
+        setTimeout(() => answer({ type: "ready" }), 50);
+      }
+      if (message.type === "close") {
+        fs.writeFileSync(path.join(profile, "Default", "Cookies"), ${JSON.stringify(COOKIE_SECRET)});
+        fs.writeFileSync(path.join(profile, ".gflow_browser_strategy"), "chrome");
+        answer({ type: "closed", outcome: "authenticated", authenticated: true, email: "owner@example.com" });
+        process.exit(0);
+      }
+    }
+  });
+  process.stdin.on("end", () => process.exit(0));
+} else {
+  const ok = fs.existsSync(path.join(profile, ".gflow_browser_strategy"));
   answer({ outcome: ok ? "authenticated" : "no_session", authenticated: ok, email: ok ? "owner@example.com" : null });
   process.exit(ok ? 0 : 1);
 }
-const ok = fs.existsSync(path.join(profile, ".gflow_browser_strategy"));
-answer({ outcome: ok ? "authenticated" : "no_session", authenticated: ok, email: ok ? "owner@example.com" : null });
-process.exit(ok ? 0 : 1);
 `;
 
 const FAKE_CODEX = `#!/usr/bin/env node
@@ -418,64 +438,9 @@ try {
   const mediaFolder = join(agent.workspacePath, "media");
   const runsFolder = join(userData, "google-flow", "runs");
 
-  // 7. The owner's sign-in, through a fake private page whose cookies appear after two reads.
-  const pageCookies = [
-    {
-      name: "SAPISID",
-      value: COOKIE_SECRET,
-      domain: ".google.com",
-      path: "/",
-      secure: true,
-      httpOnly: false,
-      session: false,
-      expirationDate: 2_000_000_000,
-      sameSite: "no_restriction",
-    },
-    {
-      name: "__Secure-OSID",
-      value: `${COOKIE_SECRET}-osid`,
-      domain: "flow.google.com",
-      path: "/",
-      secure: true,
-      httpOnly: true,
-      session: true,
-      sameSite: "lax",
-    },
-    {
-      name: "tracker",
-      value: "elsewhere",
-      domain: ".example.org",
-      path: "/",
-      secure: false,
-      httpOnly: false,
-      session: true,
-      sameSite: "unspecified",
-    },
-  ];
-  let reads = 0;
-  let pageOpen = false;
-  let opened = "";
-  const fakeBrowser: GoogleFlowSignInBrowser = {
-    openPrivate: (url: string) =>
-      Effect.sync(() => {
-        opened = url;
-        pageOpen = true;
-        return { id: "tab-sign-in" };
-      }),
-    privateTab: (tabId: string) => (pageOpen ? tabId : null),
-    privateCookies: () =>
-      Effect.sync(() => {
-        reads += 1;
-        return reads < 3 ? pageCookies.slice(2) : pageCookies;
-      }),
-    close: () =>
-      Effect.sync(() => {
-        pageOpen = false;
-      }),
-  };
+  // 7. The owner's sign-in, in gflow's own Chrome (a fake one) through the live view.
   const connector = new GoogleFlowConnectorService({
     cli,
-    browser: fakeBrowser,
     keys: {
       read: (name) => agentApiKeys.readNow("shared", null, name),
       save: (name, value, actor) => agentApiKeys.ledger.save("shared", name, value, actor),
@@ -489,30 +454,68 @@ try {
   pass("The first status read checks the profile", first.state === "checking" || first.state === "not-connected");
   await waitFor("the first check", () => connector.status(true).state === "not-connected");
   await assert.rejects(runCauseEffect(connector.signIn(false)), /Only the owner/u);
-  pass("An admin who is not the owner cannot sign in", !pageOpen);
+  pass("An admin who is not the owner cannot sign in", connector.status(true).state !== "signing-in");
   const started = await runCauseEffect(connector.signIn(true));
+  const tabId = started.signInTabId ?? "";
   pass(
-    "Sign in opens Flow's page in a private host page and shows it",
-    started.state === "signing-in" &&
-      started.signInTabId === "tab-sign-in" &&
-      opened.startsWith("https://labs.google/fx/tools/flow"),
+    "Sign in starts gflow's Chrome and names its window to the live view",
+    started.state === "signing-in" && tabId.startsWith("google-flow-sign-in-") && connector.ownsView(tabId),
     JSON.stringify(started),
   );
-  const connected = await waitFor("the sign-in hand-over", () => {
+  const frames: { width: number; height: number }[] = [];
+  const stopView = await runCauseEffect(
+    connector.startView(tabId, (frame) => frames.push({ width: frame.width, height: frame.height }), undefined, {
+      viewport: { width: 390, height: 700 },
+    }),
+  );
+  await waitFor("a frame of the sign-in window", () => frames.length > 0);
+  pass(
+    "The live view gets the window's frames at the owner's size",
+    frames[0]?.width === 390 && frames[0]?.height === 700,
+  );
+  await runCauseEffect(
+    connector.dispatchViewInput(tabId, {
+      type: "pointer",
+      action: "down",
+      x: 120,
+      y: 240,
+      button: "left",
+      clickCount: 1,
+      deltaX: 0,
+      deltaY: 0,
+      modifiers: 0,
+    }),
+  );
+  await runCauseEffect(
+    connector.dispatchViewInput(tabId, {
+      type: "key",
+      action: "char",
+      key: "a",
+      code: "KeyA",
+      text: "a",
+      modifiers: 0,
+    }),
+  );
+  const connected = await waitFor("the sign-in to end", () => {
     const status = connector.status(true);
     return status.state === "connected" ? status : null;
   });
-  const cookieFile = readFileSync(join(cli.profileDir, "Default", "Cookies"), "utf8");
+  await Effect.runPromise(stopView());
+  const sent = readFileSync(`${gflowLog}.signin`, "utf8");
   pass(
-    "The page's Google and Flow cookies reach gflow's profile, other sites' do not, and the page closes",
+    "The owner's click and typing reach gflow's Chrome as input commands",
+    sent.includes('"mousePressed"') && sent.includes('"x":120') && sent.includes('"type":"char"'),
+    sent,
+  );
+  pass(
+    "When Flow shows its app, Chrome closes, the session stays in gflow's profile, and the check passes",
     connected.account === "owner@example.com" &&
       connected.credits === 1234 &&
-      cookieFile.includes(COOKIE_SECRET) &&
-      !cookieFile.includes("example.org") &&
-      !pageOpen,
+      readFileSync(join(cli.profileDir, "Default", "Cookies"), "utf8").includes(COOKIE_SECRET) &&
+      !connector.ownsView(tabId),
     JSON.stringify(connected),
   );
-  pass("The hand-over leaves no cookie file in a run folder", filesUnder(runsFolder).length === 0);
+  pass("The sign-in leaves no file in a run folder", filesUnder(runsFolder).length === 0);
   const asAdmin = connector.status(false);
   pass(
     "The status carries no cookie and no session file",

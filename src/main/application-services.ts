@@ -2794,7 +2794,6 @@ export async function createApplicationServices({
   const providerSignIns = new ProviderHostSignIns({ service, browser });
   const googleFlowConnector = new GoogleFlowConnectorService({
     cli: googleFlowCli,
-    browser,
     keys: {
       read: (name) => agentApiKeys.readNow("shared", null, name),
       save: (name, value, actor) => agentApiKeys.ledger.save("shared", name, value, actor),

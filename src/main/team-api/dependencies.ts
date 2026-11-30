@@ -552,7 +552,16 @@ export type TeamApiBitwardenConnector = Pick<BitwardenConnectorService, "status"
 /** `google-flow-connector-v1`: Google Flow on this host; only the owner changes it. */
 export type TeamApiGoogleFlowConnector = Pick<
   GoogleFlowConnectorService,
-  "status" | "refresh" | "signIn" | "cancelSignIn" | "renew" | "signOut" | "saveKeys"
+  | "status"
+  | "refresh"
+  | "signIn"
+  | "cancelSignIn"
+  | "renew"
+  | "signOut"
+  | "saveKeys"
+  | "ownsView"
+  | "startView"
+  | "dispatchViewInput"
 >;
 
 export type TeamApiAgentAccess = Pick<AgentAccessStore, "copyAgent" | "get" | "levels" | "set" | "subscribe">;

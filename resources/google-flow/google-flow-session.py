@@ -154,14 +154,27 @@ async def signin(profile_dir):
         context.on("page", on_page)
         await state["page"].goto(FLOW_URL, wait_until="domcontentloaded")
 
+        from gflow_cli.api.transports.migrated_composer import NEW_PROJECT_BUTTON
+
+        async def app_shown(page):
+            """gflow's own proof of a signed-in Flow: the app's project button, on flow.google.com itself."""
+            parts = urlsplit(page.url)
+            if parts.hostname != "flow.google.com" or parts.path.startswith("/about"):
+                return parts.hostname == "labs.google" and parts.path.startswith("/fx/") and "/about" not in parts.path
+            try:
+                return await page.locator(NEW_PROJECT_BUTTON).first.is_visible()
+            except Exception:  # noqa: BLE001 - the page is moving
+                return False
+
         async def watch_sign_in():
             seen = 0
             while True:
                 await asyncio.sleep(2)
                 try:
                     pages = [page for page in context.pages if not page.is_closed()]
-                    url = pages[0].url if pages else ""
-                    seen = seen + 1 if signed_in(await context.cookies(), url) else 0
+                    page = pages[0] if pages else None
+                    ok = page is not None and signed_in(await context.cookies(), page.url) and await app_shown(page)
+                    seen = seen + 1 if ok else 0
                 except Exception:  # noqa: BLE001 - Chrome is closing
                     return
                 if seen == READY_CHECKS:

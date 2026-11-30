@@ -438,9 +438,9 @@ export const messages = defineMessages("connector", {
     "{host} forgets the token. The vault and the service account stay in 1Password; remove them there if you no longer need them.",
   "connector.googleFlow.title": "Google Flow",
   "connector.googleFlow.description":
-    "Let your agents make videos with sound (Veo) and pictures (Nano Banana) with Google Flow on your Google account.",
+    "Let your agents make videos with sound (Gemini Omni and Veo) and pictures (Nano Banana) with Google Flow on your Google account.",
   "connector.googleFlow.descriptionHost":
-    "Let the agents on {host} make videos with sound (Veo) and pictures (Nano Banana) with Google Flow on your Google account.",
+    "Let the agents on {host} make videos with sound (Gemini Omni and Veo) and pictures (Nano Banana) with Google Flow on your Google account.",
   "connector.googleFlow.connected": "Connected",
   "connector.googleFlow.disconnected": "Not connected",
   "connector.googleFlow.expired": "Sign-in expired",

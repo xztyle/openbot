@@ -15,7 +15,7 @@ import { isPathInside } from "../path-containment";
 import { GOOGLE_FLOW_PROFILE, type GoogleFlowCli, type GoogleFlowRun } from "./google-flow-cli";
 
 /**
- * Google Flow (Veo video, Nano Banana pictures) as Atelier tools that the host runs with gflow-cli
+ * Google Flow (Gemini Omni and Veo video, Nano Banana pictures) as Atelier tools that the host runs with gflow-cli
  * (`google-flow-cli.ts`). Atelier wraps gflow's command line (`--json`) instead of proxying its MCP
  * server: each tool has Atelier's own arguments, the host checks every file path against the agent's
  * workspace before gflow sees it, the paid tools go through the owner's approval
@@ -103,15 +103,9 @@ const maxCredits = z
   );
 
 const IMAGE_MODELS = ["nano2", "nano-pro", "nano2-lite"] as const;
-const VIDEO_MODELS = [
-  "veo-lite",
-  "veo-fast",
-  "veo-quality",
-  "omni-1.2-flash",
-  "omni-1.2",
-  "omni-flash",
-  "veo-lite-lp",
-] as const;
+/** Flow's main video model since 2026-11 (Gemini Omni 1.2 Flash); Veo 3.1 is the option. */
+const DEFAULT_VIDEO_MODEL = "omni-1.2-flash";
+const VIDEO_MODELS = ["omni-1.2-flash", "veo-lite", "veo-fast", "veo-quality", "veo-lite-lp"] as const;
 
 export const flowGenerateImageSchema = z.strictObject({
   prompt: z
@@ -147,13 +141,13 @@ export const flowGenerateVideoSchema = z
       .min(1)
       .max(4_000)
       .describe(
-        "What happens in the clip: subject, action, camera, light, and the sound or the words someone says (Veo makes real sound and speech).",
+        "What happens in the clip: subject, action, camera, light, and the sound or the words someone says (Flow makes real sound and speech).",
       ),
     model: z
       .enum(VIDEO_MODELS)
       .optional()
       .describe(
-        "veo-quality (best, costs most), veo-fast, veo-lite (cheapest Veo), omni-1.2-flash (cheap drafts, 360p or 720p). Default: the model chosen in the owner's Flow settings.",
+        "omni-1.2-flash (Gemini Omni 1.2 Flash: Flow's main model, the default and the cheapest; 360p or 720p, 3-15 s, keeps characters and scenes consistent), or the Veo 3.1 options veo-lite, veo-fast, veo-quality (best Veo, costs most).",
       ),
     durationSeconds: z
       .number()
@@ -161,11 +155,11 @@ export const flowGenerateVideoSchema = z
       .min(3)
       .max(15)
       .optional()
-      .describe("Clip length. Veo makes up to 8 seconds; omni-1.2-flash 3-15. Default: Flow's."),
+      .describe("Clip length: omni-1.2-flash 3-15 seconds; Veo 4, 6 or 8. Default: Flow's."),
     resolution: z
       .enum(["360p", "720p"])
       .optional()
-      .describe("Only for the omni models. 360p for cheap drafts. Default: Flow's."),
+      .describe("Only for omni-1.2-flash: 360p for cheap drafts, 720p for the final cut. Default: Flow's."),
     aspectRatio: z.enum(["16:9", "9:16"]).optional().describe("16:9 (wide) or 9:16 (phone). Default: Flow's."),
     startFrame: workspaceFile("A picture (JPG, PNG, WEBP)")
       .optional()
@@ -316,7 +310,7 @@ export const GOOGLE_FLOW_TOOL_DEFINITIONS: readonly { name: string; description:
   {
     name: "flow_generate_video",
     description:
-      "Make a video clip with Google Flow (Veo, with real sound and speech) on the owner's Google account: from text, from a start (and end) picture, or from reference pictures of a character or product. It spends the owner's Flow credits, up to maxCredits per clip: when the owner did not ask for it in their own message, the owner approves it first on a card. Takes minutes. The clip is saved in your media folder and attached to your answer, with its mediaId for flow_extend_video and flow_upscale_video. Check flow_status before a big job and use cheap settings for drafts.",
+      "Make a video clip with Google Flow (Gemini Omni 1.2 Flash by default, or Veo; real sound and speech) on the owner's Google account: from text, from a start (and end) picture, or from reference pictures of a character or product. It spends the owner's Flow credits, up to maxCredits per clip: when the owner did not ask for it in their own message, the owner approves it first on a card. Takes minutes. The clip is saved in your media folder and attached to your answer, with its mediaId for flow_extend_video and flow_upscale_video. Check flow_status before a big job and use cheap settings for drafts.",
     shape: flowGenerateVideoSchema.shape,
   },
   {
@@ -429,7 +423,7 @@ export function parseFlowPaidRequest(tool: string, args: unknown): FlowPaidReque
       ownerAsked: input.ownerAsked,
       maxCredits: input.maxCredits,
       cost: { kind: "credits", credits: input.maxCredits, estimate: false },
-      detail: `video ${mode} · ${input.model ?? "Flow default"}${input.durationSeconds ? ` · ${input.durationSeconds} s` : ""}${input.resolution ? ` · ${input.resolution}` : ""}${input.aspectRatio ? ` · ${input.aspectRatio}` : ""} · max ${input.maxCredits} credits · ${clip(input.prompt, 300)}`,
+      detail: `video ${mode} · ${input.model ?? DEFAULT_VIDEO_MODEL}${input.durationSeconds ? ` · ${input.durationSeconds} s` : ""}${input.resolution ? ` · ${input.resolution}` : ""}${input.aspectRatio ? ` · ${input.aspectRatio}` : ""} · max ${input.maxCredits} credits · ${clip(input.prompt, 300)}`,
       input,
     };
   }
@@ -678,7 +672,7 @@ function videoArgs(input: z.infer<typeof flowGenerateVideoSchema>, staged: Stage
     if (mode === "r2v") for (const [key, path] of staged.files) if (key.startsWith("ref.")) args.push("--ref", path);
   }
   const options = ["--max-credits", String(input.maxCredits), "--count", "1"];
-  if (input.model) options.push("--model", input.model);
+  options.push("--model", input.model ?? DEFAULT_VIDEO_MODEL);
   if (input.durationSeconds) options.push("--duration", String(input.durationSeconds));
   if (input.resolution) options.push("--resolution", input.resolution);
   if (input.aspectRatio) options.push("--aspect", input.aspectRatio);
@@ -859,7 +853,7 @@ export async function runFlowInfoTool(cli: GoogleFlowCli, tool: string, args: un
     return {
       connected: true,
       credits: record.credits,
-      note: "Credits pay for video (about 4 for a short Omni draft, far more for Veo Quality). Pictures use a daily allowance instead. With few credits left, tell the owner before spending.",
+      note: "Credits pay for video (about 4 for a 4-second Omni 1.2 Flash draft at 360p, far more for Veo Quality). Pictures use a daily allowance instead. With few credits left, tell the owner before spending.",
     };
   return { connected: false, note: failureText(run, cli.root) };
 }

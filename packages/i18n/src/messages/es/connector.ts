@@ -410,9 +410,9 @@ export const messages = {
     "{host} olvida el token. La bóveda y la cuenta de servicio permanecen en 1Password; elimínalas allí si ya no las necesitas.",
   "connector.googleFlow.title": "Google Flow",
   "connector.googleFlow.description":
-    "Deja que tus agentes creen vídeos con sonido (Veo) e imágenes (Nano Banana) con Google Flow en tu cuenta de Google.",
+    "Deja que tus agentes creen vídeos con sonido (Gemini Omni y Veo) e imágenes (Nano Banana) con Google Flow en tu cuenta de Google.",
   "connector.googleFlow.descriptionHost":
-    "Deja que los agentes de {host} creen vídeos con sonido (Veo) e imágenes (Nano Banana) con Google Flow en tu cuenta de Google.",
+    "Deja que los agentes de {host} creen vídeos con sonido (Gemini Omni y Veo) e imágenes (Nano Banana) con Google Flow en tu cuenta de Google.",
   "connector.googleFlow.connected": "Conectado",
   "connector.googleFlow.disconnected": "Sin conectar",
   "connector.googleFlow.expired": "Sesión caducada",

@@ -93,6 +93,15 @@ export const messages = defineMessages("status.agent", {
   "status.agent.approvalCard.action": "Action: {action}",
   "status.agent.approvalCard.amount": "Amount: {amount}",
   "status.agent.approvalCard.details": "Technical details:",
+  "status.agent.mediaCard.image": { one: "Make {count} image with MiniMax", other: "Make {count} images with MiniMax" },
+  "status.agent.mediaCard.video": { one: "Make {count} video with MiniMax", other: "Make {count} videos with MiniMax" },
+  "status.agent.mediaCard.speech": {
+    one: "Make {count} voice recording with MiniMax",
+    other: "Make {count} voice recordings with MiniMax",
+  },
+  "status.agent.mediaCard.cost": "about {usd} USD from your MiniMax plan, while it has room",
+  "status.agent.mediaCard.reason":
+    "Making images, videos or voice costs money from your MiniMax plan. You did not ask for this in your message, so the agent asks first. Yes: it makes them now. No: it makes nothing.",
   "status.agent.trustAskAfterUntrusted":
     "{agent} read outside content (a web page, an email or a webhook) in this turn, and the security check could not clear this payment. You decide.",
   "status.agent.escalatedBy": "{by} sent this to you: {reason}",

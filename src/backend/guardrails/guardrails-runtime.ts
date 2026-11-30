@@ -216,7 +216,8 @@ export function guardrailsRuntime(options: GuardrailsRuntimeOptions): Guardrails
       options
         .models()
         .flatMap((model) =>
-          (model.provider === "codex" || model.provider === "claude") && !model.id.includes("[")
+          (model.provider === "codex" || model.provider === "claude" || model.provider === "minimax") &&
+          !model.id.includes("[")
             ? [{ id: model.id, name: model.name, provider: model.provider }]
             : [],
         ),

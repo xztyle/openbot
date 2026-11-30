@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { basename } from "node:path";
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import type {
   AccountUsage,
   AccountUsageLimit,
@@ -2382,9 +2383,9 @@ export class ProviderRuntime implements ProviderPort {
    */
   #ownProcessFor(agent: AgentSummary): OwnProcess | null {
     const provider = providerForAgent(agent);
-    // Claude starts a process for each session and jails it there. Every other provider runs a
+    // Claude Code (Claude, MiniMax) starts a process for each session and jails it there. Every other provider runs a
     // jailed agent in a process of its own, whatever its access.
-    const jailed = this.#credentials.agentJail !== undefined && provider !== "claude";
+    const jailed = this.#credentials.agentJail !== undefined && !runsClaudeCode(provider);
     const confined =
       jailed ||
       (workspaceAccessEnforced(agent) && agentProviderDescriptor(provider).workspaceEnforcement === "confined-process");
@@ -3173,7 +3174,9 @@ export class ProviderRuntime implements ProviderPort {
               ? sourceText("error.provider.deepseekSignIn")
               : provider === "openrouter"
                 ? sourceText("error.provider.openrouterSignIn")
-                : agentProviderDescriptor(provider).signInMessage)
+                : provider === "minimax"
+                  ? sourceText("error.provider.minimaxSignIn")
+                  : agentProviderDescriptor(provider).signInMessage)
     );
   }
 

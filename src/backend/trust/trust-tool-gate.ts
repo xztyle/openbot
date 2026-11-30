@@ -113,7 +113,7 @@ function cardLine(text: string, limit: number): string {
  * The command text of a trust card, one part a line (`parseTrustApprovalCard` reads it back): the
  * purpose, the action lines, the amount, then the raw call under the technical details.
  */
-function trustCardText(card: {
+export function trustCardText(card: {
   purpose: { text: string; by: "agent" | "atelier" } | null;
   action: readonly string[];
   amount: string | null;
@@ -465,6 +465,34 @@ export class TrustToolGate {
     const result = yield* this.#gate(client, request, subject, action, guard, this.#agentWords(agentId, params.turnId));
     return result.allowed ? null : openBotToolFailure(result.message);
   });
+
+  /** Records a MiniMax generation: what it made, its estimated cost, and who said yes. */
+  recordMedia(entry: {
+    agentId: string;
+    threadId: string;
+    turnId: string;
+    label: string;
+    summary: string;
+    amountUsd: number;
+    outcome: "approved" | "declined" | "allowed";
+    answeredByOwner: boolean;
+  }): void {
+    const name = this.#trust.agentName(entry.agentId);
+    this.#trust.record({
+      actor: { kind: "agent", id: entry.agentId, ...(name ? { name } : {}) },
+      category: "spend",
+      action: entry.label,
+      summary: trustSummary(entry.summary),
+      amount: Math.round(entry.amountUsd * 100) / 100,
+      currency: "USD",
+      platform: normalizeTrustPlatform("minimax"),
+      agentId: entry.agentId,
+      threadId: this.#options.publicThreadId(entry.agentId, entry.threadId),
+      turnId: entry.turnId,
+      outcome: entry.outcome,
+      ...(entry.answeredByOwner ? { answeredBy: "owner", answeredByKind: "owner" as const } : {}),
+    });
+  }
 
   /** Records a secret fill or a sign-in that `submit_secret` finished, with no value. */
   recordSecret(agentId: string, params: DynamicToolCallParams, result: DynamicToolResult): void {

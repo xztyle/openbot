@@ -1,3 +1,4 @@
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import { Effect } from "effect";
 import type { AcpHistoryPersistence } from "./acp-client";
 import type { AgentProvider } from "./agent-client";
@@ -9,7 +10,7 @@ import type { ProviderHistoryConsumer, ProviderHistoryRequest } from "./provider
 
 /** Builds the ACP history port from SQLite without exposing the database to a provider process. */
 export function providerHistoryPersistence(database: OpenBotDatabase, provider: AgentProvider): AcpHistoryPersistence {
-  const recordsOnly = provider !== "codex" && provider !== "claude";
+  const recordsOnly = provider !== "codex" && !runsClaudeCode(provider);
   const findSession = (externalSessionId: string) => {
     const row = database.connection
       .prepare(

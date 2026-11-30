@@ -32,6 +32,10 @@ const DEEPSEEK_PATH =
 const OPENROUTER_PATH =
   "M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z";
 
+// OpenBot's own neutral monogram for MiniMax, an "M" line on a 24 by 24 grid. It is not MiniMax's
+// brand mark.
+const MINIMAX_PATH = "M3 19V5h2.6L12 13.2 18.4 5H21v14h-2.6V9.6L12 17.4 5.6 9.6V19Z";
+
 // OpenBot's own mark for a custom ACP agent: a command prompt. No third-party mark stands for all of
 // them.
 const ACP_PROMPT_PATH =
@@ -62,6 +66,7 @@ export type ProviderLogoVariant =
   | "inception"
   | "deepseek"
   | "openrouter"
+  | "minimax"
   | "unknown";
 
 export interface ProviderLogoPath {
@@ -102,6 +107,8 @@ export function providerLogoShape(provider: ProviderLogoVariant): ProviderLogoSh
       return { viewBox: GRID_24, paths: [{ d: DEEPSEEK_PATH, evenOdd: true }] };
     case "openrouter":
       return { viewBox: GRID_24, paths: [{ d: OPENROUTER_PATH }] };
+    case "minimax":
+      return { viewBox: GRID_24, paths: [{ d: MINIMAX_PATH }] };
     // Native CLI providers use the neutral terminal mark.
     case "acp":
     case "pi":

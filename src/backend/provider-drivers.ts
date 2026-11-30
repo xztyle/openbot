@@ -54,6 +54,7 @@ import { GrokAgentClient } from "./grok-client";
 import type { McpOAuthAuthority } from "./mcp-oauth-provider";
 import type { McpOAuthProxySettingsStore } from "./mcp-oauth-proxy";
 import type { McpDropReporter, McpEndpointSource, McpServerSource, McpToolRuntimeSource } from "./mcp-provider-shapes";
+import { type MiniMaxEndpointSource, minimaxClaudeEnvironment, minimaxClaudeVariant } from "./minimax/minimax-text";
 import { MuseAgentClient } from "./muse-client";
 import {
   type CustomProviderSource,
@@ -420,6 +421,11 @@ export interface ProviderClientContext {
    * the same reason as `reportMcpDrops`: without it every process runs as before.
    */
   readonly agentJail?: AgentJail;
+  /**
+   * The address and the bearer of the host's MiniMax key proxy, which adds the MiniMax key upstream.
+   * Optional for the same reason as `reportMcpDrops`: without it MiniMax has no endpoint.
+   */
+  readonly minimaxEndpoint?: MiniMaxEndpointSource;
 }
 
 /** The model provider of Codex that `OPENAI_BASE_URL` on the Codex page makes. */
@@ -499,6 +505,23 @@ function claudeFallbackApiKey(context: ProviderClientContext): (() => string | n
     const variables = context.providerEnvironment?.("claude") ?? {};
     return "ANTHROPIC_API_KEY" in variables || "ANTHROPIC_AUTH_TOKEN" in variables ? null : context.apiKey("claude");
   };
+}
+
+/**
+ * MiniMax's environment: the agent environment, then MiniMax's own Claude Code folder, its endpoint
+ * and its model. The provider variables of Claude do not apply: a Claude gateway must not get MiniMax's
+ * requests. The process holds the key proxy's bearer only, never the key.
+ */
+function minimaxAgentEnvironment(
+  context: ProviderClientContext,
+): (inherited?: NodeJS.ProcessEnv) => Readonly<Record<string, string>> {
+  return (inherited) => ({
+    ...context.agentEnvironment?.(inherited),
+    ...minimaxClaudeEnvironment({
+      endpoint: context.minimaxEndpoint?.() ?? null,
+      stateDirectory: context.providerStateDirectory,
+    }),
+  });
 }
 
 /** Nothing stored and no endpoint, for tests and for call sites that predate the credential store. */
@@ -789,6 +812,35 @@ export const BUILT_IN_PROVIDER_DRIVERS: readonly BuiltInProviderDriver[] = [
         context.agentJail,
       ),
     authState: (account) => ({ kind: "claude", email: account?.email ?? null }),
+    validateAccount: () => undefined,
+  },
+  {
+    // The Claude Code CLI that OpenBot downloads for Claude, on MiniMax's Anthropic-compatible endpoint.
+    // The owner saves the M Plan key in Keys and passwords; Connect checks for it again.
+    id: "minimax",
+    signIn: { kind: "external" },
+    cliProvider: "claude",
+    resolveCli: resolveClaudeCli,
+    createClient: (cli, requestTimeoutMs, context) =>
+      new ClaudeAgentClient(
+        cli,
+        undefined,
+        undefined,
+        requestTimeoutMs,
+        context.mcpServers,
+        context.reportMcpDrops,
+        context.mcpToolRuntimes,
+        context.mcpEndpoint,
+        context.providerStateDirectory,
+        minimaxAgentEnvironment(context),
+        undefined,
+        undefined,
+        // The owner's own `~/.claude` setup is for Claude; MiniMax has a folder of its own.
+        () => false,
+        context.agentJail,
+        minimaxClaudeVariant(() => context.apiKey("minimax") !== null && context.minimaxEndpoint?.() != null),
+      ),
+    authState: (account) => ({ kind: "minimax", email: account?.email ?? null }),
     validateAccount: () => undefined,
   },
   {

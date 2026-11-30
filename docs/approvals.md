@@ -86,7 +86,23 @@ create-agent default to `manager`. Pay, ad launches and deletions are always `ow
 decision (`ownerOnlyClassOf`) put it in a class; the manager can still escalate what slips through.
 The judge that reads a waiting Motion ticket answers `owner_only` the same way.
 
-## Untrusted agents
+## Media generation
+
+Images, videos and voice recordings that agents make with the owner's MiniMax plan
+(`openbot.generate_image`, `generate_video`, `generate_speech`, `src/backend/minimax/`) cost money, so
+they are tier 2. The host decides at the tool layer, before the call leaves:
+
+- It runs at once when the owner asked for it: the agent says so (`ownerAsked`), every message that
+  started the turn is the owner's own (not a teammate, a routine, a Motion wake or a mail), and one of
+  them names that kind of media with a word that asks to make something (`ownerAskedForMedia`, Spanish
+  and English). A routine run always asks: Atelier does not record who wrote a routine.
+- Otherwise the owner gets an owner-only card with the agent's purpose, what it makes, how many, and
+  the estimated cost. No manager and no Full access answers it. On No nothing is made or spent.
+- One Yes covers a set that the agent describes (`batch`, such as 3 images): the next calls of the
+  same agent and kind take from it for 3 hours, without a second card.
+- Each generation goes to the trust audit trail as a spend, with its estimated cost.
+
+
 
 The drafts of an untrusted agent (`docs/untrusted-agents.md`) follow the approval policy that the
 owner sets per capability: approver agents in order, then the owner, or the owner always in draft-only

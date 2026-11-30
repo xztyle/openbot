@@ -51,6 +51,9 @@ export function providerAuthKind(agent: AgentSummary, facts: ProviderAuthFacts):
     case "deepseek":
     case "openrouter":
       return facts.hasApiKey(agent.provider) ? "api_key" : "unknown";
+    // The M Plan key is a subscription key.
+    case "minimax":
+      return facts.hasApiKey("minimax") ? "subscription" : "unknown";
     case "cursor":
       if (facts.envKey("CURSOR_API_KEY")) return "api_key";
       return facts.account("cursor") ? "subscription" : "unknown";

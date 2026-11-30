@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import {
   type AgentSummary,
   agentAutomationAllowed,
@@ -100,7 +101,7 @@ const NO_CODEX_OWN_SERVERS: CodexOwnServers = { disabled: {}, transports: {} };
  * refresh keeps their sessions, with the provider history and its prompt cache. Decided by provider,
  * not by a running client: an idle client stops, and a session with no process resumes the same way.
  */
-const RUNTIME_RELOADED_ON_RESUME: ReadonlySet<AgentProvider> = new Set(["claude"]);
+const RUNTIME_RELOADED_ON_RESUME: ReadonlySet<AgentProvider> = new Set(["claude", "minimax"]);
 
 /** Per server key, the `tools` table Codex saved for it: each tool's approval. */
 type CodexToolApprovals = Array<[string, DynamicRecord]>;
@@ -264,7 +265,7 @@ export class ThreadLifecycle {
     if (!UNTRUSTED_PROVIDERS.includes(client.provider))
       return yield* new ThreadOperationFailed({ cause: new Error(sourceText("error.agent.untrustedProvider")) });
     // Claude checks its own jail at spawn (`claude-client.ts`); every other provider runs in its own jailed process.
-    if (client.provider !== "claude" && !clientRunsJailed(client))
+    if (!runsClaudeCode(client.provider) && !clientRunsJailed(client))
       return yield* new ThreadOperationFailed({ cause: new Error(sourceText("error.agent.untrustedNeedsJail")) });
     return untrustedThreadParams(params, restriction, client.provider, withTools);
   });
@@ -1099,7 +1100,7 @@ export class ThreadLifecycle {
    * `ProviderRuntime` jails.
    */
   #jailParam(agent: AgentSummary, client: AgentClient): { jailAgentId?: string; jailReadRoots?: string[] } {
-    if (client.provider !== "claude") return {};
+    if (!runsClaudeCode(client.provider)) return {};
     // Teammates of one space read each other's work, so the jail gives their workspaces to read.
     const teammates = this.#store
       .list()
@@ -1173,8 +1174,8 @@ export class ThreadLifecycle {
       serverHost: this.#serverHost,
       memoryLimit: this.#memories.limit(),
       storedMemoryCount: this.#memories.listFor(agent.id).length,
-      memoriesInTurns: client.provider === "claude",
-      teammatesInTurns: client.provider === "claude",
+      memoriesInTurns: runsClaudeCode(client.provider),
+      teammatesInTurns: runsClaudeCode(client.provider),
       sectionTeammates: section,
       spaceName: this.#store.spaces.get(this.#store.spaces.agentSpaceId(agent.id))?.name,
       homeSkills,

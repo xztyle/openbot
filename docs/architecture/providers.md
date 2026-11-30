@@ -933,3 +933,25 @@ summary is not copied into this state.
 when `autoCompactAt` is set, which means that OpenBot compacts the thread (`events`, `request` or
 `handoff`). It refuses while a turn, a queued message or a session start needs the session. It is
 local only: the Team API has no route, and a joined server's agent shows no ring.
+
+## MiniMax
+
+MiniMax (`minimax`) is the Claude Code CLI with Claude's driver (`ClaudeAgentClient`) on MiniMax's
+Anthropic-compatible endpoint, as the M Plan guide sets it up
+(<https://platform.minimax.io/docs/m-plan/claude-code.md>). The driver has `cliProvider: "claude"`, so it
+runs the CLI that OpenBot downloads for Claude. It passes a `ClaudeCodeVariant`
+(`src/backend/minimax/minimax-text.ts`): the account comes from the saved key instead of
+`claude auth status`, the model list is fixed (`MiniMax-M3.1-Flash`, given to the CLI as
+`MiniMax-M3.1-Flash[1m]`, efforts `low` to `max`), and there is no Anthropic usage reading or rate-limit
+event, so MiniMax is a pool of its own and never Claude's meter. The Explore tier has no Highspeed
+models, so none is listed.
+
+The environment of a MiniMax process sets `CLAUDE_CONFIG_DIR` to `<provider-state>/minimax-claude`,
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` to the address and bearer of the host's key proxy
+(`minimax-key-proxy.ts`), the model variables to M3.1 Flash, and the guide's 512K compaction size. Claude's
+provider variables of the server do not apply. The key is the shared vault key `MINIMAX_API_KEY`
+(`HOST_ONLY_SECRET_NAMES` in `secret-ledger.ts`): the proxy reads it at each request and adds it
+upstream, so no agent process or file holds it. Code that depends on Claude Code itself (one jail per
+session, the history import, memories in turns) tests `runsClaudeCode(provider)`, not `"claude"`.
+Untrusted agents cannot use MiniMax (`docs/untrusted-agents.md`). `scripts/minimax-provider-e2e.ts`
+runs a turn in the jail against a fake endpoint.

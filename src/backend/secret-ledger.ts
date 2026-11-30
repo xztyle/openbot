@@ -74,6 +74,17 @@ const NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const BUNDLE_FORMAT = "atelier-secrets";
 
+/**
+ * Shared keys that only the host reads, for a provider or a tool that the host runs itself: no agent
+ * gets a file of one, a grant of one or its value, whatever its access says. `MINIMAX_API_KEY` is the
+ * owner's MiniMax plan key: the host's key proxy and media tools add it to MiniMax's requests.
+ */
+export const HOST_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set(["MINIMAX_API_KEY"]);
+
+function hostOnly(entry: { scope: string; name: string }): boolean {
+  return entry.scope === "shared" && HOST_ONLY_SECRET_NAMES.has(entry.name);
+}
+
 export interface LedgerAgent {
   id: string;
   name?: string;
@@ -169,6 +180,7 @@ export class SecretLedger {
   #key: Buffer | null = null;
   #projection: ProjectionFile | null = null;
   readonly #lastUseLog = new Map<string, number>();
+  readonly #listeners = new Set<() => void>();
 
   constructor(root: string, options: { now?: () => number } = {}) {
     this.#root = root;
@@ -249,6 +261,19 @@ export class SecretLedger {
   #save(): void {
     this.#ensureVault();
     writeAtomically(this.#vault(LEDGER_FILE), JSON.stringify(this.#load()));
+    for (const listener of this.#listeners) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure must not stop a save.
+      }
+    }
+  }
+
+  /** Called after each write of the ledger, such as a key the owner added. Returns the removal. */
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   #loadProjection(): ProjectionFile {
@@ -616,6 +641,7 @@ export class SecretLedger {
    * list of a folder the key sits in (a folder's access reaches every key under it).
    */
   #allowed(entry: Entry, agentId: string): boolean {
+    if (hostOnly(entry)) return false;
     if (this.#agents().some((agent) => agent.id === agentId && agent.untrusted)) return false;
     const kind = secretScopeKind(entry.scope);
     if (kind === "agent" && entry.scope === agentId) return true;
@@ -778,7 +804,8 @@ export class SecretLedger {
       const key = keyOf(entry.scope, entry.name);
       const kind = secretScopeKind(entry.scope);
       if (kind === "agent") wanted.set(`${entry.scope}/${entry.name}`, { key, entry });
-      if (kind === "shared" && entry.access.everyone) wanted.set(`${SHARED_FOLDER}/${entry.name}`, { key, entry });
+      if (kind === "shared" && entry.access.everyone && !hostOnly(entry))
+        wanted.set(`${SHARED_FOLDER}/${entry.name}`, { key, entry });
     }
     for (const agent of agents) {
       if (!AGENT_ID_PATTERN.test(agent.id)) continue;

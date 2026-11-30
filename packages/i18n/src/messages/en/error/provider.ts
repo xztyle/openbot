@@ -378,6 +378,8 @@ export const messages = defineMessages("error.provider", {
   "error.provider.inceptionSignIn": "Add an Inception API key to continue.",
   "error.provider.deepseekSignIn": "Add a DeepSeek API key to continue.",
   "error.provider.openrouterSignIn": "Add an OpenRouter API key to continue.",
+  "error.provider.minimaxSignIn":
+    "Needs a key. Add your MiniMax plan key in Keys and passwords with the name MINIMAX_API_KEY, then press Connect.",
   "error.provider.terminalLoginFailed":
     "The sign-in terminal could not open. Open the provider CLI on this host and sign in there, then refresh providers.",
   "error.provider.nativeArchiveInvalid": "The provider download does not contain a valid installation.",

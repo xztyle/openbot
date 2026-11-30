@@ -182,7 +182,8 @@ export type AgentAuthState =
   | { kind: "inception"; email: string | null }
   | { kind: "deepseek"; email: string | null }
   | { kind: "openrouter"; email: string | null }
-  | { kind: "acp"; email: string | null };
+  | { kind: "acp"; email: string | null }
+  | { kind: "minimax"; email: string | null };
 
 export interface AccountUsageWindow {
   usedPercent: number;

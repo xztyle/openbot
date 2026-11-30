@@ -47,7 +47,12 @@ an action that the host carries out → one audit entry per step (`trust-audit`)
 | Network | the egress proxy (`egress-proxy.ts`, CONNECT on 127.0.0.1) tunnels only to the model services on port 443 | same | — |
 | Keys | the ledger gives an untrusted agent no key (`LedgerAgent.untrusted`) | same | — |
 
-A change of the trust settings starts a new provider session at the next turn (a fingerprint marker per
+MiniMax agents run in the Claude Code CLI too, but an untrusted agent cannot use MiniMax: the agent's
+process holds only the host key proxy's loopback address, which the untrusted jail cannot reach (its
+only TCP port is the egress proxy's), and adding `api.minimax.io` to the egress list would mean giving
+the MiniMax key to the untrusted agent's own process. `UNTRUSTED_PROVIDERS` stays Claude and Codex.
+
+ at the next turn (a fingerprint marker per
 session in `<userData>/provider-trust`), with no hand-off of the old history. A host that does not jail
 its agents (a desktop) does not start an untrusted agent.
 

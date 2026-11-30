@@ -1,3 +1,4 @@
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import { sortConversationMessages } from "@openbot/contracts/conversation-order";
 import type { AgentProviderId, ConversationMessage, ConversationSnapshot } from "@openbot/contracts/ipc";
 import {
@@ -135,7 +136,7 @@ export function mergeProviderHistoryMessages(
   imported: readonly ConversationMessage[],
   provider?: AgentProviderId,
 ): ConversationMessage[] {
-  if (provider === "claude") {
+  if (provider && runsClaudeCode(provider)) {
     const kept = stored.filter((message) => !isStoredClaudeNotice(message));
     return mergeConversationMessages(kept, reconcileClaudeHistoryMessages(kept, imported));
   }

@@ -98,6 +98,18 @@ export const messages = {
   "status.agent.approvalCard.action": "Acción: {action}",
   "status.agent.approvalCard.amount": "Monto: {amount}",
   "status.agent.approvalCard.details": "Detalles técnicos:",
+  "status.agent.mediaCard.image": {
+    one: "Crear {count} imagen con MiniMax",
+    other: "Crear {count} imágenes con MiniMax",
+  },
+  "status.agent.mediaCard.video": { one: "Crear {count} vídeo con MiniMax", other: "Crear {count} vídeos con MiniMax" },
+  "status.agent.mediaCard.speech": {
+    one: "Crear {count} grabación de voz con MiniMax",
+    other: "Crear {count} grabaciones de voz con MiniMax",
+  },
+  "status.agent.mediaCard.cost": "unos {usd} USD de tu plan MiniMax, mientras le quede cupo",
+  "status.agent.mediaCard.reason":
+    "Crear imágenes, vídeos o voz cuesta dinero de tu plan MiniMax. No lo pediste en tu mensaje, así que el agente pregunta antes. Sí: los crea ahora. No: no crea nada.",
   "status.agent.trustAskAfterUntrusted":
     "{agent} leyó contenido externo (una web, un email o un webhook) en este turno y el control de seguridad no pudo validar este pago. Decides tú.",
   "status.agent.escalatedBy": "{by} te lo pasa a ti: {reason}",

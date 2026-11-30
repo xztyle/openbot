@@ -23,7 +23,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
-import { type AgentContextCategoryUsage, defaultProviderModel } from "@openbot/contracts/ipc";
+import { type AgentContextCategoryUsage, agentProviderName, defaultProviderModel } from "@openbot/contracts/ipc";
 import { type DynamicRecord, isDynamicRecord, isNumber, isOneOf, isString } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger } from "@openbot/logging";
@@ -159,7 +159,29 @@ import { UNTRUSTED_TOOL_DEFINITIONS } from "./untrusted/capability-registry";
 
 const execFileAsync = promisify(execFile);
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
+export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
+
+/** One model of a Claude Code variant, as `model/list` gives it. */
+export interface ClaudeCodeVariantModel {
+  id: string;
+  displayName: string;
+  /** The model value the CLI gets, such as `MiniMax-M3.1-Flash[1m]` for a 1M context window. */
+  sdkModel: string;
+  supportedEfforts: readonly ClaudeEffort[];
+  defaultEffort: ClaudeEffort;
+}
+
+/**
+ * The same Claude Code CLI on another provider's Anthropic-compatible endpoint, such as MiniMax. The
+ * endpoint and its credential come in the agent environment. The variant replaces what only
+ * Anthropic answers: the sign-in check (`claude auth status`), the CLI's model list and the plan usage.
+ */
+export interface ClaudeCodeVariant {
+  provider: AgentProvider;
+  /** The account to report, or null while the provider has no key. Read at each account check. */
+  readAccount(): { email: string | null; planType: string | null } | null;
+  models: readonly ClaudeCodeVariantModel[];
+}
 /**
  * Claude's own scheduling: session crons, the `/loop` wake-ups, and the `schedule` skill, alias
  * `routines`, that makes claude.ai cloud agents. A routine request matched that skill, and the
@@ -576,7 +598,9 @@ const queryLogger = createOpenBotLogger("claude-query");
 export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly contextCompaction = "native";
   #queryRestarts = 0;
-  readonly provider: AgentProvider = "claude";
+  readonly provider: AgentProvider;
+  /** Absent for Claude itself. */
+  readonly #variant: ClaudeCodeVariant | undefined;
   readonly #cli: ClaudeCliInfo;
   readonly #sdkLaunch: ClaudeSdkLaunch;
   readonly #createQuery: QueryFactory;
@@ -651,8 +675,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     fallbackApiKey?: () => string | null,
     userSetup: () => boolean = () => false,
     jail?: AgentJail,
+    variant?: ClaudeCodeVariant,
   ) {
     super();
+    this.provider = variant?.provider ?? "claude";
+    this.#variant = variant;
+    // A variant's model ids are not Claude ids, so they need their CLI value before any list is read.
+    if (variant) this.#setVariantModels(variant);
     this.#userSetup = userSetup;
     this.#jail = jail;
     if (jail) markClientJailed(this);
@@ -910,6 +939,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     this: ClaudeAgentClient,
     timeoutMs?: number,
   ): Effect.fn.Return<unknown[], ProviderClientOperationError> {
+    const variant = this.#variant;
+    if (variant) return yield* providerSync(() => this.#setVariantModels(variant));
     const input = new AsyncMessageQueue();
     const claudeQuery = yield* providerSync(() =>
       this.#createQuery({
@@ -978,6 +1009,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     model: string | null,
     timeoutMs: number,
   ): Effect.fn.Return<AccountRateLimitsReadResult, ProviderClientOperationError> {
+    // A variant's plan is not an Anthropic plan: the CLI has no reading of it.
+    if (this.#variant) return { rateLimits: null, rateLimitsByLimitId: null };
     const input = new AsyncMessageQueue();
     const claudeQuery = yield* providerSync(() =>
       this.#createQuery({
@@ -1011,6 +1044,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #readAccountEffect = Effect.fn("ClaudeAgentClient.readAccount")(function* (
     this: ClaudeAgentClient,
   ): Effect.fn.Return<AccountReadResult, ProviderClientOperationError> {
+    const variant = this.#variant;
+    if (variant) {
+      const account = variant.readAccount();
+      return account
+        ? { account: { type: variant.provider, ...account }, requiresOpenaiAuth: false }
+        : { account: null, requiresOpenaiAuth: false };
+    }
     let status = yield* this.#readAuthStatusEffect(false);
     const onApiKey = status.loggedIn !== true && Boolean(this.#fallbackApiKey?.());
     if (onApiKey) status = yield* this.#readAuthStatusEffect(true);
@@ -1539,7 +1579,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         runtime,
         turn,
         "failed",
-        sourceText("error.agent.turnStalled", { provider: "Claude" }),
+        sourceText("error.agent.turnStalled", {
+          provider: this.#variant ? agentProviderName(this.provider) : "Claude",
+        }),
       );
       return;
     }
@@ -1905,7 +1947,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     }
     if (message.type === "rate_limit_event") {
       const info = message.rate_limit_info;
-      if (!isDynamicRecord(info)) return;
+      // Only Anthropic's plan sends these. A variant's pool is never Claude's meter.
+      if (!isDynamicRecord(info) || this.#variant) return;
       const turn = runtime.activeTurn;
       if (turn && info.status === "rejected") {
         turn.usageLimit = { resetsAt: claudeResetSeconds(info.resetsAt), text: turn.usageLimit?.text ?? null };
@@ -2681,7 +2724,31 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   }
 
   #sdkModel(model: string): string {
-    return this.#modelSdkValues.get(model) ?? normalizeClaudeModel(model);
+    const known = this.#modelSdkValues.get(model);
+    if (known) return known;
+    // A variant never falls back to a Claude model: that model is not on its endpoint.
+    const variant = this.#variant;
+    if (variant) return variant.models[0]?.sdkModel ?? model;
+    return normalizeClaudeModel(model);
+  }
+
+  /** The variant's fixed list, as `model/list` answers it, with each model's CLI value and efforts. */
+  #setVariantModels(variant: ClaudeCodeVariant): unknown[] {
+    this.#modelEffortCapabilities.clear();
+    this.#modelSdkValues.clear();
+    return variant.models.map((model) => {
+      this.#modelEffortCapabilities.set(model.id, {
+        supported: [...model.supportedEfforts],
+        defaultEffort: model.defaultEffort,
+      });
+      this.#modelSdkValues.set(model.id, model.sdkModel);
+      return {
+        model: model.id,
+        displayName: model.displayName,
+        defaultReasoningEffort: model.defaultEffort,
+        supportedReasoningEfforts: model.supportedEfforts.map((reasoningEffort) => ({ reasoningEffort })),
+      };
+    });
   }
 }
 

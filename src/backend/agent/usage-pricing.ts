@@ -1,3 +1,4 @@
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import type { UsageTokens } from "@openbot/contracts/ipc";
 
 // Standard API-equivalent rates per million tokens, verified 2026-10-21.
@@ -8,6 +9,9 @@ const EFFECTIVE_DATE = "2026-10-21";
 const OPENAI = "https://developers.openai.com/api/docs/pricing";
 const CLAUDE = "https://platform.claude.com/docs/en/about-claude/pricing";
 const GROK = "https://docs.x.ai/developers/pricing";
+// MiniMax pay-as-you-go rates, read 2026-11-30. The M Plan draws from its own quota first; these are
+// the API-equivalent rates, as for the plans above.
+const MINIMAX = "https://platform.minimax.io/docs/pricing/overview";
 interface Rates {
   input: number;
   cached: number;
@@ -103,6 +107,8 @@ const PRICES: Readonly<Record<string, Price>> = {
     long: { from: HAIKU_5_5_LONG, input: 0.5, cached: 0.05, cacheWrite: 1, output: 2.5 },
   },
   "claude:claude-haiku-4-5": claude(1, 0.1, 5),
+  // MiniMax lists no cache-write rate: a write stays unpriced.
+  "minimax:MiniMax-M3.1-Flash": { source: MINIMAX, short: { input: 0.15, cached: 0.015, output: 0.6 } },
 };
 
 /**
@@ -121,7 +127,7 @@ export function estimateUsageCost(
   smallestRequestInputTokens: number | null = null,
 ): { cost: number | null; basis: string | null } {
   // Claude Code names the 1M context window `[1m]`. It is priced at the model's standard rates.
-  const price = PRICES[`${provider}:${provider === "claude" ? model.replace(/\[1m\]$/, "") : model}`];
+  const price = PRICES[`${provider}:${runsClaudeCode(provider) ? model.replace(/\[1m\]$/, "") : model}`];
   if (
     !price ||
     tokens.uncachedInput === null ||

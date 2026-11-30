@@ -1,4 +1,5 @@
 import { RequestError } from "@agentclientprotocol/sdk";
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
   agentProviderName,
@@ -107,7 +108,7 @@ function isMuseMcpStartupFault(provider: AgentProvider, message: string): boolea
  * each later turn of that session with this text, also after a restart.
  */
 function isClaudeContextOverflow(provider: AgentProvider, message: string): boolean {
-  return provider === "claude" && /^Prompt is too long\b/.test(message);
+  return runsClaudeCode(provider) && /^Prompt is too long\b/.test(message);
 }
 
 /**
@@ -131,7 +132,7 @@ export function isMissingProviderSessionError(error: unknown, provider: AgentPro
   // ACP clients convert confirmed missing-session responses before this boundary.
   // Provider diagnostics can mention missing resources without proving that this session is gone.
   if (error instanceof RequestError) return false;
-  if (provider === "claude") return error instanceof MissingClaudeSessionError;
+  if (runsClaudeCode(provider)) return error instanceof MissingClaudeSessionError;
   if (provider === "codex") return isCodexMissingThreadError(error);
   if (
     (provider !== "grok" &&

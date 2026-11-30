@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type { SetAgentsSleepingInput, SetAgentsSleepingResult, SleepTarget } from "@openbot/contracts/agent-efficiency";
 import { agentManagers } from "@openbot/contracts/agent-org";
 import { chatVisualItemType } from "@openbot/contracts/chat-visual";
@@ -66,6 +67,15 @@ import { agentMcpServers } from "../mcp-provider-shapes";
 import type { MessagingThreads } from "../messaging/messaging-threads";
 import { MESSAGING_OUTBOUND_TOOLS } from "../messaging/messaging-tools";
 import {
+  isMediaTool,
+  type MediaRequest,
+  MiniMaxMediaError,
+  parseMediaRequest,
+  runMediaRequest,
+} from "../minimax/minimax-media";
+import { MediaGrants, ownerAskedForMedia } from "../minimax/minimax-media-approval";
+import { MINIMAX_KEY_NAME } from "../minimax/minimax-text";
+import {
   ACKNOWLEDGE_REQUEST_ACTIONS,
   acknowledgeRequestToolSchema,
   answerApprovalToolSchema,
@@ -98,7 +108,7 @@ import { auditActor, NO_SECURITY_AUDIT, type SecurityAuditSink } from "../securi
 import { agentSeesChannel, crossSpaceRefusal } from "../spaces/space-scope";
 import type { StoredStateFailure } from "../stored-state-effects";
 import type { TrustService } from "../trust/trust-service";
-import { TRUST_CHECK_METHOD, TrustToolGate, withEscalation } from "../trust/trust-tool-gate";
+import { TRUST_CHECK_METHOD, TrustToolGate, trustCardText, withEscalation } from "../trust/trust-tool-gate";
 import type { UntrustedAgents } from "../untrusted/untrusted-agents";
 import type { SharePreviewDrawer } from "../workspace-thumbnails";
 import { AgentInterruptTool } from "./agent-interrupt-tool";
@@ -180,6 +190,13 @@ import { handleUpdateAgentsTool } from "./update-agents-tool";
 import type { WideResearch } from "./wide-research";
 
 const logger = createOpenBotLogger("openbot-tool-router");
+
+/** The action line of a MiniMax card, by kind. */
+const MEDIA_CARD_ACTION = {
+  image: "status.agent.mediaCard.image",
+  video: "status.agent.mediaCard.video",
+  speech: "status.agent.mediaCard.speech",
+} as const;
 
 /** How long the plan card of `acknowledge_request` waits before the host presses its start button. */
 const ACKNOWLEDGE_START_MS = 10_000;
@@ -470,6 +487,8 @@ export class OpenBotToolRouter {
   readonly #guardrails: GuardrailsService | null;
   readonly #approvals: ApprovalRouter | null;
   readonly #untrusted: UntrustedAgents | null;
+  /** The rest of each set of MiniMax generations that the owner approved. */
+  readonly #mediaGrants = new MediaGrants();
 
   constructor(options: OpenBotToolRouterOptions) {
     this.#history = new HistoryTools({
@@ -875,6 +894,12 @@ export class OpenBotToolRouter {
               this.#acknowledgeRequest(client, toolRequest, toolRequest.params);
               return;
             }
+            // A MiniMax generation costs money: the owner's card first, unless the owner asked for it.
+            if (isMediaTool(toolRequest.params.tool)) {
+              const result = yield* this.#mediaTool(client, toolRequest, toolRequest.params);
+              if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, result);
+              return;
+            }
             // Mail leaves Atelier: a first contact waits for the owner's card; a reply does not.
             if (MAIL_TOOLS.has(toolRequest.params.tool)) {
               const result = yield* this.#mailTool(client, toolRequest, toolRequest.params);
@@ -983,6 +1008,130 @@ export class OpenBotToolRouter {
     }
     this.#attention.surfaceUiBlock(client, request, { blockId, spec });
   }
+
+  /**
+   * A MiniMax image, video or speech generation (docs/approvals.md, "Media generation"). It runs at
+   * once when the owner asked for it in the message that started the turn, or when an approved set
+   * still covers it; otherwise the owner approves it on an owner-only card first. The host calls
+   * MiniMax with the key, writes the files into the agent's workspace and attaches them to the answer.
+   */
+  readonly #mediaTool = Effect.fn("OpenBotToolRouter.mediaTool")(function* (
+    this: OpenBotToolRouter,
+    client: AgentClient,
+    request: AppServerRequest,
+    params: DynamicToolCallParams,
+  ) {
+    const agentId = this.#conversation.agentForThread(params.threadId);
+    if (!agentId) throw new Error("The calling Atelier agent is unknown.");
+    let media: MediaRequest;
+    try {
+      media = parseMediaRequest(params.tool, params.arguments);
+    } catch (error) {
+      return openBotToolFailure(
+        error instanceof z.ZodError
+          ? `${z.prettifyError(error)}\nCorrect the arguments and retry.`
+          : sourceText("error.agent.toolRequestInvalid"),
+      );
+    }
+    const key = this.#apiKeys?.readNow("shared", null, MINIMAX_KEY_NAME, { kind: "host", name: "MiniMax" }) ?? null;
+    if (!key)
+      return openBotToolFailure(
+        "MiniMax is not connected: the owner has not saved the MiniMax plan key (MINIMAX_API_KEY) in Keys and passwords. Tell the owner in plain words; never ask for the key in the chat.",
+      );
+    const starters = this.#mailbox.findDeliveriesByTurn(agentId, params.turnId).map((context) => ({
+      sender: context.delivery.sender.kind,
+      notice: context.notice !== undefined || context.eventCheck !== undefined,
+      text: context.delivery.text,
+    }));
+    const asked = ownerAskedForMedia(media.kind, media.ownerAsked, starters);
+    const label = `minimax.${params.tool}`;
+    const record = (outcome: "approved" | "declined" | "allowed", answeredByOwner: boolean) =>
+      this.#trust?.recordMedia({
+        agentId,
+        threadId: params.threadId,
+        turnId: params.turnId,
+        label,
+        summary: `${media.purpose} · ${media.detail}`,
+        amountUsd: media.costUsd,
+        outcome,
+        answeredByOwner,
+      });
+    let outcome: "approved" | "allowed" = "allowed";
+    if (!asked && !this.#mediaGrants.consume(agentId, media.kind, media.count)) {
+      const unitCost = media.costUsd / media.count;
+      const usd = (unitCost * media.batch).toFixed(2);
+      const command = trustCardText({
+        purpose: { text: media.purpose, by: "agent" },
+        action: [sourceText(MEDIA_CARD_ACTION[media.kind], { count: media.batch })],
+        amount: sourceText("status.agent.mediaCard.cost", { usd }),
+        details: `${label}: ${media.detail}`,
+      });
+      const answer = yield* this.#attention.awaitToolApproval(
+        client,
+        request,
+        {
+          requestId: request.id,
+          agentId,
+          threadId: this.#conversation.publicThreadId(agentId, params.threadId),
+          turnId: params.turnId,
+          kind: "permissions",
+          command,
+          cwd: null,
+          reason: sourceText("status.agent.mediaCard.reason"),
+          grantRoot: null,
+          permissions: null,
+        },
+        // Money is the owner's: no manager and no full access answers it.
+        { ownerOnly: true },
+      );
+      if (answer !== "accept") {
+        record("declined", answer === "decline");
+        return openBotToolFailure(
+          "The owner did not approve this MiniMax generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
+        );
+      }
+      this.#mediaGrants.grant(agentId, media.kind, media.batch - media.count);
+      outcome = "approved";
+    }
+    const agent = this.#requireAgent(agentId);
+    const pollMs = Number.parseInt(process.env.OPENBOT_MINIMAX_POLL_MS ?? "", 10);
+    const run = yield* Effect.result(
+      Effect.tryPromise({
+        try: (signal) =>
+          runMediaRequest(media, {
+            key,
+            folder: join(agent.workspacePath, "media"),
+            signal,
+            ...(Number.isFinite(pollMs) && pollMs > 0 ? { pollMs } : {}),
+          }),
+        catch: (cause) => cause,
+      }),
+    );
+    if (Result.isFailure(run)) {
+      const cause = run.failure;
+      logger.warn("A MiniMax generation failed.", {
+        tool: params.tool,
+        agentId,
+        message: cause instanceof Error ? redactText(cause.message).slice(0, 300) : "unknown",
+      });
+      return openBotToolFailure(
+        cause instanceof MiniMaxMediaError ? cause.message : "MiniMax did not make it. Try again later.",
+      );
+    }
+    record(outcome, outcome === "approved");
+    const paths = run.success;
+    const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
+    const attached = yield* Effect.result(this.#attachments.attachFiles(agentId, params, paths, messageId));
+    return openBotToolResult({
+      status: "generated",
+      kind: media.kind,
+      files: paths,
+      attached: Result.isSuccess(attached),
+      note: Result.isSuccess(attached)
+        ? "The files are saved in your workspace and attached to your answer, with their previews. Do not attach them again."
+        : "The files are saved in your workspace. Attach them with attach_files_to_response.",
+    });
+  });
 
   /**
    * The API key tools. `request_api_key` shows a form with one secret field, and the attention registry

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import { type AgentProviderId, type ConversationMessage, ROUTINE_QUIET_ANSWER_ITEM_TYPE } from "@openbot/contracts/ipc";
 import { Effect } from "effect";
 import { isImageGenerationItem } from "./agent/image-generation";
@@ -113,7 +114,7 @@ export function importProviderHistory(
           input.database.stageProviderHistoryFragment({
             sessionId: input.sessionId,
             fragment,
-            exact: input.provider === "claude",
+            exact: runsClaudeCode(input.provider),
           }),
         );
         if (!fragment.complete) return true;
@@ -233,19 +234,19 @@ function importCompletedTurn(
       // import does the same.
       const pageMessages =
         routine === "none" ? partial.messages : partial.messages.flatMap(keptRoutineMessage(routine));
-      const reconciled =
-        input.provider === "claude"
-          ? mergeProviderHistoryMessages(
-              // Claude can use a new provider ID for a reply that OpenBot already published under the
-              // live turn ID. Read only matching IDs from SQLite, so reconciliation never materializes
-              // the full chat or the full turn.
-              readStoredTurnMessages(input.database, input.publicThreadId, fragment.turnId, pageMessages),
-              pageMessages,
-              input.provider,
-            )
-          : [...pageMessages];
-      const kept =
-        input.provider === "claude" ? withoutLiveCopies(input.database, input.publicThreadId, reconciled) : reconciled;
+      const reconciled = runsClaudeCode(input.provider)
+        ? mergeProviderHistoryMessages(
+            // Claude can use a new provider ID for a reply that OpenBot already published under the
+            // live turn ID. Read only matching IDs from SQLite, so reconciliation never materializes
+            // the full chat or the full turn.
+            readStoredTurnMessages(input.database, input.publicThreadId, fragment.turnId, pageMessages),
+            pageMessages,
+            input.provider,
+          )
+        : [...pageMessages];
+      const kept = runsClaudeCode(input.provider)
+        ? withoutLiveCopies(input.database, input.publicThreadId, reconciled)
+        : reconciled;
       yield* providerSync(() =>
         input.database.importProviderHistoryMessages({
           sessionId: input.sessionId,

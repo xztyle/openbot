@@ -399,6 +399,8 @@ export const messages = {
   "error.provider.inceptionSignIn": "Agrega una clave de API de Inception para continuar.",
   "error.provider.deepseekSignIn": "Agrega una clave de API de DeepSeek para continuar.",
   "error.provider.openrouterSignIn": "Agrega una clave de API de OpenRouter para continuar.",
+  "error.provider.minimaxSignIn":
+    "Falta la clave. Añade la clave de tu plan MiniMax en Claves y contraseñas con el nombre MINIMAX_API_KEY y pulsa Conectar.",
   "error.provider.terminalLoginFailed":
     "No se pudo abrir la terminal de inicio de sesión. Abre la CLI del proveedor en este host, inicia sesión allí y actualiza los proveedores.",
   "error.provider.nativeArchiveInvalid": "La descarga del proveedor no contiene una instalación válida.",

@@ -197,6 +197,7 @@ export const messages = {
   "trust.guardrails.group.providers": "Proveedores",
   "trust.guardrails.providers.claude": "Claude",
   "trust.guardrails.providers.codex": "Codex",
+  "trust.guardrails.providers.minimax": "MiniMax",
   "trust.guardrails.providers.offFor": "Al apagar uno, mantenerlo apagado",
   "trust.guardrails.providers.for.always": "Hasta que lo vuelva a activar",
   "trust.guardrails.providers.for.hour": "1 hora",

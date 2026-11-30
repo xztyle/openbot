@@ -1225,6 +1225,20 @@ Pi keeps its session files in its own folder, as for Pi agents. OpenBot does not
 files. OpenRouter's terms apply: <https://openrouter.ai/terms>. OpenRouter agents stay on this
 computer: OpenBot does not show them to team members.
 
+### MiniMax
+
+MiniMax agents run in the Claude Code CLI that OpenBot downloads for Claude, pointed at MiniMax's
+Anthropic-compatible endpoint (`api.minimax.io/anthropic`). The owner saves the MiniMax M Plan key in
+Keys and passwords as the shared key `MINIMAX_API_KEY`. Only the host reads it: no agent gets a file,
+a grant or the value of this key. The Claude Code process of a MiniMax agent gets a loopback address
+and a bearer of the host's key proxy, and the proxy adds the key to each request it passes to MiniMax.
+Prompts, attachments, and tool results of these agents go to MiniMax. Claude Code keeps the sessions
+of MiniMax agents in a folder of its own under the provider state folder, apart from Claude's.
+
+The media tools (`openbot.generate_image`, `generate_video`, `generate_speech`) send their prompt or
+text, with the same key, from the host to `api.minimax.io`, and download the result into the agent's
+workspace. MiniMax's terms apply: <https://platform.minimax.io/>.
+
 ### Local model servers
 
 When Server settings shows the Providers section of this computer, and once on the onboarding

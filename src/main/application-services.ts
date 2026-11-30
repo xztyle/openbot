@@ -18,6 +18,8 @@ import { GuardrailEventLog } from "../backend/guardrails/guardrail-event-log";
 import { GuardrailsService } from "../backend/guardrails/guardrails-service";
 import { DiscordConnectFailed, toDiscordConnectFailed } from "../backend/messaging/discord/discord-connect";
 import { SlackConnectFailed, toSlackConnectFailed } from "../backend/messaging/slack/slack-connect";
+import { MiniMaxKeyProxy } from "../backend/minimax/minimax-key-proxy";
+import { MINIMAX_KEY_NAME } from "../backend/minimax/minimax-text";
 import { routineFlowRoutines } from "../backend/routine-flows/routine-flow-routines";
 import { RoutineFlowStore } from "../backend/routine-flows/routine-flow-store";
 import { createRoutineFlows, type RoutineFlowsHandle } from "../backend/routine-flows/routine-flows";
@@ -1193,6 +1195,13 @@ export async function createApplicationServices({
   const browserProfileStore = new BrowserProfileStore(store.database);
   // The browser saves a secret that a page shows into the same store as the agents' API keys.
   const agentApiKeys = new AgentApiKeys(join(app.getPath("userData"), "agent-api-keys"));
+  // MiniMax's key stays in this process: its Claude Code processes reach MiniMax through this proxy,
+  // and its media tools call MiniMax from here. No agent can read the key.
+  const readMiniMaxKey = () =>
+    agentApiKeys.readNow("shared", null, MINIMAX_KEY_NAME, { kind: "host", name: "MiniMax" });
+  const minimaxProxy = new MiniMaxKeyProxy(readMiniMaxKey);
+  await minimaxProxy.start();
+  teardown.push(TEARDOWN_ORDER.service, "the MiniMax key proxy", () => minimaxProxy.stop());
   const browser = new BrowserHost(mainWindow, store.downloadsRoot, join(app.getPath("userData"), BROWSER_STATE_FILE), {
     memoryLow: () => (hostMemory?.level() ?? "ok") !== "ok",
     ...(hostMemory ? { tabLimit: () => hostMemory.browserTabLimit() } : {}),
@@ -1969,7 +1978,8 @@ export async function createApplicationServices({
     eventCheckTemplates,
     securityAudit,
     credentials: {
-      apiKey: (provider) => providerCredentials.get(provider),
+      apiKey: (provider) => (provider === "minimax" ? readMiniMaxKey() : providerCredentials.get(provider)),
+      minimaxEndpoint: () => minimaxProxy.endpoint(),
       // Read at each Claude spawn, so a change from Server settings applies to the next process.
       promptCacheTtl: () => promptCacheTtl.get().ttl,
       // Also read at each spawn of Claude, Codex and Gemini: the provider's variables, with their values.
@@ -2073,6 +2083,15 @@ export async function createApplicationServices({
   service.ownerLanguage = ownerLanguage;
   hostTurnLimits.onChange(() => service.turnLimitsChanged());
   teardown.push(TEARDOWN_ORDER.service, "the agent service", () => runCauseEffect(service.stop()));
+  // The owner adds the MiniMax key in Keys and passwords: MiniMax connects without a press of Connect.
+  let minimaxKeySaved = agentApiKeys.ledger.has("shared", MINIMAX_KEY_NAME);
+  const stopMiniMaxKeyWatch = agentApiKeys.ledger.onChange(() => {
+    const saved = agentApiKeys.ledger.has("shared", MINIMAX_KEY_NAME);
+    if (saved === minimaxKeySaved) return;
+    minimaxKeySaved = saved;
+    if (saved) void runCauseEffect(service.refreshProvider("minimax")).catch(() => undefined);
+  });
+  teardown.push(TEARDOWN_ORDER.service, "the MiniMax key watch", async () => stopMiniMaxKeyWatch());
   // The keys' upkeep: an expired key leaves the agents' files at its time, the bin empties after 30
   // days, and a key to rotate or about to expire goes on the owner's list.
   const stopSecretUpkeep = startSecretUpkeep(agentApiKeys.ledger, (reminder) => {

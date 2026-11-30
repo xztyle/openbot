@@ -33,6 +33,7 @@ export const AGENT_PROVIDERS = [
   "deepseek",
   "openrouter",
   "acp",
+  "minimax",
 ] as const;
 export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
 
@@ -466,6 +467,30 @@ const AGENT_PROVIDER_DESCRIPTOR_TABLE = {
     reportsUsage: false,
     approvalsInFullAccess: true,
   },
+  // MiniMax's text model runs in the Claude Code CLI that OpenBot downloads for Claude, pointed at
+  // MiniMax's Anthropic-compatible endpoint (platform.minimax.io/docs/m-plan/claude-code). The key is
+  // the owner's M Plan key, saved in Keys and passwords as `MINIMAX_API_KEY` and read by the host only.
+  minimax: {
+    id: "minimax",
+    displayName: "MiniMax",
+    cliName: "Claude Code",
+    onboardingDescription: "MiniMax M Plan key, run in Claude Code",
+    signInMessage: "Add the MiniMax plan key in Keys and passwords as MINIMAX_API_KEY to continue.",
+    installGuideLink: null,
+    defaultModel: "MiniMax-M3.1-Flash",
+    legacyModelPrefix: null,
+    authKind: "minimax",
+    pickerOrder: 12,
+    localCodeSignIn: null,
+    signInPageEnd: "callback",
+    skillFolders: [".claude/skills"],
+    homeSkills: "plugin",
+    workspaceEnforcement: "tool-sandbox",
+    steer: "native",
+    concurrentTurns: true,
+    reportsUsage: false,
+    approvalsInFullAccess: false,
+  },
 } as const satisfies Record<AgentProviderId, AgentProviderDescriptor>;
 
 export const AGENT_PROVIDER_DESCRIPTORS: readonly AgentProviderDescriptor[] = AGENT_PROVIDERS.map(
@@ -521,8 +546,8 @@ export function isManagedRuntimeProvider(provider: AgentProviderId): provider is
 
 /**
  * The providers that only newer Team API protocols carry: Gemini and custom ACP agents from protocol
- * 5, Cursor and Cline from protocol 6, Pi and Muse from protocol 7. No protocol carries Inception,
- * DeepSeek or OpenRouter yet.
+ * 5, Cursor and Cline from protocol 6, Pi and Muse from protocol 7, MiniMax from protocol 8 (open ids).
+ * No protocol carries Inception, DeepSeek or OpenRouter yet.
  * A joined server's settings list one only when the host's status names it.
  */
 export const LOCAL_ONLY_PROVIDERS = [
@@ -535,6 +560,7 @@ export const LOCAL_ONLY_PROVIDERS = [
   "deepseek",
   "openrouter",
   "acp",
+  "minimax",
 ] as const satisfies readonly AgentProviderId[];
 
 export function isLocalOnlyProvider(provider: AgentProviderId): boolean {
@@ -550,6 +576,17 @@ export type KeyOnlyProviderId = (typeof KEY_ONLY_PROVIDERS)[number];
 
 export function isKeyOnlyProvider(provider: AgentProviderRef): provider is KeyOnlyProviderId {
   return isOneOf(KEY_ONLY_PROVIDERS, provider);
+}
+
+/**
+ * The providers that run in the Claude Code CLI with Claude's driver: Claude, and MiniMax, which is the
+ * same CLI pointed at MiniMax's Anthropic-compatible endpoint. Code that depends on how Claude Code
+ * behaves (sessions, history, jail per session, memories in turns) tests this, not the provider id.
+ */
+export const CLAUDE_CODE_PROVIDERS = ["claude", "minimax"] as const satisfies readonly AgentProviderId[];
+
+export function runsClaudeCode(provider: AgentProviderRef | string): boolean {
+  return isOneOf(CLAUDE_CODE_PROVIDERS, provider);
 }
 
 /**

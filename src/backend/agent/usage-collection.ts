@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import { type AgentSummary, isAgentModel, type UsageTokens, WORKFLOWS_USAGE_ID } from "@openbot/contracts/ipc";
 import { type DynamicRecord, isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { createOpenBotLogger } from "@openbot/logging";
@@ -57,7 +58,9 @@ export function collectProviderUsage(
     });
     return;
   }
-  if (session.provider === "claude") {
+  if (runsClaudeCode(session.provider)) {
+    // Claude Code prices MiniMax tokens at Claude's rates, so a MiniMax turn takes the list rates.
+    const ownCost = session.provider === "claude";
     const models = getRecord(params, "modelUsage");
     const counterId = getString(params, "counterId");
     if (!models || !counterId) return;
@@ -86,7 +89,8 @@ export function collectProviderUsage(
         smallestRequestInputTokens: turnModel ? count(turnModel.smallestRequestInputTokens) : null,
         baseline: false,
         tokens,
-        reportedCost: value.costBasis === "unknown" || value.costBasis === "managed" ? null : cost(value.costUSD),
+        reportedCost:
+          !ownCost || value.costBasis === "unknown" || value.costBasis === "managed" ? null : cost(value.costUSD),
       });
     }
     return;

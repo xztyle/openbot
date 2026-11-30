@@ -60,6 +60,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       poppler-utils ffmpeg \
       fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+# Google Flow (gflow-cli, MIT): the host runs it for the owner's Google account (src/backend/google-flow).
+# It drives system Google Chrome (Playwright's channel "chrome", /opt/google/chrome), so the image has
+# Chrome stable; libatomic1 is for Playwright's own Node driver. gflow lives in its own virtual
+# environment at /opt/gflow, pinned, with the tts (Edge voices) and chain (ffmpeg joins, captions)
+# extras. Its session and catalog are in the app's data folder, never in the image. Own layer.
+ARG GFLOW_CLI_VERSION=0.110.0
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv libatomic1 xauth \
+    && curl -fsSL -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+    && apt-get install -y --no-install-recommends /tmp/google-chrome.deb \
+    && rm -f /tmp/google-chrome.deb /etc/apt/sources.list.d/google-chrome.list \
+    && python3 -m venv /opt/gflow \
+    && /opt/gflow/bin/pip install --no-cache-dir --disable-pip-version-check "gflow-cli[tts,chain]==${GFLOW_CLI_VERSION}" \
+    && /opt/gflow/bin/gflow --version \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=package /src/dist/linux-unpacked/ /opt/OpenBot/app/
 ARG REVISION
 LABEL org.opencontainers.image.source=https://github.com/xztyle/openbot \

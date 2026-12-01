@@ -152,6 +152,19 @@ export const messages = defineMessages("status.agent", {
     "The reply appears under the comment, in the name of your page.",
   "status.agent.untrusted.card.approveMessage": "Deliver it",
   "status.agent.untrusted.card.approveMessageConsequence": "The other agent gets the message.",
+  "status.agent.untrusted.card.titleRead": "Let it read this on the web?",
+  "status.agent.untrusted.card.proposedRead": "What it wants to search or read:",
+  "status.agent.untrusted.card.approveRead": "Let it read",
+  "status.agent.untrusted.card.approveReadConsequence":
+    "Atelier searches or reads it and gives the agent the result. Nothing of yours is sent.",
+  "status.agent.untrusted.notice.restricted": "{by} made {agent} a restricted agent",
+  "status.agent.untrusted.notice.capabilities": "{by} gave more to {agent}, a restricted agent",
+  "status.agent.untrusted.notice.canNow":
+    "It has no access to files, keys, your accounts or other agents. Now it can: {abilities}. Anything it sends waits for your OK.",
+  "status.agent.untrusted.notice.nothingYet":
+    "It has no access to files, keys, your accounts or other agents, and it cannot do anything yet.",
+  "status.agent.untrusted.notice.webRead": "search the web and read public pages",
+  "status.agent.untrusted.notice.message": "write to {agents}",
   "status.agent.untrusted.card.decline": "Do not send",
   "status.agent.untrusted.card.declineConsequence":
     "Nothing goes out. The agent gets your reason and can write a better one.",

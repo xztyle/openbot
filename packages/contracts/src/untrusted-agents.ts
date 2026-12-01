@@ -16,15 +16,35 @@ export type AgentTrustMode = (typeof AGENT_TRUST_MODES)[number];
  * - `meta.comments.read` (inbound): the host reads new comments of the listed ads or posts.
  * - `meta.comments.reply` (outbound): the agent proposes a reply to a comment it read.
  * - `agent.message` (outbound): the agent proposes a message to one of the listed agents.
+ * - `web.read` (read): the host searches the web and fetches public pages for the agent, read-only,
+ *   with the exfiltration guards of `src/backend/untrusted/web-read.ts`.
  */
-export const CAPABILITY_TYPES = ["meta.comments.read", "meta.comments.reply", "agent.message"] as const;
+export const CAPABILITY_TYPES = ["meta.comments.read", "meta.comments.reply", "agent.message", "web.read"] as const;
 export type CapabilityType = (typeof CAPABILITY_TYPES)[number];
 
-export const CAPABILITY_DIRECTION: Readonly<Record<CapabilityType, "inbound" | "outbound">> = {
+/**
+ * `inbound`: the host reads a source on a schedule. `outbound`: the agent proposes an action that
+ * leaves. `read`: the agent asks the host to read something now; nothing leaves on its behalf.
+ */
+export type CapabilityDirection = "inbound" | "outbound" | "read";
+
+export const CAPABILITY_DIRECTION: Readonly<Record<CapabilityType, CapabilityDirection>> = {
   "meta.comments.read": "inbound",
   "meta.comments.reply": "outbound",
   "agent.message": "outbound",
+  "web.read": "read",
 };
+
+/**
+ * The capability types that an agent may give an agent it manages (`restrict_agent`, or
+ * `create_agent` with `untrusted`). Each keeps its default approval policy; only the owner changes it.
+ * `meta.comments.read` is not one: it reads with the owner's Meta key.
+ */
+export const AGENT_GRANTABLE_CAPABILITY_TYPES = [
+  "web.read",
+  "agent.message",
+] as const satisfies readonly CapabilityType[];
+export type AgentGrantableCapabilityType = (typeof AGENT_GRANTABLE_CAPABILITY_TYPES)[number];
 
 /**
  * - `auto`: the host runs the action at once.
@@ -64,6 +84,12 @@ export interface CapabilityConfig {
   agentIds?: string[];
   /** Outbound: the longest text the agent may propose. */
   maxLength?: number;
+  /** `web.read`: only these domains and their subdomains. Absent or empty: any public domain. */
+  allowDomains?: string[];
+  /** `web.read`: never these domains or their subdomains. */
+  denyDomains?: string[];
+  /** `web.read`: searches and page reads per hour, together. */
+  perHour?: number;
 }
 
 export interface AgentCapability {
@@ -79,6 +105,13 @@ export interface AgentCapability {
   everyMinutes?: number;
 }
 
+/** The agent that made an agent untrusted (its creator or manager), when an agent did it. */
+export interface RestrictedBy {
+  agentId: string;
+  name: string;
+  at: string;
+}
+
 export interface AgentTrustSettings {
   agentId: string;
   mode: AgentTrustMode;
@@ -86,6 +119,8 @@ export interface AgentTrustSettings {
   sheet: string;
   capabilities: AgentCapability[];
   updatedAt?: string;
+  /** Set by the host when an agent restricted it; the owner's own change keeps it, a switch to trusted drops it. */
+  restrictedBy?: RestrictedBy;
 }
 
 export const PROPOSAL_STATUSES = ["waiting-agent", "waiting-owner", "sent", "declined", "expired", "failed"] as const;
@@ -150,15 +185,34 @@ export const UNTRUSTED_LIMITS = {
   approvers: 5,
   maxLength: 8_000,
   proposals: 50,
+  domains: 50,
+  domain: 253,
+  perHour: 600,
 } as const;
+
+/** `web.read` without a setting: this many searches and page reads per hour. */
+export const WEB_READ_DEFAULT_PER_HOUR = 60;
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/u;
+
+/** A domain as the owner or an agent wrote it (`https://www.Example.com/x`), or null. */
+export function normalizeDomain(value: string): string | null {
+  const host = value
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//u, "")
+    .replace(/[/?#:].*$/u, "")
+    .replace(/^\*\./u, "")
+    .replace(/\.$/u, "");
+  return DOMAIN.test(host) ? host : null;
+}
 
 const DEFAULT_REPLY_LENGTH = 2_000;
 const TARGET = /^[0-9]{1,30}(?:_[0-9]{1,30})?$/u;
 
-/** The policy a new capability starts with: inbound runs at once, outbound waits for the owner. */
+/** The policy a new capability starts with: inbound and read run at once, outbound waits for the owner. */
 export function defaultApprovalPolicy(type: CapabilityType): ApprovalPolicy {
   return {
-    mode: CAPABILITY_DIRECTION[type] === "inbound" ? "auto" : "review",
+    mode: CAPABILITY_DIRECTION[type] === "outbound" ? "review" : "auto",
     approvers: [],
     visibility: "blind",
     expiresHours: 72,
@@ -209,6 +263,22 @@ function normalizeConfig(value: unknown, type: CapabilityType): CapabilityConfig
         (entry) => entry.length <= UNTRUSTED_LIMITS.target && TARGET.test(entry),
       ),
     };
+  if (type === "web.read") {
+    const domains = (entry: unknown) =>
+      Array.isArray(entry)
+        ? [...new Set(entry.filter(isString).flatMap((item) => normalizeDomain(item) ?? []))].slice(
+            0,
+            UNTRUSTED_LIMITS.domains,
+          )
+        : [];
+    const allowDomains = domains(record.allowDomains);
+    const denyDomains = domains(record.denyDomains);
+    return {
+      ...(allowDomains.length ? { allowDomains } : {}),
+      ...(denyDomains.length ? { denyDomains } : {}),
+      perHour: integerInRange(record.perHour, 1, UNTRUSTED_LIMITS.perHour) ? record.perHour : WEB_READ_DEFAULT_PER_HOUR,
+    };
+  }
   const maxLength = integerInRange(record.maxLength, 1, UNTRUSTED_LIMITS.maxLength)
     ? record.maxLength
     : DEFAULT_REPLY_LENGTH;
@@ -252,7 +322,17 @@ export function normalizeAgentTrustSettings(value: unknown): AgentTrustSettings 
     sheet: isString(value.sheet) ? value.sheet.slice(0, UNTRUSTED_LIMITS.sheet) : "",
     capabilities,
     ...(isBoundedString(value.updatedAt, 64) ? { updatedAt: value.updatedAt } : {}),
+    ...(isRestrictedBy(value.restrictedBy) ? { restrictedBy: value.restrictedBy } : {}),
   };
+}
+
+function isRestrictedBy(value: unknown): value is RestrictedBy {
+  return (
+    isDynamicRecord(value) &&
+    isIdentifier(value.agentId) &&
+    isBoundedString(value.name, 256) &&
+    isBoundedString(value.at, 64)
+  );
 }
 
 function isStep(value: unknown): value is ProposalStep {

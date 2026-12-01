@@ -463,6 +463,18 @@ export const messages = {
   "agentSettings.trust.type.metaCommentsRead": "Leer comentarios de anuncios de Facebook",
   "agentSettings.trust.type.metaCommentsReply": "Responder comentarios de Facebook",
   "agentSettings.trust.type.agentMessage": "Escribir a otros agentes",
+  "agentSettings.trust.type.webRead": "Buscar en la web y leer páginas públicas",
+  "agentSettings.trust.restrictedBy":
+    "{name} restringió a este agente el {date}. Solo tú puedes devolverle el acceso completo.",
+  "agentSettings.trust.allowDomains": "Solo estas webs",
+  "agentSettings.trust.allowDomainsHint":
+    "Una web por línea, como infojobs.net. Déjalo vacío para permitir cualquier web pública.",
+  "agentSettings.trust.denyDomains": "Nunca estas webs",
+  "agentSettings.trust.denyDomainsHint": "Una web por línea. El agente nunca podrá leerlas.",
+  "agentSettings.trust.perHour": "Búsquedas y páginas por hora",
+  "agentSettings.trust.perHourCount": "{count} por hora",
+  "agentSettings.trust.webReadHint":
+    "Solo lee: no se envía nada en tu nombre. Atelier rechaza direcciones privadas y cualquier dirección que lleve tus datos.",
   "agentSettings.trust.targets": "Anuncios o publicaciones",
   "agentSettings.trust.targetsHint": "Un número de anuncio o de publicación por línea, como los muestra Meta.",
   "agentSettings.trust.every": "Revisar cada",

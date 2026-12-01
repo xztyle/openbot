@@ -206,6 +206,38 @@ async function checks(page: Page, origin: string, device: Device): Promise<void>
     await trustSection(page).first().screenshot({ path: section, animations: "disabled" });
     report.screenshots.push(section);
   });
+
+  await step(page, device, "web reading: the owner picks the websites and the rate; it needs no approval", async () => {
+    await pick(page, device, t("agentSettings.trust.addTask"), t("agentSettings.trust.type.webRead"));
+    const allow = trustSection(page).getByRole("textbox", { name: t("agentSettings.trust.allowDomains"), exact: true });
+    await allow.waitFor({ timeout: UI_WAIT_MS });
+    await allow.scrollIntoViewIfNeeded();
+    // Typed key by key: a half-typed website must stay in the box.
+    await allow.pressSequentially("infojobs.net\nhttps://www.LinkedIn.com/jobs");
+    assert.equal(await allow.inputValue(), "infojobs.net\nhttps://www.LinkedIn.com/jobs");
+    await pick(page, device, t("agentSettings.trust.perHour"), t("agentSettings.trust.perHourCount", { count: 30 }));
+    const bar = page.getByRole("region", { name: t("agentSettings.trust.saveLabel"), exact: true });
+    await bar.waitFor({ timeout: UI_WAIT_MS });
+    const save = bar.getByRole("button", { name: t("common.save"), exact: true });
+    await save.scrollIntoViewIfNeeded();
+    const before = (await saves(page)).length;
+    await tap(device, save);
+    await page.waitForFunction((count) => (window.untrustedHarnessSaves?.length ?? 0) > count, before, {
+      timeout: UI_WAIT_MS,
+    });
+    const saved = (await saves(page)).at(-1);
+    const web = saved.capabilities.find((capability: { type: string }) => capability.type === "web.read");
+    assert.ok(web, "the web reading task is saved");
+    assert.deepEqual(web.config.allowDomains, ["infojobs.net", "www.linkedin.com"]);
+    assert.equal(web.config.perHour, 30);
+    assert.equal(web.policy.mode, "auto", "a read needs no approval by default");
+    await bar.waitFor({ state: "detached", timeout: UI_WAIT_MS });
+    const dir = resolve(OUT, device === "desktop" ? "1440" : "390");
+    const file = resolve(dir, "trust-web-read.png");
+    await allow.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: file, animations: "disabled" });
+    report.screenshots.push(file);
+  });
 }
 
 rmSync(OUT, { recursive: true, force: true });

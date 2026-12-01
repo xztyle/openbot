@@ -97,15 +97,22 @@ export function WorkspaceAgentDecisionsSection() {
             const member = () =>
               memberById(ws.directory(), item().approverId ?? item().askerId, name(item().approverId));
             const head = () =>
-              item().verdict === "approve"
-                ? t("workspace.agentDecisions.approved", {
-                    manager: name(item().approverId),
-                    agent: name(item().askerId),
-                  })
-                : t("workspace.agentDecisions.declined", {
-                    manager: name(item().approverId),
-                    agent: name(item().askerId),
-                  });
+              item().notice
+                ? t(
+                    item().notice === "restricted"
+                      ? "workspace.agentDecisions.restricted"
+                      : "workspace.agentDecisions.capabilities",
+                    { manager: name(item().approverId), agent: name(item().askerId) },
+                  )
+                : item().verdict === "approve"
+                  ? t("workspace.agentDecisions.approved", {
+                      manager: name(item().approverId),
+                      agent: name(item().askerId),
+                    })
+                  : t("workspace.agentDecisions.declined", {
+                      manager: name(item().approverId),
+                      agent: name(item().askerId),
+                    });
             return (
               <article class="ws-learned-row">
                 <MemberAvatar member={member()} size="md" />

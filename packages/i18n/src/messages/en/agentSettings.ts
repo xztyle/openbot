@@ -435,6 +435,17 @@ export const messages = defineMessages("agentSettings", {
   "agentSettings.trust.type.metaCommentsRead": "Read comments on Facebook ads",
   "agentSettings.trust.type.metaCommentsReply": "Reply to Facebook comments",
   "agentSettings.trust.type.agentMessage": "Write to other agents",
+  "agentSettings.trust.type.webRead": "Search the web and read public pages",
+  "agentSettings.trust.restrictedBy": "{name} restricted this agent on {date}. Only you can give it full access again.",
+  "agentSettings.trust.allowDomains": "Only these websites",
+  "agentSettings.trust.allowDomainsHint":
+    "One website per line, such as infojobs.net. Leave it empty to allow any public website.",
+  "agentSettings.trust.denyDomains": "Never these websites",
+  "agentSettings.trust.denyDomainsHint": "One website per line. The agent can never read them.",
+  "agentSettings.trust.perHour": "Searches and pages per hour",
+  "agentSettings.trust.perHourCount": "{count} per hour",
+  "agentSettings.trust.webReadHint":
+    "It only reads: nothing is sent in your name. Atelier refuses private addresses and any address that carries your data.",
   "agentSettings.trust.targets": "Ads or posts",
   "agentSettings.trust.targetsHint": "One ad number or post number per line, as Meta shows them.",
   "agentSettings.trust.every": "Check every",

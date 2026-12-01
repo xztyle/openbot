@@ -186,7 +186,16 @@ export interface AgentApproval {
   reopenable?: boolean;
   /** The item explained for the owner; `title` and `reason` are its technical details. */
   plain?: OwnerSummary;
+  /**
+   * Set on an FYI with no request behind it: `restricted` when the agent `approverId` made the agent
+   * `askerId` untrusted, `capabilities` when it gave that untrusted agent more of the safe capabilities.
+   * A client that does not know it shows the row as an approval.
+   */
+  notice?: AgentApprovalNotice;
 }
+
+export const AGENT_APPROVAL_NOTICES = ["restricted", "capabilities"] as const;
+export type AgentApprovalNotice = (typeof AGENT_APPROVAL_NOTICES)[number];
 
 /** How many decisions the owner and the agents took in one week. */
 export interface ApprovalWeek {
@@ -230,7 +239,8 @@ export function isAgentApproval(value: unknown): value is AgentApproval {
     isBoundedString(value.createdAt, 64) &&
     optional("decidedAt", 64) &&
     (value.reopenable === undefined || typeof value.reopenable === "boolean") &&
-    (value.plain === undefined || isOwnerSummary(value.plain))
+    (value.plain === undefined || isOwnerSummary(value.plain)) &&
+    (value.notice === undefined || isOneOf(AGENT_APPROVAL_NOTICES, value.notice))
   );
 }
 

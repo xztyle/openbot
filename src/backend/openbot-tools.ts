@@ -25,6 +25,7 @@ import {
   createAgentToolSchema,
   listModelsToolSchema,
   readAgentToolSchema,
+  restrictAgentToolSchema,
   updateAgentsToolSchema,
   updateProfileToolSchema,
 } from "./agent/profile-tools";
@@ -777,8 +778,14 @@ export const OPENBOT_TOOL_DEFINITIONS: readonly OpenBotToolDefinition[] = [
   {
     name: "create_agent",
     description:
-      "Create a persistent local Atelier agent when the user asks for a new teammate. Choose its profile from the user's request and supply its first task. The new agent gets your provider, model, and reasoning effort. Set provider, model, or reasoningEffort only when the user asks for different ones; call list_models first. Use update_profile for an existing agent. After it exists, add skills with install_local_skill and routines with create_routine as needed. A new agent has Computer Use off unless you set computerUse, and your own access unless you set access to workspace; it can never get more than you have. Set background to true for a helper the user does not talk to directly.",
+      "Create a persistent local Atelier agent when the user asks for a new teammate. Choose its profile from the user's request and supply its first task. The new agent gets your provider, model, and reasoning effort. Set provider, model, or reasoningEffort only when the user asks for different ones; call list_models first. Use update_profile for an existing agent. After it exists, add skills with install_local_skill and routines with create_routine as needed. A new agent has Computer Use off unless you set computerUse, and your own access unless you set access to workspace; it can never get more than you have. Set background to true for a helper the user does not talk to directly. Set untrusted to true for a restricted helper that only reads and reports (no shell, files, browser, keys, Motion or other agents), with an optional sheet of facts and capabilities: web.read (search and read public pages) and agent.message (write to you or your team). The owner approves anything it sends.",
     shape: createAgentToolSchema.shape,
+  },
+  {
+    name: "restrict_agent",
+    description:
+      "Make an agent you created, or that reports to you, a restricted (untrusted) agent, or give a restricted agent more safe capabilities: web.read (search the web and read public pages) and agent.message (write to you or agents you manage). A restricted agent has no shell, files, browser, keys, Motion or other agents, and the owner approves anything it sends. sheet sets the facts it works from, only when it has none. You can only tighten: only the owner can make an agent trusted again, change an existing capability or who approves. The owner sees each change in the inbox.",
+    shape: restrictAgentToolSchema.shape,
   },
   {
     name: "update_profile",

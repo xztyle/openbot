@@ -1237,6 +1237,8 @@ export const messages = defineMessages("workspace", {
   "workspace.agentDecisions.description":
     "Your agents' managers decided these for you. Nothing here needs you; reopen one to decide it yourself.",
   "workspace.agentDecisions.approved": "{manager} approved what {agent} asked",
+  "workspace.agentDecisions.restricted": "{manager} made {agent} a restricted agent",
+  "workspace.agentDecisions.capabilities": "{manager} gave more to {agent}, a restricted agent",
   "workspace.agentDecisions.declined": "{manager} said no to {agent}",
   "workspace.agentDecisions.escalated": "{manager} passed {agent}'s request to you",
   "workspace.agentDecisions.note": "Their note: {note}",

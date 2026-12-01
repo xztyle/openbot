@@ -21,9 +21,11 @@
 
 import { readFile } from "node:fs/promises";
 import {
+  AGENT_APPROVAL_NOTICES,
   AGENT_APPROVAL_TEXT_LIMITS,
   AGENT_APPROVALS_LIMIT,
   type AgentApproval,
+  type AgentApprovalNotice,
   APPROVAL_CLIMB_MS,
   APPROVAL_SOURCES,
   APPROVAL_VERDICTS,
@@ -99,6 +101,23 @@ export interface DecidedApproval extends PendingApproval {
   reopened?: boolean | undefined;
   /** The decision explained for the owner. */
   plain?: OwnerSummary | undefined;
+  /** An FYI with no request behind it (`AgentApproval.notice`): it cannot be reopened. */
+  notice?: AgentApprovalNotice | undefined;
+}
+
+/** An FYI for the owner's "Decided by agents" list: what an agent did on its own authority. */
+export interface ApprovalNoticeInput {
+  id: string;
+  notice: AgentApprovalNotice;
+  /** The agent it was done to. */
+  agentId: string;
+  /** The agent that did it. */
+  byAgentId: string;
+  /** Technical details, in one line each. */
+  title: string;
+  reason: string;
+  /** The plain words the owner reads. */
+  plain: OwnerSummary;
 }
 
 export interface ApprovalAnswer {
@@ -210,6 +229,7 @@ function decodeDecided(value: unknown): DecidedApproval | null {
     decidedAt: value.decidedAt,
     ...(value.reopened === true ? { reopened: true } : {}),
     ...(isOwnerSummary(value.plain) ? { plain: value.plain } : {}),
+    ...(isOneOf(AGENT_APPROVAL_NOTICES, value.notice) ? { notice: value.notice } : {}),
   };
 }
 
@@ -250,6 +270,7 @@ export function approvalView(entry: PendingApproval | DecidedApproval, reopenabl
     createdAt: entry.createdAt,
     ...(decided && reopenable ? { reopenable: true } : {}),
     ...(decided?.plain ? { plain: decided.plain } : {}),
+    ...(decided?.notice ? { notice: decided.notice } : {}),
   };
 }
 
@@ -334,7 +355,9 @@ export class ApprovalRouter {
       pending: this.#state.pending.slice(-AGENT_APPROVALS_LIMIT).map((entry) => approvalView(entry, false)),
       decided: this.#state.decided
         .slice(0, AGENT_APPROVALS_LIMIT)
-        .map((entry) => approvalView(entry, !entry.reopened && this.#handler(entry)?.reopen !== undefined)),
+        .map((entry) =>
+          approvalView(entry, !entry.reopened && !entry.notice && this.#handler(entry)?.reopen !== undefined),
+        ),
     };
   }
 
@@ -567,6 +590,41 @@ export class ApprovalRouter {
     void this.#summarize(decided, asker, answer.byName);
   }
 
+  /**
+   * Puts an FYI in the owner's "Decided by agents" list (never in Needs you): something an agent did
+   * on its own authority, such as making an agent it manages untrusted. The caller records the audit.
+   */
+  notice(input: ApprovalNoticeInput): Promise<void> {
+    return this.#run(async () => {
+      const now = this.#now();
+      const at = new Date(now).toISOString();
+      const entry: DecidedApproval = {
+        id: input.id,
+        source: "gate",
+        askerId: input.agentId,
+        spaceId: this.#deps.spaceOf(input.agentId),
+        title: cut(input.title, AGENT_APPROVAL_TEXT_LIMITS.title),
+        reason: cut(input.reason, AGENT_APPROVAL_TEXT_LIMITS.reason),
+        chain: [],
+        tried: [input.byAgentId],
+        approverId: input.byAgentId,
+        routedAt: now,
+        createdAt: at,
+        verdict: "approve",
+        note: "",
+        decidedAt: at,
+        plain: input.plain,
+        notice: input.notice,
+      };
+      const cutoff = now - DECIDED_KEPT_MS;
+      this.#state.decided = [entry, ...this.#state.decided.filter((item) => item.id !== input.id)]
+        .filter((item) => Date.parse(item.decidedAt) >= cutoff)
+        .slice(0, DECIDED_LIMIT);
+      await this.#save();
+      this.#deps.changed?.();
+    });
+  }
+
   /** Explains a decision for the owner's inbox, outside the request chain: a slow judge holds nothing. */
   async #summarize(decided: DecidedApproval, asker: string, approver: string): Promise<void> {
     const plain = await this.#deps.summarize?.(decided, asker, approver).catch(() => null);
@@ -612,7 +670,7 @@ export class ApprovalRouter {
    */
   reopen(id: string): Promise<boolean> {
     return this.#run(async () => {
-      const decision = this.#state.decided.find((entry) => entry.id === id && !entry.reopened);
+      const decision = this.#state.decided.find((entry) => entry.id === id && !entry.reopened && !entry.notice);
       const reopen = decision ? this.#handler(decision)?.reopen : undefined;
       if (!decision || !reopen) return false;
       const done = await reopen(decision);

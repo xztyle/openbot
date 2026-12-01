@@ -14,6 +14,11 @@ import {
   type UpdateAgentInput,
   workspaceAccessEnforced,
 } from "@openbot/contracts/ipc";
+import {
+  AGENT_GRANTABLE_CAPABILITY_TYPES,
+  UNTRUSTED_LIMITS,
+  WEB_READ_DEFAULT_PER_HOUR,
+} from "@openbot/contracts/untrusted-agents";
 import { z } from "zod";
 
 const profileFields = {
@@ -37,6 +42,63 @@ const profileFields = {
     .nullable()
     .describe(`One of ${AVATAR_HUES.join(", ")}, or null for an automatic hue.`),
 };
+
+/** A capability that an agent may give an agent it manages: only the safe types, never a policy. */
+const grantSchema = z
+  .object({
+    type: z
+      .enum(AGENT_GRANTABLE_CAPABILITY_TYPES)
+      .describe('"web.read": search the web and read public pages. "agent.message": write to the agents in agentIds.'),
+    agentIds: z
+      .array(z.string().trim().min(1).max(INPUT_LIMITS.identifier))
+      .max(UNTRUSTED_LIMITS.agentIds)
+      .describe("agent.message only: your own id, or ids of agents you manage.")
+      .optional(),
+    allowDomains: z
+      .array(z.string().trim().min(1).max(UNTRUSTED_LIMITS.domain))
+      .max(UNTRUSTED_LIMITS.domains)
+      .describe("web.read only: limit reading to these sites, such as infojobs.net. Omit for any public site.")
+      .optional(),
+    denyDomains: z
+      .array(z.string().trim().min(1).max(UNTRUSTED_LIMITS.domain))
+      .max(UNTRUSTED_LIMITS.domains)
+      .describe("web.read only: sites it may never read.")
+      .optional(),
+    perHour: z
+      .number()
+      .int()
+      .min(1)
+      .max(WEB_READ_DEFAULT_PER_HOUR)
+      .describe(`web.read only: searches and page reads per hour, at most ${WEB_READ_DEFAULT_PER_HOUR} (the default).`)
+      .optional(),
+    label: z.string().trim().max(UNTRUSTED_LIMITS.label).optional(),
+  })
+  .strict();
+
+const restrictFields = {
+  sheet: z
+    .string()
+    .max(UNTRUSTED_LIMITS.sheet)
+    .describe("The facts it works from, which it reads and cannot change. Only when it has no sheet yet.")
+    .optional(),
+  capabilities: z
+    .array(grantSchema)
+    .max(4)
+    .describe("What it may do. Each one keeps the owner's approval for anything it sends.")
+    .optional(),
+};
+
+export const restrictAgentToolSchema = z
+  .object({
+    agentId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(INPUT_LIMITS.identifier)
+      .describe("An agent you created or that reports to you."),
+    ...restrictFields,
+  })
+  .strict();
 
 export const createAgentToolSchema = z
   .object({
@@ -82,6 +144,14 @@ export const createAgentToolSchema = z
         "workspace limits the new agent to writing in its workspace and the shared folder. Default: your own access. full only when you have it.",
       )
       .optional(),
+    untrusted: z
+      .boolean()
+      .describe(
+        "true makes a restricted agent: no shell, files, browser, keys, Motion or other agents; only the capabilities you give it, and the owner approves what it sends. Use it for helpers that only read and report.",
+      )
+      .optional(),
+    sheet: restrictFields.sheet,
+    capabilities: restrictFields.capabilities,
   })
   .strict();
 
@@ -241,6 +311,7 @@ export const PROFILE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "create_agent",
   "update_profile",
   "update_agents",
+  "restrict_agent",
 ]);
 
 /**

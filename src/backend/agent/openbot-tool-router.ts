@@ -37,6 +37,7 @@ import {
   OWNER_DECISION_BLOCK_PREFIX,
   type UiBlockResponse,
 } from "@openbot/contracts/ui-blocks";
+import type { UntrustedAgentsView } from "@openbot/contracts/untrusted-agents";
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, redactText } from "@openbot/logging";
 import { Effect, Result } from "effect";
@@ -124,7 +125,7 @@ import { agentSeesChannel, crossSpaceRefusal } from "../spaces/space-scope";
 import type { StoredStateFailure } from "../stored-state-effects";
 import type { TrustService } from "../trust/trust-service";
 import { TRUST_CHECK_METHOD, TrustToolGate, trustCardText, withEscalation } from "../trust/trust-tool-gate";
-import type { UntrustedAgents } from "../untrusted/untrusted-agents";
+import type { GrantRequest, RestrictRequest, UntrustedAgents } from "../untrusted/untrusted-agents";
 import type { SharePreviewDrawer } from "../workspace-thumbnails";
 import { AgentInterruptTool } from "./agent-interrupt-tool";
 import type { AgentMemories } from "./agent-memories";
@@ -179,6 +180,7 @@ import {
   PROFILE_TOOL_NAMES,
   profileToolErrorMessage,
   readAgentToolSchema,
+  restrictAgentToolSchema,
   restrictionInput,
   updateProfileToolSchema,
   widensAgentSettings,
@@ -288,6 +290,11 @@ export interface OpenBotToolRouterHooks {
   ): Effect.Effect<AgentSummary, ToolOperationFailed>;
   /** `initiatingAgentId` is the calling agent, recorded with a model change. */
   updateAgent(input: UpdateAgentInput, initiatingAgentId: string): Effect.Effect<AgentSummary, ToolOperationFailed>;
+  /**
+   * An agent makes an agent it manages untrusted, or gives it safe capabilities (`restrict_agent`,
+   * `create_agent` with `untrusted`). Tighten-only: the engine refuses anything else.
+   */
+  restrictAgent?(callerId: string, request: RestrictRequest): Promise<{ view: UntrustedAgentsView; changes: string[] }>;
   setAvatar(agentId: string, image: AvatarImageInput | null): Effect.Effect<AgentSummary, ToolOperationFailed>;
   /** The MCP servers of this computer that are turned on, before the Computer Use setting of one agent. */
   enabledMcpServers(): McpServerConfig[];
@@ -1926,6 +1933,23 @@ export class OpenBotToolRouter {
 
     if (params.tool === "update_agents") return yield* handleUpdateAgentsTool(params, senderAgentId, this.#hooks);
 
+    if (params.tool === "restrict_agent") {
+      const args = restrictAgentToolSchema.parse(params.arguments ?? {}, { reportInput: true });
+      const restrict = this.#hooks.restrictAgent;
+      if (!restrict) return openBotToolFailure("Restricted agents are not available on this server.");
+      const outcome = yield* Effect.promise(() =>
+        restrict(senderAgentId, restrictRequest(args.agentId, args)).then(
+          (result) => ({ result }),
+          (error: unknown) => ({ error: error instanceof Error ? error.message : "The change failed." }),
+        ),
+      );
+      if ("error" in outcome) return openBotToolFailure(outcome.error);
+      return {
+        success: true,
+        contentItems: [{ type: "inputText", text: JSON.stringify(restrictedSummary(outcome.result)) }],
+      };
+    }
+
     if (params.tool === "start_new_chat") {
       const agent = this.#store.list().find((candidate) => candidate.id === senderAgentId);
       if (!agent || !agentNewChatAllowed(agent, this.#store.agentDefaults()))
@@ -2712,6 +2736,8 @@ export class OpenBotToolRouter {
       // take Computer Use away unless asked for, and pass on the caller's own limits.
       const limits = newAgentLimits(caller, args);
       if (typeof limits === "string") return openBotToolFailure(limits);
+      if (args.untrusted !== true && (args.sheet !== undefined || args.capabilities !== undefined))
+        return openBotToolFailure("sheet and capabilities are only for a restricted agent: set untrusted to true.");
       const create = (assign?: (agentId: string) => Effect.Effect<SidebarLayoutSnapshot, StoredStateFailure>) =>
         this.#hooks.createAgent(
           {
@@ -2755,6 +2781,16 @@ export class OpenBotToolRouter {
                   );
                 }
                 requireReasoningEffort(model, lateEffort);
+              }
+              // Before the first task is queued: a restricted agent never runs a turn as a trusted one.
+              // A refusal fails the call, and the new agent is removed.
+              if (args.untrusted === true) {
+                const restrict = this.#hooks.restrictAgent;
+                if (!restrict) throw new Error("Restricted agents are not available on this server.");
+                yield* Effect.tryPromise({
+                  try: () => restrict(senderAgentId, restrictRequest(agent.id, args)),
+                  catch: (cause) => new ToolOperationFailed({ cause }),
+                });
               }
               if (args.title === undefined && lateEffort === undefined && Object.keys(limits).length === 0)
                 return agent;
@@ -3203,4 +3239,34 @@ export class OpenBotToolRouter {
     Effect.catchDefect((cause) => Effect.fail(new ToolOperationFailed({ cause }))),
     Effect.uninterruptible,
   );
+}
+
+/** The engine's request from the arguments of `restrict_agent` or `create_agent`. */
+function restrictRequest(
+  agentId: string,
+  args: { sheet?: string | undefined; capabilities?: readonly GrantRequest[] | undefined },
+): RestrictRequest {
+  return {
+    agentId,
+    ...(args.sheet?.trim() ? { sheet: args.sheet } : {}),
+    ...(args.capabilities?.length ? { capabilities: args.capabilities } : {}),
+  };
+}
+
+/** What `restrict_agent` answers: the agent's mode and what it may do, with who approves. */
+function restrictedSummary(result: { view: UntrustedAgentsView; changes: string[] }) {
+  const settings = result.view.settings;
+  return {
+    agentId: settings.agentId,
+    mode: settings.mode,
+    changed: result.changes,
+    capabilities: settings.capabilities.map((capability) => ({
+      type: capability.type,
+      enabled: capability.enabled,
+      ...(capability.config.agentIds ? { agentIds: capability.config.agentIds } : {}),
+      ...(capability.config.allowDomains ? { allowDomains: capability.config.allowDomains } : {}),
+      approval: capability.policy.mode === "auto" ? "none (read-only)" : "the owner approves what it sends",
+    })),
+    note: "Only the owner can make it trusted again or change who approves.",
+  };
 }

@@ -14,6 +14,8 @@ export interface DelegationFollowUpHooks {
   /** Masks the MCP secret values that `redactText` does not know. */
   redactMcp(text: string): string;
   emitError(code: string, error: unknown, agentId?: string): void;
+  /** The text of `agentId`'s answer as its requester gets it: an untrusted agent's answer is fenced as data. */
+  answerText?(agentId: string, text: string): string;
 }
 
 export interface DelegationFollowUpOptions {
@@ -340,7 +342,7 @@ export class DelegationFollowUp {
       // The members whose request this answers: the requester keeps to their levels too.
       requesterIds: this.#mailbox.requesterIds(messageId),
       recipientAgentIds: [requesterId],
-      text,
+      text: this.#hooks.answerText?.(agentId, text) ?? text,
       replyToMessageId: messageId,
       // The requested result, not a new request. This is what tells the recipient it owes no
       // acknowledgement for one.

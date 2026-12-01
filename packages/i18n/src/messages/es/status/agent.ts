@@ -160,6 +160,19 @@ export const messages = {
     "La respuesta aparece bajo el comentario, a nombre de tu página.",
   "status.agent.untrusted.card.approveMessage": "Entregarlo",
   "status.agent.untrusted.card.approveMessageConsequence": "El otro agente recibe el mensaje.",
+  "status.agent.untrusted.card.titleRead": "¿Dejar que lea esto en la web?",
+  "status.agent.untrusted.card.proposedRead": "Lo que quiere buscar o leer:",
+  "status.agent.untrusted.card.approveRead": "Dejar que lo lea",
+  "status.agent.untrusted.card.approveReadConsequence":
+    "Atelier lo busca o lo lee y le da el resultado al agente. No se envía nada tuyo.",
+  "status.agent.untrusted.notice.restricted": "{by} marcó a {agent} como agente restringido",
+  "status.agent.untrusted.notice.capabilities": "{by} le dio más permisos a {agent}, un agente restringido",
+  "status.agent.untrusted.notice.canNow":
+    "No tiene acceso a archivos, claves, tus cuentas ni otros agentes. Ahora puede: {abilities}. Lo que envíe espera tu OK.",
+  "status.agent.untrusted.notice.nothingYet":
+    "No tiene acceso a archivos, claves, tus cuentas ni otros agentes, y todavía no puede hacer nada.",
+  "status.agent.untrusted.notice.webRead": "buscar en la web y leer páginas públicas",
+  "status.agent.untrusted.notice.message": "escribir a {agents}",
   "status.agent.untrusted.card.decline": "No enviar",
   "status.agent.untrusted.card.declineConsequence":
     "No sale nada. El agente recibe tu motivo y puede escribir otra mejor.",

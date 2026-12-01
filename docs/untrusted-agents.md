@@ -25,6 +25,26 @@ an action that the host carries out → one audit entry per step (`trust-audit`)
   - `meta.comments.reply` (outbound): `reply_to_comment {commentId, text}`, only for a comment the agent
     received. It makes a draft.
   - `agent.message` (outbound): `message_agent {agentId, text}`, only to the listed agents.
+  - `web.read` (read): `web_search {query}` and `web_fetch {url}`, run by the host
+    (`src/backend/untrusted/web-read.ts`). Its policy is `auto` by default: a read answers at once;
+    with another policy it waits for approval and the result comes as a note. Config: `allowDomains`,
+    `denyDomains`, `perHour` (default 60, at most 600). Guards:
+    - only GET on http/https, ports 80/443, no user name; a host name is resolved once, every address
+      must be public (no private, loopback, link-local, metadata, CGNAT, multicast, reserved, NAT64,
+      6to4 or IPv4-mapped address; no single-label, `localhost`, `.local` or `.internal` name), and the
+      connection goes to the checked address (DNS rebinding safe); each redirect (at most 5) is checked
+      again;
+    - an address whose path or query carries an e-mail or phone number from the sheet, the
+      instructions or the last 30 messages the agent received, four words in a row of them, a base64
+      or hex blob (40 or 32 characters with letters and digits), or a query of more than 512
+      characters, is refused. A link that the host returned (a search result, a link of a page it read)
+      is exempt from the content check: the agent did not write it. A search query is checked for the
+      e-mails, phone numbers and blobs;
+    - no cookie, a fixed user agent, 2 MB before and after decompression, 15 s, text types only;
+    - the page comes back as readable text (title, main content without scripts, navigation, headers,
+      footers and forms, at most 20,000 characters, and up to 40 links), fenced as untrusted data.
+    - Search: Brave Search when the shared key `BRAVE_SEARCH_API_KEY` exists, else DuckDuckGo's HTML
+      page (no key). `OPENBOT_WEB_SEARCH_URL` points it at a fake in tests.
 - **Approval policy:** `auto`, `review` (the approvers decide in order; an approver agent may escalate
   to the next; the owner decides after the last; no approver means the owner) or `owner-final` (draft
   only: the owner always decides, the agents only advise). `visibility` is what approver agents read:
@@ -63,11 +83,30 @@ computer on the proxy's port number, or reach a UNIX socket file such as `appctl
 does not restrict those by address; the agent has no tool that runs code. A model service in the
 allowed list could carry data out under another account.
 
+## Agents tighten, only the owner loosens
+
+An agent can make an agent it manages (it created it, or it is above it in the org chart) untrusted:
+`restrict_agent {agentId, sheet?, capabilities?}`, or `create_agent` with `untrusted: true` and an
+optional `sheet` and `capabilities`, which applies before the new agent's first turn. It may give only
+`web.read` (at most the default rate, optionally narrowed to some sites) and `agent.message` to itself or
+agents it manages, each once, always with the default approval policy. It cannot make an agent trusted,
+change or widen an existing capability, choose a policy or an approver, change a sheet that is set, or
+touch an agent it does not manage; a restricted agent restricts nobody. The engine
+(`UntrustedAgents.restrictByAgent`) enforces it, whatever the tool sent. Each change is in the trust
+audit (`restrict agent`), and the owner gets a plain FYI in the inbox's "Decided by agents" list
+(`AgentApproval.notice`: "X marcó a Y como agente restringido"), never a Needs you item. The settings
+remember who restricted the agent (`AgentTrustSettings.restrictedBy`, written by the host only); the
+owner's save keeps it, and a switch to trusted drops it.
+
+When a trusted agent asked an untrusted one for work, the untrusted agent's final answer comes back
+fenced as untrusted data, like its approved messages.
+
 ## Operator routes
 
 `GET /v1/agents/<id>/trust` (the settings and drafts), `POST /v1/agents/<id>/trust` (replace them with
 an `AgentTrustSettings` body) and `POST /v1/agents/<id>/trust/poll` `{capabilityId}` (read a source
 now) on the control socket.
 
-Tests: `bun scripts/untrusted-agents-e2e.ts` (the jail, the poll, the drafts, the tools) and
+Tests: `bun scripts/untrusted-agents-e2e.ts` (the jail, the poll, the drafts, the tools, tighten-only
+and `web.read`) and
 `bun scripts/untrusted-agents-ui-e2e.ts` (the settings section at 1440 and 390).

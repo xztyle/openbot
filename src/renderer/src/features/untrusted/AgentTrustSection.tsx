@@ -8,6 +8,7 @@ import {
   type CapabilityType,
   defaultApprovalPolicy,
   normalizeCapability,
+  normalizeDomain,
   type ProposalStatus,
   type UntrustedAgentsView,
 } from "@openbot/contracts/untrusted-agents";
@@ -36,6 +37,7 @@ const TYPE_TEXT = {
   "meta.comments.read": "agentSettings.trust.type.metaCommentsRead",
   "meta.comments.reply": "agentSettings.trust.type.metaCommentsReply",
   "agent.message": "agentSettings.trust.type.agentMessage",
+  "web.read": "agentSettings.trust.type.webRead",
 } as const satisfies Record<CapabilityType, AppTextKey>;
 
 const MODE_TEXT = {
@@ -60,6 +62,55 @@ const STATUS_TEXT = {
 
 const EVERY_MINUTES = [5, 10, 15, 30, 60] as const;
 const EXPIRES_HOURS = [6, 24, 72, 168] as const;
+const PER_HOUR_OPTIONS: number[] = [10, 30, 60, 120, 300];
+
+/**
+ * A list of websites, one per line, edited as text. The lines stay as typed (an empty or half-typed
+ * line included), so the box never jumps; the host keeps only valid domains when it saves.
+ */
+function DomainField(props: {
+  label: string;
+  description: string;
+  help?: string;
+  domains: readonly string[];
+  locked: boolean;
+  onChange: (domains: string[]) => void;
+}) {
+  return (
+    <SettingsRow layout="stack" label={props.label} description={props.description} help={props.help}>
+      <Textarea
+        aria-label={props.label}
+        rows={3}
+        value={props.domains.join("\n")}
+        readonly={props.locked}
+        onValueChange={(value) => props.onChange(value.split("\n"))}
+      />
+    </SettingsRow>
+  );
+}
+
+/** The websites as the host keeps them: valid domains only, without the empty or half-typed lines. */
+function withCleanDomains(settings: AgentTrustSettings): AgentTrustSettings {
+  const clean = (domains: readonly string[] | undefined) =>
+    domains ? [...new Set(domains.flatMap((entry) => normalizeDomain(entry) ?? []))] : undefined;
+  return {
+    ...settings,
+    capabilities: settings.capabilities.map((capability) => {
+      if (capability.type !== "web.read") return capability;
+      const { allowDomains, denyDomains, ...config } = capability.config;
+      const allow = clean(allowDomains);
+      const deny = clean(denyDomains);
+      return {
+        ...capability,
+        config: {
+          ...config,
+          ...(allow?.length ? { allowDomains: allow } : {}),
+          ...(deny?.length ? { denyDomains: deny } : {}),
+        },
+      };
+    }),
+  };
+}
 
 function newCapability(type: CapabilityType, existing: readonly AgentCapability[]): AgentCapability {
   let index = existing.length + 1;
@@ -151,7 +202,7 @@ export function AgentTrustSection(props: {
     setSaving(true);
     setError(null);
     try {
-      const saved = await props.calls.save(settings);
+      const saved = await props.calls.save(withCleanDomains(settings));
       setView(saved);
       setDraft(structuredClone(saved.settings));
     } catch (failure) {
@@ -187,6 +238,16 @@ export function AgentTrustSection(props: {
               </Show>
               <Show when={view() && !view()?.available}>
                 <span>{t("agentSettings.trust.unavailable")}</span>
+              </Show>
+              <Show when={view()?.settings.mode === "untrusted" ? view()?.settings.restrictedBy : undefined}>
+                {(by) => (
+                  <span>
+                    {t("agentSettings.trust.restrictedBy", {
+                      name: agentName(by().agentId) === by().agentId ? by().name : agentName(by().agentId),
+                      date: new Date(by().at).toLocaleDateString(),
+                    })}
+                  </span>
+                )}
               </Show>
               <Show when={error()}>
                 {(message) => (
@@ -229,19 +290,20 @@ export function AgentTrustSection(props: {
               <Show when={settings().capabilities.length === 0}>
                 <SettingsRow label={t("agentSettings.trust.noTasks")} />
               </Show>
-              <For each={settings().capabilities}>
+              {/* By position: an edit keeps the task editor, so a box keeps its focus and its text. */}
+              <For each={settings().capabilities} keyed={false}>
                 {(capability) => (
                   <TaskEditor
-                    capability={capability}
+                    capability={capability()}
                     locked={locked()}
                     agents={otherAgents()}
                     agentName={agentName}
-                    problem={view()?.notices?.find((notice) => notice.capabilityId === capability.id)?.problem}
-                    onChange={(update) => changeCapability(capability.id, update)}
+                    problem={view()?.notices?.find((notice) => notice.capabilityId === capability().id)?.problem}
+                    onChange={(update) => changeCapability(capability().id, update)}
                     onRemove={() =>
                       change((current) => ({
                         ...current,
-                        capabilities: current.capabilities.filter((entry) => entry.id !== capability.id),
+                        capabilities: current.capabilities.filter((entry) => entry.id !== capability().id),
                       }))
                     }
                   />
@@ -382,7 +444,8 @@ function TaskEditor(props: {
             value={props.capability.everyMinutes ?? 10}
             disabled={props.locked}
             onChange={(minutes) => {
-              if (minutes !== null) props.onChange((capability) => ({ ...capability, everyMinutes: minutes }));
+              if (minutes !== null && minutes !== (props.capability.everyMinutes ?? 10))
+                props.onChange((capability) => ({ ...capability, everyMinutes: minutes }));
             }}
             itemComponent={(item) => (
               <SelectItem item={item.item}>
@@ -440,13 +503,62 @@ function TaskEditor(props: {
         </SettingsRow>
       </Show>
 
+      <Show when={props.capability.type === "web.read"}>
+        <DomainField
+          label={t("agentSettings.trust.allowDomains")}
+          description={t("agentSettings.trust.allowDomainsHint")}
+          help={t("agentSettings.trust.webReadHint")}
+          domains={props.capability.config.allowDomains ?? []}
+          locked={props.locked}
+          onChange={(allowDomains) =>
+            props.onChange((capability) => ({ ...capability, config: { ...capability.config, allowDomains } }))
+          }
+        />
+        <DomainField
+          label={t("agentSettings.trust.denyDomains")}
+          description={t("agentSettings.trust.denyDomainsHint")}
+          domains={props.capability.config.denyDomains ?? []}
+          locked={props.locked}
+          onChange={(denyDomains) =>
+            props.onChange((capability) => ({ ...capability, config: { ...capability.config, denyDomains } }))
+          }
+        />
+        <SettingsRow label={t("agentSettings.trust.perHour")}>
+          <Select<number>
+            options={PER_HOUR_OPTIONS}
+            value={props.capability.config.perHour ?? 60}
+            disabled={props.locked}
+            onChange={(perHour) => {
+              if (perHour !== null && perHour !== (props.capability.config.perHour ?? 60))
+                props.onChange((capability) => ({ ...capability, config: { ...capability.config, perHour } }));
+            }}
+            itemComponent={(item) => (
+              <SelectItem item={item.item}>
+                {t("agentSettings.trust.perHourCount", { count: item.item.rawValue })}
+              </SelectItem>
+            )}
+          >
+            <SelectTrigger aria-label={t("agentSettings.trust.perHour")}>
+              <SelectValue<number>>
+                {(selected) =>
+                  t("agentSettings.trust.perHourCount", {
+                    count: selected.selectedOption() ?? props.capability.config.perHour ?? 60,
+                  })
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent />
+          </Select>
+        </SettingsRow>
+      </Show>
+
       <SettingsRow label={t("agentSettings.trust.approval")}>
         <Select<ApprovalMode>
           options={["review", "owner-final", "auto"]}
           value={policy().mode}
           disabled={props.locked}
           onChange={(mode) => {
-            if (mode) setPolicy({ mode });
+            if (mode && mode !== policy().mode) setPolicy({ mode });
           }}
           itemComponent={(item) => <SelectItem item={item.item}>{t(MODE_TEXT[item.item.rawValue])}</SelectItem>}
         >
@@ -519,7 +631,7 @@ function TaskEditor(props: {
             value={policy().visibility}
             disabled={props.locked}
             onChange={(visibility) => {
-              if (visibility) setPolicy({ visibility });
+              if (visibility && visibility !== policy().visibility) setPolicy({ visibility });
             }}
             itemComponent={(item) => <SelectItem item={item.item}>{t(VISIBILITY_TEXT[item.item.rawValue])}</SelectItem>}
           >
@@ -537,7 +649,7 @@ function TaskEditor(props: {
             value={policy().expiresHours}
             disabled={props.locked}
             onChange={(hours) => {
-              if (hours !== null) setPolicy({ expiresHours: hours });
+              if (hours !== null && hours !== policy().expiresHours) setPolicy({ expiresHours: hours });
             }}
             itemComponent={(item) => (
               <SelectItem item={item.item}>

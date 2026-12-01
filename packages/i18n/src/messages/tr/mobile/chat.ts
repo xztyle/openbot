@@ -420,4 +420,26 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Teknik ayrıntılar",
   "mobile.chat.failedTurn.banner": "Son tur bir hatayla durdu.",
   "mobile.chat.failedTurn.acknowledge": "Kapat",
+  "mobile.chat.approval.alwaysAllow": "Her zaman izin ver",
+  "mobile.chat.approval.alwaysAllowTitle": "{name} için her zaman izin verilsin mi?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} Tam erişim düzeyine geçer. Tekrar sormadan {server} üzerinde komutları ve araçları çalıştırır, dosyaları değiştirir, siteleri yayınlar ve kendi dosya ile ağ erişimini genişletir. Bunu ajanın İzinler ayarlarından değiştirebilirsiniz.",
+  "mobile.chat.approval.grantFailed": "Her zaman izin ver kaydedilemedi. Tekrar deneyin.",
+  "mobile.chat.approval.mailFrom": "Kimden: {value}",
+  "mobile.chat.approval.mailTo": "Kime: {value}",
+  "mobile.chat.approval.mailSubject": "Konu: {value}",
+  "mobile.chat.mcpSignIn.continue": "Devam et",
+  "mobile.chat.mcpSignIn.continueNamed": "Ajana {name} bağlantısını yeniden test etmesini söyle",
+  "mobile.chat.mcpSignIn.message": "{name} MCP sunucusunda oturum açtım. Tekrar test et.",
+  "mobile.chat.mcpSignIn.unavailable":
+    "Bilgisayarınızdaki Atelier’de Sunucu ayarları → MCP bölümünden {name} için oturum açın.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Bilgisayarınızdaki Atelier’de Sunucu ayarları → MCP bölümünden bu uygulama için oturum açın.",
+  "mobile.chat.mcpSignIn.openSettings": "Ayarları aç",
+  "mobile.chat.mcpSignIn.signInFailed": "Oturum açma tamamlanamadı. Tekrar deneyin.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host}, {server} üzerinden oturum açmayı engelledi",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host}, {server} üzerinden oturum açmayı engelledi. Yerel olarak oturum açmak için bilgisayarınızda Atelier’i açın veya buradaki tarayıcıda deneyin. Ardından {name} devam edebilsin diye Tamamlandı’yı seçin.",
+  "mobile.chat.browserSecret.hostFallback": "Bu site",
+  "mobile.chat.browserSecret.serverFallback": "sunucu",
 } as const satisfies PartialTranslation<typeof source>;

@@ -1,19 +1,30 @@
+import { workspaceNotifyLevel } from "@openbot/contracts/ipc";
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { GlassView } from "expo-glass-effect";
 import { Link, router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Bell from "lucide-react-native/icons/bell";
+import BellOff from "lucide-react-native/icons/bell-off";
 import Globe from "lucide-react-native/icons/globe";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import { type ReactNode, useMemo } from "react";
 import { Pressable, View, type ViewStyle } from "react-native";
+import { useUniwind } from "uniwind";
 import { AgentPinAvatar } from "@/features/agents/components/agent-pin-avatar";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
 import { ChannelAvatar } from "@/features/channels/components/channel-avatar";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
-import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
+import {
+  useMobileWorkspaceActions,
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -59,10 +70,54 @@ export function ChatHeader({
   trailing,
 }: ChatHeaderProps) {
   const { t } = useText();
-  const warning = useThemeColor("warning");
+  const { theme } = useUniwind();
+  const [warning, muted] = useThemeColor(["warning", "muted"]);
+  const read = useMobileWorkspaceReader();
+  const { sidebarStore } = useMobileWorkspaceActions();
+  const sidebar = useServerSidebar(target.serverId);
   const disconnected = useMobileWorkspaceSelector(
     (current) => !current.servers.some((server) => server.id === target.serverId && showsOnline(server)),
   );
+  const forkHost = read().isForkHost(target.serverId);
+  const conversationId = target.kind === "channel" ? target.id : agentDmConversationId(target.id);
+  const notifyLevel = workspaceNotifyLevel(sidebar.prefs, conversationId);
+  const bellShown = trailing === undefined && forkHost && !disconnected;
+  const bellActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [
+      {
+        id: "default",
+        title: t("workspace.header.notifyDefault"),
+        image: "bell",
+        state: notifyLevel === null ? "on" : "off",
+      },
+      {
+        id: "all",
+        title: t("workspace.header.notifyAll"),
+        image: "bell.badge",
+        state: notifyLevel === "all" ? "on" : "off",
+      },
+      {
+        id: "mentions",
+        title: t("workspace.header.notifyMentions"),
+        image: "bell",
+        state: notifyLevel === "mentions" ? "on" : "off",
+      },
+      {
+        id: "nothing",
+        title: t("workspace.header.notifyNothing"),
+        image: "bell.slash",
+        state: notifyLevel === "nothing" ? "on" : "off",
+      },
+    ];
+    return actions;
+  }, [notifyLevel, t]);
+  const handleBellAction = (eventId: string) => {
+    void haptics.selection();
+    if (eventId === "default") sidebarStore.setNotifyLevel(target.serverId, conversationId, null);
+    else if (eventId === "all") sidebarStore.setNotifyLevel(target.serverId, conversationId, "all");
+    else if (eventId === "mentions") sidebarStore.setNotifyLevel(target.serverId, conversationId, "mentions");
+    else if (eventId === "nothing") sidebarStore.setNotifyLevel(target.serverId, conversationId, "nothing");
+  };
   const browserView = useMobileWorkspaceSelector((current) => current.browserViewSupport(target.serverId).view);
   const browserAllowed = useBrowserFeature();
   // A channel opens the browser of one member: the browser is the browser of an agent.
@@ -187,6 +242,40 @@ export function ChatHeader({
               >
                 <TriangleAlert color={String(warning)} size={24} strokeWidth={2.5} />
               </ChatGlassIconButton>
+            ) : null}
+            {bellShown ? (
+              <MenuView
+                colorScheme={theme === "dark" ? "dark" : "light"}
+                actions={bellActions}
+                onPressAction={({ nativeEvent }) => handleBellAction(nativeEvent.event)}
+              >
+                <GlassView
+                  glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
+                  style={{
+                    alignItems: "center",
+                    backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
+                    borderCurve: "continuous",
+                    borderRadius: 24,
+                    height: 48,
+                    justifyContent: "center",
+                    overflow: "hidden",
+                    width: 48,
+                  }}
+                >
+                  <View
+                    accessible
+                    accessibilityRole="button"
+                    accessibilityLabel={t("workspace.header.notifications", { name: target.name })}
+                    className="size-12 items-center justify-center"
+                  >
+                    {notifyLevel === "nothing" ? (
+                      <BellOff color={String(muted)} size={21} strokeWidth={2} />
+                    ) : (
+                      <Bell color={iconColor} size={21} strokeWidth={2} />
+                    )}
+                  </View>
+                </GlassView>
+              </MenuView>
             ) : null}
             {/* Not in a BlurReveal: glass stops rendering under an ancestor with zero opacity, so the
                 button hides itself, and its glass turns off with the native animation. The agent's

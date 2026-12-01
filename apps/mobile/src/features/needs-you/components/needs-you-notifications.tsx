@@ -60,6 +60,28 @@ export function NeedsYouNotifications() {
   const preference = usePushNotificationPreference();
   const foreground = useAppForeground();
   const [away, setAway] = useState<ReadonlyMap<string, AwayRead>>(new Map());
+  const lastBadgeRef = useRef<number | null>(null);
+
+  // Sync the app icon badge with the total Needs you attention count across all servers (0 clears it).
+  useEffect(() => {
+    const servers = serverIds ? serverIds.split("\n") : [];
+    let totalCount = 0;
+    for (const serverId of servers) {
+      totalCount += all[serverId]?.length ?? 0;
+    }
+    if (lastBadgeRef.current === totalCount) return;
+    lastBadgeRef.current = totalCount;
+    void Notifications.setBadgeCountAsync(totalCount).catch(() => {
+      // Allow the next state change to retry updating the app icon badge.
+      if (lastBadgeRef.current === totalCount) lastBadgeRef.current = null;
+    });
+  }, [all, serverIds]);
+
+  // Keep the native quiet-hours file aligned when switching between already-loaded servers.
+  useEffect(() => {
+    const known = away.get(activeServerId);
+    if (known) writeQuietHours(known.state);
+  }, [activeServerId, away]);
 
   // The owner's quiet hours and focus on each server, for the times of the reminders.
   useEffect(() => {

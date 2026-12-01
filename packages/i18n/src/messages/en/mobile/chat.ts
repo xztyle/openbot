@@ -416,4 +416,25 @@ export const messages = defineMessages("mobile.chat", {
   "mobile.chat.error.technicalDetails": "Technical details",
   "mobile.chat.failedTurn.banner": "The last turn stopped with an error.",
   "mobile.chat.failedTurn.acknowledge": "Dismiss",
+  "mobile.chat.approval.alwaysAllow": "Always allow",
+  "mobile.chat.approval.alwaysAllowTitle": "Always allow {name}?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} moves to Full access. It will run commands and tools, change files, publish sites, and widen its own filesystem and network access on {server} without asking again. You can change this in the agent's Permissions settings.",
+  "mobile.chat.approval.grantFailed": "Could not save Always allow. Try again.",
+  "mobile.chat.approval.mailFrom": "From: {value}",
+  "mobile.chat.approval.mailTo": "To: {value}",
+  "mobile.chat.approval.mailSubject": "Subject: {value}",
+  "mobile.chat.mcpSignIn.continue": "Continue",
+  "mobile.chat.mcpSignIn.continueNamed": "Tell the agent to test {name} again",
+  "mobile.chat.mcpSignIn.message": "I signed in to the MCP server {name}. Test it again.",
+  "mobile.chat.mcpSignIn.unavailable": "Sign in to {name} in Atelier on your computer, in Server settings, MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Sign in to this app in Atelier on your computer, in Server settings, MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Open settings",
+  "mobile.chat.mcpSignIn.signInFailed": "Could not finish sign-in. Try again.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host} blocked the sign-in from {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host} blocked the sign-in from {server}. Open Atelier on your computer to sign in locally, or try in the browser here. Then choose I'm done so {name} can continue.",
+  "mobile.chat.browserSecret.hostFallback": "This site",
+  "mobile.chat.browserSecret.serverFallback": "the server",
 });

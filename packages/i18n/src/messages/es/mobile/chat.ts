@@ -423,4 +423,26 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Detalles técnicos",
   "mobile.chat.failedTurn.banner": "El último turno se detuvo por un error.",
   "mobile.chat.failedTurn.acknowledge": "Cerrar",
+  "mobile.chat.approval.alwaysAllow": "Permitir siempre",
+  "mobile.chat.approval.alwaysAllowTitle": "¿Permitir siempre a {name}?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} pasa a Acceso total. Ejecutará comandos y herramientas, cambiará archivos, publicará sitios y ampliará su propio acceso a archivos y red en {server} sin volver a preguntar. Puedes cambiarlo en los ajustes de Permisos del agente.",
+  "mobile.chat.approval.grantFailed": "No se pudo guardar Permitir siempre. Inténtalo de nuevo.",
+  "mobile.chat.approval.mailFrom": "De: {value}",
+  "mobile.chat.approval.mailTo": "Para: {value}",
+  "mobile.chat.approval.mailSubject": "Asunto: {value}",
+  "mobile.chat.mcpSignIn.continue": "Continuar",
+  "mobile.chat.mcpSignIn.continueNamed": "Pedir al agente que pruebe {name} de nuevo",
+  "mobile.chat.mcpSignIn.message": "Ya inicié sesión en el servidor MCP {name}. Pruébalo de nuevo.",
+  "mobile.chat.mcpSignIn.unavailable":
+    "Inicia sesión en {name} desde Atelier en tu computadora, en Ajustes del servidor, MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Inicia sesión en esta app desde Atelier en tu computadora, en Ajustes del servidor, MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Abrir ajustes",
+  "mobile.chat.mcpSignIn.signInFailed": "No se pudo completar el inicio de sesión. Inténtalo de nuevo.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host} bloqueó el inicio de sesión desde {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host} bloqueó el inicio de sesión desde {server}. Abre Atelier en tu computadora para iniciar sesión de forma local, o inténtalo aquí en el navegador. Luego elige Ya terminé para que {name} continúe.",
+  "mobile.chat.browserSecret.hostFallback": "Este sitio",
+  "mobile.chat.browserSecret.serverFallback": "el servidor",
 } as const satisfies PartialTranslation<typeof source>;

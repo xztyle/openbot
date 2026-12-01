@@ -929,4 +929,34 @@ export const messages = defineMessages("mobile.server", {
   "mobile.server.roles.level.view": "Can view",
   "mobile.server.roles.level.chat": "Can chat",
   "mobile.server.roles.level.manage": "Can manage",
+  "mobile.server.route.motionEvents": "Motion events",
+  "mobile.server.motion.section": "Motion events",
+  "mobile.server.motion.description":
+    "Tickets on the Motion board come to agents as events: assigned, mentioned, due soon, overdue. Agents do not need routines that check Motion for changes.",
+  "mobile.server.motion.enabled": "Motion events",
+  "mobile.server.motion.enabledHint":
+    "An event wakes the agent it concerns with the ticket. A change by you that needs no action waits for its next turn.",
+  "mobile.server.motion.warn": "Due-date warnings",
+  "mobile.server.motion.warnHint": "How long before a ticket is due its agent hears of it.",
+  "mobile.server.motion.warnHours": "{hours} h before",
+  "mobile.server.motion.warnNone": "No warnings",
+  "mobile.server.motion.overdue": "Overdue tickets",
+  "mobile.server.motion.overdueHint":
+    "An overdue ticket wakes its agent once, then daily. It can also tell the agent's manager.",
+  "mobile.server.motion.overdueManager": "Agent and manager",
+  "mobile.server.motion.overdueAssignee": "Agent only",
+  "mobile.server.motion.waiting": "Tickets that wait on you",
+  "mobile.server.motion.waitingHint":
+    "When an agent hands a ticket to you or marks it blocked, it shows in Needs you with a push.",
+  "mobile.server.motion.quiet": "Quiet hours",
+  "mobile.server.motion.quietHint":
+    "In the server's time zone. Events wait and arrive as one note per agent when the quiet hours end.",
+  "mobile.server.motion.quietOff": "Off",
+  "mobile.server.motion.burst": "Bursts",
+  "mobile.server.motion.burstHint":
+    "More events about one ticket within this time wait for the agent's next turn instead of waking it again.",
+  "mobile.server.motion.burstMinutes": "{minutes} min",
+  "mobile.server.motion.loadFailed": "Could not load Motion events settings.",
+  "mobile.server.motion.saveFailed": "Could not save Motion events settings. Try again.",
+  "mobile.server.motion.unavailable": "Connect to this server as an owner or admin to change Motion events settings.",
 });

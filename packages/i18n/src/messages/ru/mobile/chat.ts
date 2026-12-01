@@ -447,4 +447,25 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Технические подробности",
   "mobile.chat.failedTurn.banner": "Последний ход завершился с ошибкой.",
   "mobile.chat.failedTurn.acknowledge": "Закрыть",
+  "mobile.chat.approval.alwaysAllow": "Всегда разрешать",
+  "mobile.chat.approval.alwaysAllowTitle": "Всегда разрешать {name}?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} получит полный доступ: сможет выполнять команды и инструменты, изменять файлы, публиковать сайты и расширять собственный доступ к файлам и сети на {server} без повторных запросов. Это можно изменить в настройках прав агента.",
+  "mobile.chat.approval.grantFailed": "Не удалось сохранить «Всегда разрешать». Попробуйте ещё раз.",
+  "mobile.chat.approval.mailFrom": "От: {value}",
+  "mobile.chat.approval.mailTo": "Кому: {value}",
+  "mobile.chat.approval.mailSubject": "Тема: {value}",
+  "mobile.chat.mcpSignIn.continue": "Продолжить",
+  "mobile.chat.mcpSignIn.continueNamed": "Сказать агенту проверить {name} снова",
+  "mobile.chat.mcpSignIn.message": "Я вошёл на MCP-сервер {name}. Проверь его ещё раз.",
+  "mobile.chat.mcpSignIn.unavailable": "Войдите в {name} в Atelier на компьютере: Настройки сервера → MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Войдите в это приложение в Atelier на компьютере: Настройки сервера → MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Открыть настройки",
+  "mobile.chat.mcpSignIn.signInFailed": "Не удалось завершить вход. Попробуйте ещё раз.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host} заблокировал вход с {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host} заблокировал вход с {server}. Откройте Atelier на компьютере, чтобы войти локально, или попробуйте здесь в браузере. Затем нажмите «Готово», чтобы {name} продолжил.",
+  "mobile.chat.browserSecret.hostFallback": "Этот сайт",
+  "mobile.chat.browserSecret.serverFallback": "сервер",
 } as const satisfies PartialTranslation<typeof source>;

@@ -42,21 +42,22 @@ rule); there are no feature branches.
 | H4 | Updated `packages/contracts/src/team-protocol/attention-items-v1.ts` to decode and preserve optional `decision` and `options` (backward-compatible on `fork-host-v1`). | 29af19d8e | `scripts/host-mobile-push-parity-e2e.ts`, all 15 workspace typechecks |
 | H1–H3 | Wired `workspace` (`notifyLevel`, `agentNoise` + hourly digests, channel mentions/DMs/followed threads) and `away` (quiet hours + focus) into `PushNotificationService`; added `notifyTicket` and `notifyOwner`; added privacy-safe `alertNotification` and `awaySummaryNotification` to `HomeAssistantRelay` and `notification.ts` in all 12 locales; widened `push-notification-seal.ts`. | 29af19d8e | `scripts/host-mobile-push-parity-e2e.ts`, all 15 workspace typechecks + Biome |
 | H7 | Added Needs you count footer in `src/main/live-activity-push.ts`; added `push-silent-clear-v1` capability + `silent?: true` on APNs/FCM relays (`apps/auth-api`) + answered-elsewhere silent clear in `PushNotificationService`, Android `OpenBotMessagingService.kt`, and `apps/mobile/app.json`. | 29af19d8e | `scripts/host-mobile-push-parity-e2e.ts`, all 15 workspace typechecks + Biome (**Android Kotlin not Gradle-compiled locally**) |
-| 2.1–2.8 | Added shared `workspace-spaces-state.ts` and `workspace-sidebar-state.ts` in `packages/team-client`, wired `MobileSpacesStore` and `MobileSidebarStore` into `mobile-workspace-context.tsx` (including `workspace-spaces-changed` / `workspace-sidebar-changed`, one-time local pin -> Starred migration, `hostCreateAgentInSpace`, and `place-channel` on channel create). Built `NativeTabs` (`today`, `chat`, `agents`, `inbox`, `more`), Space Switcher & Admin `formSheet` (`create`/`edit`/`reorder`/`move`/`sleep`/`delete` with `moveTo`), synced Chat tab (Starred, custom sections, Channels, DMs, sort/show, collapse, mute/notify, read/unread), non-fork fallback to `ConnectedScreen`, and updated external routing with `followConversation`. | pending commit | `scripts/mobile-phase2-spaces-sidebar-e2e.ts`, pre-commit typechecks + Biome (**device UI check still open**) |
+| 2.1–2.8 | Added shared `workspace-spaces-state.ts` and `workspace-sidebar-state.ts` in `packages/team-client`, wired `MobileSpacesStore` and `MobileSidebarStore` into `mobile-workspace-context.tsx` (including `workspace-spaces-changed` / `workspace-sidebar-changed`, one-time local pin -> Starred migration, `hostCreateAgentInSpace`, and `place-channel` on channel create). Built `NativeTabs` (`today`, `chat`, `agents`, `inbox`, `more`), Space Switcher & Admin `formSheet` (`create`/`edit`/`reorder`/`move`/`sleep`/`delete` with `moveTo`), synced Chat tab (Starred, custom sections, Channels, DMs, sort/show, collapse, mute/notify, read/unread), non-fork fallback to `ConnectedScreen`, and updated external routing with `followConversation`. | abfab2c1f | `scripts/mobile-phase2-spaces-sidebar-e2e.ts`, pre-commit typechecks + Biome (**device UI check still open**) |
+| 3.1–3.14 | Extracted `decision-queue.ts`, `owner-away.ts`, `teammate-requests.ts`, `ui-block-helpers.ts`, and `today-helpers.ts` to `packages/team-client`. Built unified 6-source `useDecisionQueue` + Today tab (`TodayDecisionCard`, working agents with Stop + `TicketChip`, briefing, shipped artifacts), native `ui-blocks` cards (`UiBlockPrompt`, `UiDecisionBlock`, `UiConfirmBlock` + Reanimated `UiHoldButton`, `UiQuickReplies`, `UiChoiceBlock`, `UiFormBlock`), approval card parity (`plainTrustAction`, collapsed tech details, Always allow, readable mail drafts), `TeammateRequestCard`, pinned-card parity (inline reply/ask, Dismiss, Open in Motion, tech details, stacked tickets), Owner Away (Focus menu, quiet hours settings sheet, active ping, Welcome back, When you're back), Decided by agents + Your interventions, app icon badge + host-only waiting rows, per-conversation bell + per-agent noise, Motion events admin sheet, MCP sign-in chat card + sign-in-blocked takeover, and Android `QuietHours.kt`. | pending commit | `scripts/mobile-phase3-decisions-e2e.ts`, pre-commit typechecks + Biome (**device & Android Gradle checks still open**) |
 
 Release notes: `changelog.d/capability-lists.md`, `changelog.d/event-stream-skip.md`,
 `changelog.d/mobile-push-parity.md`, `apps/mobile/changelog.d/capability-lists.md`,
 `apps/mobile/changelog.d/channel-threads.md`, `apps/mobile/changelog.d/phase0-correctness.md`,
 `apps/mobile/changelog.d/phase1-foundations.md`, `apps/mobile/changelog.d/mobile-push-parity.md`,
-`apps/mobile/changelog.d/phase2-navigation-spaces.md`.
+`apps/mobile/changelog.d/phase2-navigation-spaces.md`, `apps/mobile/changelog.d/phase3-decisions-attention.md`.
 
-## Left in Phases 0–2 and Host Changes (H1–H7)
+## Left in Phases 0–3 and Host Changes (H1–H7)
 
 None in code. Device/Gradle/relay-deploy checks remain (see Open checks below).
 
-## Left after Phase 2
+## Left after Phase 3
 
-- Phases 3–7 of the plan: Phases 3, 4, 5, 6, and 7 surveyed; starting Phase 3 next.
+- Phases 4–7 of the plan: all surveyed; starting Phase 4 next.
 
 ## Open checks and loose ends
 

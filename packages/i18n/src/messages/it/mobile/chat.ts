@@ -422,4 +422,25 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Dettagli tecnici",
   "mobile.chat.failedTurn.banner": "L’ultimo turno si è interrotto con un errore.",
   "mobile.chat.failedTurn.acknowledge": "Chiudi",
+  "mobile.chat.approval.alwaysAllow": "Consenti sempre",
+  "mobile.chat.approval.alwaysAllowTitle": "Consentire sempre a {name}?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} passa ad Accesso completo. Eseguirà comandi e strumenti, modificherà file, pubblicherà siti e amplierà il proprio accesso a file e rete su {server} senza chiedere di nuovo. Puoi cambiarlo nelle impostazioni Permessi dell’agente.",
+  "mobile.chat.approval.grantFailed": "Impossibile salvare Consenti sempre. Riprova.",
+  "mobile.chat.approval.mailFrom": "Da: {value}",
+  "mobile.chat.approval.mailTo": "A: {value}",
+  "mobile.chat.approval.mailSubject": "Oggetto: {value}",
+  "mobile.chat.mcpSignIn.continue": "Continua",
+  "mobile.chat.mcpSignIn.continueNamed": "Chiedi all’agente di testare di nuovo {name}",
+  "mobile.chat.mcpSignIn.message": "Ho effettuato l’accesso al server MCP {name}. Provalo di nuovo.",
+  "mobile.chat.mcpSignIn.unavailable": "Accedi a {name} in Atelier sul tuo computer, in Impostazioni server, MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Accedi a questa app in Atelier sul tuo computer, in Impostazioni server, MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Apri impostazioni",
+  "mobile.chat.mcpSignIn.signInFailed": "Impossibile completare l’accesso. Riprova.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host} ha bloccato l’accesso da {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host} ha bloccato l’accesso da {server}. Apri Atelier sul tuo computer per accedere in locale, oppure prova qui nel browser. Poi scegli Ho finito così {name} può continuare.",
+  "mobile.chat.browserSecret.hostFallback": "Questo sito",
+  "mobile.chat.browserSecret.serverFallback": "il server",
 } as const satisfies PartialTranslation<typeof source>;

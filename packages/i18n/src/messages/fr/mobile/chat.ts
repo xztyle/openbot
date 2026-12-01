@@ -426,4 +426,26 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Détails techniques",
   "mobile.chat.failedTurn.banner": "Le dernier tour s’est arrêté sur une erreur.",
   "mobile.chat.failedTurn.acknowledge": "Fermer",
+  "mobile.chat.approval.alwaysAllow": "Toujours autoriser",
+  "mobile.chat.approval.alwaysAllowTitle": "Toujours autoriser {name} ?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} passe en Accès complet. Il exécutera des commandes et des outils, modifiera des fichiers, publiera des sites et élargira son propre accès aux fichiers et au réseau sur {server} sans redemander. Vous pouvez modifier cela dans les réglages Autorisations de l’agent.",
+  "mobile.chat.approval.grantFailed": "Impossible d’enregistrer Toujours autoriser. Réessayez.",
+  "mobile.chat.approval.mailFrom": "De : {value}",
+  "mobile.chat.approval.mailTo": "À : {value}",
+  "mobile.chat.approval.mailSubject": "Objet : {value}",
+  "mobile.chat.mcpSignIn.continue": "Continuer",
+  "mobile.chat.mcpSignIn.continueNamed": "Demander à l’agent de tester {name} à nouveau",
+  "mobile.chat.mcpSignIn.message": "Je me suis connecté au serveur MCP {name}. Teste-le à nouveau.",
+  "mobile.chat.mcpSignIn.unavailable":
+    "Connectez-vous à {name} dans Atelier sur votre ordinateur, dans Réglages du serveur, MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Connectez-vous à cette app dans Atelier sur votre ordinateur, dans Réglages du serveur, MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Ouvrir les réglages",
+  "mobile.chat.mcpSignIn.signInFailed": "Impossible de terminer la connexion. Réessayez.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host} a bloqué la connexion depuis {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host} a bloqué la connexion depuis {server}. Ouvrez Atelier sur votre ordinateur pour vous connecter localement, ou essayez ici dans le navigateur. Choisissez ensuite J’ai terminé pour que {name} continue.",
+  "mobile.chat.browserSecret.hostFallback": "Ce site",
+  "mobile.chat.browserSecret.serverFallback": "le serveur",
 } as const satisfies PartialTranslation<typeof source>;

@@ -418,4 +418,26 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Detalhes técnicos",
   "mobile.chat.failedTurn.banner": "O último turno parou com um erro.",
   "mobile.chat.failedTurn.acknowledge": "Fechar",
+  "mobile.chat.approval.alwaysAllow": "Sempre permitir",
+  "mobile.chat.approval.alwaysAllowTitle": "Sempre permitir {name}?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} passa para Acesso total. Vai executar comandos e ferramentas, alterar arquivos, publicar sites e ampliar o próprio acesso a arquivos e rede em {server} sem perguntar novamente. Você pode mudar isso nas configurações de Permissões do agente.",
+  "mobile.chat.approval.grantFailed": "Não foi possível salvar Sempre permitir. Tente novamente.",
+  "mobile.chat.approval.mailFrom": "De: {value}",
+  "mobile.chat.approval.mailTo": "Para: {value}",
+  "mobile.chat.approval.mailSubject": "Assunto: {value}",
+  "mobile.chat.mcpSignIn.continue": "Continuar",
+  "mobile.chat.mcpSignIn.continueNamed": "Pedir ao agente para testar {name} novamente",
+  "mobile.chat.mcpSignIn.message": "Entrei no servidor MCP {name}. Teste novamente.",
+  "mobile.chat.mcpSignIn.unavailable":
+    "Entre em {name} no Atelier no seu computador, em Configurações do servidor, MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Entre neste app no Atelier no seu computador, em Configurações do servidor, MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Abrir configurações",
+  "mobile.chat.mcpSignIn.signInFailed": "Não foi possível concluir a entrada. Tente novamente.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host} bloqueou a entrada a partir de {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host} bloqueou a entrada a partir de {server}. Abra o Atelier no seu computador para entrar localmente ou tente aqui no navegador. Depois escolha Terminei para {name} continuar.",
+  "mobile.chat.browserSecret.hostFallback": "Este site",
+  "mobile.chat.browserSecret.serverFallback": "o servidor",
 } as const satisfies PartialTranslation<typeof source>;

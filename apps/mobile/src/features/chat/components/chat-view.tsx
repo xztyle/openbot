@@ -110,6 +110,8 @@ export interface ChatViewProps {
   channelLeadAgentId?: string | null;
   /** Rows under the agent's activity, such as the tasks that the agent works on. */
   activityAccessory?: ReactNode;
+  /** Interactive cards pinned above the composer, such as escalated teammate requests. */
+  composerAccessory?: ReactNode;
   /** This chat's thread. Browser requests of the agent's other threads, such as its tasks, do not show here. */
   threadId?: string | null;
   /** The threads of a channel's member agents, from a host with `channel-attention-v1`. */
@@ -209,6 +211,7 @@ export function ChatView({
   needsAction = false,
   channelLeadAgentId = null,
   activityAccessory,
+  composerAccessory,
   threadId = null,
   channelThreadIds = null,
   approvals,
@@ -980,6 +983,7 @@ export function ChatView({
               topInset={insets.top}
               onDismissStarter={dismissStarter}
               onSelectStarter={send}
+              onSendMessage={readOnly ? undefined : send}
               onRetryHistory={fetchHistory}
               focusMessageId={focusMessageId}
               onFocusPlaced={onFocusPlaced}
@@ -1033,6 +1037,9 @@ export function ChatView({
                       <BrowserTakeoverCard
                         key={`${target.serverId}:${request.requestId}`}
                         request={request}
+                        serverId={target.serverId}
+                        serverName={server?.name}
+                        agentName={serverAgents.find((agent) => agent.id === request.agentId)?.name ?? target.name}
                         respondToTakeover={(decision) =>
                           workspace().respondToBrowserTakeover(target.serverId, {
                             requestId: request.requestId,
@@ -1055,6 +1062,7 @@ export function ChatView({
                       />
                     ))
                 : null}
+              {!voiceOpen && !readOnly ? composerAccessory : null}
               {sendError?.agentId === target.id ? (
                 <Typography.Paragraph accessibilityRole="alert" className="bg-background px-4 py-2 text-danger-text">
                   {sendError.message}

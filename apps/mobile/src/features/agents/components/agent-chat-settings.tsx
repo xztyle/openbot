@@ -1,13 +1,63 @@
+import { type WorkspaceAgentNoise, workspaceAgentNoise } from "@openbot/contracts/ipc";
 import { Typography } from "heroui-native";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { useUniwind } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
-import { SettingsSwitch } from "@/features/settings/components/settings-controls";
-import { type MobileAgent, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
+import {
+  type MobileAgent,
+  useMobileWorkspaceActions,
+  useMobileWorkspaceReader,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
+
+/**
+ * Per-agent notification noise selector synced via `workspace-sidebar-v1` (`all` / `important` /
+ * `digest`). Shown on fork hosts where per-agent update levels are supported.
+ */
+export function AgentNoiseRow({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t } = useText();
+  const { theme } = useUniwind();
+  const read = useMobileWorkspaceReader();
+  const { sidebarStore } = useMobileWorkspaceActions();
+  const sidebar = useServerSidebar(agent.serverId);
+
+  if (!read().isForkHost(agent.serverId)) return null;
+
+  const value = workspaceAgentNoise(sidebar.prefs, agent.id);
+  const options: { value: WorkspaceAgentNoise; label: string }[] = [
+    { value: "all", label: t("mobile.agent.noise.all") },
+    { value: "important", label: t("mobile.agent.noise.important") },
+    { value: "digest", label: t("mobile.agent.noise.digest") },
+  ];
+
+  return (
+    <SettingsRow
+      disclosure={false}
+      supportingText={t("mobile.agent.noise.description")}
+      trailing={
+        <SettingsPicker
+          value={value}
+          options={options}
+          enabled={available}
+          dark={theme === "dark"}
+          label={t("mobile.agent.noise.title")}
+          onChange={(next) => {
+            if (next === value) return;
+            void haptics.selection();
+            sidebarStore.setAgentNoise(agent.serverId, agent.id, next);
+          }}
+        />
+      }
+    >
+      <Typography.Paragraph>{t("mobile.agent.noise.title")}</Typography.Paragraph>
+    </SettingsRow>
+  );
+}
 
 /**
  * The notifications switch of the agent settings. The host keeps one value for each agent, which

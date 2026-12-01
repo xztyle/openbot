@@ -1,7 +1,5 @@
 import { NativeTabs } from "expo-router/native-tabs";
-import { useMemo } from "react";
-import { createSpaceMembership } from "@/features/spaces/model/space-filter";
-import { useAttentionItems } from "@/features/workspace/components/use-live-workspace";
+import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
 import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { useText } from "@/shared/lib/text";
@@ -14,14 +12,10 @@ export default function WorkspaceTabsLayout() {
   const { t } = useText();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const spaces = useServerSpaces(activeServer.id);
-  const attentionItems = useAttentionItems(activeServer.id);
+  const decisionQueue = useDecisionQueue(activeServer.id, { poll: false });
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
 
-  const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
-  const needsYouCount = useMemo(
-    () => attentionItems.filter((item) => membership.agentInCurrent(item.agentId)).length,
-    [attentionItems, membership],
-  );
+  const needsYouCount = decisionQueue.here.length;
 
   const currentUnread = unreadSummary.bySpace[spaces.currentSpaceId];
   const chatBadge =

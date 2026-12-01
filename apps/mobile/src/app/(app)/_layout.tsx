@@ -478,6 +478,28 @@ function AuthenticatedStack() {
             sheetGrabberVisible: true,
           }}
         />
+        <Stack.Screen
+          name="server-motion-events"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.85],
+            sheetGrabberVisible: true,
+          }}
+        />
+        <Stack.Screen
+          name="owner-away-settings"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.85],
+            sheetGrabberVisible: true,
+          }}
+        />
         {/* Full screens with a big header that the screen draws: the native bar keeps only its buttons. */}
         <Stack.Screen name="server-routines/index" options={largeTitlePage} />
         <Stack.Screen

@@ -55,7 +55,12 @@
     "./host-feature-clients": "./src/host-feature-clients.ts",
     "./provider-admin-client": "./src/provider-admin-client.ts",
     "./workspace-spaces-state": "./src/workspace-spaces-state.ts",
-    "./workspace-sidebar-state": "./src/workspace-sidebar-state.ts"
+    "./workspace-sidebar-state": "./src/workspace-sidebar-state.ts",
+    "./decision-queue": "./src/decision-queue.ts",
+    "./owner-away": "./src/owner-away.ts",
+    "./teammate-requests": "./src/teammate-requests.ts",
+    "./ui-block-helpers": "./src/ui-block-helpers.ts",
+    "./today-helpers": "./src/today-helpers.ts"
   },
   "scripts": {
     "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"

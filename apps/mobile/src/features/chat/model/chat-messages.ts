@@ -18,6 +18,7 @@ import {
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
   channelRoutingConversationEvent,
+  mcpSignInEvent,
   parseConversationPlanText,
   routineConversationEvent,
   routineRunConversationEvent,
@@ -57,11 +58,21 @@ export type ChatMessage =
     }
   /** Where a new chat started: the agent does not see the messages above it. */
   | { id: string; kind: "context-reset" }
+  /** An MCP server that an agent saved and that waits for the user's sign-in. */
+  | { id: string; kind: "mcp-sign-in"; mcpServerId: string }
   /** A system notice or lifecycle marker in an agent chat (model switch, mail, Motion, memory, etc.). */
   | { id: string; kind: "system-marker"; marker: SystemChatMarker }
   /** A routine created, changed, deleted, or run by the agent. The label matches the desktop marker. */
   | { id: string; kind: "routine"; event: RoutineMarkerEvent; label: MobileTextKey; routineName: string }
-  | { id: string; kind: "question"; turnId: string | undefined; prompt: ConversationQuestionPrompt }
+  | {
+      id: string;
+      kind: "question";
+      turnId: string | undefined;
+      prompt: ConversationQuestionPrompt;
+      uiBlock?: ConversationMessage["uiBlock"];
+      /** Agent that asked in a channel, when the chat has several agents. */
+      speakerName?: string;
+    }
   | {
       id: string;
       kind: "message";
@@ -180,6 +191,7 @@ const projectedExchanges = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedQuestions = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedRoutines = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedResets = new WeakMap<ConversationMessage, ChatMessage>();
+const projectedMcpSignIns = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedSystemMarkers = new WeakMap<ConversationMessage, ChatMessage>();
 
 const ROUTINE_RUN_LABELS = {
@@ -343,6 +355,18 @@ export function projectChatMessages(
     const routine = projectRoutineMarker(message, latestRuns);
     if (routine) result.push(routine);
     if (message.routine) continue;
+    // MCP sign-in cards take precedence over the generic system-marker branch.
+    const signIn = mcpSignInEvent(message);
+    if (signIn) {
+      result.push(
+        projectedMarker(projectedMcpSignIns, message, () => ({
+          id: `mcp-sign-in:${message.id}`,
+          kind: "mcp-sign-in",
+          mcpServerId: signIn.mcpServerId,
+        })),
+      );
+      continue;
+    }
     // System notices, context resets, model switches, memory changes, event checks, skills, etc.
     const systemMarker = classifyConversationMarker(message);
     if (systemMarker) {
@@ -382,12 +406,14 @@ export function projectChatMessages(
     }
     if (message.questionPrompt) {
       const prompt = message.questionPrompt;
+      const uiBlock = message.uiBlock;
       result.push(
         projectedMarker(projectedQuestions, message, () => ({
           id: message.id,
           kind: "question",
           turnId: message.turnId,
           prompt,
+          ...(uiBlock ? { uiBlock } : {}),
         })),
       );
       continue;
@@ -480,6 +506,7 @@ export function chatRowIndex(rows: readonly (ChatMessage | ExchangeGroup)[], mes
     `exchange:${messageId}`,
     `routine:${messageId}`,
     `context-reset:${messageId}`,
+    `mcp-sign-in:${messageId}`,
     `system-marker:${messageId}`,
   ]);
   return rows.findIndex((row) =>
@@ -570,6 +597,10 @@ function projectChannelMessage(
     };
   }
   if (entry.message.questionPrompt) {
+    const uiBlock =
+      entry.message.uiBlock && entry.superseded && entry.message.uiBlock.state.status === "pending"
+        ? { ...entry.message.uiBlock, state: { ...entry.message.uiBlock.state, status: "expired" as const } }
+        : entry.message.uiBlock;
     return {
       id: entry.id,
       kind: "question",
@@ -578,6 +609,8 @@ function projectChannelMessage(
         entry.superseded && !entry.message.questionPrompt.resolution
           ? { ...entry.message.questionPrompt, resolution: { status: "expired" } }
           : entry.message.questionPrompt,
+      ...(uiBlock ? { uiBlock } : {}),
+      ...(entry.author.name ? { speakerName: entry.author.name } : {}),
     };
   }
   const routing = channelRoutingConversationEvent(entry.message);

@@ -17,6 +17,7 @@ import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-nat
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { AgentDecisionsSection } from "@/features/needs-you/components/agent-decisions-section";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useUnreadAgentIds } from "@/features/workspace/components/use-live-workspace";
@@ -71,6 +72,7 @@ export function InboxTabScreen() {
   const [savedItems, setSavedItems] = useState<WorkspaceSavedItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
 
   const channelsById = useMemo(
     () => new Map(channelsState.channels.map((channel) => [channel.id, channel])),
@@ -341,7 +343,20 @@ export function InboxTabScreen() {
       <FlatList
         data={entries}
         keyExtractor={(entry) => entry.id}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadRemote()} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={loading}
+            onRefresh={() => {
+              setRefreshToken((token) => token + 1);
+              void loadRemote();
+            }}
+          />
+        }
+        ListHeaderComponent={
+          section === "activity" && forkHost ? (
+            <AgentDecisionsSection serverId={serverId} refreshToken={refreshToken} />
+          ) : undefined
+        }
         contentContainerStyle={{
           paddingBottom: insets.bottom + 32,
           ...(entries.length === 0 ? { flexGrow: 1 } : undefined),

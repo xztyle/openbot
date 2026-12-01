@@ -410,4 +410,26 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "技術的な詳細",
   "mobile.chat.failedTurn.banner": "前回の応答はエラーで停止しました。",
   "mobile.chat.failedTurn.acknowledge": "閉じる",
+  "mobile.chat.approval.alwaysAllow": "常に許可",
+  "mobile.chat.approval.alwaysAllowTitle": "{name}を常に許可しますか？",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name}はフルアクセスに移行します。確認なしで{server}上のコマンドやツールを実行し、ファイルを変更し、サイトを公開し、自身のファイル・ネットワークアクセスを広げます。エージェントの権限設定からいつでも変更できます。",
+  "mobile.chat.approval.grantFailed": "「常に許可」を保存できませんでした。もう一度お試しください。",
+  "mobile.chat.approval.mailFrom": "差出人: {value}",
+  "mobile.chat.approval.mailTo": "宛先: {value}",
+  "mobile.chat.approval.mailSubject": "件名: {value}",
+  "mobile.chat.mcpSignIn.continue": "続行",
+  "mobile.chat.mcpSignIn.continueNamed": "エージェントに{name}を再テストするよう伝える",
+  "mobile.chat.mcpSignIn.message": "MCPサーバー{name}にサインインしました。もう一度テストしてください。",
+  "mobile.chat.mcpSignIn.unavailable":
+    "パソコンのAtelierで「サーバー設定」→「MCP」から{name}にサインインしてください。",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "パソコンのAtelierで「サーバー設定」→「MCP」からこのアプリにサインインしてください。",
+  "mobile.chat.mcpSignIn.openSettings": "設定を開く",
+  "mobile.chat.mcpSignIn.signInFailed": "サインインを完了できませんでした。もう一度お試しください。",
+  "mobile.chat.browserSecret.signInBlockedTitle": "{host}が{server}からのサインインをブロックしました",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "{host}が{server}からのサインインをブロックしました。パソコンのAtelierを開いてローカルでサインインするか、こちらのブラウザでお試しください。完了したら「完了しました」を選ぶと{name}が続けます。",
+  "mobile.chat.browserSecret.hostFallback": "このサイト",
+  "mobile.chat.browserSecret.serverFallback": "サーバー",
 } as const satisfies PartialTranslation<typeof source>;

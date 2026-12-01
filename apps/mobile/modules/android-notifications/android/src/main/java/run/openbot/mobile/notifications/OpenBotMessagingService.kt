@@ -108,9 +108,15 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
       "$REMINDER_PREFIX${opened.serverId}:${opened.agentId}:${opened.kind}"
     }
     val now = System.currentTimeMillis()
+    val quiet = QuietHours.load(this)
+    val used = mutableSetOf<Long>()
     REMINDER_OFFSETS_MINUTES.forEachIndexed { index, minutes ->
+      var fireAt = now + minutes * 60_000L
+      if (quiet != null) fireAt = quiet.after(fireAt)
+      val minute = fireAt / 60_000L
+      if (!used.add(minute)) return@forEachIndexed
       val content = content(opened, sound, NEEDS_YOU_CATEGORY)
-      val trigger = DateTrigger(channelId(sound), now + minutes * 60_000L)
+      val trigger = DateTrigger(channelId(sound), fireAt)
       NotificationsService.schedule(this, NotificationRequest("$base:$index", content, trigger))
     }
   }

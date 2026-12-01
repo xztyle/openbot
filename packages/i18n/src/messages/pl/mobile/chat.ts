@@ -447,4 +447,26 @@ export const messages = {
   "mobile.chat.error.technicalDetails": "Szczegóły techniczne",
   "mobile.chat.failedTurn.banner": "Ostatnia tura zakończyła się błędem.",
   "mobile.chat.failedTurn.acknowledge": "Zamknij",
+  "mobile.chat.approval.alwaysAllow": "Zawsze zezwalaj",
+  "mobile.chat.approval.alwaysAllowTitle": "Zawsze zezwalać agentowi {name}?",
+  "mobile.chat.approval.alwaysAllowBody":
+    "{name} przejdzie na Pełny dostęp. Będzie uruchamiać polecenia i narzędzia, zmieniać pliki, publikować witryny oraz rozszerzać swój dostęp do plików i sieci na {server} bez ponownego pytania. Możesz to zmienić w ustawieniach uprawnień agenta.",
+  "mobile.chat.approval.grantFailed": "Nie udało się zapisać opcji Zawsze zezwalaj. Spróbuj ponownie.",
+  "mobile.chat.approval.mailFrom": "Od: {value}",
+  "mobile.chat.approval.mailTo": "Do: {value}",
+  "mobile.chat.approval.mailSubject": "Temat: {value}",
+  "mobile.chat.mcpSignIn.continue": "Kontynuuj",
+  "mobile.chat.mcpSignIn.continueNamed": "Poproś agenta o ponowne przetestowanie {name}",
+  "mobile.chat.mcpSignIn.message": "Zalogowałem się do serwera MCP {name}. Przetestuj go ponownie.",
+  "mobile.chat.mcpSignIn.unavailable":
+    "Zaloguj się do {name} w aplikacji Atelier na komputerze, w Ustawieniach serwera, MCP.",
+  "mobile.chat.mcpSignIn.unavailableGeneric":
+    "Zaloguj się do tej aplikacji w Atelier na komputerze, w Ustawieniach serwera, MCP.",
+  "mobile.chat.mcpSignIn.openSettings": "Otwórz ustawienia",
+  "mobile.chat.mcpSignIn.signInFailed": "Nie udało się zakończyć logowania. Spróbuj ponownie.",
+  "mobile.chat.browserSecret.signInBlockedTitle": "Witryna {host} zablokowała logowanie z {server}",
+  "mobile.chat.browserSecret.signInBlockedBody":
+    "Witryna {host} zablokowała logowanie z {server}. Otwórz Atelier na komputerze, aby zalogować się lokalnie, lub spróbuj tutaj w przeglądarce. Następnie wybierz Gotowe, aby {name} mógł kontynuować.",
+  "mobile.chat.browserSecret.hostFallback": "Ta witryna",
+  "mobile.chat.browserSecret.serverFallback": "serwer",
 } as const satisfies PartialTranslation<typeof source>;

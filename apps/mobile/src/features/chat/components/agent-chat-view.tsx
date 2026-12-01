@@ -1,6 +1,19 @@
-import type { RespondToPromptInput } from "@openbot/contracts/ipc";
+import {
+  type AgentAttentionItem,
+  inputEscalationsForDelegator,
+  type RespondToPromptInput,
+} from "@openbot/contracts/ipc";
+import { UI_CONFIRM_ACTION_QUESTION_ID } from "@openbot/contracts/ui-blocks";
+import {
+  type TeammatePromptEvent,
+  teammateRequestsFor,
+  teammateRequestViews,
+} from "@openbot/team-client/teammate-requests";
+import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ScrollView, View } from "react-native";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
+import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
 import { ChatChannelWorkRow } from "@/features/channels/components/chat-channel-work-row";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { PinnedCards } from "@/features/needs-you/components/pinned-cards";
@@ -9,7 +22,10 @@ import { useAgentActivity } from "@/features/workspace/components/use-agent-acti
 import {
   useAgentFailedTurn,
   useApprovalRequests,
+  useAttentionItems,
+  useBrowserRequests,
   useConversationError,
+  useInputEscalations,
 } from "@/features/workspace/components/use-live-workspace";
 import {
   type MobileAgent,
@@ -24,6 +40,7 @@ import { useAgentMentionSkills } from "../model/use-agent-mention-skills";
 import { ChatErrorBanner } from "./chat-error-banner";
 import { ChatTaskRows, useOpenAgentTasks } from "./chat-task-rows";
 import { ChatView } from "./chat-view";
+import { TeammateRequestCard } from "./teammate-request-card";
 import { useChatQueue } from "./use-chat-queue";
 import { useQuestionPrompt } from "./use-question-prompt";
 
@@ -94,6 +111,11 @@ export function MobileChatView({
       ? undefined
       : liveActivity;
   const serverApprovals = useApprovalRequests(agent.serverId);
+  const serverBrowserRequests = useBrowserRequests(agent.serverId);
+  const serverAttentionItems = useAttentionItems(agent.serverId);
+  const serverEscalations = useInputEscalations(agent.serverId);
+  const browserAllowed = useBrowserFeature();
+  const browserViewAvailable = useMobileWorkspaceSelector((current) => current.browserViewSupport(agent.serverId).view);
   // As on the desktop, only this chat's thread. A channel task of the same agent asks in the channel.
   const approvals = useMemo(
     () =>
@@ -104,6 +126,164 @@ export function MobileChatView({
   );
   // The history and the queue load again when the connection is back, so they read the live state.
   const online = server?.state === "online";
+  const delegatorPromptEscalations = useMemo(
+    () => inputEscalationsForDelegator(serverEscalations, agent.id).filter((item) => item.kind === "prompt"),
+    [serverEscalations, agent.id],
+  );
+  const escalatedPromptAgentKey = useMemo(
+    () => [...new Set(delegatorPromptEscalations.map((item) => item.agentId))].sort().join("\n"),
+    [delegatorPromptEscalations],
+  );
+  const [teammateStoreTick, setTeammateStoreTick] = useState(0);
+  useEffect(() => {
+    if (!escalatedPromptAgentKey) return;
+    const ids = escalatedPromptAgentKey.split("\n");
+    const unsubscribes = ids.map((id) =>
+      conversationStore.subscribe(id, () => setTeammateStoreTick((tick) => tick + 1)),
+    );
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
+  }, [conversationStore, escalatedPromptAgentKey]);
+  const loadedEscalationKeys = useRef(new Set<string>());
+  useEffect(() => {
+    if (!online || delegatorPromptEscalations.length === 0) return;
+    for (const escalation of delegatorPromptEscalations) {
+      const requestKey = `${escalation.agentId}\n${String(escalation.requestId)}`;
+      const existing = conversationStore
+        .get(escalation.agentId)
+        ?.messages.find(
+          (item) =>
+            item.questionPrompt &&
+            !item.questionPrompt.resolution &&
+            String(item.questionPrompt.requestId) === String(escalation.requestId),
+        );
+      if (existing || loadedEscalationKeys.current.has(requestKey)) continue;
+      const attention = serverAttentionItems.find(
+        (item) => item.agentId === escalation.agentId && String(item.requestId) === String(escalation.requestId),
+      );
+      if (
+        attention?.kind === "api-key" ||
+        (attention?.kind === "form" && attention.decision === true && Boolean(attention.options?.length)) ||
+        (attention?.kind === "question" && !attention.summary)
+      ) {
+        continue;
+      }
+      loadedEscalationKeys.current.add(requestKey);
+      void loadConversation(escalation.agentId, agent.serverId).catch(() => {
+        loadedEscalationKeys.current.delete(requestKey);
+      });
+    }
+  }, [online, delegatorPromptEscalations, conversationStore, serverAttentionItems, loadConversation, agent.serverId]);
+  const teammatePrompts = useMemo<TeammatePromptEvent[]>(() => {
+    // Re-read when any escalated teammate's conversation updates in the store.
+    void teammateStoreTick;
+    return delegatorPromptEscalations.map((escalation) => {
+      const loadedPrompt = conversationStore
+        .get(escalation.agentId)
+        ?.messages.find(
+          (item) =>
+            item.questionPrompt &&
+            !item.questionPrompt.resolution &&
+            String(item.questionPrompt.requestId) === String(escalation.requestId),
+        )?.questionPrompt;
+      if (loadedPrompt) {
+        return {
+          type: "prompt",
+          agentId: escalation.agentId,
+          threadId: escalation.threadId,
+          turnId: escalation.turnId,
+          requestId: escalation.requestId,
+          questions: loadedPrompt.questions,
+        };
+      }
+      const attention = serverAttentionItems.find(
+        (item) => item.agentId === escalation.agentId && String(item.requestId) === String(escalation.requestId),
+      );
+      if (attention?.kind === "form" && attention.decision === true && attention.options?.length) {
+        return {
+          type: "prompt",
+          agentId: escalation.agentId,
+          threadId: escalation.threadId,
+          turnId: escalation.turnId,
+          requestId: escalation.requestId,
+          questions: [
+            {
+              id: UI_CONFIRM_ACTION_QUESTION_ID,
+              header: attention.summary ?? "",
+              question: attention.summary ?? "",
+              isSecret: false,
+              options: attention.options.map((option) => ({ label: option.label, description: "" })),
+            },
+          ],
+        };
+      }
+      return {
+        type: "prompt",
+        agentId: escalation.agentId,
+        threadId: escalation.threadId,
+        turnId: escalation.turnId,
+        requestId: escalation.requestId,
+        questions: [
+          {
+            id: "private",
+            header: attention?.summary ?? "",
+            question: attention?.summary ?? "",
+            isSecret: true,
+            options: null,
+          },
+        ],
+      };
+    });
+  }, [teammateStoreTick, delegatorPromptEscalations, conversationStore, serverAttentionItems]);
+  const teammateSources = useMemo(
+    () =>
+      teammateRequestsFor(agent.id, {
+        escalations: serverEscalations,
+        agents: serverAgents,
+        prompts: teammatePrompts,
+        approvals: serverApprovals,
+        takeovers: serverBrowserRequests,
+      }),
+    [agent.id, serverEscalations, serverAgents, teammatePrompts, serverApprovals, serverBrowserRequests],
+  );
+  const teammateRequests = useMemo(
+    () =>
+      teammateRequestViews(teammateSources, {
+        name: (candidate) => candidate?.name ?? t("mobile.workspace.needsYou.unknownAgent"),
+        answer: async (teammateId, requestId, answers) => {
+          try {
+            await workspace().respondToTaskPrompt({ requestId, answers }, agent.serverId);
+            void loadConversation(teammateId, agent.serverId).catch(() => undefined);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        respondToApproval: async (_teammateId, requestId, decision) => {
+          try {
+            await workspace().respondToApproval(agent.serverId, { requestId, decision });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        open: (teammateId) => {
+          router.push({ pathname: "/chat/[agentId]", params: { agentId: teammateId } });
+        },
+      }),
+    [teammateSources, t, workspace, agent.serverId, loadConversation],
+  );
+  const attentionByKey = useMemo(() => {
+    const map = new Map<string, AgentAttentionItem>();
+    for (const item of serverAttentionItems) map.set(`${item.agentId}\n${String(item.requestId)}`, item);
+    return map;
+  }, [serverAttentionItems]);
+  const takeoverByKey = useMemo(() => {
+    const map = new Map<string, (typeof serverBrowserRequests)[number]>();
+    for (const item of serverBrowserRequests) map.set(`${item.agentId}\n${String(item.requestId)}`, item);
+    return map;
+  }, [serverBrowserRequests]);
   const queue = useChatQueue(
     agent.id,
     agent.serverId,
@@ -250,6 +430,56 @@ export function MobileChatView({
       viewOnly,
     ],
   );
+  const canAnswerTeammate = showsOnline(server) && !viewOnly;
+  const composerAccessory = useMemo(() => {
+    if (!canAnswerTeammate || teammateRequests.length === 0) return null;
+    const cards = teammateRequests.map((view) => {
+      const requestId = view.key.split("\n")[2] ?? "";
+      const lookupKey = `${view.agentId}\n${requestId}`;
+      const attention = attentionByKey.get(lookupKey);
+      const takeover = view.kind === "browser-takeover" ? takeoverByKey.get(lookupKey) : undefined;
+      const openBrowser =
+        view.kind === "browser-takeover" && browserAllowed && browserViewAvailable
+          ? () =>
+              router.push({
+                pathname: "/browser/[agentId]",
+                params: {
+                  agentId: view.agentId,
+                  serverId: agent.serverId,
+                  ...(takeover?.tabId ? { tabId: takeover.tabId } : {}),
+                },
+              })
+          : undefined;
+      return (
+        <TeammateRequestCard
+          key={view.key}
+          request={view}
+          attention={attention}
+          canAnswer={canAnswerTeammate}
+          onOpenBrowser={openBrowser}
+        />
+      );
+    });
+    if (cards.length === 1) return <View className="px-4 pb-2">{cards}</View>;
+    return (
+      <ScrollView
+        style={{ maxHeight: 260 }}
+        contentContainerClassName="gap-2 px-4 pb-2"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {cards}
+      </ScrollView>
+    );
+  }, [
+    canAnswerTeammate,
+    teammateRequests,
+    attentionByKey,
+    takeoverByKey,
+    browserAllowed,
+    browserViewAvailable,
+    agent.serverId,
+  ]);
   return (
     <ChatView
       target={target}
@@ -269,6 +499,7 @@ export function MobileChatView({
       stopTurn={stopTurn}
       questionForm={questionForm}
       activityAccessory={activityAccessory}
+      composerAccessory={composerAccessory}
       threadId={threadId}
       approvals={approvals}
       readBoundary={latest ? `${latest.id}:${latest.status}` : null}

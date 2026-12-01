@@ -1,21 +1,30 @@
-import { parseTrustApprovalCard } from "@openbot/contracts/agent-approvals";
+import { parseTrustApprovalCard, plainTrustAction } from "@openbot/contracts/agent-approvals";
+import { type AgentAdminSettings, agentPermissionLevel, agentPermissionUpdate } from "@openbot/contracts/ipc";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Folder from "lucide-react-native/icons/folder";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { Alert, Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { showWarningAlert } from "@/features/analytics/failure-reports";
+import { useQueryScope } from "@/features/auth/context/mobile-session-context";
+import {
+  useMobileWorkspaceActions,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import {
   approvalIsPartial,
   InactiveRequestError,
   type PendingApproval,
 } from "@/features/workspace/model/pending-approvals";
+import { queryKeys } from "@/features/workspace/model/query-keys";
 import { haptics } from "@/shared/lib/haptics";
 import { type MobileText, useText } from "@/shared/lib/text";
 
 export type ApprovalDecision = "accept" | "decline";
+type PendingAction = ApprovalDecision | "always";
 
 /**
  * A command that only wraps its body in a login shell, such as `/bin/zsh -lc "…"`. The body shows
@@ -24,6 +33,31 @@ export type ApprovalDecision = "accept" | "decline";
  */
 const SHELL_WRAPPER = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh -l?c (?:'([^']*)'|"([^"\\$`]*)")$/su;
 const HOME_FOLDER = /^(?:\/Users|\/home)\/[^/]+(?=\/|$)/u;
+const MAIL_DRAFT_PATTERN =
+  /^From:[ \t]*([^\r\n]+)\r?\nTo:[ \t]*([^\r\n]+)\r?\nSubject:[ \t]*([^\r\n]+)\r?\n\r?\n([\s\S]*)$/u;
+
+interface MailDraftApproval {
+  from: string;
+  to: string;
+  subject: string;
+  body: string;
+}
+
+function parseMailDraftApproval(command: string | null | undefined): MailDraftApproval | null {
+  if (!command) return null;
+  const match = MAIL_DRAFT_PATTERN.exec(command);
+  if (!match) return null;
+  const [, from, to, subject, body] = match;
+  if (!from || !to || !subject) return null;
+  return { from: from.trim(), to: to.trim(), subject: subject.trim(), body: body?.trim() ?? "" };
+}
+
+/** The technical text of a trust card: the tool names of its action lines, then the raw call. */
+function trustTechnicalText(trust: { action: string[]; details: string }): string {
+  return [...trust.action.map((line) => plainTrustAction(line).technical ?? ""), trust.details]
+    .filter(Boolean)
+    .join("\n");
+}
 
 export function approvalTitle(approval: PendingApproval, t: MobileText["t"]): string {
   if (approval.kind === "permissions" && parseTrustApprovalCard(approval.command))
@@ -51,6 +85,7 @@ export function ChatApprovalCard({
   approval,
   agentName,
   showAgentName,
+  serverId,
   serverName,
   canAnswer,
   respond,
@@ -59,25 +94,48 @@ export function ChatApprovalCard({
   agentName: string;
   /** In a channel, several agents can ask. In an agent's own chat, the name is the chat's. */
   showAgentName: boolean;
+  serverId: string;
   serverName: string;
   canAnswer: boolean;
   respond: (decision: ApprovalDecision) => Promise<void>;
 }) {
   const { t, errorMessage, sourceText } = useText();
+  const workspace = useMobileWorkspaceActions();
+  const canManageAccess = useMobileWorkspaceSelector((current) => current.canManageAgentAccess(serverId));
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
   const [warningText] = useCSSVariable(["--openbot-warning-text"]);
-  const [pending, setPending] = useState<ApprovalDecision | null>(null);
+  const [pending, setPending] = useState<PendingAction | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [technical, setTechnical] = useState(false);
   // A trust card: the agent's purpose, the fixed action line, the amount, and the raw call behind
   // the technical details, as on the desktop and the web.
   const trust = approval.kind === "permissions" ? parseTrustApprovalCard(approval.command) : null;
+  const mailDraft = approval.kind === "permissions" && !trust ? parseMailDraftApproval(approval.command) : null;
+  const trustDetails = trust ? trustTechnicalText(trust) : "";
+  const commandDetails = approval.kind === "command" && approval.command ? commandText(approval.command) : "";
+  const hasTechnicalDetails = Boolean(trustDetails || commandDetails);
   const reasonLines = (approval.reason ?? "")
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
   const partial = approvalIsPartial(approval);
   const disabled = !canAnswer || pending !== null;
+  const adminKey = queryKeys.agentRecord(queryScope, serverId, approval.agentId, "admin");
+  const adminSettings = useQuery({
+    queryKey: adminKey,
+    queryFn: () => workspace.loadAgentAdminSettings(approval.agentId, serverId),
+    enabled: canManageAccess && canAnswer && !partial,
+    retry: false,
+    staleTime: 0,
+  });
+  const canAlwaysAllow =
+    canManageAccess &&
+    !partial &&
+    adminSettings.data !== null &&
+    adminSettings.data !== undefined &&
+    agentPermissionLevel(adminSettings.data) === "ask";
   const permissions = approval.kind === "permissions" ? approval.permissions : null;
   const permissionDetails = permissions
     ? [
@@ -94,8 +152,10 @@ export function ChatApprovalCard({
       : approval.kind === "file-change"
         ? t("mobile.chat.approval.effect.fileChange", names)
         : t("mobile.chat.approval.effect.permissions", names);
-  const hasDetails =
-    (!trust && Boolean(approval.command)) || approval.kind === "file-change" || permissionDetails.length > 0;
+  const showNonCommandBody =
+    (!trust && approval.kind !== "command" && Boolean(approval.command)) ||
+    approval.kind === "file-change" ||
+    permissionDetails.length > 0;
 
   async function answer(decision: ApprovalDecision) {
     if (disabled) return;
@@ -116,6 +176,47 @@ export function ChatApprovalCard({
     } finally {
       setPending(null);
     }
+  }
+
+  async function grantAlwaysAllow() {
+    if (disabled) return;
+    void haptics.selection();
+    setPending("always");
+    setFailed(null);
+    try {
+      // Answer this request first: moving to Full access auto-approves waiting cards, so answering
+      // after the update would find this request gone.
+      await respond("accept");
+      const saved = await workspace.updateAgentAdminSettings(agentPermissionUpdate(approval.agentId, "full"), serverId);
+      queryClient.setQueryData<AgentAdminSettings | null>(adminKey, saved);
+      void haptics.notification("success");
+    } catch (error) {
+      void haptics.notification("error");
+      if (error instanceof InactiveRequestError) {
+        showWarningAlert("turn", t("mobile.chat.approval.inactiveTitle"), error.message);
+        return;
+      }
+      setFailed(errorMessage(error, t("mobile.chat.approval.grantFailed")));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  function confirmAlwaysAllow() {
+    if (disabled) return;
+    void haptics.selection();
+    Alert.alert(
+      t("mobile.chat.approval.alwaysAllowTitle", { name: agentName }),
+      t("mobile.chat.approval.alwaysAllowBody", { name: agentName, server: serverName }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("mobile.chat.approval.alwaysAllow"),
+          style: "destructive",
+          onPress: () => void grantAlwaysAllow(),
+        },
+      ],
+    );
   }
 
   return (
@@ -152,7 +253,7 @@ export function ChatApprovalCard({
           ) : null}
           {trust?.action.map((line) => (
             <Typography.Paragraph key={line} type="body-sm" className="text-text-secondary">
-              {sourceText(line)}
+              {sourceText(plainTrustAction(line).shown)}
             </Typography.Paragraph>
           ))}
           {trust?.amount ? (
@@ -171,34 +272,69 @@ export function ChatApprovalCard({
           )}
         </View>
 
-        {trust?.details ? (
+        {hasTechnicalDetails ? (
           <View className="gap-1.5">
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: technical }}
-              onPress={() => setTechnical((open) => !open)}
+              onPress={() => {
+                void haptics.selection();
+                setTechnical((open) => !open);
+              }}
             >
               <Typography.Paragraph type="body-xs" className="text-muted">
                 {t("mobile.chat.approval.technical")}
               </Typography.Paragraph>
             </Pressable>
             {technical ? (
-              <View className="rounded-[18px] bg-control px-3 py-2.5" style={{ borderCurve: "continuous" }}>
+              <View className="gap-2 rounded-[18px] bg-control px-3 py-2.5" style={{ borderCurve: "continuous" }}>
                 <Typography.Code
                   selectable
                   className="bg-transparent p-0"
                   style={{ color: foreground, fontSize: 13, lineHeight: 19 }}
                 >
-                  {trust.details}
+                  {trustDetails || commandDetails}
                 </Typography.Code>
+                {commandDetails && approval.cwd ? (
+                  <View className="flex-row items-center gap-1.5">
+                    <Folder color={String(muted)} size={12} />
+                    <Typography.Paragraph
+                      type="body-xs"
+                      className="min-w-0 flex-1 text-muted"
+                      numberOfLines={1}
+                      selectable
+                    >
+                      {shortPath(approval.cwd)}
+                    </Typography.Paragraph>
+                  </View>
+                ) : null}
               </View>
             ) : null}
           </View>
         ) : null}
 
-        {hasDetails ? (
+        {showNonCommandBody ? (
           <View className="gap-2 rounded-[18px] bg-control px-3 py-2.5" style={{ borderCurve: "continuous" }}>
-            {approval.command && !trust ? (
+            {mailDraft ? (
+              <View className="gap-1.5">
+                <View className="gap-0.5">
+                  <Typography.Paragraph type="body-xs" className="text-text-secondary" selectable>
+                    {t("mobile.chat.approval.mailFrom", { value: mailDraft.from })}
+                  </Typography.Paragraph>
+                  <Typography.Paragraph type="body-xs" className="text-text-secondary" selectable>
+                    {t("mobile.chat.approval.mailTo", { value: mailDraft.to })}
+                  </Typography.Paragraph>
+                  <Typography.Paragraph type="body-xs" weight="medium" selectable>
+                    {t("mobile.chat.approval.mailSubject", { value: mailDraft.subject })}
+                  </Typography.Paragraph>
+                </View>
+                {mailDraft.body ? (
+                  <Typography.Paragraph type="body-sm" selectable>
+                    {mailDraft.body}
+                  </Typography.Paragraph>
+                ) : null}
+              </View>
+            ) : approval.command && !trust && approval.kind !== "command" ? (
               <Typography.Code
                 selectable
                 className="bg-transparent p-0"
@@ -232,7 +368,7 @@ export function ChatApprovalCard({
                 ))}
               </View>
             ) : null}
-            {approval.command && approval.cwd ? (
+            {approval.kind !== "command" && approval.command && approval.cwd ? (
               <View className="flex-row items-center gap-1.5">
                 <Folder color={String(muted)} size={12} />
                 <Typography.Paragraph type="body-xs" className="min-w-0 flex-1 text-muted" numberOfLines={1} selectable>
@@ -263,6 +399,19 @@ export function ChatApprovalCard({
             </Button.Label>
           </Button>
         )}
+        {canAlwaysAllow ? (
+          <Button
+            size="sm"
+            variant="tertiary"
+            className="rounded-full"
+            isDisabled={disabled}
+            onPress={confirmAlwaysAllow}
+          >
+            <Button.Label className="font-sans font-semibold">
+              {pending === "always" ? t("common.sending") : t("mobile.chat.approval.alwaysAllow")}
+            </Button.Label>
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant="tertiary"

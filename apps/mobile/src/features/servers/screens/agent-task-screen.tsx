@@ -471,6 +471,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
           topInset={insets.top}
           onDismissStarter={() => {}}
           onSelectStarter={() => {}}
+          onSendMessage={closed ? undefined : (text) => void send(text)}
           onRetryHistory={() => void conversation.refetch()}
         />
         {voiceOpen ? (
@@ -501,6 +502,9 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
                   <BrowserTakeoverCard
                     key={`${serverId}:${request.requestId}`}
                     request={request}
+                    serverId={serverId}
+                    serverName={server?.name}
+                    agentName={serverAgents.find((item) => item.id === request.agentId)?.name ?? target.name}
                     respondToTakeover={(decision) =>
                       respondToBrowserTakeover(serverId, { requestId: request.requestId, decision })
                     }

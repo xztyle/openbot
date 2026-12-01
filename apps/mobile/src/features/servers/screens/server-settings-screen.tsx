@@ -57,6 +57,7 @@ export function ServerSettingsScreen() {
     canManageMcpServers,
     canViewHostedSites,
     canManageServerRoles,
+    isForkHost,
   } = useMobileWorkspace();
   const server = useLiveServerRecovery(servers.find((item) => item.id === serverId));
   const update = useServerUpdate(serverId, { poll: false });
@@ -151,6 +152,13 @@ export function ServerSettingsScreen() {
         ) : null}
       </SettingsSection>
       <ServerGeneralSettings serverId={serverId} />
+      {isForkHost(serverId) && canAdministerServer(server.role) ? (
+        <SettingsSection title={t("mobile.server.motion.section")}>
+          <SettingsRow onPress={() => router.push({ pathname: "/server-motion-events", params: { serverId } })}>
+            <Typography.Paragraph>{t("mobile.server.motion.enabled")}</Typography.Paragraph>
+          </SettingsRow>
+        </SettingsSection>
+      ) : null}
       {/* A section shows only when the host serves one of its pages to this role. */}
       {canManageProviders(serverId) || canManageMcpServers(serverId) || connectors ? (
         <SettingsSection title={t("mobile.server.settings.aiSection")}>

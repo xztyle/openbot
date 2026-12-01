@@ -97,6 +97,8 @@ import { ChatPortfolioCard } from "./chat-portfolio-card";
 import { ChatSelectableText } from "./chat-selectable-text";
 import { ChatSystemMarkerRow } from "./chat-system-marker";
 import { ChatThreadReplies } from "./chat-thread-replies";
+import { McpSignInChatCard } from "./mcp-sign-in-chat-card";
+import { UiBlockPrompt } from "./ui-blocks/ui-block-prompt";
 import { HistoryShownContext } from "./use-history-shown";
 import { useReplyHaptics } from "./use-reply-haptics";
 
@@ -274,6 +276,8 @@ interface ChatMessageListProps {
   topInset: number;
   onDismissStarter: () => void;
   onSelectStarter: (value: string) => void;
+  /** Sends a message from an inline chat card, such as MCP sign-in Continue. */
+  onSendMessage?: (text: string) => void;
   onRetryHistory: () => void;
   onReply?: (message: ChatBubbleMessage) => void;
   /** Opens the thread of a channel message that has replies. */
@@ -315,6 +319,9 @@ interface MessageRowShared {
   agents: MobileAgent[];
   agentsById: ReadonlyMap<string, MobileAgent>;
   serverId: string;
+  agentId: string | undefined;
+  askerName: string | undefined;
+  isChannel: boolean;
   canSend: boolean;
   muted: ViewStyle["backgroundColor"];
   themeMuted: string;
@@ -339,12 +346,14 @@ interface MessageRowShared {
   canReact: boolean;
   canSelectText: boolean;
   canSelectQuestion: boolean;
+  canSendMessage: boolean;
   /** The width inside the list padding. The iOS menu of a queued message does not limit its width. */
   listWidth: number;
   actions: {
     reply: (message: ChatBubbleMessage) => void;
     openThread: (message: ChatBubbleMessage) => void;
     selectQuestion: (messageId: string) => void;
+    sendMessage: (text: string) => void;
     react: (message: ChatBubbleMessage, emoji: string | null) => Promise<void>;
     selectText: (message: ChatBubbleMessage) => void;
     selectionChange: (selected: string) => void;
@@ -556,6 +565,14 @@ const MessageRow = memo(function MessageRow({
       <RoutineMarkerRow key={message.id} message={message} muted={muted} />
     ) : message.kind === "context-reset" ? (
       <ContextResetMarkerRow key={message.id} muted={muted} />
+    ) : message.kind === "mcp-sign-in" ? (
+      <McpSignInChatCard
+        key={message.id}
+        mcpServerId={message.mcpServerId}
+        serverId={serverId}
+        canSend={canSend}
+        onSendMessage={shared.canSendMessage ? actions.sendMessage : undefined}
+      />
     ) : message.kind === "system-marker" ? (
       <ChatSystemMarkerRow key={message.id} marker={message.marker} muted={muted} />
     ) : message.kind === "exchange-group" ? (
@@ -565,13 +582,28 @@ const MessageRow = memo(function MessageRow({
     ) : message.kind === "plan" ? (
       <ChatPlan key={message.id} message={message} />
     ) : message.kind === "question" ? (
-      <ChatQuestionPrompt
-        key={message.id}
-        prompt={message.prompt}
-        controller={questionForm}
-        canSend={canSend}
-        onActivate={shared.canSelectQuestion ? () => actions.selectQuestion(message.id) : undefined}
-      />
+      message.uiBlock ? (
+        <UiBlockPrompt
+          key={message.id}
+          block={message.uiBlock}
+          requestId={message.prompt.requestId}
+          serverId={serverId}
+          agentId={shared.agentId}
+          askerName={message.speakerName ?? shared.askerName}
+          agents={agents}
+          canSend={canSend}
+          live={!message.prompt.resolution && (Boolean(questionForm) || shared.isChannel)}
+          onSendMessage={shared.canSendMessage ? actions.sendMessage : undefined}
+        />
+      ) : (
+        <ChatQuestionPrompt
+          key={message.id}
+          prompt={message.prompt}
+          controller={questionForm}
+          canSend={canSend}
+          onActivate={shared.canSelectQuestion ? () => actions.selectQuestion(message.id) : undefined}
+        />
+      )
     ) : (
       <Animated.View
         key={message.id}
@@ -955,6 +987,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   topInset,
   onDismissStarter,
   onSelectStarter,
+  onSendMessage,
   onRetryHistory,
   onReply,
   onOpenThread,
@@ -1120,6 +1153,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     onSelectionChange,
     onNativeSelection,
     onSelectQuestion,
+    onSendMessage,
   });
   actionHandlers.current = {
     onReply,
@@ -1129,12 +1163,14 @@ export const ChatMessageList = memo(function ChatMessageList({
     onSelectionChange,
     onNativeSelection,
     onSelectQuestion,
+    onSendMessage,
   };
   const actions = useMemo<MessageRowShared["actions"]>(
     () => ({
       reply: (message) => actionHandlers.current.onReply?.(message),
       openThread: (message) => actionHandlers.current.onOpenThread?.(message),
       selectQuestion: (messageId) => actionHandlers.current.onSelectQuestion?.(messageId),
+      sendMessage: (text) => actionHandlers.current.onSendMessage?.(text),
       react: async (message, emoji) => actionHandlers.current.onReact?.(message, emoji),
       selectText: (message) => actionHandlers.current.onSelectText?.(message),
       selectionChange: (selected) => actionHandlers.current.onSelectionChange?.(selected),
@@ -1179,12 +1215,16 @@ export const ChatMessageList = memo(function ChatMessageList({
   const canReact = Boolean(onReact);
   const canSelectText = Boolean(onSelectText);
   const canSelectQuestion = Boolean(onSelectQuestion);
+  const canSendMessage = Boolean(onSendMessage);
   const listWidth = screen.width - LIST_PADDING * 2;
   const shared = useMemo<MessageRowShared>(
     () => ({
       agents,
       agentsById,
       serverId: target.serverId,
+      agentId: target.kind === "agent" ? target.id : undefined,
+      askerName: target.kind === "agent" ? target.name : undefined,
+      isChannel: target.kind === "channel",
       canSend,
       muted,
       themeMuted,
@@ -1208,6 +1248,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       canReact,
       canSelectText,
       canSelectQuestion,
+      canSendMessage,
       listWidth,
       actions,
     }),
@@ -1215,6 +1256,8 @@ export const ChatMessageList = memo(function ChatMessageList({
       agents,
       agentsById,
       target.kind,
+      target.id,
+      target.name,
       target.serverId,
       canSend,
       muted,
@@ -1236,6 +1279,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       canReact,
       canSelectText,
       canSelectQuestion,
+      canSendMessage,
       listWidth,
       actions,
     ],
@@ -1474,6 +1518,7 @@ export const ChatMessageList = memo(function ChatMessageList({
                           approval={approval}
                           agentName={agentsById.get(approval.agentId)?.name ?? target.name}
                           showAgentName={target.kind === "channel"}
+                          serverId={target.serverId}
                           serverName={serverName}
                           canAnswer={canSend}
                           respond={(decision) => onRespondApproval(approval, decision)}

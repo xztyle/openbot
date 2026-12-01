@@ -5,9 +5,13 @@ import { useThemeColor } from "heroui-native/hooks";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Globe from "lucide-react-native/icons/globe";
 import KeyRound from "lucide-react-native/icons/key-round";
+import LogIn from "lucide-react-native/icons/log-in";
 import X from "lucide-react-native/icons/x";
 import { type ReactNode, useState } from "react";
 import { Pressable, TextInput, View, type ViewStyle } from "react-native";
+import { useCSSVariable } from "uniwind";
+import { browserTabHost } from "@/features/browser/model/browser-tabs";
+import { useAgentBrowserTab } from "@/features/workspace/components/use-live-workspace";
 import { haptics } from "@/shared/lib/haptics";
 import { selectionColorProps } from "@/shared/lib/selection-color";
 import { useText } from "@/shared/lib/text";
@@ -77,16 +81,24 @@ function BrowserRequestCard({
 /** A browser step that the user completes in the browser: Open browser, I'm done, or Cancel. */
 export function BrowserTakeoverCard({
   request,
+  serverId = "",
+  serverName,
+  agentName,
   respondToTakeover,
   openBrowser,
 }: {
   request: BrowserTakeoverRequest;
+  serverId?: string;
+  serverName?: string;
+  agentName?: string;
   respondToTakeover: (decision: "complete" | "cancel") => Promise<void>;
   /** Shows the tab live on the phone. Absent when the host cannot stream it. */
   openBrowser?: () => void;
 }) {
   const { t } = useText();
   const muted = useThemeColor("muted");
+  const [warningText] = useCSSVariable(["--openbot-warning-text"]);
+  const tab = useAgentBrowserTab(serverId, request.agentId, request.tabId, request.threadId);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const finish = async (decision: "complete" | "cancel") => {
@@ -104,11 +116,27 @@ export function BrowserTakeoverCard({
     }
   };
   const reload = request.secret?.requiresReload ? ` ${t("mobile.chat.browserSecret.takeoverReload")}` : "";
+  const signInBlocked = request.reason === "sign-in-blocked";
+  const host = (tab ? browserTabHost(tab) : "") || t("mobile.chat.browserSecret.hostFallback");
+  const server = serverName?.trim() || t("mobile.chat.browserSecret.serverFallback");
+  const name = agentName?.trim() || t("mobile.workspace.needsYou.unknownAgent");
+  const title = signInBlocked
+    ? t("mobile.chat.browserSecret.signInBlockedTitle", { host, server })
+    : t("mobile.chat.browserSecret.takeoverTitle");
+  const body = signInBlocked
+    ? `${t("mobile.chat.browserSecret.signInBlockedBody", { host, server, name })}${reload}`
+    : `${t("mobile.chat.browserSecret.takeoverBody")}${reload}`;
   return (
     <BrowserRequestCard
-      icon={<Globe color={String(muted)} size={14} strokeWidth={2.2} />}
-      title={t("mobile.chat.browserSecret.takeoverTitle")}
-      body={`${t("mobile.chat.browserSecret.takeoverBody")}${reload}`}
+      icon={
+        signInBlocked ? (
+          <LogIn color={String(warningText)} size={14} strokeWidth={2.2} />
+        ) : (
+          <Globe color={String(muted)} size={14} strokeWidth={2.2} />
+        )
+      }
+      title={title}
+      body={body}
       busy={pending}
       onCancel={() => void finish("cancel")}
     >

@@ -1,12 +1,20 @@
-import { View } from "react-native";
+import { ticketTitle } from "@openbot/team-client/ticket-answers";
+import { Typography } from "heroui-native";
+import Ticket from "lucide-react-native/icons/ticket";
+import { useMemo, useState } from "react";
+import { Pressable, View } from "react-native";
+import { useCSSVariable } from "uniwind";
 import { PinnedCard } from "@/features/needs-you/components/pinned-card";
 import { isPinnedCard } from "@/features/needs-you/model/needs-you";
 import { useAttentionItems } from "@/features/workspace/components/use-live-workspace";
+import { haptics } from "@/shared/lib/haptics";
+import { useText } from "@/shared/lib/text";
 
 /**
  * The pinned cards of one agent: the Motion tickets that the agent handed to the owner. On the web
  * they pin above the messages; on the phone they sit at the end of the chat, above the composer, so
- * they stay in view where the newest messages are. The chat composer answers them in writing.
+ * they stay in view where the newest messages are. The newest ticket shows in full, and older ones
+ * stack behind a compact toggle where each expands on tap.
  */
 export function PinnedCards({
   serverId,
@@ -17,13 +25,78 @@ export function PinnedCards({
   agentId: string;
   canAnswer: boolean;
 }) {
-  const items = useAttentionItems(serverId).filter((item) => item.agentId === agentId && isPinnedCard(item));
-  if (items.length === 0) return null;
+  const { t } = useText();
+  const [warning] = useCSSVariable(["--openbot-warning"]);
+  const attention = useAttentionItems(serverId);
+  const newestFirst = useMemo(
+    () =>
+      attention
+        .filter((item) => item.agentId === agentId && isPinnedCard(item))
+        .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt) || 0),
+    [attention, agentId],
+  );
+  const [expanded, setExpanded] = useState(false);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+
+  const newest = newestFirst[0];
+  if (!newest) return null;
+  const older = newestFirst.slice(1);
+
+  const toggleOpened = (key: string) => {
+    void haptics.selection();
+    setOpened((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
+
   return (
     <View className="gap-2 px-4 pt-2">
-      {items.map((item) => (
-        <PinnedCard key={String(item.requestId)} item={item} serverId={serverId} canAnswer={canAnswer} />
-      ))}
+      <PinnedCard key={String(newest.requestId)} item={newest} serverId={serverId} canAnswer={canAnswer} />
+      {older.length > 0 ? (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            onPress={() => {
+              void haptics.selection();
+              setExpanded((open) => !open);
+            }}
+            className="flex-row items-center justify-between rounded-[20px] bg-control/60 px-4 py-2.5"
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
+          >
+            <Typography.Paragraph type="body-xs" className="text-text-secondary">
+              {t("workspace.needsYou.stack.more", { count: older.length })}
+            </Typography.Paragraph>
+            <Typography.Paragraph type="body-xs" weight="semibold">
+              {expanded ? t("workspace.needsYou.stack.hide") : t("workspace.needsYou.stack.showAll")}
+            </Typography.Paragraph>
+          </Pressable>
+          {expanded
+            ? older.map((item) => {
+                const key = String(item.requestId);
+                return opened.has(key) ? (
+                  <PinnedCard key={key} item={item} serverId={serverId} canAnswer={canAnswer} />
+                ) : (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: false }}
+                    onPress={() => toggleOpened(key)}
+                    className="flex-row items-center gap-2.5 rounded-[20px] bg-control/60 px-4 py-2.5"
+                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
+                  >
+                    <Ticket color={String(warning)} size={15} strokeWidth={2.2} />
+                    <Typography.Paragraph type="body-sm" weight="medium" className="min-w-0 flex-1" numberOfLines={1}>
+                      {ticketTitle(item)}
+                    </Typography.Paragraph>
+                  </Pressable>
+                );
+              })
+            : null}
+        </>
+      ) : null}
     </View>
   );
 }

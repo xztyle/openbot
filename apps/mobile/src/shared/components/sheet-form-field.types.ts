@@ -9,6 +9,7 @@ export interface SheetFormFieldProps {
   hint?: string;
   trailing?: ReactNode;
   inputMode?: TextInputProps["inputMode"];
+  keyboardType?: TextInputProps["keyboardType"];
   isRequired?: boolean;
   label: string;
   maxLength?: number;

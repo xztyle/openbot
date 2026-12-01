@@ -62,6 +62,7 @@ import {
 } from "@openbot/team-client";
 import { verifyEd25519Base64Url } from "@openbot/team-client/ed25519";
 import { createFocusUsePing } from "@openbot/team-client/focus-use";
+import { hostCreateAgentInSpace } from "@openbot/team-client/host-feature-clients";
 import { createHostedServerWake, WAKE_RECONNECT_DELAY_MS } from "@openbot/team-client/hosted-server-wake";
 import { REMOTE_PEER_PROTOCOLS, type RemoteFileUpload } from "@openbot/team-client/remote-peer";
 import { updateHostIdentity } from "@openbot/team-client/team-admin-requests";
@@ -165,6 +166,8 @@ import {
   remoteAgentOf,
   updateAgentPayload,
 } from "@/features/workspace/model/workspace-records";
+import { MobileSidebarStore } from "@/features/workspace/model/workspace-sidebar-store";
+import { MobileSpacesStore } from "@/features/workspace/model/workspace-spaces-store";
 import type {
   MobileAgent,
   MobileServer,
@@ -587,6 +590,37 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     },
     [teamApi],
   );
+  const sidebarStore = useMemo(
+    () =>
+      new MobileSidebarStore({
+        channelsApi,
+        accountScope: `${session.apiUrl}|${session.user.id}`,
+        isReady: (id) => hasCapability(serverCapabilities.current, id, FORK_HOST_CAPABILITY),
+      }),
+    [channelsApi, session.apiUrl, session.user.id],
+  );
+  const spacesStore = useMemo(
+    () =>
+      new MobileSpacesStore({
+        channelsApi,
+        getSavedSpaceId: (id) => sidebarStore.get(id).prefs.space,
+        saveSpaceId: (id, spaceId) => sidebarStore.setSpace(id, spaceId),
+        subscribeSavedSpace: (id, listener) => sidebarStore.subscribe(id, listener),
+        isReady: (id) => hasCapability(serverCapabilities.current, id, FORK_HOST_CAPABILITY),
+      }),
+    [channelsApi, sidebarStore],
+  );
+  useEffect(() => {
+    const ids = servers.map((server) => server.id);
+    spacesStore.retainServers(ids);
+    sidebarStore.retainServers(ids);
+  }, [servers, spacesStore, sidebarStore]);
+  useEffect(() => {
+    return () => {
+      spacesStore.dispose();
+      sidebarStore.dispose();
+    };
+  }, [spacesStore, sidebarStore]);
 
   /** The open channels of each server that the routine calendar last read its owners from. */
   const calendarChannels = useRef(new Map<string, string>());
@@ -793,6 +827,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       serverCapabilities.current.set(serverId, compatibility.capabilities);
       channelStore.configure(serverId, compatibility.capabilities);
       void channelStore.refresh(serverId);
+      if (hasCapability(serverCapabilities.current, serverId, FORK_HOST_CAPABILITY)) {
+        void sidebarStore.readFromHost(serverId).then(() => {
+          if (!context.isCurrent()) return;
+          const localPrefs = preferencesRef.current[serverId];
+          if (localPrefs) {
+            sidebarStore.migrateLocalPinsOnce(serverId, localPrefs.pinned, localPrefs.pinnedChannels ?? []);
+          }
+        });
+        void spacesStore.load(serverId);
+      }
       if (supportsBrowserView(compatibility.capabilities)) {
         // The tabs only add the browser button. A host that cannot list them still loads.
         void client
@@ -897,6 +941,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       readRefresh,
       conversationStore,
       channelStore,
+      sidebarStore,
+      spacesStore,
       applySidebarLayout,
       applyConversationReads,
       liveState,
@@ -1067,6 +1113,18 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         return next === previous ? current : { ...current, [serverId]: next };
       });
       applyBrowserEvent(liveState, serverId, event);
+      if (event.type === "workspace-spaces-changed") {
+        void spacesStore.applyHostEvent(serverId);
+        return;
+      }
+      if (event.type === "workspace-sidebar-changed") {
+        const server = serversRef.current.find((entry) => entry.id === serverId);
+        const readerIds = [server?.membershipId, `local-user:${session.user.id}`].filter((id): id is string =>
+          Boolean(id),
+        );
+        void sidebarStore.applyHostEvent(serverId, event.memberId, readerIds);
+        return;
+      }
       if (event.type === "agent-attention-changed") return;
       if (event.type === "host-restart") {
         liveState.update("hostRestartByServer", (current) => ({
@@ -1282,6 +1340,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       liveState,
       applyLiveActivityEvent,
       channelStore,
+      sidebarStore,
+      spacesStore,
       applySidebarLayout,
       applyHostHidden,
       loadConversation,
@@ -1292,6 +1352,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       queryClient,
       queryScope,
       applyConversationReads,
+      session.user.id,
     ],
   );
 
@@ -1507,7 +1568,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         );
       },
       createAgent: async (input: CreateAgentInput) => {
-        const created = await request("POST", TEAM_API_ROUTES.agents.all, decodeAgent, {
+        const targetServerId = currentActiveServer().id;
+        const spacesSnapshot = spacesStore.get(targetServerId);
+        const createBody: CreateAgentInput = {
           name: input.name,
           description: input.description,
           avatarSeed: input.avatarSeed,
@@ -1517,18 +1580,44 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           // capability starts its own default.
           ...(input.provider &&
           input.model &&
-          hasCapability(serverCapabilities.current, currentActiveServer().id, TEAM_AGENT_CREATE_MODEL_CAPABILITY)
+          hasCapability(serverCapabilities.current, targetServerId, TEAM_AGENT_CREATE_MODEL_CAPABILITY)
             ? {
                 provider: input.provider,
                 model: input.model,
                 ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
               }
             : {}),
-        });
+        };
+        const created =
+          spacesSnapshot.available && hasCapability(serverCapabilities.current, targetServerId, FORK_HOST_CAPABILITY)
+            ? remoteAgentOf(
+                await hostCreateAgentInSpace(teamApi(targetServerId), createBody, spacesSnapshot.currentSpaceId),
+              )
+            : await request(
+                "POST",
+                TEAM_API_ROUTES.agents.all,
+                decodeAgent,
+                {
+                  name: createBody.name,
+                  description: createBody.description,
+                  avatarSeed: createBody.avatarSeed,
+                  avatarHue: createBody.avatarHue,
+                  initialMessage: createBody.initialMessage,
+                  ...(createBody.provider && createBody.model
+                    ? {
+                        provider: createBody.provider,
+                        model: createBody.model,
+                        ...(createBody.reasoningEffort ? { reasoningEffort: createBody.reasoningEffort } : {}),
+                      }
+                    : {}),
+                },
+                targetServerId,
+              );
         setAgents((current) => [
           ...current.filter((agent) => agent.id !== created.id),
-          projectAgent(currentActiveServer().id, created),
+          projectAgent(targetServerId, created),
         ]);
+        if (spacesSnapshot.available) void spacesStore.load(targetServerId);
         return created.id;
       },
       updateAgent: async (input: UpdateAgentInput, serverId = activeServerIdRef.current ?? undefined) => {
@@ -1733,6 +1822,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       },
       teamApi: (serverId) => teamApi(serverId ?? currentActiveServer().id),
       channelsApi: (serverId) => channelsApi(serverId ?? currentActiveServer().id),
+      spacesStore,
+      sidebarStore,
       hasServerCapability: (serverId, capability) => hasCapability(serverCapabilities.current, serverId, capability),
       isForkHost: (serverId) =>
         hasCapability(serverCapabilities.current, serverId ?? currentActiveServer().id, FORK_HOST_CAPABILITY),
@@ -1782,6 +1873,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     request,
     teamApi,
     channelsApi,
+    spacesStore,
+    sidebarStore,
     queryClient,
     queryScope,
     directory,

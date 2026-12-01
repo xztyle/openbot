@@ -53,7 +53,9 @@
     "./browser-profiles-port": "./src/browser-profiles-port.ts",
     "./workflow-client": "./src/workflow-client.ts",
     "./host-feature-clients": "./src/host-feature-clients.ts",
-    "./provider-admin-client": "./src/provider-admin-client.ts"
+    "./provider-admin-client": "./src/provider-admin-client.ts",
+    "./workspace-spaces-state": "./src/workspace-spaces-state.ts",
+    "./workspace-sidebar-state": "./src/workspace-sidebar-state.ts"
   },
   "scripts": {
     "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"

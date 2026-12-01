@@ -109,6 +109,8 @@ import type { MobileBrowserTab } from "@/features/browser/model/browser-tabs";
 import type { BrowserViewBridgeEvent, RemoteBrowserViewSession } from "@/features/browser/model/browser-view-bridge";
 import type { MobileChannelStore } from "@/features/channels/model/channel-store";
 import type { ProviderAdmin } from "@/features/servers/model/provider-admin";
+import type { MobileSidebarStore } from "@/features/workspace/model/workspace-sidebar-store";
+import type { MobileSpacesStore } from "@/features/workspace/model/workspace-spaces-store";
 import type { MobileConversationStore } from "./conversation-store";
 import type { LiveWorkspaceStore } from "./live-workspace-store";
 
@@ -646,6 +648,10 @@ export interface MobileWorkspaceContextValue {
   teamApi: (serverId?: string) => TeamApiRequest;
   /** Bound `TeamChannelsApi` (46 channel and workspace routes) for a server. */
   channelsApi: (serverId?: string) => TeamChannelsApi;
+  /** Per-server workspace spaces store (`workspace-spaces-v1`). */
+  spacesStore: MobileSpacesStore;
+  /** Per-server synced workspace sidebar store (`workspace-sidebar-v1`). */
+  sidebarStore: MobileSidebarStore;
   /** Whether a server advertised `capability`. */
   hasServerCapability: (serverId: string, capability: string) => boolean;
   /** Whether a server advertised `fork-host-v1`. */

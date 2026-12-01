@@ -12,6 +12,8 @@ interface LinkPress {
   press(event?: GestureResponderEvent): void;
 }
 
+const HOME_LIST_ROUTES = new Set(["connected", "chat", "(tabs)"]);
+
 // Link injects its handler here, including the AppleZoom source parameters.
 // Defer that exact handler rather than recreating navigation with router.push.
 export function ChatLinkPressable({
@@ -34,12 +36,13 @@ export function ChatLinkPressable({
       mounted.current = false;
     };
   }, []);
+  const onHomeList = HOME_LIST_ROUTES.has(route.name);
   useEffect(() => {
-    if (!gate || !chatId || route.name !== "connected") return;
+    if (!gate || !chatId || !onHomeList) return;
     // No gate wait: the caller closes the sheet in the same routing queue run, and a wait for the
     // home screen to settle delays the chat until the sheet animation ends.
     return gate.registerOpener(chatId, () => linkPress.current.press());
-  }, [gate, chatId, route.name]);
+  }, [gate, chatId, onHomeList]);
 
   return (
     <Pressable
@@ -51,7 +54,7 @@ export function ChatLinkPressable({
         const navigate = () => {
           if (mounted.current) onPress?.(event);
         };
-        if (gate && route.name === "connected") gate.request(navigate, navigation.isFocused);
+        if (gate && onHomeList) gate.request(navigate, navigation.isFocused);
         else navigate();
       }}
     />

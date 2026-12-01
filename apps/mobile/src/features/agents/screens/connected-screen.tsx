@@ -1,6 +1,6 @@
 import type { ChannelSummary, SidebarLayoutSnapshot } from "@openbot/contracts/ipc";
 import { BlurTargetView } from "expo-blur";
-import { type Href, router, Stack } from "expo-router";
+import { type Href, router, Stack, usePathname } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import EllipsisVertical from "lucide-react-native/icons/ellipsis-vertical";
@@ -314,8 +314,9 @@ export function ConnectedScreen() {
   const headerActions = listReady && !onboarding.active;
   // Connecting to a server continues while the user reads a chat, so the label only
   // belongs to this screen while it is the route on top.
+  const pathname = usePathname();
   useScreenLoadingLabel(
-    "/connected",
+    pathname === "/chat" ? "/chat" : "/connected",
     showLoader && !onboarding.active
       ? t(hasSelectedServer ? "mobile.agent.home.connecting" : "mobile.agent.home.loadingServers")
       : null,

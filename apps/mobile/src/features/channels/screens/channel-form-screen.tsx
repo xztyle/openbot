@@ -119,6 +119,7 @@ function ChannelForm({
   store: MobileChannelStore;
 }) {
   const { t, errorMessage } = useText();
+  const workspace = useMobileWorkspaceReader();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const canManage = useMobileWorkspaceSelector(
     (current) => current.servers.find((server) => server.id === serverId)?.role !== "member",
@@ -196,17 +197,24 @@ function ChannelForm({
     const signature = JSON.stringify(draft);
     if (operation.current?.signature !== signature) operation.current = { signature, id: Crypto.randomUUID() };
     const operationId = operation.current.id;
-    void run(
-      () =>
-        store.command(serverId, {
-          type: "save",
-          operationId,
-          channelId,
-          draft: { ...draft, name: draft.name.trim() },
-          ...(!create ? { update: true } : {}),
-        }),
-      create,
-    );
+    void run(async () => {
+      if (create) {
+        const spacesStore = workspace().spacesStore;
+        const spacesSnapshot = spacesStore.get(serverId);
+        if (spacesSnapshot.available) {
+          const currentSpaceId = spacesSnapshot.currentSpaceId;
+          spacesStore.notePlacedChannel(serverId, channelId, currentSpaceId);
+          await spacesStore.act(serverId, { kind: "place-channel", spaceId: currentSpaceId, channelId });
+        }
+      }
+      return store.command(serverId, {
+        type: "save",
+        operationId,
+        channelId,
+        draft: { ...draft, name: draft.name.trim() },
+        ...(!create ? { update: true } : {}),
+      });
+    }, create);
   }
   const draftRef = useRef(draft);
   draftRef.current = draft;

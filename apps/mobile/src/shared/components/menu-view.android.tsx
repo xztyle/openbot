@@ -1,9 +1,14 @@
 import type { MenuAction, MenuComponentProps, MenuComponentRef } from "@expo/ui/community/menu";
 import { Menu, type MenuTriggerRef, Separator, SubMenu, Typography } from "heroui-native";
 import type { LucideIcon } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
 import ArrowUpDown from "lucide-react-native/icons/arrow-up-down";
+import Bell from "lucide-react-native/icons/bell";
+import BellOff from "lucide-react-native/icons/bell-off";
 import Calendar from "lucide-react-native/icons/calendar";
 import ChartColumn from "lucide-react-native/icons/chart-column";
+import Check from "lucide-react-native/icons/check";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleStop from "lucide-react-native/icons/circle-stop";
@@ -17,15 +22,19 @@ import Eye from "lucide-react-native/icons/eye";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import File from "lucide-react-native/icons/file";
 import Folder from "lucide-react-native/icons/folder";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Globe from "lucide-react-native/icons/globe";
 import Info from "lucide-react-native/icons/info";
 import LayoutGrid from "lucide-react-native/icons/layout-grid";
 import ListChecks from "lucide-react-native/icons/list-checks";
+import ListFilter from "lucide-react-native/icons/list-filter";
 import LogOut from "lucide-react-native/icons/log-out";
 import MailBadge from "lucide-react-native/icons/mail-badge";
 import MailOpen from "lucide-react-native/icons/mail-open";
 import MessagesSquare from "lucide-react-native/icons/messages-square";
+import Moon from "lucide-react-native/icons/moon";
 import MousePointerClick from "lucide-react-native/icons/mouse-pointer-click";
+import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
 import Plus from "lucide-react-native/icons/plus";
@@ -34,6 +43,7 @@ import Settings from "lucide-react-native/icons/settings";
 import Share from "lucide-react-native/icons/share";
 import Star from "lucide-react-native/icons/star";
 import StarOff from "lucide-react-native/icons/star-off";
+import Sun from "lucide-react-native/icons/sun";
 import TextWrap from "lucide-react-native/icons/text-wrap";
 import Trash2 from "lucide-react-native/icons/trash";
 import Users from "lucide-react-native/icons/users";
@@ -58,10 +68,16 @@ export type { MenuAction, MenuComponentRef } from "@expo/ui/community/menu";
 /** The Lucide icon for each SF Symbol that a menu action names. */
 const ICONS: Partial<Record<string, LucideIcon>> = {
   "arrow.clockwise": RotateCw,
+  "arrow.down": ArrowDown,
+  "arrow.up": ArrowUp,
   "arrow.up.arrow.down": ArrowUpDown,
+  bell: Bell,
+  "bell.badge": Bell,
+  "bell.slash": BellOff,
   "bubble.left.and.bubble.right": MessagesSquare,
   calendar: Calendar,
   "chart.bar": ChartColumn,
+  checkmark: Check,
   "checkmark.circle": CircleCheck,
   "circlebadge.fill": Circle,
   checklist: ListChecks,
@@ -76,9 +92,13 @@ const ICONS: Partial<Record<string, LucideIcon>> = {
   eye: Eye,
   "eye.slash": EyeOff,
   folder: Folder,
+  "folder.badge.plus": FolderPlus,
   globe: Globe,
   gearshape: Settings,
   "info.circle": Info,
+  "line.3.horizontal.decrease": ListFilter,
+  moon: Moon,
+  pencil: Pencil,
   "person.2": Users,
   pin: Pin,
   "pin.slash": PinOff,
@@ -91,6 +111,7 @@ const ICONS: Partial<Record<string, LucideIcon>> = {
   star: Star,
   "star.slash": StarOff,
   "stop.circle": CircleStop,
+  "sun.max": Sun,
   "text.word.spacing": TextWrap,
   trash: Trash2,
   xmark: X,

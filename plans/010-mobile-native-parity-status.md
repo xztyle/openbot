@@ -39,22 +39,24 @@ rule); there are no feature branches.
 | 1.4 | Spread 17 owner-facing i18n modules (`workspace`, `uiBlock`, `efficiency`, `insight`, `trust`, `portfolio`, `vault`, `secrets`, `storageHygiene`, `backups`, `workflow`, `agentSettings`, `connector`, `mcp`, `provider`, `billing`, `files`) into all 12 `packages/i18n/src/messages/<locale>/mobile.ts` aggregators (lazy-loaded on native). | 9055ade79 | `typecheck:i18n`, `scripts/mobile-phase1-foundations-e2e.ts` |
 | 1.5 | Added `packages/team-client/src/device-storage-port.ts` (`createDeviceSeenStore`, `createMemoryKeyValuePort`) and `apps/mobile/src/shared/lib/device-seen-storage.ts` (`mobileDeviceSeenStore`, `useDeviceSeenIds`) backed by `expo-file-system`. | 9055ade79 | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
 | 1.6 | Added `packages/team-client/src/foreground-poller.ts` (`createForegroundPoller`) and `apps/mobile/src/shared/lib/use-foreground-poll.ts` (`useForegroundPoll`, `POLL_INTERVALS_MS`). | 9055ade79 | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
-| H4 | Updated `packages/contracts/src/team-protocol/attention-items-v1.ts` to decode and preserve optional `decision` and `options` (backward-compatible on `fork-host-v1`). | pending commit | `scripts/host-mobile-push-parity-e2e.ts`, typechecks |
-| H1–H3 | Wired `workspace` (`notifyLevel`, `agentNoise` + hourly digests, channel mentions/DMs/followed threads) and `away` (quiet hours + focus) into `PushNotificationService`; added `notifyTicket` and `notifyOwner`; added privacy-safe `alertNotification` and `awaySummaryNotification` to `HomeAssistantRelay` and `notification.ts` in all 12 locales; widened `push-notification-seal.ts`. | pending commit | `scripts/host-mobile-push-parity-e2e.ts`, typechecks + Biome |
-| H7 | Added Needs you count footer in `src/main/live-activity-push.ts`; added `push-silent-clear-v1` capability + `silent?: true` on APNs/FCM relays (`apps/auth-api`) + answered-elsewhere silent clear in `PushNotificationService`, Android `OpenBotMessagingService.kt`, and `apps/mobile/app.json`. | pending commit | `scripts/host-mobile-push-parity-e2e.ts`, typechecks + Biome (**Android Kotlin not Gradle-compiled locally**) |
+| H4 | Updated `packages/contracts/src/team-protocol/attention-items-v1.ts` to decode and preserve optional `decision` and `options` (backward-compatible on `fork-host-v1`). | 29af19d8e | `scripts/host-mobile-push-parity-e2e.ts`, all 15 workspace typechecks |
+| H1–H3 | Wired `workspace` (`notifyLevel`, `agentNoise` + hourly digests, channel mentions/DMs/followed threads) and `away` (quiet hours + focus) into `PushNotificationService`; added `notifyTicket` and `notifyOwner`; added privacy-safe `alertNotification` and `awaySummaryNotification` to `HomeAssistantRelay` and `notification.ts` in all 12 locales; widened `push-notification-seal.ts`. | 29af19d8e | `scripts/host-mobile-push-parity-e2e.ts`, all 15 workspace typechecks + Biome |
+| H7 | Added Needs you count footer in `src/main/live-activity-push.ts`; added `push-silent-clear-v1` capability + `silent?: true` on APNs/FCM relays (`apps/auth-api`) + answered-elsewhere silent clear in `PushNotificationService`, Android `OpenBotMessagingService.kt`, and `apps/mobile/app.json`. | 29af19d8e | `scripts/host-mobile-push-parity-e2e.ts`, all 15 workspace typechecks + Biome (**Android Kotlin not Gradle-compiled locally**) |
+| 2.1–2.8 | Added shared `workspace-spaces-state.ts` and `workspace-sidebar-state.ts` in `packages/team-client`, wired `MobileSpacesStore` and `MobileSidebarStore` into `mobile-workspace-context.tsx` (including `workspace-spaces-changed` / `workspace-sidebar-changed`, one-time local pin -> Starred migration, `hostCreateAgentInSpace`, and `place-channel` on channel create). Built `NativeTabs` (`today`, `chat`, `agents`, `inbox`, `more`), Space Switcher & Admin `formSheet` (`create`/`edit`/`reorder`/`move`/`sleep`/`delete` with `moveTo`), synced Chat tab (Starred, custom sections, Channels, DMs, sort/show, collapse, mute/notify, read/unread), non-fork fallback to `ConnectedScreen`, and updated external routing with `followConversation`. | pending commit | `scripts/mobile-phase2-spaces-sidebar-e2e.ts`, pre-commit typechecks + Biome (**device UI check still open**) |
 
 Release notes: `changelog.d/capability-lists.md`, `changelog.d/event-stream-skip.md`,
 `changelog.d/mobile-push-parity.md`, `apps/mobile/changelog.d/capability-lists.md`,
 `apps/mobile/changelog.d/channel-threads.md`, `apps/mobile/changelog.d/phase0-correctness.md`,
-`apps/mobile/changelog.d/phase1-foundations.md`, `apps/mobile/changelog.d/mobile-push-parity.md`.
+`apps/mobile/changelog.d/phase1-foundations.md`, `apps/mobile/changelog.d/mobile-push-parity.md`,
+`apps/mobile/changelog.d/phase2-navigation-spaces.md`.
 
-## Left in Phase 0, Phase 1, and Host Changes (H1–H7)
+## Left in Phases 0–2 and Host Changes (H1–H7)
 
 None in code. Device/Gradle/relay-deploy checks remain (see Open checks below).
 
-## Left after Host Changes
+## Left after Phase 2
 
-- Phases 2–7 of the plan: Phases 2, 3, and 4 surveyed; starting Phase 2 next.
+- Phases 3–7 of the plan: Phases 3, 4, 5, 6, and 7 surveyed; starting Phase 3 next.
 
 ## Open checks and loose ends
 

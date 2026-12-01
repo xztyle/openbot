@@ -60,6 +60,8 @@ const DRAWER_SURFACE_ELEVATION = 16;
 /** Where the drawer is: at its closed place, between its places, or at its open place. */
 type DrawerPhase = "closed" | "moving" | "open";
 
+const TAB_ROOT_PATHS = new Set(["/today", "/chat", "/agents", "/inbox", "/more", "/connected"]);
+
 function triggerDrawerHaptic(): void {
   void haptics.impact();
 }
@@ -153,7 +155,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
   const openingEnabled = useSharedValue(false);
   const [openingBlocked, setOpeningBlocked] = useState(false);
   useEffect(() => {
-    openingEnabled.set(!openingBlocked && pathname === "/connected");
+    openingEnabled.set(!openingBlocked && TAB_ROOT_PATHS.has(pathname));
   }, [openingBlocked, openingEnabled, pathname]);
   const openingConfig = useMemo<PanGestureConfig>(
     () => ({

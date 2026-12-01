@@ -1,3 +1,4 @@
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { router, useGlobalSearchParams, useSegments } from "expo-router";
 import { Stack } from "expo-router/stack";
 import { useThemeColor } from "heroui-native/hooks";
@@ -37,7 +38,7 @@ import { useText } from "@/shared/lib/text";
 const NOTIFICATION_CHANNEL_WAIT_MS = 8_000;
 
 export const unstable_settings = {
-  anchor: "connected",
+  anchor: "(tabs)",
 };
 
 function AuthenticatedStack() {
@@ -56,14 +57,15 @@ function AuthenticatedStack() {
   } as const;
   const [navigationGate] = useState(createChatNavigationGate);
   const { closeDrawer } = useAppDrawer();
+  const workspace = useMobileWorkspaceReader();
   const { agentId: openAgentId } = useGlobalSearchParams<{ agentId?: string }>();
   const openChat = useRef<string | null>(null);
   openChat.current = segments.at(-2) === "chat" && typeof openAgentId === "string" ? openAgentId : null;
   const onChatList = useRef(false);
-  onChatList.current = segments.at(-1) === "connected";
+  onChatList.current = segments.at(-1) === "connected" || segments.some((segment) => segment === "(tabs)");
   /** Opens a chat, or the chat list for `null`, from a Live Activity or a notification. */
   const openFromOutside = useCallback(
-    (agentId: string | null) =>
+    (agentId: string | null, serverId?: string) =>
       // A locked app opens the chat after the user unlocks it.
       whenUnlocked(() => {
         closeDrawer();
@@ -72,6 +74,11 @@ function AuthenticatedStack() {
         // The chat opens on top of the main screen, so Back returns there and not to an earlier chat.
         if (router.canDismiss()) router.dismissAll();
         if (agentId === null) return;
+        const ws = workspace();
+        const targetServerId =
+          serverId ?? ws.agents.find((agent) => agent.id === agentId)?.serverId ?? ws.activeServer.id;
+        ws.spacesStore.followConversation(targetServerId, { agentId });
+        ws.sidebarStore.reopenDm(targetServerId, agentDmConversationId(agentId));
         // The home row opens the chat, as it does for search, so the chat zooms from the row avatar
         // and back. The gate waits until the list shows. A chat without a row opens without zoom.
         navigationGate.request(
@@ -82,7 +89,7 @@ function AuthenticatedStack() {
           () => onChatList.current,
         );
       }),
-    [closeDrawer, navigationGate],
+    [closeDrawer, navigationGate, workspace],
   );
   /** Opens the screen of a quick action of the app icon, on top of the main screen. */
   const openQuickAction = useCallback(
@@ -108,7 +115,6 @@ function AuthenticatedStack() {
   useEffect(() => setLiveActivityNavigator(openFromOutside), [openFromOutside]);
   useEffect(() => setQuickActionNavigator(openQuickAction), [openQuickAction]);
   useEffect(() => setShareSheetOpener(() => whenUnlocked(() => router.push("/share"))), []);
-  const workspace = useMobileWorkspaceReader();
   /**
    * A prompt, an approval or a takeover on a channel thread opens the channel, as on desktop. A tap
    * at a cold start comes before the server connects, so it waits a short time for the channel list.
@@ -116,7 +122,7 @@ function AuthenticatedStack() {
   const openFromNotification = useCallback(
     ({ agentId, serverId, threadId }: NotificationTarget) => {
       if (!serverId || !threadId) {
-        openFromOutside(agentId);
+        openFromOutside(agentId, serverId ?? undefined);
         return;
       }
       void workspace()
@@ -126,12 +132,15 @@ function AuthenticatedStack() {
             (item) => !item.archived && item.threads?.some((thread) => thread.threadId === threadId),
           );
           if (!channel) {
-            openFromOutside(agentId);
+            openFromOutside(agentId, serverId);
             return;
           }
           whenUnlocked(() => {
             closeDrawer();
             if (router.canDismiss()) router.dismissAll();
+            const ws = workspace();
+            ws.spacesStore.followConversation(serverId, { channelId: channel.id });
+            ws.sidebarStore.reopenDm(serverId, channel.id);
             navigationGate.request(
               () => {
                 if (!navigationGate.openFromHome(channel.id))
@@ -150,7 +159,7 @@ function AuthenticatedStack() {
     <ChatNavigationGateContext value={navigationGate}>
       <Stack
         screenListeners={({ route }) =>
-          route.name === "connected"
+          route.name === "(tabs)" || route.name === "connected"
             ? {
                 transitionStart: () => navigationGate.start(),
                 transitionEnd: () => navigationGate.finish(),
@@ -173,7 +182,19 @@ function AuthenticatedStack() {
           ...(isAndroid && { sheetCornerRadius: 28 }),
         })}
       >
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, animation: "fade", gestureEnabled: false }} />
         <Stack.Screen name="connected" options={{ animation: "fade", gestureEnabled: false, title: "" }} />
+        <Stack.Screen
+          name="space-switcher"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.85],
+            sheetGrabberVisible: true,
+          }}
+        />
         <Stack.Screen
           name="chat/[agentId]"
           options={{

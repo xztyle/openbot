@@ -63,6 +63,8 @@ const SESSION_FADE_MS = 300;
 // A launch that takes longer than this shows what it waits for.
 const SLOW_LAUNCH_MS = 700;
 
+const LOADING_ROOT_PATHS = new Set(["/", "/connected", "/today", "/chat", "/agents", "/inbox", "/more"]);
+
 function RootNavigator() {
   const { t } = useText();
   const { loading, session } = useMobileSession();
@@ -110,9 +112,9 @@ function RootNavigator() {
   }, [loading, session]);
 
   useLayoutEffect(() => {
-    if (loading || !session || (pathname !== "/" && pathname !== "/connected")) setLoadingLabel(null);
+    if (loading || !session || !LOADING_ROOT_PATHS.has(pathname)) setLoadingLabel(null);
     // The splash covers account loading on its own. Keep the loader down until ConnectedScreen
-    // reports the workspace state.
+    // or WorkspaceChatTabScreen reports the workspace state.
   }, [loading, pathname, session, setLoadingLabel]);
 
   return (
@@ -136,7 +138,7 @@ function RootNavigator() {
               >
                 {/* A blocked route redirects. Without `redirectTo`, Expo Router uses the first open route, the
                     `(app)` group, whose URL is `/`, and `/` is the blocked sign-in screen. */}
-                <Stack.Protected guard={!session} redirectTo="/connected">
+                <Stack.Protected guard={!session} redirectTo="/(app)/(tabs)/chat">
                   {/* Signing out goes back, so it fades like signing in instead of sliding forward. */}
                   <Stack.Screen
                     name="index"

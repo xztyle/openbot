@@ -400,6 +400,30 @@ callback uses `127.0.0.1` on the host, so complete sign-in in a desktop session 
 VM. A browser on another computer cannot complete this loopback callback. A server with no
 desktop can install and start Gemini, but cannot complete the interactive Google sign-in.
 
+Google refuses its sign-in in an embedded browser, and the host's browser is an Electron one: a
+server signed in from the web or the phone met Google's refusal page. So on a host that has
+gflow's Chrome (the Google Flow connector's, in the server image), a provider CLI's Google page
+(`https://accounts.google.com`) opens in that Chrome instead: `GoogleSignInWindows`
+(`src/main/google-sign-in-windows.ts`) runs `google-flow-session.py page` on gflow's private display
+with a new, empty profile, and gives the page on stdin, never on the command line. The live view
+reaches the window by its id (`google-page-sign-in-*`), as for Google Flow's own sign-in, so the
+owner clicks and types on Google's page from any client. Google sends Chrome back to the CLI's
+loopback listener on the host; the CLI keeps the token in its own folder, and the window's profile
+is removed when the window closes. `googlePagesInChrome` sends every other page, and Google's on a
+host with no gflow, to the host's browser as before. Provider account sign-ins use the same browser.
+
+The owner can also save a Gemini API key as the shared key `GEMINI_API_KEY` in Keys and passwords.
+It is a host-only key (`HOST_ONLY_SECRET_NAMES`): no agent gets it as a file or a grant. The key saved
+on the provider's own page comes first. With none, the vault key serves only while no Google account
+is signed in (`acp_token.json` is absent, `src/backend/gemini-vault-key.ts`), so a key never takes
+the place of the owner's plan. Saving or removing it checks Gemini again.
+
+A spent plan quota (`Usage Limit Reached`) ends the turn on the usage limit
+(`openbot/usageLimit`, with no reset), as Claude's does: the agent waits and the limit is read again
+every 15 minutes, or the guardrails' failover moves the agent. Gemini (`antigravity`) can be a step
+of the fallback orders and has its own off-switch; a Gemini model's failover tier comes from
+Google's family words (Flash-Lite small, Flash medium, Pro and Ultra large, `geminiFailoverTier`).
+
 The local Settings > Providers screen offers Connect for both a managed runtime and an
 external runtime. Gemini has no device-code flow, so a remote host signs it in on a page in its
 own browser. A Linux host advertises `provider-host-sign-in-v1` (Team API v7 only). Connect sends

@@ -67,6 +67,19 @@ const WORK_WORDS =
 const PLAN_WORDS =
   /\b(plan|planea|planifica|estrategia|strategy|organiza|prioriza|prioritize|roadmap|reparte|asigna|delegate|delega|coordina|arquitectura)\b/iu;
 
+/**
+ * The failover tier of a Gemini model, from Google's family words: Flash-Lite is small, Flash
+ * medium, Pro and Ultra large. Only the failover reads it; the model policy keeps Claude's tiers.
+ */
+export function geminiFailoverTier(id: string): ModelTier | null {
+  const lower = id.toLowerCase();
+  if (!lower.includes("gemini")) return null;
+  if (/\bflash[-_ ]?lite\b/u.test(lower)) return "small";
+  if (lower.includes("flash")) return "medium";
+  if (lower.includes("pro") || lower.includes("ultra")) return "large";
+  return null;
+}
+
 /** The tier that a model id names, from the Claude family words. Another provider's model has none. */
 export function modelTier(id: string): ModelTier | null {
   const lower = id.toLowerCase();

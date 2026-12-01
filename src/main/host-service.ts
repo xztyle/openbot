@@ -55,6 +55,7 @@ import type { TeamChatStore } from "../backend/team-chat-store";
 import type { AgentAccessStore } from "./agent-access-store";
 import { BrowserViewGateway } from "./browser-view-gateway";
 import type { VerifiedRemoteSessionTicket } from "./central-auth-manager";
+import type { GoogleSignInWindows } from "./google-sign-in-windows";
 import { LiveActivityPushService, LiveActivitySendFailure } from "./live-activity-push";
 import type { PushNotificationStore } from "./push-notification-store";
 import {
@@ -102,6 +103,8 @@ interface HostServiceOptions {
   bitwardenConnector?: ForwardedApiOptions["bitwardenConnector"];
   googleFlowConnector?: ForwardedApiOptions["googleFlowConnector"];
   providerHostSignIns?: ForwardedApiOptions["providerHostSignIns"];
+  /** Chrome windows of Google sign-in pages, which the live view reaches by id like a tab. */
+  googleSignInWindows?: Pick<GoogleSignInWindows, "ownsView" | "startView" | "dispatchViewInput">;
   providerAccounts?: ForwardedApiOptions["providerAccounts"];
   providerUsageResets?: ForwardedApiOptions["providerUsageResets"];
   mcpOAuth?: ForwardedApiOptions["mcpOAuth"];
@@ -338,25 +341,41 @@ export class HostService extends EventEmitter<HostEvents> {
         }
       },
     });
-    // Google Flow's sign-in window is not a tab of this browser; its live view is routed to it.
-    const signInWindow = options.googleFlowConnector;
+    // Google Flow's sign-in window and the Chrome windows of Google sign-in pages are not tabs of this
+    // browser; their live view is routed to them.
+    const flowWindow = options.googleFlowConnector;
+    const signInWindows: Pick<GoogleSignInWindows, "ownsView" | "startView" | "dispatchViewInput">[] = [];
+    if (flowWindow)
+      signInWindows.push({
+        ownsView: (tabId) => flowWindow.ownsView(tabId),
+        startView: (tabId, onFrame, onEnded, viewOptions) =>
+          flowWindow
+            .startView(tabId, onFrame, onEnded, viewOptions)
+            .pipe(Effect.mapError(({ cause }) => new BrowserOperationError({ cause }))),
+        dispatchViewInput: (tabId, input) => flowWindow.dispatchViewInput(tabId, input),
+      });
+    if (options.googleSignInWindows) signInWindows.push(options.googleSignInWindows);
+    const windowOf = (tabId: string) => signInWindows.find((owner) => owner.ownsView(tabId));
     this.#browserView = new BrowserViewGateway({
-      browser: signInWindow
-        ? {
-            startView: (tabId, onFrame, onEnded, viewOptions) =>
-              signInWindow.ownsView(tabId)
-                ? signInWindow
-                    .startView(tabId, onFrame, onEnded, viewOptions)
-                    .pipe(Effect.mapError(({ cause }) => new BrowserOperationError({ cause })))
-                : options.browser.startView(tabId, onFrame, onEnded, viewOptions),
-            dispatchViewInput: (tabId, input, onContextMenu) =>
-              signInWindow.ownsView(tabId)
-                ? signInWindow.dispatchViewInput(tabId, input)
-                : options.browser.dispatchViewInput(tabId, input, onContextMenu),
-            copyViewSelection: (tabId, max) =>
-              signInWindow.ownsView(tabId) ? Effect.succeed(null) : options.browser.copyViewSelection(tabId, max),
-          }
-        : options.browser,
+      browser:
+        signInWindows.length > 0
+          ? {
+              startView: (tabId, onFrame, onEnded, viewOptions) => {
+                const owner = windowOf(tabId);
+                return owner
+                  ? owner.startView(tabId, onFrame, onEnded, viewOptions)
+                  : options.browser.startView(tabId, onFrame, onEnded, viewOptions);
+              },
+              dispatchViewInput: (tabId, input, onContextMenu) => {
+                const owner = windowOf(tabId);
+                return owner
+                  ? owner.dispatchViewInput(tabId, input)
+                  : options.browser.dispatchViewInput(tabId, input, onContextMenu);
+              },
+              copyViewSelection: (tabId, max) =>
+                windowOf(tabId) ? Effect.succeed(null) : options.browser.copyViewSelection(tabId, max),
+            }
+          : options.browser,
       authenticate: (token) => options.store.authenticate(token),
       onInput: () => {
         this.#lastBrowserViewInputAt = Date.now();

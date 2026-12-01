@@ -82,6 +82,9 @@ const BUNDLE_FORMAT = "atelier-secrets";
  */
 export const HOST_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set([
   "MINIMAX_API_KEY",
+  // The owner's Gemini API key: only the host reads it, and only Gemini's own process gets it
+  // (src/backend/gemini-vault-key.ts).
+  "GEMINI_API_KEY",
   // Google Flow's optional keys: only the host's gflow process gets them (src/backend/google-flow).
   "GFLOW_CLI_GEMINI_TTS_API_KEY",
   "GFLOW_CLI_LLM_BASE_URL",

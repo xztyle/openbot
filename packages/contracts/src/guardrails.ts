@@ -68,8 +68,9 @@ export interface GuardrailFailoverChains {
 
 export const GUARDRAIL_CHAIN_LIMIT = 8;
 
-// MiniMax is its own pool: a MiniMax step never counts against the Claude subscription meter.
-export const GUARDRAIL_PROVIDERS = ["claude", "codex", "minimax"] as const;
+// MiniMax is its own pool: a MiniMax step never counts against the Claude subscription meter. Gemini
+// (`antigravity`) is its own pool too: the owner's Google plan, or the Gemini API key.
+export const GUARDRAIL_PROVIDERS = ["claude", "codex", "minimax", "antigravity"] as const;
 export type GuardrailProvider = (typeof GUARDRAIL_PROVIDERS)[number];
 
 /** A provider that the owner turned off for a while: the whole workspace, or one space. */

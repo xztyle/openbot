@@ -36,6 +36,7 @@ import { AcpConnection, type AcpConnectionOptions } from "./acp-connection";
 import type { AcpFlavor } from "./acp-flavor";
 import { acpPlanSteps, PLAN_UPDATED_METHOD } from "./agent/plan-updates";
 import { elicitationOptions, elicitationValue, secretElicitationField } from "./agent/prompts";
+import { USAGE_LIMIT_METHOD } from "./agent/usage-limit-gate";
 import type { AgentProvider, DiagnosticOrigin } from "./agent-client";
 import type { AgentCliInfo } from "./cli";
 import { runCauseEffect } from "./effect-boundary";
@@ -131,6 +132,8 @@ interface AcpTurn {
   interruptedAnswer: string | null;
   /** A failure that the server sent as answer text and then ended the turn as a success. */
   providerError: string | null;
+  /** That failure is the plan's spent quota (Antigravity): the turn ends on the usage limit. */
+  usageLimit: boolean;
   /**
    * Where the answer text stood when Antigravity logged that its SDK failed this prompt. The
    * server then sends the failure as answer text and ends the turn as a success.
@@ -1772,6 +1775,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       reasoned: false,
       interruptedAnswer: null,
       providerError: null,
+      usageLimit: false,
       sdkFailureAt: null,
       answerOptional: isRecord(params) && params.answerOptional === true,
       messages: [],
@@ -1857,6 +1861,14 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
               ? "failed"
               : "completed"
             : "failed";
+      // A spent plan quota ends the turn on the usage limit, as Claude's does: the agent waits for
+      // the reset, or the guardrails' failover moves it to the next step of its order. Google names
+      // no reset the client can read, so the limit is read again until it ends.
+      if (status === "failed" && turn.usageLimit)
+        this.emit("notification", {
+          method: USAGE_LIMIT_METHOD,
+          params: { threadId: thread.id, turnId: turn.id, resetsAt: null },
+        });
       yield* this.#completeTurn(
         thread,
         turn,
@@ -1922,6 +1934,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       if (quota !== null) {
         turn.receivedOutput = true;
         turn.providerError = quota;
+        turn.usageLimit = true;
         return;
       }
       // A harness reports a dropped stream as answer text, and then sends the retried answer (#1471).

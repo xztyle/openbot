@@ -28,7 +28,7 @@ import type { AgentEvent, AgentModelChoice, AgentSummary } from "@openbot/contra
 import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { createOpenBotLogger, redactText, toLogValue } from "@openbot/logging";
 import { Effect, Result } from "effect";
-import { modelTier } from "../agent/model-policy";
+import { geminiFailoverTier, modelTier } from "../agent/model-policy";
 import { writeJsonFileAtomically } from "../atomic-json-file";
 import { type DynamicToolResult, getString, type ThreadItem } from "../protocol";
 import type { TrustAuditInput } from "../trust/trust-audit-log";
@@ -912,7 +912,9 @@ export class GuardrailsService {
     // The failover has its own switch: turning the guardrails off must not stop agents moving off a spent plan.
     if (!policy.failover.enabled) return false;
     if (agent.backupModels?.automatic || policy.failover.pinnedAgentIds.includes(agent.id)) return false;
-    const tier = modelTier(agent.model);
+    // A Gemini agent's model names its tier in Google's words; one that runs Claude through Gemini
+    // names Claude's.
+    const tier = modelTier(agent.model) ?? (agent.provider === "antigravity" ? geminiFailoverTier(agent.model) : null);
     return tier !== null && policy.failover.tiers.includes(tier);
   }
 
@@ -954,7 +956,7 @@ export class GuardrailsService {
     this.#runtime?.notifyOwner(
       agent.id,
       `${agent.name} has no subscription left`,
-      "The Claude subscription, the Codex subscription and the Codex credits are all used up. The agent waits until a usage window resets, then continues by itself.",
+      "Its own plan and every other step of its fallback order are used up. The agent waits until a usage window resets, then continues by itself.",
     );
   }
 

@@ -7,12 +7,12 @@ import { sourceText } from "@openbot/i18n/source";
 import { Cause, Effect, Exit, Option } from "effect";
 import { providerLabel } from "../backend/agent/thread-items";
 import type { AgentService } from "../backend/agent-service";
-import type { BrowserHost } from "../backend/browser-host";
-import { HostSignInPages } from "./host-sign-in-pages";
+import { HostSignInPages, type SignInPageBrowser } from "./host-sign-in-pages";
 
 export interface ProviderHostSignInDependencies {
   service: Pick<AgentService, "signInProviderOnHost" | "cancelProviderSignIn">;
-  browser: Pick<BrowserHost, "openPrivate" | "privateTab" | "close">;
+  /** This host's browser, or one that opens Google's pages in Chrome (`googlePagesInChrome`). */
+  browser: SignInPageBrowser;
 }
 
 /**

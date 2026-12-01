@@ -4,6 +4,7 @@
 #
 #   python -I google-flow-session.py signin PROFILE_DIR
 #   python -I google-flow-session.py status PROFILE_DIR
+#   python -I google-flow-session.py page PROFILE_DIR
 #
 # `signin` is `gflow auth login --browser chrome` with a remote screen: it starts the same system
 # Chrome on the same profile with the same launch settings (gflow's `login_launch_kwargs`), visible
@@ -22,6 +23,13 @@
 #   {"type": "ready"}            Google and Flow are signed in: Flow shows its app, not its public page
 #   {"type": "closed", "outcome": ..., "authenticated": bool, "email": str|null}
 # An end of stdin closes Chrome with no check.
+#
+# `page` is the same window for another Google sign-in, such as the Gemini CLI's: Google refuses its
+# sign-in in Atelier's own browser, so it opens in this Chrome on a new, empty profile. Before
+# anything else, Atelier sends {"type": "open", "url": URL} on stdin: the page is never on the
+# command line, where other processes can read it. The window sends {"type": "ready"} when the page
+# reached the sign-in's loopback address on this computer (the CLI has its answer); Atelier then
+# ends stdin, and Chrome closes with no check.
 #
 # `status` asks Flow whether the profile's session works (gflow's own check: no credits) and prints
 # one JSON object: {"outcome": ..., "authenticated": bool, "email": str|null}.
@@ -84,13 +92,28 @@ async def read_lines(queue):
             continue
 
 
-async def signin(profile_dir):
+def loopback(url):
+    """The sign-in page sent the browser back to a CLI's listener on this computer."""
+    parts = urlsplit(url)
+    return parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+async def signin(profile_dir, page_mode=False):
     from gflow_cli.auth.internal_chromium import login_launch_kwargs
     from playwright.async_api import async_playwright
 
     profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     queue = asyncio.Queue()
     reader = asyncio.create_task(read_lines(queue))
+    start_url = FLOW_URL
+    if page_mode:
+        first = await queue.get()
+        url = first.get("url") if isinstance(first, dict) and first.get("type") == "open" else None
+        parts = urlsplit(url) if isinstance(url, str) else None
+        if parts is None or parts.scheme != "https" or parts.hostname != "accounts.google.com":
+            reader.cancel()
+            return None
+        start_url = url
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
             **login_launch_kwargs(profile_dir, headless=False, channel="chrome")
@@ -152,7 +175,7 @@ async def signin(profile_dir):
             page.on("close", lambda _p: back())
 
         context.on("page", on_page)
-        await state["page"].goto(FLOW_URL, wait_until="domcontentloaded")
+        await state["page"].goto(start_url, wait_until="domcontentloaded")
 
         from gflow_cli.api.transports.migrated_composer import NEW_PROJECT_BUTTON
 
@@ -165,6 +188,17 @@ async def signin(profile_dir):
                 return await page.locator(NEW_PROJECT_BUTTON).first.is_visible()
             except Exception:  # noqa: BLE001 - the page is moving
                 return False
+
+        async def watch_page():
+            """Another sign-in's page: ready once any tab reached the loopback address."""
+            while True:
+                await asyncio.sleep(0.5)
+                try:
+                    if any(loopback(page.url) for page in context.pages if not page.is_closed()):
+                        emit({"type": "ready"})
+                        return
+                except Exception:  # noqa: BLE001 - Chrome is closing
+                    return
 
         async def watch_sign_in():
             seen = 0
@@ -180,7 +214,7 @@ async def signin(profile_dir):
                 if seen == READY_CHECKS:
                     emit({"type": "ready"})
 
-        watcher = asyncio.create_task(watch_sign_in())
+        watcher = asyncio.create_task(watch_page() if page_mode else watch_sign_in())
         check_after = False
         while True:
             message = await queue.get()
@@ -205,18 +239,21 @@ async def signin(profile_dir):
         reader.cancel()
         # Closing the context closes Chrome the way gflow's login does, and Chrome writes its cookies.
         await context.close()
-    if not check_after:
+    if not check_after or page_mode:
         return None
     (profile_dir / ".gflow_browser_strategy").write_text("chrome", encoding="utf-8")
     return await check(profile_dir)
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("signin", "status"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("signin", "status", "page"):
         emit({"outcome": "usage", "authenticated": False, "email": None})
         return 2
     profile_dir = Path(sys.argv[2])
     try:
+        if sys.argv[1] == "page":
+            asyncio.run(signin(profile_dir, page_mode=True))
+            return 0
         if sys.argv[1] == "signin":
             result = asyncio.run(signin(profile_dir))
             if result is None:

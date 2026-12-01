@@ -14,6 +14,7 @@ import { EventCheckApiReader } from "../backend/event-check-api-reader";
 import { EventCheckEnvironment } from "../backend/event-check-environment";
 import { EventCheckStore } from "../backend/event-check-store";
 import { EventCheckTemplates } from "../backend/event-check-templates";
+import { GEMINI_VAULT_KEY_NAME, geminiApiKey } from "../backend/gemini-vault-key";
 import { GoogleFlowCli } from "../backend/google-flow/google-flow-cli";
 import { GuardrailEventLog } from "../backend/guardrails/guardrail-event-log";
 import { GuardrailsService } from "../backend/guardrails/guardrails-service";
@@ -232,6 +233,7 @@ import { githubAppConfig } from "./github-connector-config";
 import { GitHubConnectorService } from "./github-connector-service";
 import { GitHubConnectorStore } from "./github-connector-store";
 import { GoogleFlowConnectorService } from "./google-flow-connector-service";
+import { GoogleSignInWindows, googlePagesInChrome } from "./google-sign-in-windows";
 import { HermesImportService } from "./hermes-import-service";
 import { startHomeAssistantRelay } from "./home-assistant-relay";
 import { HostBackups } from "./host-backups";
@@ -1203,6 +1205,9 @@ export async function createApplicationServices({
   // and its media tools call MiniMax from here. No agent can read the key.
   const readMiniMaxKey = () =>
     agentApiKeys.readNow("shared", null, MINIMAX_KEY_NAME, { kind: "host", name: "MiniMax" });
+  // Gemini's other way in: the owner's API key in Keys and passwords, which only the host reads.
+  const readGeminiVaultKey = () =>
+    agentApiKeys.readNow("shared", null, GEMINI_VAULT_KEY_NAME, { kind: "host", name: "Gemini" });
   const minimaxProxy = new MiniMaxKeyProxy(readMiniMaxKey);
   await minimaxProxy.start();
   teardown.push(TEARDOWN_ORDER.service, "the MiniMax key proxy", () => minimaxProxy.stop());
@@ -1989,7 +1994,12 @@ export async function createApplicationServices({
     eventCheckTemplates,
     securityAudit,
     credentials: {
-      apiKey: (provider) => (provider === "minimax" ? readMiniMaxKey() : providerCredentials.get(provider)),
+      apiKey: (provider) =>
+        provider === "minimax"
+          ? readMiniMaxKey()
+          : provider === "antigravity"
+            ? geminiApiKey(providerCredentials.get(provider), readGeminiVaultKey)
+            : providerCredentials.get(provider),
       minimaxEndpoint: () => minimaxProxy.endpoint(),
       // Read at each Claude spawn, so a change from Server settings applies to the next process.
       promptCacheTtl: () => promptCacheTtl.get().ttl,
@@ -2104,6 +2114,15 @@ export async function createApplicationServices({
     if (saved) void runCauseEffect(service.refreshProvider("minimax")).catch(() => undefined);
   });
   teardown.push(TEARDOWN_ORDER.service, "the MiniMax key watch", async () => stopMiniMaxKeyWatch());
+  // The same for Gemini's key: a key saved or removed changes how the Gemini processes sign in.
+  let geminiKeySaved = agentApiKeys.ledger.has("shared", GEMINI_VAULT_KEY_NAME);
+  const stopGeminiKeyWatch = agentApiKeys.ledger.onChange(() => {
+    const saved = agentApiKeys.ledger.has("shared", GEMINI_VAULT_KEY_NAME);
+    if (saved === geminiKeySaved) return;
+    geminiKeySaved = saved;
+    void runCauseEffect(service.refreshProvider("antigravity")).catch(() => undefined);
+  });
+  teardown.push(TEARDOWN_ORDER.service, "the Gemini key watch", async () => stopGeminiKeyWatch());
   // The keys' upkeep: an expired key leaves the agents' files at its time, the bin empties after 30
   // days, and a key to rotate or about to expire goes on the owner's list.
   const stopSecretUpkeep = startSecretUpkeep(agentApiKeys.ledger, (reminder) => {
@@ -2802,7 +2821,15 @@ export async function createApplicationServices({
     },
   });
   const mcpHostSignIns = new McpHostSignIns({ service, browser });
-  const providerSignIns = new ProviderHostSignIns({ service, browser });
+  const googleFlowSessionScript = app.isPackaged
+    ? join(process.resourcesPath, "google-flow", "google-flow-session.py")
+    : resolve(__dirname, "../../resources/google-flow/google-flow-session.py");
+  // Google refuses its sign-in in this host's browser: a provider CLI's Google page (Gemini) opens in
+  // gflow's Chrome instead, which the live view shows like a tab.
+  const googleSignInWindows = new GoogleSignInWindows({ cli: googleFlowCli, sessionScript: googleFlowSessionScript });
+  teardown.push(TEARDOWN_ORDER.service, "the Google sign-in windows", () => googleSignInWindows.closeAll());
+  const providerSignInBrowser = googlePagesInChrome(browser, googleSignInWindows);
+  const providerSignIns = new ProviderHostSignIns({ service, browser: providerSignInBrowser });
   const googleFlowConnector = new GoogleFlowConnectorService({
     cli: googleFlowCli,
     keys: {
@@ -2812,12 +2839,10 @@ export async function createApplicationServices({
         agentApiKeys.ledger.remove("shared", name, actor);
       },
     },
-    sessionScript: app.isPackaged
-      ? join(process.resourcesPath, "google-flow", "google-flow-session.py")
-      : resolve(__dirname, "../../resources/google-flow/google-flow-session.py"),
+    sessionScript: googleFlowSessionScript,
   });
   teardown.push(TEARDOWN_ORDER.service, "the Google Flow sign-in", () => googleFlowConnector.close());
-  const providerAccountsHost = new ProviderAccountsHost({ service, browser });
+  const providerAccountsHost = new ProviderAccountsHost({ service, browser: providerSignInBrowser });
   // The flows end with the sign-ins they relay, which `mcpHostSignIns`, `providerSignIns` and
   // `providerAccountsHost` close.
   const signInRelayHost = new SignInRelayHost({
@@ -2928,6 +2953,8 @@ export async function createApplicationServices({
     googleFlowConnector,
     // Present on Linux, so the host advertises `provider-host-sign-in-v1`. The routes are admin-only.
     providerHostSignIns,
+    // The Chrome windows of Google sign-in pages: the live view of a sign-in reaches them by id.
+    googleSignInWindows,
     // Present, so the host advertises `provider-accounts-v1`. The routes are admin-only.
     providerAccounts: providerAccountsHost,
     // Present, so the host advertises `provider-usage-reset-v1`. The routes are admin-only.

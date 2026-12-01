@@ -197,6 +197,7 @@ export const messages = defineMessages("trust", {
   "trust.guardrails.providers.claude": "Claude",
   "trust.guardrails.providers.codex": "Codex",
   "trust.guardrails.providers.minimax": "MiniMax",
+  "trust.guardrails.providers.antigravity": "Gemini",
   "trust.guardrails.providers.offFor": "When I turn one off, keep it off",
   "trust.guardrails.providers.for.always": "Until I turn it back on",
   "trust.guardrails.providers.for.hour": "For 1 hour",

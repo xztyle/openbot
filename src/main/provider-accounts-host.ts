@@ -7,8 +7,7 @@ import { sourceText } from "@openbot/i18n/source";
 import { Cause, Effect, Exit, Option, Semaphore } from "effect";
 import { providerLabel } from "../backend/agent/thread-items";
 import { AgentLifecycleFailed, type AgentService } from "../backend/agent-service";
-import type { BrowserHost } from "../backend/browser-host";
-import { type HostSignInPageMode, HostSignInPages } from "./host-sign-in-pages";
+import { type HostSignInPageMode, HostSignInPages, type SignInPageBrowser } from "./host-sign-in-pages";
 
 export interface ProviderAccountsHostDependencies {
   service: Pick<
@@ -22,7 +21,8 @@ export interface ProviderAccountsHostDependencies {
     | "removeProviderAccount"
     | "setProviderAccountPool"
   >;
-  browser: Pick<BrowserHost, "openPrivate" | "privateTab" | "close">;
+  /** This host's browser, or one that opens Google's pages in Chrome (`googlePagesInChrome`). */
+  browser: SignInPageBrowser;
 }
 
 /**

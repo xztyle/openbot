@@ -67,6 +67,7 @@ const PROVIDER_TEXT = {
   claude: "trust.guardrails.providers.claude",
   codex: "trust.guardrails.providers.codex",
   minimax: "trust.guardrails.providers.minimax",
+  antigravity: "trust.guardrails.providers.antigravity",
 } as const satisfies Record<GuardrailProvider, AppTextKey>;
 
 /** Token limits show in millions: a day of one agent is hundreds of millions. */

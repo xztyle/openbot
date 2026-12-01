@@ -51,7 +51,7 @@ interface View {
  * Chrome, which writes its cookies, and answers gflow's own check of the profile.
  */
 export class GoogleFlowSignInWindow {
-  readonly tabId = `google-flow-sign-in-${randomUUID()}`;
+  readonly tabId: string;
   readonly #process: ChildProcessWithoutNullStreams;
   #view: View | null = null;
   #sequence = 0;
@@ -59,7 +59,13 @@ export class GoogleFlowSignInWindow {
   #closed: Promise<GoogleFlowSignInResult | null>;
   #ended = false;
 
-  constructor(process: ChildProcessWithoutNullStreams, onReady: () => void) {
+  /** `kind` names the window to the live view: Flow's own sign-in, or another Google page (`page`). */
+  constructor(
+    process: ChildProcessWithoutNullStreams,
+    onReady: () => void,
+    kind: "google-flow" | "google-page" = "google-flow",
+  ) {
+    this.tabId = `${kind}-sign-in-${randomUUID()}`;
     this.#process = process;
     let resolveClosed: (result: GoogleFlowSignInResult | null) => void = () => undefined;
     this.#closed = new Promise((resolve) => {
@@ -117,6 +123,11 @@ export class GoogleFlowSignInWindow {
   #send(message: unknown): void {
     if (this.#ended || this.#process.stdin.destroyed) return;
     this.#process.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  /** The page of a `page` window (`google-flow-session.py page`): on stdin, never on the command line. */
+  open(url: string): void {
+    this.#send({ type: "open", url });
   }
 
   /** Starts the frames at the size of the owner's view. A new view replaces the old one. */

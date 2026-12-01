@@ -5,7 +5,7 @@
 
 import { createOpenBotLogger, toLogValue } from "@openbot/logging";
 import { Duration, Effect, Exit, Fiber, Scope } from "effect";
-import type { BrowserHost } from "../backend/browser-host";
+import type { BrowserOperationError } from "../backend/browser-effects";
 import { runCauseEffect } from "../backend/effect-boundary";
 
 const logger = createOpenBotLogger("host-sign-in-pages");
@@ -17,6 +17,17 @@ const RESULT_KEPT_MS = 60_000;
 export interface HostSignInPage<R> {
   tabId: string | null;
   result: R | null;
+}
+
+/**
+ * The browser that shows a sign-in page: this host's own (`BrowserHost`), or Chrome for a Google page
+ * that refuses this host's browser (`GoogleSignInWindows`).
+ */
+export interface SignInPageBrowser {
+  openPrivate(url: string): Effect.Effect<{ id: string }, BrowserOperationError>;
+  /** The tab that shows the sign-in now (a popup while it is open), or null when it closed. */
+  privateTab(tabId: string): string | null;
+  close(tabId: string): Effect.Effect<void, BrowserOperationError>;
 }
 
 /** How a sign-in shows its page: in a private tab here, or only as an address that a client opens. */
@@ -37,11 +48,11 @@ interface HostSignIn<R> extends HostSignInPage<R> {
  * reading `status` and the tab closes.
  */
 export class HostSignInPages<K, R> {
-  readonly #browser: Pick<BrowserHost, "openPrivate" | "privateTab" | "close">;
+  readonly #browser: SignInPageBrowser;
   readonly #signIns = new Map<K, HostSignIn<R>>();
   readonly #scope = Scope.makeUnsafe();
 
-  constructor(browser: Pick<BrowserHost, "openPrivate" | "privateTab" | "close">) {
+  constructor(browser: SignInPageBrowser) {
     this.#browser = browser;
   }
 

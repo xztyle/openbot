@@ -80,4 +80,6 @@ export const messages = defineMessages("notification", {
   },
   "notification.homeAssistant.needsYou": { one: "{count} needs you", other: "{count} need you" },
   "notification.homeAssistant.working": { one: "{count} working", other: "{count} working" },
+  "notification.homeAssistant.backupAlert": "Backup alert.",
+  "notification.homeAssistant.opsAlert": "Server alert.",
 });

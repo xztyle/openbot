@@ -68,4 +68,6 @@ export const messages = {
   },
   "notification.homeAssistant.needsYou": { one: "{count} te necesita", other: "{count} te necesitan" },
   "notification.homeAssistant.working": { one: "{count} trabajando", other: "{count} trabajando" },
+  "notification.homeAssistant.backupAlert": "Alerta de copia de seguridad.",
+  "notification.homeAssistant.opsAlert": "Alerta del servidor.",
 } as const satisfies PartialTranslation<typeof source>;

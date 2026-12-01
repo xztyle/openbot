@@ -164,7 +164,9 @@ function notificationMessage(push: AndroidNotificationRelayPush) {
   return {
     message: {
       token: push.token,
-      data: { sealed: push.sealed, ...(push.sound === null ? {} : { sound: push.sound }) },
+      data: push.silent
+        ? { sealed: push.sealed, silent: "1" }
+        : { sealed: push.sealed, ...(push.sound === null ? {} : { sound: push.sound }) },
       android: { priority: "HIGH", ttl: NOTIFICATION_LIFETIME },
     },
   };
@@ -172,7 +174,7 @@ function notificationMessage(push: AndroidNotificationRelayPush) {
 
 /** Reads one notification from a host request body, or returns `null` when it is not valid. */
 export function readAndroidNotificationRelayPush(body: DynamicRecord): AndroidNotificationRelayPush | null {
-  const { token, sessionId, sealed, sound, timestamp } = body;
+  const { token, sessionId, sealed, sound, timestamp, silent } = body;
   if (!isString(token) || !ANDROID_PUSH_TOKEN_PATTERN.test(token)) return null;
   if (!isString(sessionId) || !sessionId || sessionId.length > 128) return null;
   if (!isString(sealed) || !sealed || sealed.length > NOTIFICATION_SEALED_LIMIT || !/^[A-Za-z0-9_-]+$/u.test(sealed)) {
@@ -180,7 +182,8 @@ export function readAndroidNotificationRelayPush(body: DynamicRecord): AndroidNo
   }
   if (!isSound(sound)) return null;
   if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp <= 0) return null;
-  return { token, sessionId, sealed, sound, timestamp };
+  if (silent !== undefined && silent !== true) return null;
+  return { token, sessionId, sealed, sound, timestamp, ...(silent ? { silent: true } : {}) };
 }
 
 function isSound(value: unknown): value is NotificationSound | null {

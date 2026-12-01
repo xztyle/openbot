@@ -9,10 +9,22 @@ import type { AppTranslate } from "@openbot/i18n";
 export const STATUS_TAG = "atelier-status";
 export const CHAT_CARDS_TAG = "atelier-chat-cards";
 export const PINNED_CARDS_TAG = "atelier-pinned-cards";
+export const ALERT_TAG = "atelier-alert";
+export const AWAY_TAG = "atelier-away";
 /** A tap on a notification opens the Atelier app, at its home. */
 const APP_URL = "atelier://";
 
 export type CardKind = "chat" | "pinned";
+
+/** Fixed alert categories only: no agent name, dollar amount, message text, or id leaves the host. */
+export type AlertCategory = "money" | "outage" | "security" | "backup" | "ops";
+
+/** Counts only for an away summary or a held bundle: no agent name, text, or id leaves the host. */
+export interface AwaySummaryCounts {
+  readonly kind: "held-bundle" | "away-digest";
+  readonly count: number;
+  readonly held: number;
+}
 
 /** The body of `notify.<target>` in Home Assistant. Only these fields can leave the host. */
 export interface HomeAssistantMessage {
@@ -103,6 +115,50 @@ export function statusActivity(counts: StatusCounts, t: AppTranslate): HomeAssis
       progress: counts.working,
       progress_max: max,
       critical_text: `${counts.working}/${max}`,
+    },
+  };
+}
+
+const ALERT_MESSAGE_KEYS = {
+  money: "notification.alert.moneyNoAmount",
+  outage: "notification.alert.outage",
+  security: "notification.alert.security",
+  backup: "notification.homeAssistant.backupAlert",
+  ops: "notification.homeAssistant.opsAlert",
+} as const;
+
+/** One privacy-safe alert with a fixed category only. Never carries names, amounts, text, or ids. */
+export function alertNotification(category: AlertCategory, urgent: boolean, t: AppTranslate): HomeAssistantMessage {
+  return {
+    title: t("notification.homeAssistant.title"),
+    message: t(ALERT_MESSAGE_KEYS[category]),
+    data: {
+      tag: `${ALERT_TAG}-${category}`,
+      group: "atelier",
+      url: APP_URL,
+      push: { "interruption-level": urgent ? "time-sensitive" : "active" },
+    },
+  };
+}
+
+/** One privacy-safe summary of what waited while the owner was away. Counts only. */
+export function awaySummaryNotification(summary: AwaySummaryCounts, t: AppTranslate): HomeAssistantMessage {
+  const bundle = summary.kind === "held-bundle";
+  return {
+    title: bundle ? t("notification.away.bundleTitle") : t("notification.away.digestTitle"),
+    message: bundle
+      ? t("notification.away.heldBody", { count: summary.held })
+      : [
+          t("notification.away.digestBody", { count: summary.count }),
+          summary.held > 0 ? t("notification.away.heldBody", { count: summary.held }) : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+    data: {
+      tag: AWAY_TAG,
+      group: "atelier",
+      url: APP_URL,
+      push: { "interruption-level": "active" },
     },
   };
 }

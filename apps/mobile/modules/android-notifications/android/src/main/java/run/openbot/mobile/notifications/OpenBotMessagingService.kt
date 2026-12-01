@@ -1,6 +1,8 @@
 package run.openbot.mobile.notifications
 
 import android.net.Uri
+import android.os.Bundle
+import android.os.ResultReceiver
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.notifications.enums.NotificationPriority
 import expo.modules.notifications.notifications.model.Notification
@@ -23,7 +25,9 @@ import java.util.UUID
  * make the phone show its own text.
  *
  * The relay sends a data message with `sealed` and, unless the notification is silent, `sound`
- * (`android-notification-relay.ts` in the account service). Other messages go to `expo-notifications`.
+ * (`android-notification-relay.ts` in the account service). When `kind == "resolved"` or
+ * `silent == "1"`, this service cancels matching local reminders and notifications silently without
+ * showing an alert. Other messages go to `expo-notifications`.
  */
 class OpenBotMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -32,13 +36,63 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
       super.onMessageReceived(remoteMessage)
       return
     }
+    val silent = remoteMessage.data["silent"] == "1"
     val sound = remoteMessage.data["sound"]
     val opened = SealedNotification.open(this, sealed)
+    if (opened != null && opened.kind == RESOLVED_KIND) {
+      cancelReminders(opened)
+      return
+    }
+    if (silent) return
     val identifier = remoteMessage.messageId ?: UUID.randomUUID().toString()
     val request = NotificationRequest(identifier, content(opened, sound), ChannelAwareTrigger(channelId(sound)))
     val sent = remoteMessage.sentTime
     NotificationsService.receive(this, Notification(request, if (sent > 0) Date(sent) else Date()))
     if (opened != null && waitsForOwner(opened.kind)) scheduleReminders(opened, sound)
+  }
+
+  /**
+   * Cancels scheduled reminders and presented notifications that match a resolved request.
+   * Covers both app-scheduled reminders (`needs-you:`) and native reminders (`native-needs-you:`).
+   */
+  private fun cancelReminders(resolved: OpenedNotification) {
+    NotificationsService.getAllScheduledNotifications(
+      this,
+      object : ResultReceiver(null) {
+        override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+          if (resultCode != NotificationsService.SUCCESS_CODE || resultData == null) return
+          @Suppress("DEPRECATION")
+          val requests = resultData.getParcelableArrayList<NotificationRequest>(
+            NotificationsService.NOTIFICATION_REQUESTS_KEY,
+          ) ?: return
+          val matching = requests.mapNotNull { request ->
+            if (matchesResolved(request, resolved)) request.identifier else null
+          }
+          if (matching.isNotEmpty()) {
+            NotificationsService.removeScheduledNotifications(this@OpenBotMessagingService, matching)
+          }
+        }
+      },
+    )
+    NotificationsService.getAllPresented(
+      this,
+      object : ResultReceiver(null) {
+        override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+          if (resultCode != NotificationsService.SUCCESS_CODE || resultData == null) return
+          @Suppress("DEPRECATION")
+          val presented = resultData.getParcelableArrayList<Notification>(
+            NotificationsService.NOTIFICATIONS_KEY,
+          ) ?: return
+          val matching = presented.mapNotNull { notification ->
+            val request = notification.notificationRequest
+            if (matchesResolved(request, resolved)) request.identifier else null
+          }
+          if (matching.isNotEmpty()) {
+            NotificationsService.dismiss(this@OpenBotMessagingService, matching.toTypedArray())
+          }
+        }
+      },
+    )
   }
 
   /**
@@ -48,7 +102,11 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
    * through the scheduler of `expo-notifications`, so the app sees and removes them.
    */
   private fun scheduleReminders(opened: OpenedNotification, sound: String?) {
-    val base = "$REMINDER_PREFIX${opened.serverId}:${opened.agentId}:${opened.kind}"
+    val base = if (opened.requestId != null) {
+      "$REMINDER_PREFIX${opened.serverId}:${opened.agentId}:${opened.requestId}"
+    } else {
+      "$REMINDER_PREFIX${opened.serverId}:${opened.agentId}:${opened.kind}"
+    }
     val now = System.currentTimeMillis()
     REMINDER_OFFSETS_MINUTES.forEachIndexed { index, minutes ->
       val content = content(opened, sound, NEEDS_YOU_CATEGORY)
@@ -83,10 +141,35 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
     /** The reminders of a request, in minutes after the push: the app's first steps. */
     private val REMINDER_OFFSETS_MINUTES = listOf(5L, 15L, 30L, 60L, 120L, 240L, 360L)
     private const val REMINDER_PREFIX = "native-needs-you:"
+    private const val APP_REMINDER_PREFIX = "needs-you:"
+    private const val RESOLVED_KIND = "resolved"
     /** The Open button that the app registers (`NEEDS_YOU_CATEGORIES.open`). */
     private const val NEEDS_YOU_CATEGORY = "atelier.needs-you"
 
     private fun waitsForOwner(kind: String): Boolean = kind == "input" || kind == "approval" || kind == "browser"
+
+    private fun matchesResolved(request: NotificationRequest, resolved: OpenedNotification): Boolean {
+      val data = request.content.body
+      if (data != null && data.opt("serverId") == resolved.serverId) {
+        val dataRequestId = data.opt("requestId") as? String
+        if (resolved.requestId != null && dataRequestId != null) {
+          return dataRequestId == resolved.requestId
+        }
+        val dataKind = data.opt("kind") as? String ?: ""
+        if (dataRequestId == null && resolved.agentId.isNotEmpty() && data.opt("agentId") == resolved.agentId) {
+          return waitsForOwner(dataKind)
+        }
+      }
+      val requestId = resolved.requestId ?: return false
+      val identifier = request.identifier
+      if (identifier.startsWith("$APP_REMINDER_PREFIX${resolved.serverId}:") && identifier.contains(":$requestId:")) {
+        return true
+      }
+      if (identifier.startsWith("$REMINDER_PREFIX${resolved.serverId}:${resolved.agentId}:$requestId:")) {
+        return true
+      }
+      return false
+    }
 
     /** The sounds of `NOTIFICATION_SOUND_FILES`, as `with-notification-sounds.js` names their copies. */
     private val SOUND_RESOURCES = mapOf(

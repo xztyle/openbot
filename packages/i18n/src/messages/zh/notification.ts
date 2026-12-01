@@ -41,4 +41,6 @@ export const messages = {
   "notification.digest.title": { other: "来自智能体的 {count} 条更新" },
   "notification.digest.fromOne": "来自 {agent}。",
   "notification.digest.fromMany": { other: "来自 {agent} 和另外 {count} 个。" },
+  "notification.homeAssistant.backupAlert": "备份警报。",
+  "notification.homeAssistant.opsAlert": "服务器警报。",
 } as const satisfies PartialTranslation<typeof source>;

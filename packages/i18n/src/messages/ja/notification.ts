@@ -30,4 +30,6 @@ export const messages = {
   "notification.digest.title": { other: "エージェントからの更新 {count} 件" },
   "notification.digest.fromOne": "{agent} から。",
   "notification.digest.fromMany": { other: "{agent} ほか {count} 件から。" },
+  "notification.homeAssistant.backupAlert": "バックアップの警告。",
+  "notification.homeAssistant.opsAlert": "サーバーの警告。",
 } as const satisfies PartialTranslation<typeof source>;

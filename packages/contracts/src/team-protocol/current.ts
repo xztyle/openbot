@@ -74,6 +74,7 @@ import { PROVIDERS_V5_CAPABILITY } from "./providers-v5";
 import { PROVIDERS_V8_CAPABILITY } from "./providers-v8";
 import { ANDROID_PUSH_NOTIFICATIONS_CAPABILITY } from "./push-notifications-android-v1";
 import { PUSH_NOTIFICATIONS_CAPABILITY } from "./push-notifications-v1";
+import { PUSH_SILENT_CLEAR_CAPABILITY } from "./push-silent-clear-v1";
 import { TEAM_QUEUE_EDIT_CAPABILITY } from "./queue-edit-v1";
 import { QUIET_TURN_CAPABILITY } from "./quiet-turn-v1";
 import { ROUTINE_FLOWS_CAPABILITY } from "./routine-flows-v1";
@@ -187,6 +188,7 @@ export {
   PROVIDERS_V5_CAPABILITY,
   PROVIDERS_V8_CAPABILITY,
   PUSH_NOTIFICATIONS_CAPABILITY,
+  PUSH_SILENT_CLEAR_CAPABILITY,
   QUIET_TURN_CAPABILITY,
   ROUTINE_FLOWS_CAPABILITY,
   ROUTINE_RECOVERY_CAPABILITY,
@@ -324,6 +326,7 @@ export const TEAM_CURRENT_CAPABILITIES = [
   WORKSPACE_TYPING_STATES_CAPABILITY,
   GOOGLE_FLOW_CONNECTOR_CAPABILITY,
   CAPABILITY_LISTS_CAPABILITY,
+  PUSH_SILENT_CLEAR_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -527,6 +530,7 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== PROVIDER_ENVIRONMENT_CAPABILITY &&
       capability !== WORKSPACE_TYPING_STATES_CAPABILITY &&
       capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY &&
-      capability !== CAPABILITY_LISTS_CAPABILITY,
+      capability !== CAPABILITY_LISTS_CAPABILITY &&
+      capability !== PUSH_SILENT_CLEAR_CAPABILITY,
   );
 }

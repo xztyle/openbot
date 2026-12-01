@@ -26,4 +26,6 @@ export const messages = {
   "notification.digest.title": { other: "에이전트 업데이트 {count}개" },
   "notification.digest.fromOne": "{agent}에서 보냄.",
   "notification.digest.fromMany": { other: "{agent} 외 {count}개에서 보냄." },
+  "notification.homeAssistant.backupAlert": "백업 알림.",
+  "notification.homeAssistant.opsAlert": "서버 알림.",
 } as const satisfies PartialTranslation<typeof source>;

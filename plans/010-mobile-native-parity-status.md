@@ -33,25 +33,28 @@ rule); there are no feature branches.
 | 0.11 | Added `hostRestartByServer`, `providerStatusByServer`, `conversationErrorsByServer`, `serverErrorsByServer`, and `inputEscalationsByServer` to `live-workspace-store.ts`; handled `host-restart`, `status`, `error`, and `agent-input-escalations-changed` in `mobile-workspace-context.tsx`; updated `connection-status.tsx` and `chat-error-banner.tsx`. | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts`, pre-commit typechecks + Biome |
 | 0.12 (rest) | Hardened `minuteOfDay` (`needs-you-reminders.ts`) and `partsFormat`/`wallClock` (`routine-calendar-dates.ts`) for Hermes `Intl.DateTimeFormat` fallbacks (`hourCycle: "h23"` -> `hour12: false`, normalize `24 % 24`). | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts` (**not yet tried on a device**) |
 | 0.13 | Logged swallowed failures to `supportLog.add("warn", ...)` in `use-push-notifications.ts`, `use-live-activity.ts`, and `mobile-workspace-context.tsx`; localized decode errors in `workspace-records.ts` and `conversation.ts` with `sourceText("error.remote.*")`. | 57bb407d1 | `i18n` check + pre-commit typechecks + Biome |
-| 1.1 | Widened `RemoteAgent`, `MobileAgent`, `decodeAgent`, `projectAgent`, and `updateAgentPayload` (`workspace-records.ts`, `workspace-types.ts`) with `threadId`, `faceStyle`, `faceSeed`, `faceSkin`, `background`, `reportsToAgentId`, `createdBy`, `modelPolicy`, `playbookRole`, and `sleepingSince`. | pending commit | pre-commit typechecks + Biome |
-| 1.2 | Exposed memoized `channelsApi(serverId): TeamChannelsApi` on `MobileWorkspaceContextValue` backed by `teamChannelsApi` with live `WORKSPACE_CAPABILITY` checks. | pending commit | `scripts/mobile-phase1-foundations-e2e.ts`, pre-commit typechecks |
-| 1.3 | Moved pure ports (`efficiency-port`, `trust-port`, `untrusted-port`, `storage-hygiene-port`, `browser-profiles-port`) and workflow decoding (`workflow-client`) to `packages/team-client` (re-exported by renderer/main), and added `host-feature-clients.ts` and unified `provider-admin-client.ts`. | pending commit | `team-client` + `renderer` + `node` typechecks, Biome |
-| 1.4 | Spread 17 owner-facing i18n modules (`workspace`, `uiBlock`, `efficiency`, `insight`, `trust`, `portfolio`, `vault`, `secrets`, `storageHygiene`, `backups`, `workflow`, `agentSettings`, `connector`, `mcp`, `provider`, `billing`, `files`) into all 12 `packages/i18n/src/messages/<locale>/mobile.ts` aggregators (lazy-loaded on native). | pending commit | `typecheck:i18n`, `scripts/mobile-phase1-foundations-e2e.ts` |
-| 1.5 | Added `packages/team-client/src/device-storage-port.ts` (`createDeviceSeenStore`, `createMemoryKeyValuePort`) and `apps/mobile/src/shared/lib/device-seen-storage.ts` (`mobileDeviceSeenStore`, `useDeviceSeenIds`) backed by `expo-file-system`. | pending commit | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
-| 1.6 | Added `packages/team-client/src/foreground-poller.ts` (`createForegroundPoller`) and `apps/mobile/src/shared/lib/use-foreground-poll.ts` (`useForegroundPoll`, `POLL_INTERVALS_MS`). | pending commit | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
+| 1.1 | Widened `RemoteAgent`, `MobileAgent`, `decodeAgent`, `projectAgent`, and `updateAgentPayload` (`workspace-records.ts`, `workspace-types.ts`) with `threadId`, `faceStyle`, `faceSeed`, `faceSkin`, `background`, `reportsToAgentId`, `createdBy`, `modelPolicy`, `playbookRole`, and `sleepingSince`. | 9055ade79 | pre-commit typechecks + Biome |
+| 1.2 | Exposed memoized `channelsApi(serverId): TeamChannelsApi` on `MobileWorkspaceContextValue` backed by `teamChannelsApi` with live `WORKSPACE_CAPABILITY` checks. | 9055ade79 | `scripts/mobile-phase1-foundations-e2e.ts`, pre-commit typechecks |
+| 1.3 | Moved pure ports (`efficiency-port`, `trust-port`, `untrusted-port`, `storage-hygiene-port`, `browser-profiles-port`) and workflow decoding (`workflow-client`) to `packages/team-client` (re-exported by renderer/main), and added `host-feature-clients.ts` and unified `provider-admin-client.ts`. | 9055ade79 | `team-client` + `renderer` + `node` typechecks, Biome |
+| 1.4 | Spread 17 owner-facing i18n modules (`workspace`, `uiBlock`, `efficiency`, `insight`, `trust`, `portfolio`, `vault`, `secrets`, `storageHygiene`, `backups`, `workflow`, `agentSettings`, `connector`, `mcp`, `provider`, `billing`, `files`) into all 12 `packages/i18n/src/messages/<locale>/mobile.ts` aggregators (lazy-loaded on native). | 9055ade79 | `typecheck:i18n`, `scripts/mobile-phase1-foundations-e2e.ts` |
+| 1.5 | Added `packages/team-client/src/device-storage-port.ts` (`createDeviceSeenStore`, `createMemoryKeyValuePort`) and `apps/mobile/src/shared/lib/device-seen-storage.ts` (`mobileDeviceSeenStore`, `useDeviceSeenIds`) backed by `expo-file-system`. | 9055ade79 | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
+| 1.6 | Added `packages/team-client/src/foreground-poller.ts` (`createForegroundPoller`) and `apps/mobile/src/shared/lib/use-foreground-poll.ts` (`useForegroundPoll`, `POLL_INTERVALS_MS`). | 9055ade79 | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
+| H4 | Updated `packages/contracts/src/team-protocol/attention-items-v1.ts` to decode and preserve optional `decision` and `options` (backward-compatible on `fork-host-v1`). | pending commit | `scripts/host-mobile-push-parity-e2e.ts`, typechecks |
+| H1–H3 | Wired `workspace` (`notifyLevel`, `agentNoise` + hourly digests, channel mentions/DMs/followed threads) and `away` (quiet hours + focus) into `PushNotificationService`; added `notifyTicket` and `notifyOwner`; added privacy-safe `alertNotification` and `awaySummaryNotification` to `HomeAssistantRelay` and `notification.ts` in all 12 locales; widened `push-notification-seal.ts`. | pending commit | `scripts/host-mobile-push-parity-e2e.ts`, typechecks + Biome |
+| H7 | Added Needs you count footer in `src/main/live-activity-push.ts`; added `push-silent-clear-v1` capability + `silent?: true` on APNs/FCM relays (`apps/auth-api`) + answered-elsewhere silent clear in `PushNotificationService`, Android `OpenBotMessagingService.kt`, and `apps/mobile/app.json`. | pending commit | `scripts/host-mobile-push-parity-e2e.ts`, typechecks + Biome (**Android Kotlin not Gradle-compiled locally**) |
 
 Release notes: `changelog.d/capability-lists.md`, `changelog.d/event-stream-skip.md`,
-`apps/mobile/changelog.d/capability-lists.md`, `apps/mobile/changelog.d/channel-threads.md`,
-`apps/mobile/changelog.d/phase0-correctness.md`, `apps/mobile/changelog.d/phase1-foundations.md`.
+`changelog.d/mobile-push-parity.md`, `apps/mobile/changelog.d/capability-lists.md`,
+`apps/mobile/changelog.d/channel-threads.md`, `apps/mobile/changelog.d/phase0-correctness.md`,
+`apps/mobile/changelog.d/phase1-foundations.md`, `apps/mobile/changelog.d/mobile-push-parity.md`.
 
-## Left in Phase 0 and Phase 1
+## Left in Phase 0, Phase 1, and Host Changes (H1–H7)
 
-None in code. Only device checks remain (see Open checks below).
+None in code. Device/Gradle/relay-deploy checks remain (see Open checks below).
 
-## Left after Phase 1
+## Left after Host Changes
 
-- Host changes H1–H4 and H7: researched, starting next.
-- Phases 2–7 of the plan: not started yet.
+- Phases 2–7 of the plan: Phases 2, 3, and 4 surveyed; starting Phase 2 next.
 
 ## Open checks and loose ends
 

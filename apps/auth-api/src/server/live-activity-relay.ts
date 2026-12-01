@@ -99,9 +99,9 @@ export class ApnsRelaySender {
     return yield* this.#deliver(
       push,
       {
-        "apns-push-type": "alert",
+        "apns-push-type": push.silent ? "background" : "alert",
         "apns-topic": this.#config.topic,
-        "apns-priority": "10",
+        "apns-priority": push.silent ? "5" : "10",
         "apns-expiration": String(push.timestamp + NOTIFICATION_LIFETIME_SECONDS),
       },
       notificationPayload(push),
@@ -195,6 +195,12 @@ function soundField(sound: NotificationSound | null) {
  * from the app too, so Apple sees no agent and no chat.
  */
 function notificationPayload(push: NotificationRelayPush) {
+  if (push.silent) {
+    return {
+      aps: { "content-available": 1 },
+      sealed: push.sealed,
+    };
+  }
   return {
     aps: { alert: { title: NOTIFICATION_TITLE }, "mutable-content": 1, ...soundField(push.sound) },
     sealed: push.sealed,
@@ -234,7 +240,7 @@ export function readLiveActivityRelayPush(body: DynamicRecord): LiveActivityRela
 
 /** Reads one notification from a host request body, or returns `null` when it is not valid. */
 export function readNotificationRelayPush(body: DynamicRecord): NotificationRelayPush | null {
-  const { token, environment, sessionId, sealed, sound, timestamp } = body;
+  const { token, environment, sessionId, sealed, sound, timestamp, silent } = body;
   if (!isString(token) || !NOTIFICATION_TOKEN_PATTERN.test(token)) return null;
   if (environment !== "production" && environment !== "development") return null;
   if (!isString(sessionId) || !sessionId || sessionId.length > 128) return null;
@@ -243,7 +249,8 @@ export function readNotificationRelayPush(body: DynamicRecord): NotificationRela
   }
   if (!isSound(sound)) return null;
   if (!isSeconds(timestamp)) return null;
-  return { token, environment, sessionId, sealed, sound, timestamp };
+  if (silent !== undefined && silent !== true) return null;
+  return { token, environment, sessionId, sealed, sound, timestamp, ...(silent ? { silent: true } : {}) };
 }
 
 function isSound(value: unknown): value is NotificationSound | null {

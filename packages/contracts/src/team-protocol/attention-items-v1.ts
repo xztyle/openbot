@@ -25,6 +25,9 @@
 // characters and an http or https sign-in page of at most 2000): the owner is asked to sign in on that
 // site in the agent's browser, so the card offers a sign-in button. A client of before drops it and
 // shows the ticket as before.
+// Added later, optional, on a decision card (`request_decision` form): `decision` (only `true`) and
+// `options` (at most 4 `{ label, recommended?, decline? }` buttons so Today / Needs you lists can
+// answer in place). A client of before drops both and shows the item as a form.
 //
 // The host sends the event after each runtime snapshot that it sends to a peer, and again at each
 // change, to a peer that has `fork-host-v1` only. It leaves out each request of an agent that the peer
@@ -40,8 +43,11 @@ import { isOwnerSummary } from "../agent-approvals";
 import {
   AGENT_ATTENTION_ITEMS_LIMIT,
   AGENT_ATTENTION_KINDS,
+  AGENT_ATTENTION_OPTIONS_LIMIT,
   AGENT_ATTENTION_TEXT_LIMIT,
   type AgentAttentionItem,
+  type AgentAttentionOption,
+  isAgentAttentionOption,
   isTicketSignIn,
   TICKET_ASKS,
 } from "../ipc-attention-items";
@@ -73,6 +79,19 @@ function text(value: unknown): string | undefined {
   return value;
 }
 
+function decisionOptions(value: unknown): AgentAttentionOption[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > AGENT_ATTENTION_OPTIONS_LIMIT) invalid();
+  return value.map((entry) => {
+    if (!isAgentAttentionOption(entry)) invalid();
+    return {
+      label: entry.label,
+      ...(entry.recommended === true ? { recommended: true as const } : {}),
+      ...(entry.decline === true ? { decline: true as const } : {}),
+    };
+  });
+}
+
 function item(value: unknown): AgentAttentionItem {
   if (!isDynamicRecord(value) || !isOneOf(AGENT_ATTENTION_KINDS, value.kind)) invalid();
   if (!isString(value.createdAt) || value.createdAt.length > 64 || Number.isNaN(Date.parse(value.createdAt))) invalid();
@@ -87,6 +106,8 @@ function item(value: unknown): AgentAttentionItem {
   const escalationReason = text(value.escalationReason);
   const signIn = value.signIn === undefined ? undefined : isTicketSignIn(value.signIn) ? value.signIn : invalid();
   if (value.ownerAsked !== undefined && value.ownerAsked !== true) invalid();
+  if (value.decision !== undefined && value.decision !== true) invalid();
+  const options = decisionOptions(value.options);
   return {
     kind: value.kind,
     requestId: requestId(value.requestId),
@@ -109,6 +130,8 @@ function item(value: unknown): AgentAttentionItem {
       ? {}
       : { signIn: { site: signIn.site, ...(signIn.url === undefined ? {} : { url: signIn.url }) } }),
     ...(value.ownerAsked === true ? { ownerAsked: true as const } : {}),
+    ...(value.decision === true ? { decision: true as const } : {}),
+    ...(options === undefined ? {} : { options }),
   };
 }
 

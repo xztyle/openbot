@@ -1,4 +1,12 @@
-import { type AgentEvent, type AgentSummary, latestTurnAnswer } from "@openbot/contracts/ipc";
+import {
+  type AgentAttentionItem,
+  type AgentEvent,
+  type AgentInputEscalation,
+  type AgentSummary,
+  agentAttentionKey,
+  channelKind,
+  latestTurnAnswer,
+} from "@openbot/contracts/ipc";
 import type { LiveActivityRelayPush } from "@openbot/contracts/live-activity-relay";
 import {
   type AndroidNotificationRelayPush,
@@ -6,7 +14,10 @@ import {
   type NotificationRelayPush,
   type NotificationSound,
 } from "@openbot/contracts/notification-relay";
-import { TEAM_CHANNEL_ATTENTION_CAPABILITY } from "@openbot/contracts/team-protocol/current";
+import {
+  PUSH_SILENT_CLEAR_CAPABILITY,
+  TEAM_CHANNEL_ATTENTION_CAPABILITY,
+} from "@openbot/contracts/team-protocol/current";
 import { resolveLocale, translateFor } from "@openbot/i18n";
 import { redactText, toLogValue } from "@openbot/logging";
 import {
@@ -14,6 +25,7 @@ import {
   agentEventAttentionChannel,
   agentEventCanNotify,
   agentEventRequestThread,
+  inputEscalationDelegator,
   notificationForAgentEvent,
 } from "@openbot/team-client/agent-notifications";
 import {
@@ -30,8 +42,17 @@ import {
 } from "@openbot/team-client/push-notification-seal";
 import { Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { isNoUpdateAnswer } from "../backend/agent/routine-quiet-runs";
+import { canSeeChannel } from "../backend/channel-visibility";
 import type { PushNotificationStore, PushTarget, StoredPushRegistration } from "./push-notification-store";
 import type { TeamApiAgents } from "./team-api/dependencies";
+import { type WebPushAway, type WebPushOwnerNotice, type WebPushWorkspace, webPushKind } from "./web-push";
+import {
+  isWebPushChannelMessage,
+  WEB_PUSH_NEW_MESSAGE_MS,
+  webPushAgentConversation,
+  webPushAllowed,
+  webPushChannelKind,
+} from "./web-push-routing";
 
 /** The answer of a turn is among the last messages of the conversation. */
 const ANSWER_PAGE_SIZE = 20;
@@ -42,6 +63,10 @@ const ANSWER_PAGE_SIZE = 20;
  * can end at any time after the member leaves the computer.
  */
 export const DESKTOP_USE_MS = 30 * 1000;
+/** Updates of agents set to Digest wait this long after the first one, then go as one summary. */
+const DIGEST_MS = 60 * 60 * 1000;
+/** Channel messages whose notice is decided, so a later edit or reaction does not push again. */
+const DECIDED_LIMIT = 5_000;
 
 /** One notification for the relay route of its platform. */
 export type NotificationRelayRequest =
@@ -74,6 +99,12 @@ interface PushNotificationOptions {
   channelForThread?(threadId: string): AgentNotificationChannel | null;
   /** The channel with this id, or `null`: the channel that a teammate's delegated request belongs to. */
   channelById?(channelId: string): AgentNotificationChannel | null;
+  /** Channels, follows, bells, and agent noise settings of the host workspace. */
+  workspace?: WebPushWorkspace;
+  /** Quiet hours and focus mode of the owner. */
+  away?: WebPushAway;
+  /** Wait time for agent noise digests. Scripts make it short. */
+  digestMs?: number;
   randomBytes(size: number): Uint8Array;
   now?: () => number;
   logger?: { warn(message: string, ...values: unknown[]): void };
@@ -94,11 +125,27 @@ interface Registration {
   connected: boolean;
 }
 
+/** Agent updates queued for one session's hourly digest push. */
+interface Digest {
+  count: number;
+  agents: string[];
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** One active Needs you attention item tracked for answered-elsewhere silent clears. */
+interface TrackedAttention {
+  agentId: string;
+  requestId: string;
+  threadId: string | null;
+}
+
 /**
  * Sends a notification to a member's iPhone or Android phone when an agent that the member can see
- * finishes, fails, cannot start a message, or waits for input, an approval or a browser step, while
- * the app is not on screen.
- * It decides as the desktop does (`notificationForAgentEvent`): the member's level, the agent's own
+ * finishes, fails, cannot start a message, or waits for input, an approval or a browser step, or
+ * when someone mentions the member, writes a DM, or replies in a followed thread, while the app is
+ * not on screen.
+ * It decides as the desktop and Web Push do (`notificationForAgentEvent`, `webPushAllowed`,
+ * `agentNoise`, quiet hours and focus): the member's level, the conversation bell, the agent's own
  * switch, and no notification for a quiet routine run. It sends nothing while the member uses a
  * desktop app, and no answer to a message while an iPhone shows the Live Activity, which shows the
  * answer. The agent name and the text are sealed for the phone, so the account service, Apple and
@@ -111,7 +158,25 @@ export class PushNotificationService {
   readonly #options: PushNotificationOptions;
   readonly #now: () => number;
   readonly #registrations = new Map<string, Registration>();
+  readonly #digests = new Map<string, Digest>();
+  readonly #decided = new Set<string>();
+  readonly #activeAttention = new Map<string, TrackedAttention>();
+  #escalations: AgentInputEscalation[] = [];
   readonly #listener = (event: AgentEvent) => {
+    if (event.type === "agent-input-escalations-changed") {
+      this.#escalations = event.escalations;
+      return;
+    }
+    if (event.type === "agent-attention-changed") {
+      Effect.runFork(
+        this.#onAttentionChanged(event.items).pipe(Effect.forkIn(this.#scope, { startImmediately: true })),
+      );
+      return;
+    }
+    if (event.type === "channel-message") {
+      Effect.runFork(this.#onChannelMessage(event).pipe(Effect.forkIn(this.#scope, { startImmediately: true })));
+      return;
+    }
     Effect.runFork(this.#deliver(event).pipe(Effect.forkIn(this.#scope, { startImmediately: true })));
   };
   #scope = Scope.makeUnsafe();
@@ -129,6 +194,7 @@ export class PushNotificationService {
   /** Reads the saved phones when the host starts. They count as away until they connect again. */
   start(): void {
     this.#running = true;
+    this.#seedAttention(this.#options.agents.attentionItems?.() ?? []);
     for (const stored of this.#options.store.list()) {
       if (!this.#registrations.has(stored.sessionId)) this.#add(stored, false);
     }
@@ -147,6 +213,7 @@ export class PushNotificationService {
     const token = target.value.token;
     for (const [other, registration] of this.#registrations) {
       if (other !== sessionId && token !== null && registration.stored.value.token === token) {
+        this.#clearDigest(other);
         this.#registrations.delete(other);
       }
     }
@@ -162,7 +229,20 @@ export class PushNotificationService {
 
   /** The phone turned notifications off, signed out, or the session ended. */
   remove(sessionId: string): void {
+    this.#clearDigest(sessionId);
     if (this.#running && this.#registrations.delete(sessionId)) this.#save();
+  }
+
+  /** Sends a waiting Motion ticket to registered phones of owners and admins. */
+  notifyTicket(input: { agentId: string; title: string; body: string }): void {
+    if (!this.#running) return;
+    Effect.runFork(this.#deliverTicket(input).pipe(Effect.forkIn(this.#scope, { startImmediately: true })));
+  }
+
+  /** Sends an away summary or an urgent alert to the owner's registered phones. */
+  notifyOwner(notice: WebPushOwnerNotice): void {
+    if (!this.#running) return;
+    Effect.runFork(this.#deliverOwner(notice).pipe(Effect.forkIn(this.#scope, { startImmediately: true })));
   }
 
   /** The saved phones stay in the file for the next start. */
@@ -170,6 +250,9 @@ export class PushNotificationService {
     this.#running = false;
     if (this.#listening) this.#options.agents.off("event", this.#listener);
     this.#listening = false;
+    for (const digest of this.#digests.values()) clearTimeout(digest.timer);
+    this.#digests.clear();
+    this.#activeAttention.clear();
     this.#registrations.clear();
     yield* Fiber.awaitAll([...this.#saves]);
     yield* Scope.close(this.#scope, Exit.void);
@@ -187,6 +270,275 @@ export class PushNotificationService {
     });
     return true;
   }
+
+  #seedAttention(items: readonly AgentAttentionItem[]): void {
+    this.#activeAttention.clear();
+    for (const item of items) {
+      this.#activeAttention.set(agentAttentionKey(item), {
+        agentId: item.agentId,
+        requestId: String(item.requestId),
+        threadId: item.threadId || null,
+      });
+    }
+  }
+
+  #clearDigest(sessionId: string): void {
+    const digest = this.#digests.get(sessionId);
+    if (!digest) return;
+    clearTimeout(digest.timer);
+    this.#digests.delete(sessionId);
+  }
+
+  #addToDigest(sessionId: string, agent: string): void {
+    const digest = this.#digests.get(sessionId);
+    if (digest) {
+      digest.count += 1;
+      if (!digest.agents.includes(agent)) digest.agents.push(agent);
+      return;
+    }
+    const timer = setTimeout(() => {
+      Effect.runFork(this.#sendDigest(sessionId).pipe(Effect.forkIn(this.#scope, { startImmediately: true })));
+    }, this.#options.digestMs ?? DIGEST_MS);
+    timer.unref?.();
+    this.#digests.set(sessionId, { count: 1, agents: [agent], timer });
+  }
+
+  #sendDigest = Effect.fn("PushNotifications.sendDigest")(function* (this: PushNotificationService, sessionId: string) {
+    const digest = this.#digests.get(sessionId);
+    this.#digests.delete(sessionId);
+    if (!digest || !this.#running) return;
+    const registration = this.#registrations.get(sessionId);
+    if (!registration) return;
+    const { stored } = registration;
+    const { value, memberId } = stored;
+    const now = this.#now();
+    if (!value.away && registration.connected) return;
+    if (value.mutedUntil !== null && value.mutedUntil * 1_000 > now) return;
+    if (!this.#options.memberActive(memberId)) {
+      this.remove(sessionId);
+      return;
+    }
+    if (stored.platform !== "android" && stored.value.token === null) return;
+    const translate = translateFor(resolveLocale("system", value.locale));
+    const [first, ...others] = digest.agents;
+    const title = translate("notification.digest.title", { count: digest.count });
+    const body =
+      others.length === 0
+        ? translate("notification.digest.fromOne", { agent: first ?? "" })
+        : translate("notification.digest.fromMany", { agent: first ?? "", count: others.length });
+    const away = this.#options.away;
+    if (away?.appliesTo(memberId) && !away.allowPush(`summary\ndigest\n${title}`, false)) return;
+    const content: PushNotificationContent = {
+      serverId: value.serverId,
+      agentId: "",
+      threadId: null,
+      kind: "summary",
+      title,
+      body,
+    };
+    yield* this.#send(registration, content, body);
+  });
+
+  #onAttentionChanged = Effect.fn("PushNotifications.onAttentionChanged")(function* (
+    this: PushNotificationService,
+    items: readonly AgentAttentionItem[],
+  ) {
+    const next = new Map<string, TrackedAttention>();
+    for (const item of items) {
+      next.set(agentAttentionKey(item), {
+        agentId: item.agentId,
+        requestId: String(item.requestId),
+        threadId: item.threadId || null,
+      });
+    }
+    const removed: TrackedAttention[] = [];
+    for (const [key, tracked] of this.#activeAttention) {
+      if (!next.has(key)) removed.push(tracked);
+    }
+    this.#activeAttention.clear();
+    for (const [key, tracked] of next) this.#activeAttention.set(key, tracked);
+    if (removed.length === 0) return;
+    for (const registration of [...this.#registrations.values()]) {
+      const { stored, capabilities } = registration;
+      const { value, memberId, protocol, sessionId } = stored;
+      if (!value.away && registration.connected) continue;
+      if (!capabilities.has(PUSH_SILENT_CLEAR_CAPABILITY)) continue;
+      if (!this.#options.memberActive(memberId)) {
+        this.remove(sessionId);
+        continue;
+      }
+      if (stored.platform !== "android" && stored.value.token === null) continue;
+      const hidden = this.#options.hiddenAgentIds(protocol, capabilities, memberId);
+      for (const item of removed) {
+        if (hidden.has(item.agentId)) continue;
+        const content: PushNotificationContent = {
+          serverId: value.serverId,
+          agentId: item.agentId,
+          threadId: item.threadId,
+          kind: "resolved",
+          title: "",
+          body: "",
+          requestId: item.requestId,
+        };
+        yield* this.#send(registration, content, "", true);
+      }
+    }
+  });
+
+  #onChannelMessage = Effect.fn("PushNotifications.onChannelMessage")(function* (
+    this: PushNotificationService,
+    event: Extract<AgentEvent, { type: "channel-message" }>,
+  ) {
+    const { workspace } = this.#options;
+    const { channelId, message } = event;
+    if (!workspace || message.message.status === "streaming" || this.#decided.has(message.id)) return;
+    this.#decided.add(message.id);
+    if (this.#decided.size > DECIDED_LIMIT) {
+      const [oldest] = this.#decided;
+      if (oldest !== undefined) this.#decided.delete(oldest);
+    }
+    const now = this.#now();
+    const createdAt = Date.parse(message.message.createdAt);
+    if (
+      !isWebPushChannelMessage(message) ||
+      message.editedAt !== undefined ||
+      !(now - createdAt <= WEB_PUSH_NEW_MESSAGE_MS)
+    )
+      return;
+    const channel = workspace.channel(channelId);
+    if (!channel) return;
+    const targets = [...this.#registrations.values()].filter((registration) => {
+      const { stored } = registration;
+      const { value, memberId, sessionId } = stored;
+      if (!value.away && registration.connected) return false;
+      if (value.mutedUntil !== null && value.mutedUntil * 1_000 > now) return false;
+      if (!this.#options.memberActive(memberId)) {
+        this.remove(sessionId);
+        return false;
+      }
+      if (stored.platform !== "android" && stored.value.token === null) return false;
+      const used = this.#options.lastUseElsewhere(memberId, sessionId);
+      return !((used !== null && now - used < DESKTOP_USE_MS) || this.#options.atHostComputer(memberId, event));
+    });
+    if (!targets.length) return;
+    const author = message.externalAuthor?.name ?? message.author.name;
+    const direct = channelKind(channel) === "dm" || channel.name.length === 0;
+    const burstTitle = direct ? author : channel.name;
+    for (const registration of targets) {
+      const { stored, capabilities } = registration;
+      const { value, memberId, protocol, sessionId } = stored;
+      const viewer = workspace.viewer(memberId);
+      if (!viewer) continue;
+      const kind = webPushChannelKind(message, channel, viewer, (rootId) => workspace.follows(channel, viewer, rootId));
+      if (!kind) continue;
+      if (
+        message.author.kind !== "member" &&
+        this.#options.hiddenAgentIds(protocol, capabilities, memberId).has(message.author.id)
+      )
+        continue;
+      if (!webPushAllowed(kind, value.level, workspace.notifyLevel(memberId, channel.id))) continue;
+      // An agent's update that does not name the reader follows the agent's noise: Important only drops
+      // it, Digest counts it for one later notice. A mention always goes.
+      if (message.author.kind !== "member" && kind !== "mention") {
+        const noise = workspace.agentNoise?.(memberId, message.author.id) ?? "all";
+        if (noise === "digest") this.#addToDigest(sessionId, author);
+        if (noise !== "all") continue;
+      }
+      const away = this.#options.away;
+      if (away?.appliesTo(memberId) && !away.allowPush(`${kind}\n${channel.id}\n${burstTitle}`, false)) continue;
+      const translate = translateFor(resolveLocale("system", value.locale));
+      const title = direct
+        ? author
+        : translate("notification.conversationTitle", { author, conversation: channel.name });
+      const body = translate(
+        kind === "mention"
+          ? "notification.mentionedYou"
+          : kind === "reply"
+            ? "notification.threadReply"
+            : "notification.directMessage",
+      );
+      const content: PushNotificationContent = {
+        serverId: value.serverId,
+        agentId: message.author.kind === "member" ? "" : message.author.id,
+        threadId: message.threadRootId ?? null,
+        kind,
+        title,
+        body,
+        channelId: channel.id,
+        messageId: message.id,
+      };
+      yield* this.#send(registration, content, body);
+    }
+  });
+
+  #deliverTicket = Effect.fn("PushNotifications.deliverTicket")(function* (
+    this: PushNotificationService,
+    input: { agentId: string; title: string; body: string },
+  ) {
+    const now = this.#now();
+    const { workspace, away } = this.#options;
+    const conversation = webPushAgentConversation(input.agentId);
+    for (const registration of [...this.#registrations.values()]) {
+      const { stored, capabilities } = registration;
+      const { value, memberId, protocol, sessionId } = stored;
+      if (!value.away && registration.connected) continue;
+      if (value.mutedUntil !== null && value.mutedUntil * 1_000 > now) continue;
+      if (!this.#options.memberActive(memberId)) {
+        this.remove(sessionId);
+        continue;
+      }
+      if (stored.platform !== "android" && stored.value.token === null) continue;
+      if (this.#options.hiddenAgentIds(protocol, capabilities, memberId).has(input.agentId)) continue;
+      const role = workspace?.viewer(memberId)?.role;
+      if (role !== undefined && role !== "owner" && role !== "admin") continue;
+      if (!webPushAllowed("needs-input", value.level, workspace?.notifyLevel(memberId, conversation) ?? null)) continue;
+      if (away?.appliesTo(memberId) && !away.allowPush(`input\n${input.agentId}\n${input.title}`, false)) continue;
+      const content: PushNotificationContent = {
+        serverId: value.serverId,
+        agentId: input.agentId,
+        threadId: null,
+        kind: "input",
+        title: input.title,
+        body: input.body,
+      };
+      yield* this.#send(registration, content, input.body);
+    }
+  });
+
+  #deliverOwner = Effect.fn("PushNotifications.deliverOwner")(function* (
+    this: PushNotificationService,
+    notice: WebPushOwnerNotice,
+  ) {
+    const now = this.#now();
+    const { away } = this.#options;
+    for (const registration of [...this.#registrations.values()]) {
+      const { stored, capabilities } = registration;
+      const { value, memberId, protocol, sessionId } = stored;
+      if (!value.away && registration.connected) continue;
+      if (value.mutedUntil !== null && value.mutedUntil * 1_000 > now) continue;
+      if (!this.#options.memberActive(memberId)) {
+        this.remove(sessionId);
+        continue;
+      }
+      if (stored.platform !== "android" && stored.value.token === null) continue;
+      if (away && !away.appliesTo(memberId)) continue;
+      if (notice.agentId && this.#options.hiddenAgentIds(protocol, capabilities, memberId).has(notice.agentId))
+        continue;
+      const translate = translateFor(resolveLocale("system", value.locale));
+      const { title, body } = notice.text(translate);
+      if (away?.appliesTo(memberId) && !away.allowPush(`${notice.kind}\n${notice.agentId}\n${title}`, notice.urgent))
+        continue;
+      const content: PushNotificationContent = {
+        serverId: value.serverId,
+        agentId: notice.agentId,
+        threadId: null,
+        kind: notice.kind,
+        title,
+        body,
+      };
+      yield* this.#send(registration, content, body);
+    }
+  });
 
   #deliver = Effect.fn("PushNotifications.deliver")(function* (this: PushNotificationService, event: AgentEvent) {
     const subject = eventSubject(event);
@@ -209,23 +561,51 @@ export class PushNotificationService {
     });
     if (!targets.length) return;
     const agents = this.#options.agents.listAgents();
+    const { workspace, away } = this.#options;
     // A prompt, an approval or a takeover on a channel thread names the channel, as on desktop.
-    const requestThread = agentEventRequestThread(event);
+    const requestThread = agentEventRequestThread(event) ?? (event.type === "turn-completed" ? event.threadId : null);
     // A teammate's delegated work can ask in its own thread for work of a channel: the channel shows it.
     const attentionChannelId = agentEventAttentionChannel(this.#options.agents.attentionItems?.() ?? [], event);
-    const channel =
-      (attentionChannelId ? (this.#options.channelById?.(attentionChannelId) ?? null) : null) ??
-      (requestThread ? (this.#options.channelForThread?.(requestThread) ?? null) : null);
+    const fullChannel = workspace
+      ? ((attentionChannelId ? workspace.channel(attentionChannelId) : null) ??
+        (requestThread ? workspace.channelForThread(requestThread) : null))
+      : null;
+    const channel: AgentNotificationChannel | null = fullChannel
+      ? { id: fullChannel.id, name: fullChannel.name }
+      : ((attentionChannelId ? (this.#options.channelById?.(attentionChannelId) ?? null) : null) ??
+        (requestThread ? (this.#options.channelForThread?.(requestThread) ?? null) : null));
+    const delegator = channel ? null : inputEscalationDelegator(this.#escalations, event);
+    const pushKind = webPushKind(event);
+    const requestId = eventRequestId(event);
     let answer: string | null | undefined;
     for (const registration of targets) {
-      const { stored } = registration;
-      const { value, memberId, sessionId } = stored;
+      const { stored, capabilities } = registration;
+      const { value, memberId, protocol, sessionId } = stored;
       const translate = translateFor(resolveLocale("system", value.locale));
       // A phone from before channel-attention-v1 has no channel view, so its title names the agent only.
-      const eventChannel = registration.capabilities.has(TEAM_CHANNEL_ATTENTION_CAPABILITY) ? channel : null;
+      const eventChannel = capabilities.has(TEAM_CHANNEL_ATTENTION_CAPABILITY) ? channel : null;
       // The fixed text, as the desktop shows it without a preview.
-      const fixed = notificationForAgentEvent(event, agents, translate, value.level, null, eventChannel);
+      const fixed = notificationForAgentEvent(event, agents, translate, value.level, null, eventChannel, delegator);
       if (!fixed) continue;
+      if (
+        fixed.agentId !== subject.agentId &&
+        this.#options.hiddenAgentIds(protocol, capabilities, memberId).has(fixed.agentId)
+      )
+        continue;
+      const inChannel = fullChannel !== null && fixed.channelId === fullChannel.id;
+      if (inChannel && workspace) {
+        const viewer = workspace.viewer(memberId);
+        if (!viewer || !canSeeChannel(fullChannel, viewer)) continue;
+      }
+      const conversation = fixed.channelId ?? webPushAgentConversation(fixed.agentId);
+      const bell = workspace?.notifyLevel(memberId, conversation) ?? null;
+      if (pushKind && !webPushAllowed(pushKind, value.level, bell)) continue;
+      // Check quiet hours and focus BEFORE Live Activity alerts so the Live Activity sound stays quiet too.
+      if (
+        away?.appliesTo(memberId) &&
+        !away.allowPush(`${subject.kind}\n${fixed.channelId ?? fixed.agentId}\n${fixed.title}`, false)
+      )
+        continue;
       // The Live Activity of an iPhone shows the event, and a notification would repeat it. With a
       // sound, the activity also lights up the screen and plays it; without one, it updates silently.
       // A message that did not start has no turn, so the activity does not show it.
@@ -251,6 +631,7 @@ export class PushNotificationService {
             value.level,
             { reply: answer ?? null, redact: redactText },
             eventChannel,
+            delegator,
           ) ?? fixed)
         : fixed;
       const content: PushNotificationContent = {
@@ -260,6 +641,8 @@ export class PushNotificationService {
         kind: subject.kind,
         title: notice.title,
         body: notice.body,
+        ...(notice.channelId ? { channelId: notice.channelId } : {}),
+        ...(requestId ? { requestId } : {}),
       };
       yield* this.#send(registration, content, fixed.body);
     }
@@ -286,6 +669,7 @@ export class PushNotificationService {
     registration: Registration,
     content: PushNotificationContent,
     shortBody: string,
+    silent = false,
   ) {
     const { stored, keys } = registration;
     let sealed = sealPushNotification(content, keys, this.#options.randomBytes(LIVE_ACTIVITY_NONCE_BYTES));
@@ -294,7 +678,7 @@ export class PushNotificationService {
       const short = { ...content, title: content.title.slice(0, 64), body: shortBody };
       sealed = sealPushNotification(short, keys, this.#options.randomBytes(LIVE_ACTIVITY_NONCE_BYTES));
     }
-    const request = relayRequest(stored, sealed, Math.floor(this.#now() / 1_000));
+    const request = relayRequest(stored, sealed, Math.floor(this.#now() / 1_000), silent);
     if (!request) return;
     yield* this.#options.send(request).pipe(
       Effect.tap((result) =>
@@ -344,14 +728,31 @@ function relayRequest(
   stored: StoredPushRegistration,
   sealed: string,
   timestamp: number,
+  silent: boolean,
 ): NotificationRelayRequest | null {
   const { sessionId, value } = stored;
-  const sound = soundOf(value);
+  const sound = silent ? null : soundOf(value);
   if (stored.platform === "android") {
-    return { platform: "android", push: { token: stored.value.token, sessionId, sealed, sound, timestamp } };
+    return {
+      platform: "android",
+      push: { token: stored.value.token, sessionId, sealed, sound, timestamp, ...(silent ? { silent: true } : {}) },
+    };
   }
   const { token, environment } = stored.value;
-  return token === null ? null : { platform: "ios", push: { token, environment, sessionId, sealed, sound, timestamp } };
+  return token === null
+    ? null
+    : {
+        platform: "ios",
+        push: { token, environment, sessionId, sealed, sound, timestamp, ...(silent ? { silent: true } : {}) },
+      };
+}
+
+/** The request id of a prompt, approval or takeover event, or `null` for any other event. */
+function eventRequestId(event: AgentEvent): string | null {
+  if (event.type === "prompt") return String(event.requestId);
+  if (event.type === "approval") return String(event.approval.requestId);
+  if (event.type === "browser-takeover-requested") return String(event.request.requestId);
+  return null;
 }
 
 /** The agent and the kind of an event that can notify. `notificationForAgentEvent` decides the rest. */

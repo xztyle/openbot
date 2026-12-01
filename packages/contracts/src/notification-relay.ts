@@ -25,6 +25,12 @@ export interface NotificationRelayPush {
   sound: NotificationSound | null;
   /** When the host made the notification, in seconds. */
   timestamp: number;
+  /**
+   * When true, the relay sends a silent background push (`apns-push-type: background`,
+   * `content-available: 1`) with the sealed bytes only, so the phone cancels stale reminders
+   * without showing an alert.
+   */
+  silent?: true;
 }
 
 /**
@@ -47,6 +53,11 @@ export interface AndroidNotificationRelayPush {
   sound: NotificationSound | null;
   /** When the host made the notification, in seconds. */
   timestamp: number;
+  /**
+   * When true, the relay sends a silent data-only message (`silent: "1"`) with the sealed bytes,
+   * so the phone cancels stale reminders without showing an alert.
+   */
+  silent?: true;
 }
 
 /**

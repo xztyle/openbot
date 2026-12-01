@@ -73,6 +73,7 @@ import { TeamApiServer } from "./team-api-server";
 import type { RemoteDirectoryMember, TeamIdentity, TeamStore } from "./team-store";
 import type { TeamWebRtcBridge } from "./team-webrtc-bridge";
 import { TeamWebRtcHostGateway } from "./team-webrtc-host-gateway";
+import type { WebPushAway, WebPushOwnerNotice, WebPushWorkspace } from "./web-push";
 
 export const DEVELOPMENT_REMOTE_CLIENT_USERNAME = "openbot-dev-client";
 
@@ -213,6 +214,10 @@ interface HostServiceOptions {
   ) => Effect.Effect<"sent" | "gone", RemoteWorkflowError>;
   /** The phones that get notifications, kept for the next start. */
   pushNotificationStore?: PushNotificationStore;
+  /** Channels, follows, bells, and agent noise settings for native phone pushes. */
+  workspace?: WebPushWorkspace;
+  /** Quiet hours and focus mode of the owner for native phone pushes. */
+  away?: WebPushAway;
   /** Whether the owner uses the desktop app on this computer now and sees the event there, so the owner's phone stays quiet. */
   hostComputerInUse?: (event: AgentEvent) => boolean;
   verifyRemoteSessionTicket?: (ticket: string) => Effect.Effect<VerifiedRemoteSessionTicket, RemoteWorkflowError>;
@@ -438,6 +443,8 @@ export class HostService extends EventEmitter<HostEvents> {
               this.#liveActivityPush?.showsEvent(sessionId, alert, startedAt) ?? false,
             channelForThread: (threadId) => this.channelForThread(threadId),
             channelById: (channelId) => this.#channelById(channelId),
+            ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+            ...(options.away === undefined ? {} : { away: options.away }),
             logger,
           })
         : undefined;
@@ -573,6 +580,16 @@ export class HostService extends EventEmitter<HostEvents> {
   readonly applyNetworkRoute = Effect.fn("HostService.applyNetworkRoute")(function* (this: HostService) {
     if (this.#webrtcGateway) yield* this.#webrtcGateway.applyNetworkRoute();
   }).bind(this);
+
+  /** Sends an away summary or an urgent alert to the owner's registered phones. */
+  notifyOwner(notice: WebPushOwnerNotice): void {
+    this.#pushNotifications?.notifyOwner(notice);
+  }
+
+  /** Sends a waiting Motion ticket to registered phones of owners and admins. */
+  notifyTicket(input: { agentId: string; title: string; body: string }): void {
+    this.#pushNotifications?.notifyTicket(input);
+  }
 
   getStatus(): HostStatus {
     const capabilities = this.#remoteScreen.capabilities();

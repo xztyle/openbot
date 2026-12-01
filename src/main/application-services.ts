@@ -2666,6 +2666,21 @@ export async function createApplicationServices({
   );
   // The host service is made below; a push before it reads members without the host user's other ids.
   let pushHost: HostService | null = null;
+  // Shared by Web Push and native phone pushes: channels, follows, bells, agent noise, and quiet hours.
+  const pushWorkspace = webPushWorkspace({
+    channels: service.channels,
+    spaces: service.spaces,
+    sidebar: workspaceSidebar,
+    memberRole: (memberId) => {
+      const member = teamStore.getMember(memberId);
+      return member && !member.disabled ? member.role : null;
+    },
+    hostViewer: () => pushHost?.channelViewer() ?? null,
+  });
+  const pushAway = {
+    appliesTo: (memberId: string) => teamStore.getMember(memberId)?.role === "owner",
+    allowPush: (key: string, urgent: boolean) => ownerAway.allowPush(key, urgent),
+  };
   const webPush = new WebPushService({
     agents: service,
     store: new WebPushStore(join(app.getPath("userData"), WEB_PUSH_FILE)),
@@ -2676,27 +2691,27 @@ export async function createApplicationServices({
     },
     hiddenAgentIds: (protocol) => hiddenProviderAgentIds(service.listAgents(), protocol),
     // Mentions, DMs and followed threads, the bell of each conversation, and the address of the place.
-    workspace: webPushWorkspace({
-      channels: service.channels,
-      spaces: service.spaces,
-      sidebar: workspaceSidebar,
-      memberRole: (memberId) => {
-        const member = teamStore.getMember(memberId);
-        return member && !member.disabled ? member.role : null;
-      },
-      hostViewer: () => pushHost?.channelViewer() ?? null,
-    }),
+    workspace: pushWorkspace,
     // Quiet hours and focus hold the owner's pushes, except urgent alerts.
-    away: {
-      appliesTo: (memberId) => teamStore.getMember(memberId)?.role === "owner",
-      allowPush: (key, urgent) => ownerAway.allowPush(key, urgent),
-    },
+    away: pushAway,
     logger,
   });
   teardown.push(TEARDOWN_ORDER.webPush, "the web push service", () => webPush.dispose());
+  // The phones of a host whose iPhone app has no Apple push: cards, alerts, summaries and a Live Activity, counts only.
+  const homeAssistant = startHomeAssistantRelay({
+    environment: process.env,
+    token: hostSecret("OPENBOT_HOME_ASSISTANT_TOKEN"),
+    systemLocale: app.getLocale(),
+    agents: service,
+    away: ownerAway,
+    logger,
+  });
+  if (homeAssistant) teardown.push(TEARDOWN_ORDER.webPush, "the Home Assistant relay", () => homeAssistant.dispose());
   wireOwnerAway({
     ownerAway,
     webPush,
+    pushNotifications: { notifyOwner: (notice) => pushHost?.notifyOwner(notice) },
+    homeAssistant,
     service,
     agentName: (agentId) => service.listAgents().find((agent) => agent.id === agentId)?.name,
     timezone: () => serverTimezone.effective(),
@@ -2709,16 +2724,6 @@ export async function createApplicationServices({
   });
   ownerAway.start();
   teardown.push(TEARDOWN_ORDER.webPush, "the owner away clock", () => ownerAway.stop());
-  // The phones of a host whose iPhone app has no Apple push: cards and a Live Activity, counts only.
-  const homeAssistant = startHomeAssistantRelay({
-    environment: process.env,
-    token: hostSecret("OPENBOT_HOME_ASSISTANT_TOKEN"),
-    systemLocale: app.getLocale(),
-    agents: service,
-    away: ownerAway,
-    logger,
-  });
-  if (homeAssistant) teardown.push(TEARDOWN_ORDER.webPush, "the Home Assistant relay", () => homeAssistant.dispose());
   motionEvents = await startMotionEventsHost({
     userData: app.getPath("userData"),
     environment: process.env,
@@ -2727,7 +2732,10 @@ export async function createApplicationServices({
     secret: () => hostSecret("OPENBOT_MOTION_EVENTS_SECRET"),
     send: (input, fyi) => service.sendMessage(input, undefined, undefined, "motion-event", fyi),
     showWaiting: (tickets) => service.setWaitingTickets(tickets),
-    notifyOwner: (input) => webPush.notifyTicket(input),
+    notifyOwner: (input) => {
+      webPush.notifyTicket(input);
+      pushHost?.notifyTicket(input);
+    },
     timeZone: () => serverTimezone.effective(),
     mcpServers: () => service.storedMcpServers(),
     mcpAgent: (agentId) => service.mcpAgent(agentId),
@@ -2880,7 +2888,12 @@ export async function createApplicationServices({
     directory: app.getPath("userData"),
     cipher: secretCipher,
     isDraining: () => service.isDeployDraining(),
-    alertOwner: (text) => webPush.notifyOwner({ kind: "alert", agentId: "", view: "activity", urgent: true, text }),
+    alertOwner: (text) => {
+      const notice = { kind: "alert", agentId: "", view: "activity", urgent: true, text } as const;
+      webPush.notifyOwner(notice);
+      pushHost?.notifyOwner(notice);
+      homeAssistant?.notifyAlert("backup", true);
+    },
     log: (message) => logger.info(message),
     serverName: () => teamStore.getIdentity()?.serverName ?? "",
   });
@@ -3037,6 +3050,8 @@ export async function createApplicationServices({
     sendLiveActivityPush: (hostId, push) => centralAuth.sendLiveActivityPush(hostId, push).pipe(toRemoteWorkflowError),
     sendPushNotification: (hostId, push) => centralAuth.sendPushNotification(hostId, push).pipe(toRemoteWorkflowError),
     pushNotificationStore,
+    workspace: pushWorkspace,
+    away: pushAway,
     // The owner is at this computer only with recent input, also when the window was left in focus.
     // Then the focused window shows the event, or the desktop notifies. When mute or the level of
     // this server keeps the desktop quiet about the event, the phone tells the owner.
@@ -3807,14 +3822,18 @@ export async function createApplicationServices({
               log: (message) => logger.info(message),
             })
           : undefined,
-        alertOwner: (title, body) =>
-          webPush.notifyOwner({
+        alertOwner: (title, body) => {
+          const notice = {
             kind: "alert",
             agentId: "",
             view: "activity",
             urgent: true,
             text: () => ({ title, body }),
-          }),
+          } as const;
+          webPush.notifyOwner(notice);
+          host.notifyOwner(notice);
+          homeAssistant?.notifyAlert("ops", true);
+        },
       })
     : undefined;
   // The turns that this start's recovery cut off continue by themselves once the agents are ready,

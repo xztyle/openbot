@@ -92,6 +92,7 @@ import {
   PROVIDERS_V4_CAPABILITY,
   PROVIDERS_V5_CAPABILITY,
   PUSH_NOTIFICATIONS_CAPABILITY,
+  PUSH_SILENT_CLEAR_CAPABILITY,
   QUIET_TURN_CAPABILITY,
   ROUTINE_FLOWS_CAPABILITY,
   ROUTINE_RECOVERY_CAPABILITY,
@@ -2427,7 +2428,11 @@ export class TeamApiServer {
         if (capability === LIVE_ACTIVITY_PUSH_CAPABILITY) return this.#options.liveActivityPush !== undefined;
         if (capability === ROUTINE_FLOWS_CAPABILITY) return this.#options.routineFlows !== undefined;
         if (capability === WORKFLOWS_CAPABILITY) return this.#options.workflows !== undefined;
-        if (capability === PUSH_NOTIFICATIONS_CAPABILITY || capability === ANDROID_PUSH_NOTIFICATIONS_CAPABILITY)
+        if (
+          capability === PUSH_NOTIFICATIONS_CAPABILITY ||
+          capability === ANDROID_PUSH_NOTIFICATIONS_CAPABILITY ||
+          capability === PUSH_SILENT_CLEAR_CAPABILITY
+        )
           return this.#options.pushNotifications !== undefined;
         if (capability === FOCUS_USE_CAPABILITY) return this.#options.focusUse === true;
         // One string covers the fork's features. A host that has any of them advertises it, and a

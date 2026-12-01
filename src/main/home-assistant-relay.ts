@@ -11,6 +11,10 @@ import { Effect } from "effect";
 import { type HomeAssistantSend, homeAssistantSender } from "./home-assistant-client";
 import { type HomeAssistantConfig, homeAssistantSettings, ringMinutes } from "./home-assistant-config";
 import {
+  type AlertCategory,
+  type AwaySummaryCounts,
+  alertNotification,
+  awaySummaryNotification,
   type CardKind,
   CHAT_CARDS_TAG,
   cardNotification,
@@ -115,6 +119,17 @@ export class HomeAssistantRelay {
   check(): void {
     for (const kind of KINDS) this.#ring(kind);
     this.#updateStatus();
+  }
+
+  /** Sends one privacy-safe alert category through Home Assistant. Respects quiet hours unless urgent. */
+  notifyAlert(category: AlertCategory, urgent: boolean): void {
+    if (!this.#options.away.allowPush(`home-assistant:alert:${category}`, urgent)) return;
+    this.#sendAll(alertNotification(category, urgent, this.#options.translate));
+  }
+
+  /** Sends one privacy-safe summary of what waited while the owner was away. Counts only. */
+  notifyAway(summary: AwaySummaryCounts): void {
+    this.#sendAll(awaySummaryNotification(summary, this.#options.translate));
   }
 
   #onEvent(event: AgentEvent): void {

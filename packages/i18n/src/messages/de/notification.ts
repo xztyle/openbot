@@ -39,4 +39,6 @@ export const messages = {
     one: "Von {agent} und {count} weiteren.",
     other: "Von {agent} und {count} weiteren.",
   },
+  "notification.homeAssistant.backupAlert": "Backup-Warnung.",
+  "notification.homeAssistant.opsAlert": "Server-Warnung.",
 } as const satisfies PartialTranslation<typeof source>;

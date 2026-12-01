@@ -21,6 +21,9 @@ internal data class OpenedNotification(
   val body: String,
   /** Set when the phone has more than one server, so the notification says which one it is. */
   val serverName: String?,
+  val channelId: String? = null,
+  val messageId: String? = null,
+  val requestId: String? = null,
 ) {
   /** The notification data that the app reads, as `NotificationService.swift` gives it on iOS. */
   fun data(): JSONObject =
@@ -29,6 +32,11 @@ internal data class OpenedNotification(
       .put("agentId", agentId)
       .put("threadId", threadId ?: JSONObject.NULL)
       .put("kind", kind)
+      .apply {
+        if (channelId != null) put("channelId", channelId)
+        if (messageId != null) put("messageId", messageId)
+        if (requestId != null) put("requestId", requestId)
+      }
 }
 
 /**
@@ -88,6 +96,9 @@ internal object SealedNotification {
         title = title,
         body = text,
         serverName = if (servers.size > 1) server.name else null,
+        channelId = json.opt("channelId") as? String,
+        messageId = json.opt("messageId") as? String,
+        requestId = json.opt("requestId") as? String,
       )
     }
     return null

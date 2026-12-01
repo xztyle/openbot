@@ -39,4 +39,6 @@ export const messages = {
   },
   "notification.digest.fromOne": "De {agent}.",
   "notification.digest.fromMany": { one: "De {agent} e mais {count}.", other: "De {agent} e mais {count}." },
+  "notification.homeAssistant.backupAlert": "Alerta de backup.",
+  "notification.homeAssistant.opsAlert": "Alerta do servidor.",
 } as const satisfies PartialTranslation<typeof source>;

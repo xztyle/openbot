@@ -1,6 +1,7 @@
 import { avatarHeadColor } from "@openbot/brand/bloub-avatar";
 import type { AgentRuntimeSnapshot } from "@openbot/contracts/ipc";
 import { LIVE_ACTIVITY_SEALED_LIMIT, type LiveActivityRelayPush } from "@openbot/contracts/live-activity-relay";
+import { visibleAttentionItems } from "@openbot/contracts/team-protocol/attention-items-v1";
 import type { LiveActivityPushRegistration } from "@openbot/contracts/team-protocol/live-activity-push-v1";
 import { mobileTranslateFor, resolveLocale } from "@openbot/i18n/mobile";
 import { toLogValue } from "@openbot/logging";
@@ -40,7 +41,8 @@ const ACTIVITY_LIFETIME_MS = 8 * 60 * 60 * 1000;
 /** iOS removes an ended Live Activity from the Lock Screen 4 hours later. */
 const REGISTRATION_LIFETIME_MS = ACTIVITY_LIFETIME_MS + 4 * 60 * 60 * 1000;
 
-type LiveActivityPushAgents = Pick<TeamApiAgents, "on" | "off" | "getRuntimeSnapshot" | "listConversationReads">;
+type LiveActivityPushAgents = Pick<TeamApiAgents, "on" | "off" | "getRuntimeSnapshot" | "listConversationReads"> &
+  Partial<Pick<TeamApiAgents, "attentionItems">>;
 
 export interface LiveActivityPushOptions {
   agents: LiveActivityPushAgents;
@@ -302,14 +304,20 @@ export class LiveActivityPushService {
       const count = counts.get(agent.id);
       return count && agent.notifications ? [{ ...agent, serverId: value.serverId, count }] : [];
     });
-    return liveActivityView(coordinator.presentation([value.serverId]), {
-      t: phoneText(value.locale),
+    const t = phoneText(value.locale);
+    const props = liveActivityView(coordinator.presentation([value.serverId]), {
+      t,
       agentColor: avatarHeadColor,
       avatar: (_serverId, agent, mood) =>
         registration.photos.get(agent.id) ?? liveActivityBloubFile(agent.avatarSeed, agent.avatarHue, mood),
       unreadAgents,
       actionKey: registration.keys.action,
     });
+    const needsYou = visibleAttentionItems(this.#options.agents.attentionItems?.() ?? [], hidden).length;
+    if (props && !props.footer && needsYou > 0) {
+      props.footer = t("mobile.workspace.needsYou.footer", { count: needsYou });
+    }
+    return props;
   }
 
   #stop(registration: Registration): void {

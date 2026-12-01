@@ -55,4 +55,6 @@ export const messages = {
     many: "От {agent} и ещё {count}.",
     other: "От {agent} и ещё {count}.",
   },
+  "notification.homeAssistant.backupAlert": "Предупреждение резервного копирования.",
+  "notification.homeAssistant.opsAlert": "Предупреждение сервера.",
 } as const satisfies PartialTranslation<typeof source>;

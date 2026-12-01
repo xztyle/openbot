@@ -2,11 +2,17 @@ import { toLogValue } from "@openbot/logging";
 import { Effect } from "effect";
 import type { AgentService } from "../backend/agent-service";
 import type { OwnerAlert, OwnerAwayNotice, OwnerAwayService } from "../backend/owner-away";
-import type { WebPushService } from "./web-push";
+import type { HomeAssistantRelay } from "./home-assistant-relay";
+import type { PushNotificationService } from "./push-notifications";
+import type { WebPushOwnerNotice, WebPushService } from "./web-push";
 
 export interface OwnerAwayWiring {
   ownerAway: OwnerAwayService;
   webPush: Pick<WebPushService, "notifyOwner">;
+  /** Sends away summaries and alerts to registered native phones. */
+  pushNotifications?: Pick<PushNotificationService, "notifyOwner">;
+  /** Sends privacy-safe counts and alert categories to Home Assistant, when configured. */
+  homeAssistant?: Pick<HomeAssistantRelay, "notifyAlert" | "notifyAway"> | null;
   service: Pick<AgentService, "sendMessage" | "listAgents">;
   agentName: (agentId: string) => string | undefined;
   timezone: () => string;
@@ -21,11 +27,11 @@ export interface OwnerAwayWiring {
 
 /**
  * Connects the owner's away state to the rest of the host: an answer to a held request goes to its
- * agent as a message from the owner, a summary and an alert go to the owner's browsers, and the held
- * requests of an agent that is gone leave the list.
+ * agent as a message from the owner, a summary and an alert go to the owner's browsers, registered
+ * phones, and Home Assistant relay, and the held requests of an agent that is gone leave the list.
  */
 export function wireOwnerAway(wiring: OwnerAwayWiring): void {
-  const { ownerAway, webPush, service, logger } = wiring;
+  const { ownerAway, webPush, pushNotifications, homeAssistant, service, logger } = wiring;
   wiring.set.deliver((agentId, text, key) => {
     if (!service.listAgents().some((agent) => agent.id === agentId)) {
       ownerAway.forgetAgent(agentId);
@@ -42,7 +48,7 @@ export function wireOwnerAway(wiring: OwnerAwayWiring): void {
     );
   });
   wiring.set.push((notice) => {
-    webPush.notifyOwner({
+    const ownerNotice: WebPushOwnerNotice = {
       kind: "summary",
       agentId: notice.agentId ?? "",
       view: "activity",
@@ -62,7 +68,10 @@ export function wireOwnerAway(wiring: OwnerAwayWiring): void {
                 .filter(Boolean)
                 .join(" "),
             },
-    });
+    };
+    webPush.notifyOwner(ownerNotice);
+    pushNotifications?.notifyOwner(ownerNotice);
+    homeAssistant?.notifyAway({ kind: notice.kind, count: notice.count, held: notice.held });
   });
   wiring.set.alert((alert) => {
     const amount =
@@ -71,7 +80,7 @@ export function wireOwnerAway(wiring: OwnerAwayWiring): void {
         : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(
             Math.abs(alert.amountUsd),
           );
-    webPush.notifyOwner({
+    const ownerNotice: WebPushOwnerNotice = {
       kind: "alert",
       agentId: alert.agentId,
       view: "agent",
@@ -85,6 +94,9 @@ export function wireOwnerAway(wiring: OwnerAwayWiring): void {
               : t("notification.alert.moneyNoAmount")
             : t(alert.category === "outage" ? "notification.alert.outage" : "notification.alert.security"),
       }),
-    });
+    };
+    webPush.notifyOwner(ownerNotice);
+    pushNotifications?.notifyOwner(ownerNotice);
+    homeAssistant?.notifyAlert(alert.category, alert.urgent);
   });
 }

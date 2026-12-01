@@ -4,10 +4,15 @@ import { hostSecret, takeHostSecretEnvironment } from "./host-secret-environment
 
 describe("takeHostSecretEnvironment", () => {
   it("moves the Motion events secret out of the environment that children inherit", () => {
-    const environment: NodeJS.ProcessEnv = { OPENBOT_MOTION_EVENTS_SECRET: " s3cret ", PATH: "/usr/bin" };
+    const environment: NodeJS.ProcessEnv = {
+      OPENBOT_MOTION_EVENTS_SECRET: " s3cret ",
+      OPENBOT_HOME_ASSISTANT_TOKEN: "ha-token",
+      PATH: "/usr/bin",
+    };
     takeHostSecretEnvironment(environment);
     expect(environment).toEqual({ PATH: "/usr/bin" });
     expect(hostSecret("OPENBOT_MOTION_EVENTS_SECRET")).toBe("s3cret");
+    expect(hostSecret("OPENBOT_HOME_ASSISTANT_TOKEN")).toBe("ha-token");
   });
 });
 

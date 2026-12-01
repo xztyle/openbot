@@ -233,6 +233,7 @@ import { GitHubConnectorService } from "./github-connector-service";
 import { GitHubConnectorStore } from "./github-connector-store";
 import { GoogleFlowConnectorService } from "./google-flow-connector-service";
 import { HermesImportService } from "./hermes-import-service";
+import { startHomeAssistantRelay } from "./home-assistant-relay";
 import { HostBackups } from "./host-backups";
 import { HostEventsRuntime } from "./host-events-runtime";
 import { agentWebhookRoutineWriter, HostEventsService } from "./host-events-service";
@@ -2689,6 +2690,16 @@ export async function createApplicationServices({
   });
   ownerAway.start();
   teardown.push(TEARDOWN_ORDER.webPush, "the owner away clock", () => ownerAway.stop());
+  // The phones of a host whose iPhone app has no Apple push: cards and a Live Activity, counts only.
+  const homeAssistant = startHomeAssistantRelay({
+    environment: process.env,
+    token: hostSecret("OPENBOT_HOME_ASSISTANT_TOKEN"),
+    systemLocale: app.getLocale(),
+    agents: service,
+    away: ownerAway,
+    logger,
+  });
+  if (homeAssistant) teardown.push(TEARDOWN_ORDER.webPush, "the Home Assistant relay", () => homeAssistant.dispose());
   motionEvents = await startMotionEventsHost({
     userData: app.getPath("userData"),
     environment: process.env,

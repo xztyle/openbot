@@ -67,4 +67,17 @@ export const messages = defineMessages("notification", {
   "notification.digest.title": { one: "{count} update from your agents", other: "{count} updates from your agents" },
   "notification.digest.fromOne": "From {agent}.",
   "notification.digest.fromMany": { one: "From {agent} and {count} more.", other: "From {agent} and {count} more." },
+  // Home Assistant tells the owner's phone that cards wait. Google's Firebase carries this text without
+  // end-to-end encryption, so it holds counts only: never an agent name or the text of a card.
+  "notification.homeAssistant.title": "Atelier",
+  "notification.homeAssistant.chatCards": {
+    one: "An agent is waiting for your answer.",
+    other: "{count} requests are waiting for your answer.",
+  },
+  "notification.homeAssistant.pinnedCards": {
+    one: "A task is waiting for your review.",
+    other: "{count} tasks are waiting for your review.",
+  },
+  "notification.homeAssistant.needsYou": { one: "{count} needs you", other: "{count} need you" },
+  "notification.homeAssistant.working": { one: "{count} working", other: "{count} working" },
 });

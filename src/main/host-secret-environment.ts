@@ -8,7 +8,7 @@
  * agent jail notes in docs/self-hosted-server.md.
  */
 
-const HOST_SECRET_VARIABLES = ["OPENBOT_MOTION_EVENTS_SECRET"] as const;
+const HOST_SECRET_VARIABLES = ["OPENBOT_MOTION_EVENTS_SECRET", "OPENBOT_HOME_ASSISTANT_TOKEN"] as const;
 
 export type HostSecretName = (typeof HOST_SECRET_VARIABLES)[number];
 

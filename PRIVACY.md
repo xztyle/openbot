@@ -1395,6 +1395,27 @@ OpenBot's account service and Cloudflare are not on this path and receive nothin
 browser's service worker (`/app/sw.js`) only shows the message and opens the chat when you tap it. It
 keeps no cache and sees no request of the web app.
 
+## Home Assistant notifications
+
+The operator of a computer can send the owner's notifications through Home Assistant, for an iPhone
+app that has no Apple push (one signed with a free Apple ID). This is off unless the computer's
+environment sets the address of Home Assistant, the phones' notify actions and a long-lived access
+token (`OPENBOT_HOME_ASSISTANT_URL`, `OPENBOT_HOME_ASSISTANT_NOTIFY`, `OPENBOT_HOME_ASSISTANT_TOKEN`).
+Atelier takes the token out of the environment before an agent starts, keeps it in memory only, and
+hides it in logs.
+
+When cards wait for the owner, and again on the schedule of each kind until they are answered, the
+computer calls Home Assistant's `notify` action with a fixed phrase and a count, such as "An agent is
+waiting for your answer." or "2 tasks are waiting for your review.". It also keeps a Live Activity with
+two counts: the cards that wait and the agents that work. The message never holds the name of an agent,
+the text of a card, a question or a message, an address of a ticket, or an id. Quiet hours and focus
+hold the rings, and nothing rings while the owner uses Atelier.
+
+Home Assistant runs on a computer of the operator's choice, and its companion app sends the message to
+the phone through Google's Firebase Cloud Messaging, which does not encrypt it end to end, so Google
+can read these phrases and counts. Home Assistant's and Google's own policies apply. OpenBot's account
+service and Cloudflare are not on this path.
+
 ## iPhone notifications
 
 The iPhone app can show a notification when an agent finishes a task, stops with an error, or needs

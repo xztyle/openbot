@@ -57,4 +57,15 @@ export const messages = {
   "notification.digest.title": { one: "{count} novedad de tus agentes", other: "{count} novedades de tus agentes" },
   "notification.digest.fromOne": "De {agent}.",
   "notification.digest.fromMany": { one: "De {agent} y {count} más.", other: "De {agent} y {count} más." },
+  "notification.homeAssistant.title": "Atelier",
+  "notification.homeAssistant.chatCards": {
+    one: "Un agente espera tu respuesta.",
+    other: "{count} solicitudes esperan tu respuesta.",
+  },
+  "notification.homeAssistant.pinnedCards": {
+    one: "Una tarea espera tu revisión.",
+    other: "{count} tareas esperan tu revisión.",
+  },
+  "notification.homeAssistant.needsYou": { one: "{count} te necesita", other: "{count} te necesitan" },
+  "notification.homeAssistant.working": { one: "{count} trabajando", other: "{count} trabajando" },
 } as const satisfies PartialTranslation<typeof source>;

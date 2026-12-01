@@ -5,6 +5,7 @@ import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import { sourceText } from "@openbot/i18n/source";
 import type { RemoteTeamDirectoryClient } from "@openbot/team-client";
 import { runTeamEffect } from "@openbot/team-client";
+import { hostRefusal } from "@openbot/team-client/host-refusal";
 import {
   createRemoteCommandMailbox,
   type RemoteFileUpload,
@@ -198,8 +199,12 @@ export const RemoteTeamTransport = memo(
             throw new InactiveRequestError(currentText().t("mobile.workspace.error.approvalInactive"));
           if (result.status === 409 && method === "POST" && path === TEAM_API_ROUTES.respond.prompt)
             throw new InactiveRequestError(currentText().t("mobile.workspace.error.formUnavailable"));
+          // The host's own reason for a refusal, as on the web. A server failure keeps the generic text.
           if (result.status !== undefined && result.status >= 400)
-            throw referencedError(sourceText("error.remote.serverRequestFailed"), referenceFrom("http", result.status));
+            throw referencedError(
+              hostRefusal(result.status, result.body) ?? sourceText("error.remote.serverRequestFailed"),
+              referenceFrom("http", result.status),
+            );
           return decode(result.body);
         },
         openBrowserView: (options, listener) => {

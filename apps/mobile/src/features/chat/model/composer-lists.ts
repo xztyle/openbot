@@ -16,7 +16,8 @@ export function applyMarkdownListEdit(source: string, previous: string, caret: n
 
   let result = source;
   let visible = previous;
-  for (const replacement of edit.replacements?.toReversed() ?? []) {
+  // A copy: `toReversed` is newer than some Hermes builds.
+  for (const replacement of [...(edit.replacements ?? [])].reverse()) {
     const next = visible.slice(0, replacement.start) + replacement.text + visible.slice(replacement.end);
     result = editMentionDraft(result, next);
     visible = next;

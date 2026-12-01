@@ -77,4 +77,7 @@ export const messages = {
   "mobile.channel.form.unavailable":
     "Verbinde dich mit einem Desktop-Server, der Kanäle unterstützt, um Änderungen vorzunehmen.",
   "mobile.channel.form.invalidName": "Gib einen gültigen Kanalnamen ein.",
+  "mobile.channel.thread.kicker": "Thread",
+  "mobile.channel.thread.replies": { one: "{count} Antwort", other: "{count} Antworten" },
+  "mobile.channel.thread.openWithTime": "Thread öffnen: {replies}, zuletzt um {time}",
 } as const satisfies PartialTranslation<typeof source>;

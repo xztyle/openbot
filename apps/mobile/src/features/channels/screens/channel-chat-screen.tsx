@@ -1,7 +1,7 @@
 import type { RespondToPromptInput } from "@openbot/contracts/ipc";
 import * as Crypto from "expo-crypto";
-import { useLocalSearchParams } from "expo-router";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { router, useLocalSearchParams } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "@/features/chat/components/chat-view";
 import { useLeaveChat } from "@/features/chat/components/use-leave-chat";
 import { useQuestionPrompt } from "@/features/chat/components/use-question-prompt";
@@ -12,14 +12,27 @@ import type { MobileAgentActivity, MobileAgentWaitReason } from "@/features/work
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
 import { useChannels } from "../components/use-channels";
+import { threadKey } from "../model/channel-store";
 import { channelTaskActivities, channelTasksNeedingAction } from "../model/channel-task-actions";
 
+/** A channel, or with `rootId` one thread of it: the root message and its replies. */
 export function ChannelChatScreen() {
-  const { channelId, serverId } = useLocalSearchParams<{ channelId: string; serverId: string }>();
-  return <ChannelChat key={`${serverId}:${channelId}`} channelId={channelId} serverId={serverId} />;
+  const { channelId, serverId, rootId } = useLocalSearchParams<{
+    channelId: string;
+    serverId: string;
+    rootId?: string;
+  }>();
+  return (
+    <ChannelChat
+      key={`${serverId}:${channelId}:${rootId ?? ""}`}
+      channelId={channelId}
+      serverId={serverId}
+      rootId={rootId || null}
+    />
+  );
 }
 
-function ChannelChat({ channelId, serverId }: { channelId: string; serverId: string }) {
+function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serverId: string; rootId: string | null }) {
   const { t } = useText();
   const leaveChat = useLeaveChat();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
@@ -27,7 +40,12 @@ function ChannelChat({ channelId, serverId }: { channelId: string; serverId: str
   // A sheet removes focus, but the chat remains mounted behind it. Release history
   // only when this route unmounts; the workspace pauses network reads in the background.
   const state = useChannels(serverId, channelId);
-  const page = state.pages.get(channelId);
+  const store = state.store;
+  useEffect(
+    () => (rootId ? store.observeThread(serverId, channelId, rootId) : undefined),
+    [store, serverId, channelId, rootId],
+  );
+  const page = rootId ? state.threads.get(threadKey(channelId, rootId)) : state.pages.get(channelId);
   const summary = state.channels.find((item) => item.id === channelId);
   const channel = summary ?? page?.channel;
   const online = server?.state === "online";
@@ -102,8 +120,8 @@ function ChannelChat({ channelId, serverId }: { channelId: string; serverId: str
   const [olderLoading, setOlderLoading] = useState(false);
   const [olderError, setOlderError] = useState(false);
   const readThrough = useRef(0);
-  const throughSequence = page?.throughSequence ?? 0;
-  const store = state.store;
+  // A thread keeps its own read position on the host (workspace-read-state-v1); the phone does not read it yet.
+  const throughSequence = rootId ? 0 : (page?.throughSequence ?? 0);
   const markRead = useCallback(() => {
     if (throughSequence <= readThrough.current) return;
     readThrough.current = throughSequence;
@@ -120,11 +138,15 @@ function ChannelChat({ channelId, serverId }: { channelId: string; serverId: str
     if (olderLoading) return;
     setOlderLoading(true);
     setOlderError(false);
-    void store
-      .older(serverId, channelId)
+    void (rootId ? store.olderThread(serverId, channelId, rootId) : store.older(serverId, channelId))
       .catch(() => setOlderError(true))
       .finally(() => setOlderLoading(false));
-  }, [store, serverId, channelId, olderLoading]);
+  }, [store, serverId, channelId, rootId, olderLoading]);
+  const openThread = useCallback(
+    (messageId: string) =>
+      router.push({ pathname: "/channel-thread/[channelId]", params: { channelId, serverId, rootId: messageId } }),
+    [channelId, serverId],
+  );
   // The phone keeps a message while the server is offline and sends it when it is back.
   const canSend = Boolean(channel) && !archived;
   const [selectedPromptId, selectPrompt] = useState<string | null>(null);
@@ -143,8 +165,15 @@ function ChannelChat({ channelId, serverId }: { channelId: string; serverId: str
   );
   const name = channel?.name ?? t("mobile.channel.chat.fallbackName");
   const target = useMemo(
-    () => ({ kind: "channel" as const, id: channelId, serverId, name, members }),
-    [channelId, serverId, name, members],
+    () => ({
+      kind: "channel" as const,
+      id: channelId,
+      serverId,
+      name,
+      members,
+      ...(rootId ? { threadRootId: rootId } : {}),
+    }),
+    [channelId, serverId, name, members, rootId],
   );
   return (
     <ChatView
@@ -154,7 +183,9 @@ function ChannelChat({ channelId, serverId }: { channelId: string; serverId: str
       projectedMessages={messages}
       referenceMessages={messages}
       ready={Boolean(page)}
-      historyLoadFailed={Boolean(state.error) || (!state.loading && !channel)}
+      historyLoadFailed={
+        Boolean(state.pageErrors.get(channelId)) || (!page && Boolean(state.error)) || (!state.loading && !channel)
+      }
       canSend={canSend}
       readOnly={archived}
       notice={archived ? t("mobile.channel.chat.deletedNotice") : null}
@@ -174,6 +205,8 @@ function ChannelChat({ channelId, serverId }: { channelId: string; serverId: str
       needsAction={channelTasksNeedingAction(page?.tasks ?? []).length > 0}
       channelLeadAgentId={channel?.leadAgentId ?? null}
       onLeave={leaveChat}
+      onOpenThread={rootId || !state.threadsSupported ? undefined : openThread}
+      headerKicker={rootId ? t("mobile.channel.thread.kicker") : undefined}
     />
   );
 }

@@ -9,7 +9,14 @@ import type { ImageDimensions } from "./image-dimensions";
  */
 export type OutboxTarget =
   | { kind: "agent"; serverId: string; agentId: string }
-  | { kind: "channel"; serverId: string; channelId: string; recipientAgentId: string | null };
+  | {
+      kind: "channel";
+      serverId: string;
+      channelId: string;
+      recipientAgentId: string | null;
+      /** A reply in the thread of this root message. */
+      threadRootId?: string;
+    };
 
 /**
  * `waiting` has not reached the host: the server is offline, or an earlier message of the chat
@@ -93,8 +100,14 @@ export function outboxChatMessage(
 }
 
 /** One chat's key. The order of messages with the same key is their send order. */
-export function outboxChatKey(target: { kind: "agent" | "channel"; serverId: string; id: string }): string {
-  return `${target.kind}:${target.serverId}:${target.id}`;
+export function outboxChatKey(target: {
+  kind: "agent" | "channel";
+  serverId: string;
+  id: string;
+  threadRootId?: string | undefined;
+}): string {
+  const chat = `${target.kind}:${target.serverId}:${target.id}`;
+  return target.threadRootId ? `${chat}:thread:${target.threadRootId}` : chat;
 }
 
 export function outboxTargetKey(target: OutboxTarget): string {
@@ -102,6 +115,7 @@ export function outboxTargetKey(target: OutboxTarget): string {
     kind: target.kind,
     serverId: target.serverId,
     id: target.kind === "agent" ? target.agentId : target.channelId,
+    threadRootId: target.kind === "channel" ? target.threadRootId : undefined,
   });
 }
 
@@ -154,13 +168,15 @@ function decodeTarget(value: unknown): OutboxTarget | null {
     value.kind === "channel" &&
     isString(value.channelId) &&
     value.channelId &&
-    isNullableString(value.recipientAgentId)
+    isNullableString(value.recipientAgentId) &&
+    (value.threadRootId === undefined || (isString(value.threadRootId) && value.threadRootId))
   )
     return {
       kind: "channel",
       serverId: value.serverId,
       channelId: value.channelId,
       recipientAgentId: value.recipientAgentId,
+      ...(value.threadRootId ? { threadRootId: value.threadRootId } : {}),
     };
   return null;
 }

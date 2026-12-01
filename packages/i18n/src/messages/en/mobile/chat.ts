@@ -382,4 +382,6 @@ export const messages = defineMessages("mobile.chat", {
   "mobile.chat.channelWork.waiting": "Waiting for you in {channel}",
   "mobile.chat.channelWork.open": "{label}. Opens the channel.",
   "mobile.chat.viewOnly": "You can only view this agent.",
+  "mobile.chat.question.pickSeveral": "Pick one or more",
+  "mobile.chat.question.sendPicks": { one: "Send {count} choice", other: "Send {count} choices" },
 });

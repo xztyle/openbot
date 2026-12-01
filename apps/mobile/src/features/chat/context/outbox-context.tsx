@@ -150,6 +150,7 @@ async function deliverOutboxMessage(
             recipientAgentId: target.recipientAgentId,
             replyToMessageId: message.replyToMessageId,
             attachmentDraftIds: ids,
+            ...(target.threadRootId ? { threadRootId: target.threadRootId } : {}),
           },
           { waitForRefresh: true },
         );

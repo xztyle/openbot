@@ -2,6 +2,7 @@ import {
   CHANNEL_CHATS_CAPABILITY,
   CHANNEL_DELETE_CAPABILITY,
   type ChannelCommand,
+  type ChannelMessage,
   type ChannelPage,
   type ChannelSummary,
   type CreateChannelRoutineInput,
@@ -11,12 +12,14 @@ import {
   decodeChannelRoutines,
   decodeChannelSummaries,
   isAttachmentSummary,
+  isWorkspaceChannelCommand,
   type RespondToPromptInput,
   type UpdateChannelRoutineInput,
 } from "@openbot/contracts/ipc";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { decodeTeamProtocolV2Json, type TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
+import { WORKSPACE_CAPABILITY, WORKSPACE_ROUTES } from "@openbot/contracts/team-protocol/workspace-v1";
 import { sourceText } from "@openbot/i18n/source";
 import type { RemoteFileUpload } from "@openbot/team-client/remote-peer";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -34,30 +37,42 @@ export type ChannelRequest = <T>(
 export interface ChannelState {
   channels: ChannelSummary[];
   pages: ReadonlyMap<string, ChannelPage>;
+  /** The open threads, by `threadKey`: the root first, then its replies. */
+  threads: ReadonlyMap<string, ChannelPage>;
   supported: boolean;
+  /** The host has threads, with the workspace (`workspace-v1`). */
+  threadsSupported: boolean;
   canDelete: boolean;
   loading: boolean;
   /** The host list has loaded at least once, or the host has no channels to list. */
   listed: boolean;
-  /** The last load failure. A screen renders it in the interface language. */
+  /** The last failure of the channel list. A screen renders it in the interface language. */
   error: { cause: unknown } | null;
+  /** The last failure to read the history of each channel, by channel id. A read that works clears it. */
+  pageErrors: ReadonlyMap<string, { cause: unknown }>;
 }
 const EMPTY: ChannelState = {
   channels: [],
   pages: new Map(),
+  threads: new Map(),
   supported: false,
+  threadsSupported: false,
   canDelete: false,
   loading: false,
   listed: false,
   error: null,
+  pageErrors: new Map(),
 };
 interface Entry {
   state: ChannelState;
   listeners: Set<() => void>;
   observed: Map<string, number>;
+  /** The threads that a screen shows, by `threadKey`, with how many screens show each. */
+  observedThreads: Map<string, number>;
   pending: Promise<void> | null;
   dirty: boolean;
   readChannels: Set<string>;
+  readThreads: Set<string>;
   valid: boolean;
   writes: number;
   historyWaiters: Map<string, Set<(success: boolean) => void>>;
@@ -91,9 +106,11 @@ export class MobileChannelStore {
         state: EMPTY,
         listeners,
         observed: new Map(),
+        observedThreads: new Map(),
         pending: null,
         dirty: false,
         readChannels: new Set(),
+        readThreads: new Set(),
         valid: true,
         writes: 0,
         historyWaiters: new Map(),
@@ -138,11 +155,14 @@ export class MobileChannelStore {
     if (
       next.channels === entry.state.channels &&
       next.pages === entry.state.pages &&
+      next.threads === entry.state.threads &&
       next.supported === entry.state.supported &&
+      next.threadsSupported === entry.state.threadsSupported &&
       next.canDelete === entry.state.canDelete &&
       next.loading === entry.state.loading &&
       next.listed === entry.state.listed &&
-      next.error === entry.state.error
+      next.error === entry.state.error &&
+      next.pageErrors === entry.state.pageErrors
     )
       return;
     entry.state = next;
@@ -153,6 +173,7 @@ export class MobileChannelStore {
     const supported = capabilities.includes(CHANNEL_CHATS_CAPABILITY);
     this.publish(entry, {
       supported,
+      threadsSupported: supported && capabilities.includes(WORKSPACE_CAPABILITY),
       canDelete: capabilities.includes(CHANNEL_DELETE_CAPABILITY),
       // A host without channels has its whole list already: none.
       ...(supported ? {} : { listed: true }),
@@ -191,11 +212,30 @@ export class MobileChannelStore {
       }
     };
   }
+  /** Keeps one thread read with its channel while a screen shows it. */
+  observeThread(serverId: string, channelId: string, rootId: string) {
+    const entry = this.entry(serverId);
+    const key = threadKey(channelId, rootId);
+    entry.observedThreads.set(key, (entry.observedThreads.get(key) ?? 0) + 1);
+    if (entry.observedThreads.get(key) === 1) void this.refresh(serverId, channelId);
+    return () => {
+      const count = (entry.observedThreads.get(key) ?? 1) - 1;
+      if (count) entry.observedThreads.set(key, count);
+      else {
+        entry.observedThreads.delete(key);
+        const threads = new Map(entry.state.threads);
+        if (threads.delete(key)) this.publish(entry, { threads });
+      }
+    };
+  }
   refresh(serverId: string, channelId?: string): Promise<void> {
     const entry = this.entry(serverId);
     if (!this.active || !entry.state.supported) return Promise.resolve();
     for (const id of entry.observed.keys()) {
       if (!channelId || channelId === id) entry.readChannels.add(id);
+    }
+    for (const key of entry.observedThreads.keys()) {
+      if (!channelId || threadChannel(key) === channelId) entry.readThreads.add(key);
     }
     if (entry.pending) {
       entry.dirty = true;
@@ -206,6 +246,8 @@ export class MobileChannelStore {
         entry.dirty = false;
         const readChannels = [...entry.readChannels];
         entry.readChannels.clear();
+        const readThreads = [...entry.readThreads];
+        entry.readThreads.clear();
         this.publish(entry, {
           loading: entry.state.channels.length === 0 && entry.state.pages.size === 0,
           error: null,
@@ -253,6 +295,11 @@ export class MobileChannelStore {
               return;
             }
             if (!entry.observed.has(id) || (listedIds && !listedIds.has(id))) return;
+            if (entry.state.pageErrors.has(id)) {
+              const pageErrors = new Map(entry.state.pageErrors);
+              pageErrors.delete(id);
+              this.publish(entry, { pageErrors });
+            }
             const current = entry.state.pages.get(id);
             if (current && page.channel.revision < current.channel.revision) return;
             const merged = mergeLatestChannelPage(current, page);
@@ -263,13 +310,37 @@ export class MobileChannelStore {
             }
             this.finishHistory(entry, id, true);
           };
+          const readThread = async (key: string) => {
+            const page = await this.request(
+              "POST",
+              WORKSPACE_ROUTES.thread,
+              decodeChannelPage,
+              { channelId: threadChannel(key), threadRootId: threadRoot(key) },
+              serverId,
+            );
+            if (!entry.valid || !this.active) return;
+            if (writes !== entry.writes) {
+              entry.dirty = true;
+              return;
+            }
+            if (!entry.observedThreads.has(key)) return;
+            const current = entry.state.threads.get(key);
+            const merged = mergeLatestChannelPage(current, page);
+            if (merged === current) return;
+            const threads = new Map(entry.state.threads);
+            threads.set(key, merged);
+            this.publish(entry, { threads });
+          };
           // Publish history as soon as it arrives; a slow sidebar request must not block opening a chat.
+          // A failed read marks its own channel, so one channel that fails does not mark the others.
           const results = await Promise.allSettled([
             list(),
+            ...readThreads.map(readThread),
             ...readChannels.map((id) =>
-              read(id).catch((error) => {
-                if (writes === entry.writes) this.finishHistory(entry, id, false);
-                throw error;
+              read(id).catch((error: unknown) => {
+                if (writes !== entry.writes || !entry.valid) return;
+                this.finishHistory(entry, id, false);
+                this.publish(entry, { pageErrors: new Map(entry.state.pageErrors).set(id, { cause: error }) });
               }),
             ),
           ]);
@@ -329,29 +400,45 @@ export class MobileChannelStore {
     );
     const latest = entry.state.pages.get(channelId);
     if (!entry.valid || !latest || latest.olderCursor !== current.olderCursor) return;
-    const messages = new Map(page.messages.map((message) => [message.id, message]));
-    for (const message of latest.messages) messages.set(message.id, message);
     const pages = new Map(entry.state.pages);
-    pages.set(channelId, {
-      ...latest,
-      messages: [...messages.values()].sort((a, b) => a.sequence - b.sequence),
-      olderCursor: page.olderCursor,
-    });
+    pages.set(channelId, { ...latest, messages: mergeMessages(page, latest), olderCursor: page.olderCursor });
     this.publish(entry, { pages });
+  }
+  async olderThread(serverId: string, channelId: string, rootId: string) {
+    const entry = this.entry(serverId);
+    const key = threadKey(channelId, rootId);
+    const current = entry.state.threads.get(key);
+    if (current?.olderCursor == null) return;
+    const page = await this.request(
+      "POST",
+      WORKSPACE_ROUTES.thread,
+      decodeChannelPage,
+      { channelId, threadRootId: rootId, beforeSequence: current.olderCursor },
+      serverId,
+    );
+    const latest = entry.state.threads.get(key);
+    if (!entry.valid || !latest || latest.olderCursor !== current.olderCursor) return;
+    const threads = new Map(entry.state.threads);
+    threads.set(key, { ...latest, messages: mergeMessages(page, latest), olderCursor: page.olderCursor });
+    this.publish(entry, { threads });
   }
   async respondToPrompt(serverId: string, channelId: string, agentId: string, input: RespondToPromptInput) {
     const entry = this.entry(serverId);
+    const asks = (item: ChannelMessage) =>
+      item.author.kind === "agent" &&
+      item.author.id === agentId &&
+      !item.superseded &&
+      item.message.questionPrompt?.requestId === input.requestId &&
+      !item.message.questionPrompt.resolution;
     const page = entry.state.pages.get(channelId);
-    const message = page?.messages.find(
-      (item) =>
-        item.author.kind === "agent" &&
-        item.author.id === agentId &&
-        !item.superseded &&
-        item.message.questionPrompt?.requestId === input.requestId &&
-        !item.message.questionPrompt.resolution,
-    );
+    const message =
+      page?.messages.find(asks) ??
+      [...entry.state.threads.entries()]
+        .filter(([key]) => threadChannel(key) === channelId)
+        .flatMap(([, thread]) => thread.messages)
+        .find(asks);
     const prompt = message?.message.questionPrompt;
-    if (!prompt || page?.channel.archived) throw new Error(sourceText("error.remote.formUnavailable"));
+    if (!message || !prompt || page?.channel.archived) throw new Error(sourceText("error.remote.formUnavailable"));
     await this.request(
       "POST",
       TEAM_API_ROUTES.respond.prompt,
@@ -363,30 +450,24 @@ export class MobileChannelStore {
       serverId,
     );
     // A successful answer stays resolved even if the history refresh loses connection.
-    const current = entry.state.pages.get(channelId);
-    if (entry.valid && current) {
-      const pages = new Map(entry.state.pages);
-      pages.set(channelId, {
-        ...current,
-        messages: current.messages.map((item) =>
-          item.id === message.id && item.message.questionPrompt && !item.message.questionPrompt.resolution
-            ? {
-                ...item,
-                message: {
-                  ...item.message,
-                  questionPrompt: {
-                    ...item.message.questionPrompt,
-                    resolution: answeredPromptResolution(prompt.questions, input.answers),
-                  },
-                },
-              }
-            : item,
-        ),
-      });
-      entry.writes++;
-      this.publish(entry, { pages });
-      void this.refresh(serverId, channelId);
-    }
+    if (!entry.valid) return;
+    const resolution = answeredPromptResolution(prompt.questions, input.answers);
+    const answered = (current: ChannelPage): ChannelPage => ({
+      ...current,
+      messages: current.messages.map((item) =>
+        item.id === message.id && item.message.questionPrompt && !item.message.questionPrompt.resolution
+          ? { ...item, message: { ...item.message, questionPrompt: { ...item.message.questionPrompt, resolution } } }
+          : item,
+      ),
+    });
+    const pages = new Map(entry.state.pages);
+    const current = pages.get(channelId);
+    if (current) pages.set(channelId, answered(current));
+    const threads = new Map(entry.state.threads);
+    for (const [key, thread] of threads) if (threadChannel(key) === channelId) threads.set(key, answered(thread));
+    entry.writes++;
+    this.publish(entry, { pages, threads });
+    void this.refresh(serverId, channelId);
   }
   async command(serverId: string, command: ChannelCommand, options?: { waitForRefresh: boolean }) {
     const entry = this.entry(serverId);
@@ -395,7 +476,8 @@ export class MobileChannelStore {
       command.type === "read" ? entry.state.channels.find((channel) => channel.id === command.channelId) : undefined;
     const result = await this.request(
       "POST",
-      CHANNEL_ROUTES.command,
+      // A thread reply and the commands of the workspace go to the workspace route (`workspace-v1`).
+      isWorkspaceChannelCommand(command) ? WORKSPACE_ROUTES.command : CHANNEL_ROUTES.command,
       decodeChannel,
       decodeTeamProtocolV2Json(command),
       serverId,
@@ -530,12 +612,39 @@ export class MobileChannelStore {
   }
 }
 
+/** The key of one thread of one channel. Ids never hold a line feed. */
+export function threadKey(channelId: string, rootId: string): string {
+  return `${channelId}\n${rootId}`;
+}
+
+function threadChannel(key: string): string {
+  return key.slice(0, key.indexOf("\n"));
+}
+
+function threadRoot(key: string): string {
+  return key.slice(key.indexOf("\n") + 1);
+}
+
+/** An older page joined with the loaded one, in sequence order. The loaded copy of a message wins. */
+function mergeMessages(older: ChannelPage, latest: ChannelPage): ChannelMessage[] {
+  const messages = new Map(older.messages.map((message) => [message.id, message]));
+  for (const message of latest.messages) messages.set(message.id, message);
+  return [...messages.values()].sort((a, b) => a.sequence - b.sequence);
+}
+
+/**
+ * The latest page joined with the older messages already loaded, when nothing can be missing between
+ * them: the loaded messages reach into the latest page. Sequence numbers alone cannot tell, because
+ * a thread reply takes one and the channel page leaves it out.
+ */
 function mergeLatestChannelPage(current: ChannelPage | undefined, page: ChannelPage): ChannelPage {
   if (!current) return page;
   const first = page.messages[0]?.sequence ?? 0;
   const older = current.messages.filter((message) => message.sequence < first);
+  const joined =
+    current.messages.some((message) => message.sequence >= first) || (older.at(-1)?.sequence ?? 0) + 1 >= first;
   const merged =
-    !older.length || (older.at(-1)?.sequence ?? 0) + 1 < first
+    !older.length || !joined
       ? page
       : { ...page, messages: [...older, ...page.messages], olderCursor: current.olderCursor };
   return replaceEqualDeep(current, merged);

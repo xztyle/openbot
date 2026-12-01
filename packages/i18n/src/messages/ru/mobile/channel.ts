@@ -81,4 +81,12 @@ export const messages = {
   "mobile.channel.form.unavailable":
     "Чтобы вносить изменения, подключитесь к настольному серверу с поддержкой каналов.",
   "mobile.channel.form.invalidName": "Введите допустимое название канала.",
+  "mobile.channel.thread.kicker": "Ветка",
+  "mobile.channel.thread.replies": {
+    one: "{count} ответ",
+    few: "{count} ответа",
+    many: "{count} ответов",
+    other: "{count} ответа",
+  },
+  "mobile.channel.thread.openWithTime": "Открыть ветку: {replies}, последний в {time}",
 } as const satisfies PartialTranslation<typeof source>;

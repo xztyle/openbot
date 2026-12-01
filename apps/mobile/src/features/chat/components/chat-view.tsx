@@ -136,6 +136,10 @@ export interface ChatViewProps {
   showLatestMessages?: () => Promise<void>;
   /** Leaves the chat, from the back button and the Android edge swipe. */
   onLeave: () => void;
+  /** Opens the thread of a channel message. Unset where the chat shows no thread, such as a thread. */
+  onOpenThread?: (messageId: string) => void;
+  /** Shown before the chat name in the header, such as "Thread". */
+  headerKicker?: string;
 }
 
 const CHAT_BACK_EDGE_WIDTH = 24;
@@ -222,6 +226,8 @@ export function ChatView({
   detached = false,
   showLatestMessages,
   onLeave: leaveConversation,
+  onOpenThread,
+  headerKicker,
 }: ChatViewProps) {
   const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
@@ -663,7 +669,9 @@ export function ChatView({
       Keyboard.dismiss();
       void haptics.impact();
       setDraft("");
-      questionForm.answer([mentionDraft(body).text]);
+      // A multi-select answer keeps the ticked options before the typed one, as on the desktop.
+      if (questionForm.question?.multiSelect) questionForm.sendPicks(mentionDraft(body).text);
+      else questionForm.answer([mentionDraft(body).text]);
       for (const id of takeEditedMessages()) void outbox.cancel(id);
       return;
     }
@@ -722,6 +730,7 @@ export function ChatView({
               text,
               target.members.map((member) => ({ agentId: member.id })),
             ),
+            ...(target.threadRootId ? { threadRootId: target.threadRootId } : {}),
           },
       { text, replyToMessageId, files },
       replaces,
@@ -899,6 +908,7 @@ export function ChatView({
               liquidGlassAvailable={liquidGlassAvailable}
               topInset={insets.top}
               onBack={leaveConversation}
+              kicker={headerKicker}
               // The voice overlay covers the chat. It blocks touches, and this
               // keeps screen readers on the transcript and the voice controls.
               accessibilityHidden={voiceOpen}
@@ -947,7 +957,15 @@ export function ChatView({
               olderLoading={olderLoading}
               olderError={olderError}
               onLoadOlder={loadOlder}
-              onReply={readOnly ? undefined : replyToMessage}
+              // In a channel with threads, Reply opens the message's thread, as on the desktop.
+              onReply={
+                readOnly
+                  ? undefined
+                  : onOpenThread
+                    ? (message) => onOpenThread(hostMessageId(message.id))
+                    : replyToMessage
+              }
+              onOpenThread={onOpenThread ? (message) => onOpenThread(hostMessageId(message.id)) : undefined}
               onReact={canReact && !readOnly ? react : undefined}
               selectingMessageId={selection?.message.id ?? null}
               onSelectText={selectText}

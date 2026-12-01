@@ -78,4 +78,7 @@ export const messages = {
   "mobile.channel.form.delete": "Kanalı sil",
   "mobile.channel.form.unavailable": "Değişiklik yapmak için kanalları destekleyen bir masaüstü sunucusuna bağlanın.",
   "mobile.channel.form.invalidName": "Geçerli bir kanal adı girin.",
+  "mobile.channel.thread.kicker": "Konu",
+  "mobile.channel.thread.replies": { other: "{count} yanıt" },
+  "mobile.channel.thread.openWithTime": "Konuyu aç: {replies}, sonuncusu {time}",
 } as const satisfies PartialTranslation<typeof source>;

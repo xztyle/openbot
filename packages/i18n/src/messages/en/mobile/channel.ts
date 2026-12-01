@@ -73,4 +73,7 @@ export const messages = defineMessages("mobile.channel", {
   "mobile.channel.form.delete": "Delete channel",
   "mobile.channel.form.unavailable": "Connect to a desktop server that supports channels to make changes.",
   "mobile.channel.form.invalidName": "Enter a valid channel name.",
+  "mobile.channel.thread.kicker": "Thread",
+  "mobile.channel.thread.replies": { one: "{count} reply", other: "{count} replies" },
+  "mobile.channel.thread.openWithTime": "Open thread: {replies}, last at {time}",
 });

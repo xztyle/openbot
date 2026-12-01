@@ -41,8 +41,8 @@ import { ROUTINE_RESULTS_CAPABILITY } from "@openbot/contracts/team-protocol/rou
 import { SHARED_TABLES_CAPABILITY } from "@openbot/contracts/team-protocol/shared-tables-v1";
 import { SIGN_IN_RELAY_CAPABILITY } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { SKILLS_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/skills-admin-v1";
+import { teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
-import { TEAM_PROTOCOL_V3 } from "@openbot/contracts/team-protocol/v3";
 import { sourceText } from "@openbot/i18n/source";
 import {
   createRemoteAccountRefresh,
@@ -61,7 +61,7 @@ import {
 import { verifyEd25519Base64Url } from "@openbot/team-client/ed25519";
 import { createFocusUsePing } from "@openbot/team-client/focus-use";
 import { createHostedServerWake, WAKE_RECONNECT_DELAY_MS } from "@openbot/team-client/hosted-server-wake";
-import type { RemoteFileUpload } from "@openbot/team-client/remote-peer";
+import { REMOTE_PEER_PROTOCOLS, type RemoteFileUpload } from "@openbot/team-client/remote-peer";
 import { updateHostIdentity } from "@openbot/team-client/team-admin-requests";
 import {
   deleteAgent,
@@ -217,7 +217,11 @@ function startWorkspaceReads(client: RemoteTeamTransportRef, capabilities: reado
   const sections = capabilities.includes(SIDEBAR_LAYOUT_CAPABILITY)
     ? client.request("GET", TEAM_API_ROUTES.sidebarLayout.state, decodeSidebarLayout)
     : null;
-  const agents = client.request("GET", TEAM_API_ROUTES.agents.all, decodeAgentSummaries);
+  const agents = client.request("GET", TEAM_API_ROUTES.agents.all, (value) =>
+    decodeAgentSummaries(value, (count) =>
+      supportLog.add("warn", "connection", `${count} agent(s) of the server could not be read and are not shown`),
+    ),
+  );
   // The hidden list loads with the agents, so a hidden agent does not show for a moment.
   const hidden = readHostHiddenAgents(
     (method, path, decode, body) => client.request(method, path, decode, body),
@@ -749,7 +753,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         "connection",
         `${serverId} host OpenBot ${compatibility.appVersion}, protocol ${compatibility.protocol.minimum}-${compatibility.protocol.maximum}, capabilities: ${compatibility.capabilities.join(" ")}`,
       );
-      if (compatibility.protocol.minimum > TEAM_PROTOCOL_V3 || compatibility.protocol.maximum < TEAM_PROTOCOL_V3) {
+      if (teamProtocolUpdateDirection(REMOTE_PEER_PROTOCOLS, compatibility.protocol)) {
         throw new Error(sourceText("error.remote.mobileUpdateRequired"));
       }
       serverCapabilities.current.set(serverId, compatibility.capabilities);

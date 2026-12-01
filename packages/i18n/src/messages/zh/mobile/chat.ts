@@ -372,4 +372,6 @@ export const messages = {
   "mobile.chat.channelWork.waiting": "在 {channel} 中等你处理",
   "mobile.chat.channelWork.open": "{label}。打开该频道。",
   "mobile.chat.viewOnly": "你只能查看该助手。",
+  "mobile.chat.question.pickSeveral": "选择一项或多项",
+  "mobile.chat.question.sendPicks": { other: "发送 {count} 项" },
 } as const satisfies PartialTranslation<typeof source>;

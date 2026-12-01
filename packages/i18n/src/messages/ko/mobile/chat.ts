@@ -378,4 +378,6 @@ export const messages = {
   "mobile.chat.channelWork.waiting": "{channel}에서 확인을 기다리는 중",
   "mobile.chat.channelWork.open": "{label}. 채널을 열어요.",
   "mobile.chat.viewOnly": "이 에이전트는 볼 수만 있어요.",
+  "mobile.chat.question.pickSeveral": "하나 이상 고르세요",
+  "mobile.chat.question.sendPicks": { other: "{count}개 보내기" },
 } as const satisfies PartialTranslation<typeof source>;

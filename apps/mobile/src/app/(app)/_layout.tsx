@@ -254,6 +254,16 @@ function AuthenticatedStack() {
           }}
         />
         <Stack.Screen
+          name="channel-thread/[channelId]"
+          options={{
+            animation: pushAnimation,
+            contentStyle: { backgroundColor: background },
+            fullScreenGestureEnabled: false,
+            gestureEnabled: true,
+            headerShown: false,
+          }}
+        />
+        <Stack.Screen
           name="channel-info/[channelId]"
           options={{
             contentStyle: { backgroundColor: sheetBackground },

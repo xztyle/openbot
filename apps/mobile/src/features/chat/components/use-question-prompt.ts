@@ -8,6 +8,8 @@ interface PromptState {
   scope: string;
   index: number;
   answers: Record<string, string[]>;
+  /** The ticked options of each multi-select question, before the person sends them. */
+  picks: Record<string, string[]>;
   drafts: Record<string, string>;
   pending: boolean;
   failedAnswers: Record<string, string[]> | null;
@@ -21,6 +23,7 @@ function initialState(scope: string): PromptState {
     scope,
     index: 0,
     answers: {},
+    picks: {},
     drafts: {},
     pending: false,
     failedAnswers: null,
@@ -83,8 +86,30 @@ export function useQuestionPrompt(
     if (next === null) void submit(answers);
   }
 
+  /** The ticked options in the order the question lists them, as the desktop sends them. */
+  const picked = question
+    ? (question.options ?? [])
+        .map((option) => option.label)
+        .filter((label) => state.picks[question.id]?.includes(label))
+    : [];
+
+  function togglePick(label: string): void {
+    if (disabled || !question?.multiSelect) return;
+    const current = state.picks[question.id] ?? [];
+    const next = current.includes(label) ? current.filter((item) => item !== label) : [...current, label];
+    void haptics.selection();
+    update({ picks: { ...state.picks, [question.id]: next } });
+  }
+
   return {
     messageId: message?.id,
+    picked,
+    togglePick,
+    /** Sends the ticked options of a multi-select question, and a typed answer after them. */
+    sendPicks: (typed?: string) => {
+      const values = typed ? [...picked, typed] : picked;
+      if (values.length > 0) answer(values);
+    },
     index: state.index,
     question,
     resolution,

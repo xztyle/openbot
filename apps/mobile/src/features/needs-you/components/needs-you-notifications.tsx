@@ -1,6 +1,10 @@
 import type { AgentAttentionItem } from "@openbot/contracts/ipc";
 import type { OwnerAwayState } from "@openbot/contracts/team-protocol/owner-away-v1";
-import { planNeedsYouReminders } from "@openbot/team-client/needs-you-reminders";
+import {
+  NEEDS_YOU_REMINDER_LIMIT,
+  NEEDS_YOU_REMINDER_PREFIX,
+  planNeedsYouReminders,
+} from "@openbot/team-client/needs-you-reminders";
 import { answerTicket, ticketAnswers, ticketMessage } from "@openbot/team-client/ticket-answers";
 import * as Crypto from "expo-crypto";
 import * as Notifications from "expo-notifications";
@@ -43,71 +47,96 @@ const ACTION_WAIT_MS = 20_000;
 export function NeedsYouNotifications() {
   const all = useAllAttentionItems();
   const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
-  const online = useMobileWorkspaceSelector((workspace) => workspace.activeServer.state === "online");
+  // The ids of every server, and of the online ones, as text, so the effects run only when they change.
+  const serverIds = useMobileWorkspaceSelector((workspace) => workspace.servers.map((server) => server.id).join("\n"));
+  const onlineIds = useMobileWorkspaceSelector((workspace) =>
+    workspace.servers
+      .filter((server) => server.state === "online")
+      .map((server) => server.id)
+      .join("\n"),
+  );
   const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const preference = usePushNotificationPreference();
   const foreground = useAppForeground();
-  const [away, setAway] = useState<{ serverId: string; state: OwnerAwayState | null; at: number } | null>(null);
+  const [away, setAway] = useState<ReadonlyMap<string, AwayRead>>(new Map());
 
-  // The owner's quiet hours and focus, for the times of the reminders.
+  // The owner's quiet hours and focus on each server, for the times of the reminders.
   useEffect(() => {
-    if (!online || !foreground) return;
-    if (away?.serverId === activeServerId && Date.now() - away.at < OWNER_AWAY_REFRESH_MS) return;
+    if (!foreground || !onlineIds) return;
     let current = true;
-    void actions.loadOwnerAway(activeServerId).then((state) => {
-      if (!current) return;
-      setAway({ serverId: activeServerId, state, at: Date.now() });
-      try {
-        const quiet = state?.settings.quietHours;
-        // A zone of null is the server's zone.
-        writeQuietHoursFile(quiet ? { ...quiet, timeZone: quiet.timeZone ?? state?.systemTimezone ?? null } : null);
-      } catch {
-        // Without the file, the extension's reminders do not wait for quiet hours; the app's do.
-      }
-    });
+    for (const serverId of onlineIds.split("\n")) {
+      const known = away.get(serverId);
+      if (known && Date.now() - known.at < OWNER_AWAY_REFRESH_MS) continue;
+      void actions.loadOwnerAway(serverId).then((state) => {
+        if (!current) return;
+        setAway((all) => new Map(all).set(serverId, { state, at: Date.now() }));
+        // The notification extension reads one file: the quiet hours of the server in use.
+        if (serverId === activeServerId) writeQuietHours(state);
+      });
+    }
     return () => {
       current = false;
     };
-  }, [online, foreground, activeServerId, actions, away]);
+  }, [onlineIds, foreground, activeServerId, actions, away]);
 
-  // The plan follows the list: an answered item loses its reminders, a new one gets them.
-  const list = all[activeServerId];
+  // The plan follows the lists: an answered item loses its reminders, a new one gets them.
   useEffect(() => {
-    // Before the host sends its list, the phone keeps the reminders it has, also the extension's.
-    if (!preference.ready || list === undefined) return;
+    if (!preference.ready) return;
     const timer = setTimeout(() => {
-      const setting = serverNotificationSetting(preference, activeServerId);
       const now = Date.now();
-      const off =
-        !preference.enabled ||
-        preference.permission === "denied" ||
-        setting.level === "nothing" ||
-        mutedUntil(setting, now) !== null;
-      if (off) {
+      if (!preference.enabled || preference.permission === "denied") {
         void cancelNeedsYouReminders().catch(() => undefined);
         return;
       }
-      const state = away?.serverId === activeServerId ? away.state : null;
-      const plan = planNeedsYouReminders({
-        items: list.map((item) => ({ serverId: activeServerId, item })),
-        now,
-        quietHours: state?.settings.quietHours ?? null,
-        focusUntil: state?.focusUntil ?? null,
-        // Quiet hours without a zone follow the server's zone.
-        localTimeZone: state?.systemTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-      });
-      const agentName = (_serverId: string, agentId: string) =>
-        read().agents.find((agent) => agent.id === agentId)?.name ??
+      const servers = serverIds ? serverIds.split("\n") : [];
+      // Before a host sends its list, the phone keeps the reminders it has for it, also the extension's.
+      const waiting = servers.filter((serverId) => all[serverId] === undefined);
+      const plan = servers
+        .flatMap((serverId) => {
+          const list = all[serverId];
+          const setting = serverNotificationSetting(preference, serverId);
+          if (!list || setting.level === "nothing" || mutedUntil(setting, now) !== null) return [];
+          const state = away.get(serverId)?.state ?? null;
+          return planNeedsYouReminders({
+            items: list.map((item) => ({ serverId, item })),
+            now,
+            quietHours: state?.settings.quietHours ?? null,
+            focusUntil: state?.focusUntil ?? null,
+            // Quiet hours without a zone follow the server's zone.
+            localTimeZone: state?.systemTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+          });
+        })
+        .sort((left, right) => left.at - right.at)
+        .slice(0, NEEDS_YOU_REMINDER_LIMIT);
+      const agentName = (serverId: string, agentId: string) =>
+        read().agents.find((agent) => agent.serverId === serverId && agent.id === agentId)?.name ??
         currentText().t("mobile.workspace.needsYou.unknownAgent");
       const sound = registeredSound(preference);
-      void scheduleNeedsYouReminders(plan, agentName, sound === "none" ? null : sound).catch(() => undefined);
+      const keep = (id: string) =>
+        waiting.some((serverId) => id.startsWith(`${NEEDS_YOU_REMINDER_PREFIX}${serverId}:`));
+      void scheduleNeedsYouReminders(plan, agentName, sound === "none" ? null : sound, keep).catch(() => undefined);
     }, PLAN_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [list, preference, activeServerId, away, read]);
+  }, [all, serverIds, preference, away, read]);
 
   useNeedsYouActions(activeServerId);
   return null;
+}
+
+interface AwayRead {
+  state: OwnerAwayState | null;
+  at: number;
+}
+
+function writeQuietHours(state: OwnerAwayState | null): void {
+  try {
+    const quiet = state?.settings.quietHours;
+    // A zone of null is the server's zone.
+    writeQuietHoursFile(quiet ? { ...quiet, timeZone: quiet.timeZone ?? state?.systemTimezone ?? null } : null);
+  } catch {
+    // Without the file, the extension's reminders do not wait for quiet hours; the app's do.
+  }
 }
 
 /** The responses already handled, so a remount does not answer twice. */
@@ -138,7 +167,9 @@ function useNeedsYouActions(activeServerId: string) {
     if (handled.has(key)) return;
     handled.add(key);
     const data = needsYouReminderData(response.notification.request.content.data);
-    if (!data || data.serverId !== activeServerId) return;
+    if (!data) return;
+    // A reminder of another server opens that server, then answers there.
+    if (data.serverId !== activeServerId) actions.selectServer(data.serverId);
     const openChat = () =>
       whenUnlocked(() => router.navigate({ pathname: "/chat/[agentId]", params: { agentId: data.agentId } }));
     if (action === NEEDS_YOU_ACTIONS.sendBack) {

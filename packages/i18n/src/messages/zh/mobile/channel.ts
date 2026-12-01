@@ -74,4 +74,7 @@ export const messages = {
   "mobile.channel.form.delete": "删除频道",
   "mobile.channel.form.unavailable": "请连接到支持频道的桌面服务器后再进行更改。",
   "mobile.channel.form.invalidName": "请输入有效的频道名称。",
+  "mobile.channel.thread.kicker": "话题",
+  "mobile.channel.thread.replies": { other: "{count} 条回复" },
+  "mobile.channel.thread.openWithTime": "打开话题：{replies}，最后一条于 {time}",
 } as const satisfies PartialTranslation<typeof source>;

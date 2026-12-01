@@ -75,4 +75,7 @@ export const messages = {
   "mobile.channel.form.delete": "チャンネルを削除",
   "mobile.channel.form.unavailable": "変更するには、チャンネルに対応したデスクトップサーバーに接続してください。",
   "mobile.channel.form.invalidName": "有効なチャンネル名を入力してください。",
+  "mobile.channel.thread.kicker": "スレッド",
+  "mobile.channel.thread.replies": { other: "返信 {count} 件" },
+  "mobile.channel.thread.openWithTime": "スレッドを開く: {replies}、最新 {time}",
 } as const satisfies PartialTranslation<typeof source>;

@@ -376,4 +376,6 @@ export const messages = {
   "mobile.chat.channelWork.waiting": "{channel} であなたを待っています",
   "mobile.chat.channelWork.open": "{label}。チャンネルを開きます。",
   "mobile.chat.viewOnly": "このエージェントは表示のみできます。",
+  "mobile.chat.question.pickSeveral": "1つ以上選んでください",
+  "mobile.chat.question.sendPicks": { other: "{count} 件を送信" },
 } as const satisfies PartialTranslation<typeof source>;

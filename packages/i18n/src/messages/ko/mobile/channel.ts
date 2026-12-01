@@ -74,4 +74,7 @@ export const messages = {
   "mobile.channel.form.delete": "채널 삭제",
   "mobile.channel.form.unavailable": "변경하려면 채널을 지원하는 데스크톱 서버에 연결해 주세요.",
   "mobile.channel.form.invalidName": "올바른 채널 이름을 입력해 주세요.",
+  "mobile.channel.thread.kicker": "스레드",
+  "mobile.channel.thread.replies": { other: "답글 {count}개" },
+  "mobile.channel.thread.openWithTime": "스레드 열기: {replies}, 마지막 {time}",
 } as const satisfies PartialTranslation<typeof source>;

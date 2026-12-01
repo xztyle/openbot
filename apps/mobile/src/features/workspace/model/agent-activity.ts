@@ -188,7 +188,11 @@ export function reduceAgentActivity(
       reason: kept,
     });
   }
-  if (event.type === "agent-input-resolved") {
+  // A takeover that ends (done, declined, or answered on another device) ends its wait, as an answer does.
+  if (
+    event.type === "agent-input-resolved" ||
+    (event.type === "browser-takeover-resolved" && current[event.agentId]?.reason === "takeover")
+  ) {
     const activity = current[event.agentId];
     if (activity) {
       return withActivity(current, event.agentId, {

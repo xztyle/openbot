@@ -86,7 +86,8 @@ export function decodeAgent(value: unknown): RemoteAgent {
     provider: isAgentProvider(value.provider) ? value.provider : undefined,
     // A provider of a newer host stays on the agent: the host still runs it.
     foreignProvider: isAgentProviderRef(value.provider) ? foreignProvider(value.provider) : undefined,
-    model: isAgentModel(value.model) ? value.model : undefined,
+    // A model id of a newer host stays: the phone shows it and never sends it back unchanged.
+    model: isAgentModel(value.model) || (isString(value.model) && value.model.length <= 300) ? value.model : undefined,
     reasoningEffort: isReasoningEffort(value.reasoningEffort) ? value.reasoningEffort : undefined,
     notifications: isBoolean(value.notifications) ? value.notifications : undefined,
     workspacePath: isString(value.workspacePath) && value.workspacePath ? value.workspacePath : undefined,
@@ -98,9 +99,21 @@ export function decodeAgent(value: unknown): RemoteAgent {
   };
 }
 
-export function decodeAgentSummaries(value: unknown): RemoteAgent[] {
+/**
+ * The agents of a host. An agent that this build cannot read is left out, so one agent of a newer
+ * host does not keep the phone from loading the others. `onSkipped` counts the ones left out.
+ */
+export function decodeAgentSummaries(value: unknown, onSkipped?: (count: number) => void): RemoteAgent[] {
   if (!Array.isArray(value)) throw new Error("The server returned an invalid agent list.");
-  return value.map(decodeAgent);
+  const agents = value.flatMap((item) => {
+    try {
+      return [decodeAgent(item)];
+    } catch {
+      return [];
+    }
+  });
+  if (agents.length < value.length) onSkipped?.(value.length - agents.length);
+  return agents;
 }
 
 export function decodeConversationReads(value: unknown): Record<string, { unreadCount: number }> {

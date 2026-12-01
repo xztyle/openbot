@@ -94,6 +94,7 @@ import { ChatMessageActions } from "./chat-message-actions";
 import { ChatMessageGesture } from "./chat-message-gesture";
 import { ChatOutboxStatus, OutboxMessageMenu, type OutboxRowStatus } from "./chat-outbox-status";
 import { ChatSelectableText } from "./chat-selectable-text";
+import { ChatThreadReplies } from "./chat-thread-replies";
 import { HistoryShownContext } from "./use-history-shown";
 import { useReplyHaptics } from "./use-reply-haptics";
 
@@ -273,6 +274,8 @@ interface ChatMessageListProps {
   onSelectStarter: (value: string) => void;
   onRetryHistory: () => void;
   onReply?: (message: ChatBubbleMessage) => void;
+  /** Opens the thread of a channel message that has replies. */
+  onOpenThread?: (message: ChatBubbleMessage) => void;
   /** Sets the reader's reaction on a message. `null` removes it. */
   onReact?: (message: ChatBubbleMessage, emoji: string | null) => Promise<void>;
   /** The message whose text the reader selects in its bubble. */
@@ -330,6 +333,7 @@ interface MessageRowShared {
   markRevealed: (id: string) => void;
   replyHaptics: ReturnType<typeof useReplyHaptics>;
   canReply: boolean;
+  canOpenThread: boolean;
   canReact: boolean;
   canSelectText: boolean;
   canSelectQuestion: boolean;
@@ -337,6 +341,7 @@ interface MessageRowShared {
   listWidth: number;
   actions: {
     reply: (message: ChatBubbleMessage) => void;
+    openThread: (message: ChatBubbleMessage) => void;
     selectQuestion: (messageId: string) => void;
     react: (message: ChatBubbleMessage, emoji: string | null) => Promise<void>;
     selectText: (message: ChatBubbleMessage) => void;
@@ -752,6 +757,13 @@ const MessageRow = memo(function MessageRow({
           selecting={selecting}
         />
       ) : null}
+      {bubble && message.thread && shared.canOpenThread ? (
+        <ChatThreadReplies
+          align={message.author === "user" ? "end" : "start"}
+          thread={message.thread}
+          onPress={() => actions.openThread(message)}
+        />
+      ) : null}
     </View>
   );
 });
@@ -931,6 +943,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onSelectStarter,
   onRetryHistory,
   onReply,
+  onOpenThread,
   onReact,
   selectingMessageId = null,
   onSelectText,
@@ -1087,16 +1100,26 @@ export const ChatMessageList = memo(function ChatMessageList({
   const selectionArea = useRef<ViewInstance | null>(null);
   const actionHandlers = useRef({
     onReply,
+    onOpenThread,
     onReact,
     onSelectText,
     onSelectionChange,
     onNativeSelection,
     onSelectQuestion,
   });
-  actionHandlers.current = { onReply, onReact, onSelectText, onSelectionChange, onNativeSelection, onSelectQuestion };
+  actionHandlers.current = {
+    onReply,
+    onOpenThread,
+    onReact,
+    onSelectText,
+    onSelectionChange,
+    onNativeSelection,
+    onSelectQuestion,
+  };
   const actions = useMemo<MessageRowShared["actions"]>(
     () => ({
       reply: (message) => actionHandlers.current.onReply?.(message),
+      openThread: (message) => actionHandlers.current.onOpenThread?.(message),
       selectQuestion: (messageId) => actionHandlers.current.onSelectQuestion?.(messageId),
       react: async (message, emoji) => actionHandlers.current.onReact?.(message, emoji),
       selectText: (message) => actionHandlers.current.onSelectText?.(message),
@@ -1138,6 +1161,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   // The parent passes new handler functions on each render. The rows call them through
   // `actionHandlers`, so only their presence keeps `shared`, and every row, from rendering again.
   const canReply = Boolean(onReply);
+  const canOpenThread = Boolean(onOpenThread);
   const canReact = Boolean(onReact);
   const canSelectText = Boolean(onSelectText);
   const canSelectQuestion = Boolean(onSelectQuestion);
@@ -1166,6 +1190,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       markRevealed,
       replyHaptics,
       canReply,
+      canOpenThread,
       canReact,
       canSelectText,
       canSelectQuestion,
@@ -1193,6 +1218,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       markRevealed,
       replyHaptics,
       canReply,
+      canOpenThread,
       canReact,
       canSelectText,
       canSelectQuestion,

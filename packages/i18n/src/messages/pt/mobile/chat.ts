@@ -384,4 +384,6 @@ export const messages = {
   "mobile.chat.channelWork.waiting": "Esperando por você em {channel}",
   "mobile.chat.channelWork.open": "{label}. Abre o canal.",
   "mobile.chat.viewOnly": "Você só pode visualizar este agente.",
+  "mobile.chat.question.pickSeveral": "Escolha uma ou mais",
+  "mobile.chat.question.sendPicks": { one: "Enviar {count} opção", other: "Enviar {count} opções" },
 } as const satisfies PartialTranslation<typeof source>;

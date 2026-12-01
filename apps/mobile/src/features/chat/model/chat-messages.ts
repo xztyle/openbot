@@ -76,6 +76,8 @@ export type ChatMessage =
       createdAt?: string;
       /** The reactions on the message: the reader's own and the agents'. */
       reactions?: readonly ConversationReaction[];
+      /** The replies in the thread of a channel message. */
+      thread?: { replyCount: number; lastReplyAt: string };
     }
   /** The task list of an agent plan. The header is `heading` when set, else a catalog title. */
   | {
@@ -583,6 +585,9 @@ function projectChannelMessage(
     ...visualReply(entry.message),
     imageGeneration: entry.message.imageGeneration,
     createdAt: entry.message.createdAt,
+    ...(entry.threadSummary?.replyCount
+      ? { thread: { replyCount: entry.threadSummary.replyCount, lastReplyAt: entry.threadSummary.lastReplyAt } }
+      : {}),
   };
 }
 

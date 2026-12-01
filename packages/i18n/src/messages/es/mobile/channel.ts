@@ -75,4 +75,7 @@ export const messages = {
   "mobile.channel.form.delete": "Eliminar canal",
   "mobile.channel.form.unavailable": "Conéctate a un servidor de escritorio que admita canales para hacer cambios.",
   "mobile.channel.form.invalidName": "Ingresa un nombre de canal válido.",
+  "mobile.channel.thread.kicker": "Hilo",
+  "mobile.channel.thread.replies": { one: "{count} respuesta", other: "{count} respuestas" },
+  "mobile.channel.thread.openWithTime": "Abrir hilo: {replies}, la última a las {time}",
 } as const satisfies PartialTranslation<typeof source>;

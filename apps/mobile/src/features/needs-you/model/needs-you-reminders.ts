@@ -137,12 +137,14 @@ export async function cancelNeedsYouReminders(): Promise<void> {
 
 /**
  * Replaces the scheduled reminders with `plan`. `agentName` names the agent of an item; `sound` is the
- * phone's notification sound, or `null` for silent reminders.
+ * phone's notification sound, or `null` for silent reminders. A reminder that `keep` accepts stays,
+ * such as one of a server whose list has not come yet.
  */
 export async function scheduleNeedsYouReminders(
   plan: readonly NeedsYouReminder[],
   agentName: (serverId: string, agentId: string) => string,
   sound: NotificationSound | null,
+  keep: (id: string) => boolean = () => false,
 ): Promise<void> {
   await registerNeedsYouCategories();
   const text = currentText();
@@ -150,7 +152,7 @@ export async function scheduleNeedsYouReminders(
   const wanted = new Set(plan.map((reminder) => reminder.id));
   for (const id of await scheduledReminderIds()) {
     // A reminder of the same item at the same step is the same: it keeps its time.
-    if (!wanted.has(id)) await Notifications.cancelScheduledNotificationAsync(id);
+    if (!wanted.has(id) && !keep(id)) await Notifications.cancelScheduledNotificationAsync(id);
   }
   const kept = new Set(await scheduledReminderIds());
   for (const reminder of plan) {

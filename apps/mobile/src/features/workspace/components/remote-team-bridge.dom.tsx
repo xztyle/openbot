@@ -1,7 +1,7 @@
 "use dom";
 
-import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
+import { hostRefusal } from "@openbot/team-client/host-refusal";
 import {
   createRemoteTeamPeer,
   decodeRemoteTeamCommand,
@@ -41,13 +41,6 @@ interface RemoteTeamBridgeProps extends RemoteTeamPeerActions {
  */
 const KNOWN_COMMAND_LIMIT = 1_000;
 
-/** The host's own error text for a refused request, such as a view the host cannot open. */
-function requestError(body: unknown): string {
-  return isDynamicRecord(body) && isString(body.error) && body.error
-    ? body.error
-    : sourceText("error.remote.serverRequestFailed");
-}
-
 export default function RemoteTeamBridge({
   ref,
   active,
@@ -83,7 +76,8 @@ export default function RemoteTeamBridge({
           body: body ?? {},
         });
         if (!result.ok) throw new Error(result.error ?? sourceText("error.remote.serverRequestFailed"));
-        if (result.status !== undefined && result.status >= 400) throw new Error(requestError(result.body));
+        if (result.status !== undefined && result.status >= 400)
+          throw new Error(hostRefusal(result.status, result.body) ?? sourceText("error.remote.serverRequestFailed"));
         return result.body;
       },
       (event) => void browserViewEvent.current?.(event),

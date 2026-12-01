@@ -80,4 +80,12 @@ export const messages = {
   "mobile.channel.form.unavailable":
     "Aby wprowadzić zmiany, połącz się z serwerem desktopowym, który obsługuje kanały.",
   "mobile.channel.form.invalidName": "Wpisz prawidłową nazwę kanału.",
+  "mobile.channel.thread.kicker": "Wątek",
+  "mobile.channel.thread.replies": {
+    one: "{count} odpowiedź",
+    few: "{count} odpowiedzi",
+    many: "{count} odpowiedzi",
+    other: "{count} odpowiedzi",
+  },
+  "mobile.channel.thread.openWithTime": "Otwórz wątek: {replies}, ostatnia o {time}",
 } as const satisfies PartialTranslation<typeof source>;

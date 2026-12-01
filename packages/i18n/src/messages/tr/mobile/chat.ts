@@ -386,4 +386,6 @@ export const messages = {
   "mobile.chat.channelWork.waiting": "{channel} kanalında sizi bekliyor",
   "mobile.chat.channelWork.open": "{label}. Kanalı açar.",
   "mobile.chat.viewOnly": "Bu ajanı yalnızca görüntüleyebilirsiniz.",
+  "mobile.chat.question.pickSeveral": "Bir veya daha fazlasını seçin",
+  "mobile.chat.question.sendPicks": { other: "{count} seçimi gönder" },
 } as const satisfies PartialTranslation<typeof source>;

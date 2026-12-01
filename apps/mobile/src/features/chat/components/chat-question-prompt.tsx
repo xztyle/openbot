@@ -73,6 +73,7 @@ export function ChatQuestionPrompt({
   if (!controller?.question) return null;
   const { question, index, disabled, pending, failedAnswers, setIndex, answer, submit, replyInChat, setReplyInChat } =
     controller;
+  const multiSelect = question.multiSelect === true;
 
   return (
     <View
@@ -123,38 +124,51 @@ export function ChatQuestionPrompt({
         </View>
       ) : null}
       <View>
-        {question.options?.map((option, optionIndex) => (
-          <Button
-            key={option.label}
-            variant="ghost"
-            isDisabled={disabled}
-            accessibilityLabel={option.label}
-            className="h-auto min-h-12 justify-start rounded-[18px] px-2 py-2"
-            onPress={() => {
-              void haptics.selection();
-              answer([option.label]);
-            }}
-          >
-            <View
-              className="w-10 self-stretch items-center justify-center rounded-xl bg-control"
-              style={{ borderCurve: "continuous" }}
+        {question.options?.map((option, optionIndex) => {
+          const ticked = multiSelect && controller.picked.includes(option.label);
+          return (
+            <Button
+              key={option.label}
+              variant="ghost"
+              isDisabled={disabled}
+              accessibilityLabel={option.label}
+              accessibilityRole={multiSelect ? "checkbox" : "button"}
+              accessibilityState={multiSelect ? { checked: ticked, disabled } : { disabled }}
+              className={`h-auto min-h-12 justify-start rounded-[18px] px-2 py-2 ${ticked ? "bg-control/60" : ""}`}
+              onPress={() => {
+                if (multiSelect) {
+                  controller.togglePick(option.label);
+                  return;
+                }
+                void haptics.selection();
+                answer([option.label]);
+              }}
             >
-              <Typography type="body-sm" weight="medium" className="text-text-secondary">
-                {String.fromCharCode(65 + optionIndex)}
-              </Typography>
-            </View>
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Typography type="body-sm" weight="medium">
-                {option.label}
-              </Typography>
-              {option.description ? (
-                <Typography type="body-xs" className="text-text-secondary">
-                  {option.description}
+              <View
+                className={`w-10 self-stretch items-center justify-center rounded-xl ${ticked ? "bg-accent" : "bg-control"}`}
+                style={{ borderCurve: "continuous" }}
+              >
+                {ticked ? (
+                  <Check color={String(accentForeground)} size={18} />
+                ) : (
+                  <Typography type="body-sm" weight="medium" className="text-text-secondary">
+                    {String.fromCharCode(65 + optionIndex)}
+                  </Typography>
+                )}
+              </View>
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Typography type="body-sm" weight="medium">
+                  {option.label}
                 </Typography>
-              ) : null}
-            </View>
-          </Button>
-        ))}
+                {option.description ? (
+                  <Typography type="body-xs" className="text-text-secondary">
+                    {option.description}
+                  </Typography>
+                ) : null}
+              </View>
+            </Button>
+          );
+        })}
         {question.isSecret ? null : (
           // One more answer row, so it reads as a choice like the options above. The composer
           // answers only after this choice, so a message typed meanwhile still goes to the chat,
@@ -189,9 +203,26 @@ export function ChatQuestionPrompt({
           <Typography type="body-xs" className="flex-1 text-text-secondary">
             {t("mobile.chat.question.orTypeAnswer")}
           </Typography>
+        ) : multiSelect ? (
+          <Typography type="body-xs" className="flex-1 text-text-secondary">
+            {t("mobile.chat.question.pickSeveral")}
+          </Typography>
         ) : (
           <View className="flex-1" />
         )}
+        {multiSelect ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            isDisabled={disabled || controller.picked.length === 0}
+            onPress={() => {
+              void haptics.selection();
+              controller.sendPicks();
+            }}
+          >
+            <Button.Label>{t("mobile.chat.question.sendPicks", { count: controller.picked.length })}</Button.Label>
+          </Button>
+        ) : null}
         <Button
           variant="ghost"
           size="sm"

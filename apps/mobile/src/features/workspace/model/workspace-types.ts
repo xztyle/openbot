@@ -1,3 +1,4 @@
+import type { AgentFaceSkin, AgentFaceStyle } from "@openbot/contracts/agent-face";
 import type { AttachmentSupport } from "@openbot/contracts/attachment-files";
 import type { EventCheck, EventCheckExecution } from "@openbot/contracts/event-checks";
 import type {
@@ -8,6 +9,7 @@ import type {
   AgentAdminSettings,
   AgentAnalytics,
   AgentAnalyticsInput,
+  AgentCreator,
   AgentHostSettings,
   AgentMemory,
   AgentMemorySelectionState,
@@ -102,7 +104,7 @@ import type { RemoteConnectionFailure, RemoteRecoveryStatus, RemoteTeamDirectory
 import type { PlanLimits } from "@openbot/team-client/plan-limits";
 import type { RemoteFileUpload } from "@openbot/team-client/remote-peer";
 import type { MessagingConnectorPage } from "@openbot/team-client/team-admin-requests";
-import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
+import type { TeamApiRequest, TeamChannelsApi } from "@openbot/team-client/team-api-requests";
 import type { MobileBrowserTab } from "@/features/browser/model/browser-tabs";
 import type { BrowserViewBridgeEvent, RemoteBrowserViewSession } from "@/features/browser/model/browser-view-bridge";
 import type { MobileChannelStore } from "@/features/channels/model/channel-store";
@@ -165,6 +167,24 @@ export interface MobileAgent {
   avatarUrl?: string | null;
   avatarSeed: string;
   avatarHue: AvatarHue | null;
+  /** The thread id of the agent's current conversation on the host, if known. */
+  threadId?: string | null;
+  /** Atelier face style, re-roll seed, and skin tone overrides. */
+  faceStyle?: AgentFaceStyle;
+  faceSeed?: string;
+  faceSkin?: AgentFaceSkin;
+  /** Background agents stay quiet unless explicitly asked. */
+  background?: boolean;
+  /** Explicit manager id in the org chart (`null` = top level, absent = falls back to creator). */
+  reportsToAgentId?: string | null;
+  /** Agent that created this agent via `create_agent`. */
+  createdBy?: AgentCreator;
+  /** Automatic model selection policy (`"auto"` when enabled, absent for fixed). */
+  modelPolicy?: "auto";
+  /** Playbook role shared across agents of the same role. */
+  playbookRole?: string;
+  /** ISO timestamp when this agent was put to sleep, if sleeping. */
+  sleepingSince?: string;
   /** The Marketplace listing the agent was added from, and the listing version it has. */
   marketplaceSource?: { listingId: string; version: number } | undefined;
 }
@@ -624,6 +644,8 @@ export interface MobileWorkspaceContextValue {
   toggleAgentPin: (agentId: string) => ToggleAgentPinResult;
   /** Bound Team API requester for a server (defaults to the active server). */
   teamApi: (serverId?: string) => TeamApiRequest;
+  /** Bound `TeamChannelsApi` (46 channel and workspace routes) for a server. */
+  channelsApi: (serverId?: string) => TeamChannelsApi;
   /** Whether a server advertised `capability`. */
   hasServerCapability: (serverId: string, capability: string) => boolean;
   /** Whether a server advertised `fork-host-v1`. */

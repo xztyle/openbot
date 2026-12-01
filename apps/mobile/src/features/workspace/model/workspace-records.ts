@@ -1,8 +1,12 @@
+import { isAgentRole, isSleepingSince } from "@openbot/contracts/agent-efficiency";
+import { isAgentFaceSeed, isAgentFaceSkin, isAgentFaceStyle } from "@openbot/contracts/agent-face";
+import { isAgentManagerValue } from "@openbot/contracts/agent-org";
 import {
   type AgentSummary,
   type ClientAgentSummary,
   type ForeignProviderId,
   foreignProvider,
+  isAgentCreator,
   isAgentMarketplaceSource,
   isAgentModel,
   isAgentProvider,
@@ -27,7 +31,23 @@ export type RemoteAgent = Pick<
   Partial<
     Pick<
       AgentSummary,
-      "provider" | "model" | "reasoningEffort" | "avatarUrl" | "notifications" | "workspacePath" | "marketplaceSource"
+      | "provider"
+      | "model"
+      | "reasoningEffort"
+      | "avatarUrl"
+      | "notifications"
+      | "workspacePath"
+      | "marketplaceSource"
+      | "threadId"
+      | "faceStyle"
+      | "faceSeed"
+      | "faceSkin"
+      | "background"
+      | "reportsToAgentId"
+      | "createdBy"
+      | "modelPolicy"
+      | "playbookRole"
+      | "sleepingSince"
     >
   > & { foreignProvider?: ForeignProviderId | undefined };
 
@@ -49,6 +69,16 @@ export function projectAgent(serverId: string, agent: RemoteAgent): MobileAgent 
     avatarUrl: agent.avatarUrl ?? null,
     avatarSeed: agent.avatarSeed,
     avatarHue: agent.avatarHue,
+    ...(agent.threadId === undefined ? {} : { threadId: agent.threadId }),
+    ...(agent.faceStyle === undefined ? {} : { faceStyle: agent.faceStyle }),
+    ...(agent.faceSeed === undefined ? {} : { faceSeed: agent.faceSeed }),
+    ...(agent.faceSkin === undefined ? {} : { faceSkin: agent.faceSkin }),
+    ...(agent.background === undefined ? {} : { background: agent.background }),
+    ...(agent.reportsToAgentId === undefined ? {} : { reportsToAgentId: agent.reportsToAgentId }),
+    ...(agent.createdBy === undefined ? {} : { createdBy: agent.createdBy }),
+    ...(agent.modelPolicy === undefined ? {} : { modelPolicy: agent.modelPolicy }),
+    ...(agent.playbookRole === undefined ? {} : { playbookRole: agent.playbookRole }),
+    ...(agent.sleepingSince === undefined ? {} : { sleepingSince: agent.sleepingSince }),
     marketplaceSource: agent.marketplaceSource
       ? { listingId: agent.marketplaceSource.listingId, version: agent.marketplaceSource.version }
       : undefined,
@@ -95,6 +125,17 @@ export function decodeAgent(value: unknown): RemoteAgent {
     avatarUrl: isString(value.avatarUrl) ? value.avatarUrl : null,
     avatarSeed: value.avatarSeed,
     avatarHue: value.avatarHue,
+    threadId: isString(value.threadId) ? value.threadId : value.threadId === null ? null : undefined,
+    // Fork side-fields: drop unknown future values rather than failing the agent list.
+    faceStyle: isAgentFaceStyle(value.faceStyle) ? value.faceStyle : undefined,
+    faceSeed: isAgentFaceSeed(value.faceSeed) ? value.faceSeed : undefined,
+    faceSkin: isAgentFaceSkin(value.faceSkin) ? value.faceSkin : undefined,
+    background: isBoolean(value.background) ? value.background : undefined,
+    reportsToAgentId: isAgentManagerValue(value.reportsToAgentId) ? value.reportsToAgentId : undefined,
+    createdBy: isAgentCreator(value.createdBy) ? value.createdBy : undefined,
+    modelPolicy: value.modelPolicy === "auto" ? "auto" : undefined,
+    playbookRole: isAgentRole(value.playbookRole) ? value.playbookRole : undefined,
+    sleepingSince: isSleepingSince(value.sleepingSince) ? value.sleepingSince : undefined,
     // An older host sends no listing; a malformed one is left out rather than failing the agent list.
     marketplaceSource: isAgentMarketplaceSource(value.marketplaceSource) ? value.marketplaceSource : undefined,
   };
@@ -148,6 +189,13 @@ export function updateAgentPayload(input: UpdateAgentInput): TeamProtocolV2Json 
     ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
     ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
     ...(input.avatarHue === undefined ? {} : { avatarHue: input.avatarHue }),
+    ...(input.background === undefined ? {} : { background: input.background }),
+    ...(input.reportsToAgentId === undefined ? {} : { reportsToAgentId: input.reportsToAgentId }),
+    ...(input.faceStyle === undefined ? {} : { faceStyle: input.faceStyle }),
+    ...(input.faceSeed === undefined ? {} : { faceSeed: input.faceSeed }),
+    ...(input.faceSkin === undefined ? {} : { faceSkin: input.faceSkin }),
+    ...(input.modelPolicy === undefined ? {} : { modelPolicy: input.modelPolicy }),
+    ...(input.playbookRole === undefined ? {} : { playbookRole: input.playbookRole }),
   };
 }
 

@@ -1,5 +1,13 @@
 import type { PartialTranslation } from "../../message";
 import type { AppMobileMessages } from "../en/mobile";
+import { messages as agentSettings } from "./agentSettings";
+import { messages as backups } from "./backups";
+import { messages as billing } from "./billing";
+import { messages as connector } from "./connector";
+import { messages as efficiency } from "./efficiency";
+import { messages as files } from "./files";
+import { messages as insight } from "./insight";
+import { messages as mcp } from "./mcp";
 import { messages as mobileAgent } from "./mobile/agent";
 import { messages as mobileApp } from "./mobile/app";
 import { messages as mobileAppLock } from "./mobile/appLock";
@@ -17,13 +25,39 @@ import { messages as mobileSettings } from "./mobile/settings";
 import { messages as mobileShare } from "./mobile/share";
 import { messages as mobileShared } from "./mobile/shared";
 import { messages as mobileWorkspace } from "./mobile/workspace";
+import { messages as portfolio } from "./portfolio";
+import { messages as provider } from "./provider";
+import { messages as secrets } from "./secrets";
 import { shared } from "./shared";
 import { source } from "./source";
+import { messages as storageHygiene } from "./storageHygiene";
+import { messages as trust } from "./trust";
+import { messages as uiBlock } from "./uiBlock";
+import { messages as vault } from "./vault";
+import { messages as workflow } from "./workflow";
+import { messages as workspace } from "./workspace";
 
 /** The mobile catalog: shared keys, source text, and the mobile areas only. */
 export const itMobile = {
   ...shared,
   ...source,
+  ...agentSettings,
+  ...backups,
+  ...billing,
+  ...connector,
+  ...efficiency,
+  ...files,
+  ...insight,
+  ...mcp,
+  ...portfolio,
+  ...provider,
+  ...secrets,
+  ...storageHygiene,
+  ...trust,
+  ...uiBlock,
+  ...vault,
+  ...workflow,
+  ...workspace,
   ...mobileApp,
   ...mobileAppLock,
   ...mobileChat,

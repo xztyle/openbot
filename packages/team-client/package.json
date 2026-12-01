@@ -43,7 +43,17 @@
     "./event-check-templates-api": "./src/event-check-templates-api.ts",
     "./event-check-schedule": "./src/event-check-schedule.ts",
     "./chat-action-marker": "./src/chat-action-marker.ts",
-    "./portfolio-port": "./src/portfolio-port.ts"
+    "./portfolio-port": "./src/portfolio-port.ts",
+    "./device-storage-port": "./src/device-storage-port.ts",
+    "./foreground-poller": "./src/foreground-poller.ts",
+    "./efficiency-port": "./src/efficiency-port.ts",
+    "./trust-port": "./src/trust-port.ts",
+    "./untrusted-port": "./src/untrusted-port.ts",
+    "./storage-hygiene-port": "./src/storage-hygiene-port.ts",
+    "./browser-profiles-port": "./src/browser-profiles-port.ts",
+    "./workflow-client": "./src/workflow-client.ts",
+    "./host-feature-clients": "./src/host-feature-clients.ts",
+    "./provider-admin-client": "./src/provider-admin-client.ts"
   },
   "scripts": {
     "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"

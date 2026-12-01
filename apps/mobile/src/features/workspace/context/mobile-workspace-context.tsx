@@ -44,6 +44,7 @@ import { SIGN_IN_RELAY_CAPABILITY } from "@openbot/contracts/team-protocol/sign-
 import { SKILLS_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/skills-admin-v1";
 import { teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
+import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
 import { sourceText } from "@openbot/i18n/source";
 import {
   createRemoteAccountRefresh,
@@ -72,6 +73,8 @@ import {
   respondToBrowserSecret,
   respondToBrowserTakeover,
   type TeamApiRequest,
+  type TeamChannelsApi,
+  teamChannelsApi,
   uploadAttachmentDraft,
 } from "@openbot/team-client/team-api-requests";
 import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
@@ -562,6 +565,27 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       (method, path, decode, body, upload) =>
         request(method, path, decode, body, serverId, upload, onUploadProgress),
     [request],
+  );
+  /** Memoized `TeamChannelsApi` adapter per server, reading live server capabilities on each call. */
+  const channelsApiCache = useRef<{ source: typeof teamApi; map: Map<string, TeamChannelsApi> }>({
+    source: teamApi,
+    map: new Map(),
+  });
+  const channelsApi = useCallback(
+    (serverId?: string): TeamChannelsApi => {
+      if (channelsApiCache.current.source !== teamApi) {
+        channelsApiCache.current = { source: teamApi, map: new Map() };
+      }
+      const targetId = serverId ?? activeServerIdRef.current ?? "";
+      const existing = channelsApiCache.current.map.get(targetId);
+      if (existing) return existing;
+      const created = teamChannelsApi(teamApi(targetId), {
+        supportsWorkspace: () => hasCapability(serverCapabilities.current, targetId, WORKSPACE_CAPABILITY),
+      });
+      channelsApiCache.current.map.set(targetId, created);
+      return created;
+    },
+    [teamApi],
   );
 
   /** The open channels of each server that the routine calendar last read its owners from. */
@@ -1708,6 +1732,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           : "error";
       },
       teamApi: (serverId) => teamApi(serverId ?? currentActiveServer().id),
+      channelsApi: (serverId) => channelsApi(serverId ?? currentActiveServer().id),
       hasServerCapability: (serverId, capability) => hasCapability(serverCapabilities.current, serverId, capability),
       isForkHost: (serverId) =>
         hasCapability(serverCapabilities.current, serverId ?? currentActiveServer().id, FORK_HOST_CAPABILITY),
@@ -1756,6 +1781,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     hostRequests,
     request,
     teamApi,
+    channelsApi,
     queryClient,
     queryScope,
     directory,

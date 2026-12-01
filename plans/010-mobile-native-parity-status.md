@@ -27,30 +27,31 @@ rule); there are no feature branches.
 | 0.10 | An unreadable agent is left out (logged to the support log), not the whole list; model ids of a newer host are kept. | 77dc465b6 | type check |
 | 0.12 (part) | `toReversed()` replaced in `composer-lists.ts`. | 77dc465b6 | — |
 | 0.1 | No change needed: every host request id is a random UUID since 0875ae916 (`app-server-client.ts`, `pending-server-requests.ts`, takeovers). Approvals cannot collide on a current host. | — | code read |
-| 0.4 | Added shared `packages/team-client/src/chat-action-marker.ts` (`classifyConversationMarker`, `isCancelledByUser`), wired `src/renderer/src/app-message-projection.ts`, projected system markers and cancelled user queue rows in `apps/mobile/src/features/chat/model/chat-messages.ts`, and rendered them in `chat-system-marker.tsx` / `chat-message-list.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, `team-client` + `renderer` + `i18n` typechecks, Biome |
-| 0.5 | Moved `portfolio-port.ts` (`chatCardOf`, `hostPortfolioCalls`) to `packages/team-client/src/portfolio-port.ts` (re-exported in renderer), stripped `[card:<uuid>]` into `cardId`, added `chat-portfolio-card.tsx` (batched `/cards` + `/cards/answer`, gated on `fork-host-v1`), and added `memberMention` / `channelMention` tokenizers and chips in `chat-markdown-parser.ts` / `chat-markdown.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, `team-client` + `renderer` + `i18n` typechecks, Biome |
-| 0.9 (rest) | Added `failedTurnsByServer` in `live-workspace-store.ts`, populated from `runtime-snapshot.failedTurns` and `turn-completed`, exposed `useAgentFailedTurn`, failed badge in `agent-list-row.tsx`, and dismissible banner in `chat-error-banner.tsx` / `agent-chat-view.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, Biome |
-| 0.11 | Added `hostRestartByServer`, `providerStatusByServer`, `conversationErrorsByServer`, `serverErrorsByServer`, and `inputEscalationsByServer` to `live-workspace-store.ts`; handled `host-restart`, `status`, `error`, and `agent-input-escalations-changed` in `mobile-workspace-context.tsx`; updated `connection-status.tsx` and `chat-error-banner.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, Biome |
-| 0.12 (rest) | Hardened `minuteOfDay` (`needs-you-reminders.ts`) and `partsFormat`/`wallClock` (`routine-calendar-dates.ts`) for Hermes `Intl.DateTimeFormat` fallbacks (`hourCycle: "h23"` -> `hour12: false`, normalize `24 % 24`). | pending commit | `scripts/mobile-phase0-correctness-e2e.ts` (**not yet tried on a device**) |
-| 0.13 | Logged swallowed failures to `supportLog.add("warn", ...)` in `use-push-notifications.ts`, `use-live-activity.ts`, and `mobile-workspace-context.tsx`; localized decode errors in `workspace-records.ts` and `conversation.ts` with `sourceText("error.remote.*")`. | pending commit | `i18n` check + typecheck, Biome |
+| 0.4 | Added shared `packages/team-client/src/chat-action-marker.ts` (`classifyConversationMarker`, `isCancelledByUser`), wired `src/renderer/src/app-message-projection.ts`, projected system markers and cancelled user queue rows in `apps/mobile/src/features/chat/model/chat-messages.ts`, and rendered them in `chat-system-marker.tsx` / `chat-message-list.tsx`. | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts`, pre-commit typechecks + Biome |
+| 0.5 | Moved `portfolio-port.ts` (`chatCardOf`, `hostPortfolioCalls`) to `packages/team-client/src/portfolio-port.ts` (re-exported in renderer), stripped `[card:<uuid>]` into `cardId`, added `chat-portfolio-card.tsx` (batched `/cards` + `/cards/answer`, gated on `fork-host-v1`), and added `memberMention` / `channelMention` tokenizers and chips in `chat-markdown-parser.ts` / `chat-markdown.tsx`. | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts`, pre-commit typechecks + Biome |
+| 0.9 (rest) | Added `failedTurnsByServer` in `live-workspace-store.ts`, populated from `runtime-snapshot.failedTurns` and `turn-completed`, exposed `useAgentFailedTurn`, failed badge in `agent-list-row.tsx`, and dismissible banner in `chat-error-banner.tsx` / `agent-chat-view.tsx`. | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts`, pre-commit typechecks + Biome |
+| 0.11 | Added `hostRestartByServer`, `providerStatusByServer`, `conversationErrorsByServer`, `serverErrorsByServer`, and `inputEscalationsByServer` to `live-workspace-store.ts`; handled `host-restart`, `status`, `error`, and `agent-input-escalations-changed` in `mobile-workspace-context.tsx`; updated `connection-status.tsx` and `chat-error-banner.tsx`. | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts`, pre-commit typechecks + Biome |
+| 0.12 (rest) | Hardened `minuteOfDay` (`needs-you-reminders.ts`) and `partsFormat`/`wallClock` (`routine-calendar-dates.ts`) for Hermes `Intl.DateTimeFormat` fallbacks (`hourCycle: "h23"` -> `hour12: false`, normalize `24 % 24`). | 57bb407d1 | `scripts/mobile-phase0-correctness-e2e.ts` (**not yet tried on a device**) |
+| 0.13 | Logged swallowed failures to `supportLog.add("warn", ...)` in `use-push-notifications.ts`, `use-live-activity.ts`, and `mobile-workspace-context.tsx`; localized decode errors in `workspace-records.ts` and `conversation.ts` with `sourceText("error.remote.*")`. | 57bb407d1 | `i18n` check + pre-commit typechecks + Biome |
+| 1.1 | Widened `RemoteAgent`, `MobileAgent`, `decodeAgent`, `projectAgent`, and `updateAgentPayload` (`workspace-records.ts`, `workspace-types.ts`) with `threadId`, `faceStyle`, `faceSeed`, `faceSkin`, `background`, `reportsToAgentId`, `createdBy`, `modelPolicy`, `playbookRole`, and `sleepingSince`. | pending commit | pre-commit typechecks + Biome |
+| 1.2 | Exposed memoized `channelsApi(serverId): TeamChannelsApi` on `MobileWorkspaceContextValue` backed by `teamChannelsApi` with live `WORKSPACE_CAPABILITY` checks. | pending commit | `scripts/mobile-phase1-foundations-e2e.ts`, pre-commit typechecks |
+| 1.3 | Moved pure ports (`efficiency-port`, `trust-port`, `untrusted-port`, `storage-hygiene-port`, `browser-profiles-port`) and workflow decoding (`workflow-client`) to `packages/team-client` (re-exported by renderer/main), and added `host-feature-clients.ts` and unified `provider-admin-client.ts`. | pending commit | `team-client` + `renderer` + `node` typechecks, Biome |
+| 1.4 | Spread 17 owner-facing i18n modules (`workspace`, `uiBlock`, `efficiency`, `insight`, `trust`, `portfolio`, `vault`, `secrets`, `storageHygiene`, `backups`, `workflow`, `agentSettings`, `connector`, `mcp`, `provider`, `billing`, `files`) into all 12 `packages/i18n/src/messages/<locale>/mobile.ts` aggregators (lazy-loaded on native). | pending commit | `typecheck:i18n`, `scripts/mobile-phase1-foundations-e2e.ts` |
+| 1.5 | Added `packages/team-client/src/device-storage-port.ts` (`createDeviceSeenStore`, `createMemoryKeyValuePort`) and `apps/mobile/src/shared/lib/device-seen-storage.ts` (`mobileDeviceSeenStore`, `useDeviceSeenIds`) backed by `expo-file-system`. | pending commit | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
+| 1.6 | Added `packages/team-client/src/foreground-poller.ts` (`createForegroundPoller`) and `apps/mobile/src/shared/lib/use-foreground-poll.ts` (`useForegroundPoll`, `POLL_INTERVALS_MS`). | pending commit | `scripts/mobile-phase1-foundations-e2e.ts`, Biome |
 
 Release notes: `changelog.d/capability-lists.md`, `changelog.d/event-stream-skip.md`,
 `apps/mobile/changelog.d/capability-lists.md`, `apps/mobile/changelog.d/channel-threads.md`,
-`apps/mobile/changelog.d/phase0-correctness.md`.
+`apps/mobile/changelog.d/phase0-correctness.md`, `apps/mobile/changelog.d/phase1-foundations.md`.
 
-## Left in Phase 0
+## Left in Phase 0 and Phase 1
 
 None in code. Only device checks remain (see Open checks below).
 
-## Left after Phase 0
+## Left after Phase 1
 
-- Phases 1–7 of the plan: none started, except that `teamChannelsApi`-style routing (1.2) exists
-  only for thread commands in `MobileChannelStore.command`.
-- Host changes H1–H4 and H7: not started. Notes for H1: phone push kinds are in
-  `src/main/push-notifications.ts` (`eventSubject`, line ~358: reply, failed, input, approval,
-  browser). The sealed push content is a released contract read by the iOS notification service
-  extension and Android, so new kinds need a capability that the phone registers with, and the Home
-  Assistant relay (`src/main/home-assistant-*.ts`) needs the same kinds.
+- Host changes H1–H4 and H7: researched, starting next.
+- Phases 2–7 of the plan: not started yet.
 
 ## Open checks and loose ends
 

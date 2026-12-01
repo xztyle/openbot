@@ -86,8 +86,31 @@ A build installed this way uses Apple's **development** push environment, which 
 project. For TestFlight or the App Store, make the project with
 `ATELIER_APNS_ENV=production bun x expo prebuild -p ios` instead.
 
-A free Apple ID can also install the app, but its build expires after 7 days and cannot receive push
-notifications or show Live Activities from the server.
+To skip the team choice in step 3, give the team when you make the project:
+`ATELIER_APPLE_TEAM_ID=<Team ID> bun x expo prebuild -p ios`. All four targets then use that team.
+
+### 2.2.1 With a free Apple ID (no membership)
+
+A free Apple ID signs with a **Personal Team**. Apple refuses a profile for such a team when the app
+asks for Push Notifications or Time Sensitive Notifications, so make the project without them:
+
+```bash
+cd apps/mobile
+ATELIER_APPLE_TEAM_ID=<Personal Team ID> ATELIER_PERSONAL_TEAM=1 bun x expo prebuild -p ios
+```
+
+Xcode › Settings › Apple Accounts shows the account; the Personal Team ID is in
+`defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier`. Then build and install as in 2.2.
+On the iPhone, the first start needs Settings › General › VPN & Device Management › your Apple ID ›
+**Trust**.
+
+Such a build:
+
+- expires after **7 days**: build and install it again from the Mac;
+- installs only on phones connected to your Mac (other people need their own Mac and Apple ID);
+- gets **no notifications from the server**. The reminders that the app schedules itself still ring,
+  for the Needs you items it saw while it was open, but they do not break through Focus;
+- shows the **Live Activity** while the app keeps it current; the server cannot update it.
 
 ### 2.3 Check that it works
 
@@ -181,4 +204,6 @@ Discord, and delete the downloaded copies.
 | No notifications on Android | `google-services.json` missing when you built, or `FCM_SERVICE_ACCOUNT` not set. Rebuild after adding the file. |
 | A reminder for something already answered | You answered on the web while the app was closed. Open the app once: it removes the reminders of answered items. (The server cannot tell the phone yet; see the plan's gaps.) |
 | Xcode: "No profiles for com.delynith.atelier…" | Signing & Capabilities › choose your team for that target; Xcode creates the profile. |
+| Xcode: "Personal development teams … do not support the … Push Notifications capabilities" | A free Apple ID. Make the project as in 2.2.1. |
+| iPhone: "Unable to launch … profile has not been explicitly trusted" | Settings › General › VPN & Device Management › your Apple ID › Trust. |
 | Xcode: pods errors after a pull | `cd apps/mobile && bun x expo prebuild -p ios --clean`. |

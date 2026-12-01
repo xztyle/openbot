@@ -12,6 +12,9 @@
 // - event-stall: during a turn the host's events stop while reads still work, and the turn ends on
 //   the host. The consumer's read finds the ended turn, the peer is replaced with no `offline` or
 //   `connecting` update, and the host gets the report `event-stall`.
+// - malformed-optional-event: the host sends a malformed optional event, such as a newer value, then
+//   a valid one. The peer skips and acknowledges the malformed one and stays online, so the host does
+//   not send it again after a reconnect, and the valid event reaches the consumer.
 // Run: `bun scripts/remote-heartbeat-e2e.ts`. Writes .openbot-build/remote-heartbeat-e2e/report.json.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
@@ -269,10 +272,13 @@ const host = {
   reports: hostReports,
   /** The next event sequence of each connection. */
   sequences: new Map<FakePeerConnection, number>(),
+  /** The highest event sequence that the client acknowledged. */
+  acknowledged: 0,
   receive(channel: FakeDataChannel, data: string | ArrayBuffer): void {
     if (typeof data !== "string") return;
     if (channel.label === TEAM_PROTOCOL_V2_CHANNELS.events) {
-      decodeTeamProtocolV2EventFrame(data);
+      const frame = decodeTeamProtocolV2EventFrame(data);
+      if (frame.type === "event-ack") this.acknowledged = Math.max(this.acknowledged, frame.throughSequence);
       return;
     }
     if (channel.label !== TEAM_PROTOCOL_V2_CHANNELS.rpc) return;
@@ -347,12 +353,17 @@ const host = {
     channel.deliver(encodeTeamProtocolV2Frame({ version: 2, type: "response", requestId, result: { status, body } }));
   },
   /** Sends an event of the turn on the newest connection, unless events or the path are stopped. Team API v1 names the agent `botId`. */
-  emit(event: Record<string, string>): void {
+  emit(event: Record<string, string>, raw = false): number {
     const connection = connections.at(-1);
-    if (!connection || !delivery.events) return;
+    if (!connection || !delivery.events) return 0;
     const sequence = this.sequences.get(connection) ?? 1;
     this.sequences.set(connection, sequence + 1);
-    connection.channel("events").deliver(encodeTeamProtocolV2Frame(createTeamProtocolV8Event(sequence, event)));
+    // `raw` skips the host's own encoder, which refuses a malformed event, as a newer host's value would pass it.
+    const frame = raw
+      ? { version: 2 as const, type: "event" as const, sequence, payload: event }
+      : createTeamProtocolV8Event(sequence, event);
+    connection.channel("events").deliver(encodeTeamProtocolV2Frame(frame));
+    return sequence;
   },
   startTurn(id: string): void {
     this.turn = { id, completed: false };
@@ -561,6 +572,27 @@ try {
       // The new connection's events arrive again.
       host.startTurn("turn-after");
       await waitFor("an event on the new connection", 2_000, () => consumer.turn.id === "turn-after");
+    },
+  );
+  await check(
+    "malformed-optional-event",
+    "a malformed optional event is skipped and acknowledged, and the stream goes on",
+    async (measure) => {
+      const updatesBefore = consumer.updates.length;
+      const connectionsBefore = connections.length;
+      // `channels-changed` is an optional event; an empty channel id makes it malformed.
+      const malformed = host.emit({ type: "channels-changed", channelId: "" }, true);
+      host.startTurn("turn-after-malformed");
+      await waitFor("the next event reaches the client", 2_000, () => consumer.turn.id === "turn-after-malformed");
+      await waitFor("the host gets the ack", 2_000, () => host.acknowledged >= malformed);
+      measure.malformedSequence = malformed;
+      measure.acknowledged = host.acknowledged;
+      assert.equal(consumer.updates.length, updatesBefore, "The malformed event changed the connection state.");
+      assert.equal(connections.length, connectionsBefore, "The malformed event replaced the connection.");
+      assert.ok(
+        diagnostics.some((item) => item.step === "event-skipped" && item.detail === "channels-changed"),
+        "The skipped event has no diagnostic.",
+      );
     },
   );
   report.passed = true;

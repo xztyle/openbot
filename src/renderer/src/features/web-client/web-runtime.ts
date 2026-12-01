@@ -115,7 +115,6 @@ import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/p
 import { ROUTINE_FLOWS_CAPABILITY } from "@openbot/contracts/team-protocol/routine-flows-v1";
 import { type TeamProtocolSupportV1, teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
 import { TEAM_PROTOCOL_V2_MAX_FILE_BYTES, type TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
-import { TEAM_PROTOCOL_V3 } from "@openbot/contracts/team-protocol/v3";
 import {
   WORKSPACE_DIRECTORY_CAPABILITY,
   WORKSPACE_DIRECTORY_ROUTES,
@@ -130,6 +129,7 @@ import { runTeamEffect } from "@openbot/team-client";
 import { bytesToBase64 } from "@openbot/team-client/base64";
 import { createRemoteBrowserView, type RemoteBrowserView } from "@openbot/team-client/browser-view";
 import { verifyEd25519Base64Url } from "@openbot/team-client/ed25519";
+import { hostRefusal } from "@openbot/team-client/host-refusal";
 import {
   RemoteDirectoryError,
   RemoteTeamDirectoryClient,
@@ -140,6 +140,7 @@ import {
 import {
   createRemoteTeamPeer,
   MOBILE_ATTACHMENT_BYTES,
+  REMOTE_PEER_PROTOCOLS,
   type RemoteFileUpload,
   type RemoteTeamConnectionUpdate,
 } from "@openbot/team-client/remote-peer";
@@ -870,10 +871,7 @@ export function createWebWorkspaceRuntime(
           result.ok ? null : (result.reference ?? null),
         );
       const support = decodeTeamProtocolSupportWide(await request("GET", TEAM_API_ROUTES.compatibility));
-      const updateDirection = teamProtocolUpdateDirection(
-        { minimum: TEAM_PROTOCOL_V3, maximum: TEAM_PROTOCOL_V3 },
-        support.protocol,
-      );
+      const updateDirection = teamProtocolUpdateDirection(REMOTE_PEER_PROTOCOLS, support.protocol);
       if (updateDirection) throw new WebHostIncompatibleError(support, updateDirection);
       capabilities = support.capabilities;
       if (retryDraftCleanup) await discardCompletedDrafts(host.hostId);
@@ -1502,14 +1500,6 @@ function requestFailureText(failure: RemoteRequestFailure, read: boolean, error:
     return t("webClient.error.connectionInterrupted");
   if (read && failure.kind === "timeout") return t("webClient.error.timeout");
   return t("webClient.error.requestIncomplete");
-}
-
-/** The host's own reason for a refusal. It redacts it; a server failure keeps the generic text. */
-function hostRefusal(status: number | undefined, body: unknown): string | null {
-  if (status === undefined || status < 400 || status >= 500) return null;
-  if (!isDynamicRecord(body) || !isString(body.error) || !body.error.trim()) return null;
-  const text = body.error.trim();
-  return text.length > 300 ? `${text.slice(0, 299)}…` : text;
 }
 
 function toTeamMember(member: RemoteTeamMember): TeamMemberSummary {

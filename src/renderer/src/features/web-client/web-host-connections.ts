@@ -8,10 +8,13 @@ import { guardedListDecoder } from "@openbot/contracts/ipc-decoding";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import { teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
-import { TEAM_PROTOCOL_V3 } from "@openbot/contracts/team-protocol/v3";
 import { agentEventCanNotify } from "@openbot/team-client/agent-notifications";
 import type { RemoteTeamHost } from "@openbot/team-client/remote-directory";
-import type { createRemoteTeamPeer, RemoteTeamPeerActions } from "@openbot/team-client/remote-peer";
+import {
+  type createRemoteTeamPeer,
+  REMOTE_PEER_PROTOCOLS,
+  type RemoteTeamPeerActions,
+} from "@openbot/team-client/remote-peer";
 import { createRemoteConnectionRecovery } from "@openbot/team-client/remote-recovery";
 import { currentText } from "@openbot/ui/text";
 import { referenceFrom } from "@openbot/user-errors";
@@ -240,7 +243,7 @@ export function createWebHostConnections(options: {
           );
         const support = decodeTeamProtocolSupportWide(response.body);
         // The same rule as opening the host, so the rail and the open agree.
-        if (teamProtocolUpdateDirection({ minimum: TEAM_PROTOCOL_V3, maximum: TEAM_PROTOCOL_V3 }, support.protocol)) {
+        if (teamProtocolUpdateDirection(REMOTE_PEER_PROTOCOLS, support.protocol)) {
           entry.incompatible = true;
           recovery.suspend();
         } else if (options.onNotice) void readAgents(entry);

@@ -1,6 +1,11 @@
 import type { HostRestartEvent } from "@openbot/contracts/team-protocol/host-update-v1";
-import { optionalTeamEvent, optionalTeamEventToCurrent } from "@openbot/contracts/team-protocol/optional-events";
+import {
+  optionalTeamEventToCurrent,
+  readOptionalTeamEvent,
+  teamEventTypeName,
+} from "@openbot/contracts/team-protocol/optional-events";
 import { decodeTeamProtocolV8BaseCurrentEvent } from "@openbot/contracts/team-protocol/v8-base-adapter";
+import { createOpenBotLogger } from "@openbot/logging";
 import { Effect, Exit, Result, Scope } from "effect";
 import { RemoteWorkflowError, remoteDecode } from "./remote-service-effects";
 // The live event channel for HTTPS servers, and the reconnect policy both transports share.
@@ -46,6 +51,8 @@ import { referenceFrom } from "@openbot/user-errors";
 import { RemoteProtocolError, RemoteRequestError } from "./remote-server-errors";
 import { requestJson } from "./remote-server-http";
 import type { RemoteServerDirectory, StoredRemoteServerView } from "./remote-server-store";
+
+const logger = createOpenBotLogger("remote-events");
 
 const REMOTE_EVENT_RECONNECT_BASE_MS = 1_000;
 const REMOTE_EVENT_RECONNECT_MAX_MS = 60_000;
@@ -536,7 +543,12 @@ export class RemoteEventStream {
           }
           try {
             const value = JSON.parse(message.data);
-            const optional = optionalTeamEvent(value);
+            const optional = readOptionalTeamEvent(value);
+            if (optional === "malformed") {
+              // Skipped, not the stream, as the WebRTC client does.
+              logger.warn("A malformed optional event was skipped.", { type: teamEventTypeName(value) });
+              return;
+            }
             const decoded = optional
               ? { kind: "known" as const, event: optionalTeamEventToCurrent(optional) }
               : decodeTeamProtocolV8BaseCurrentEvent(value);

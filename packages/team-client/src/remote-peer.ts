@@ -31,12 +31,18 @@ import {
   connectionReportReason,
 } from "@openbot/contracts/team-protocol/connection-report-v1";
 import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host-v1";
-import { optionalTeamEvent, optionalTeamEventToCurrent } from "@openbot/contracts/team-protocol/optional-events";
+import {
+  optionalTeamEventToCurrent,
+  readOptionalTeamEvent,
+  teamEventTypeName,
+} from "@openbot/contracts/team-protocol/optional-events";
 import { teamSideRouteCodec } from "@openbot/contracts/team-protocol/side-routes";
 import {
   type TeamProtocolV1CurrentEventControl,
   toWireTeamProtocolV1ClientEvent,
 } from "@openbot/contracts/team-protocol/v1-adapter";
+import { TEAM_PROTOCOL_V3 } from "@openbot/contracts/team-protocol/v3";
+import { TEAM_PROTOCOL_V8 } from "@openbot/contracts/team-protocol/v8";
 import { sourceText } from "@openbot/i18n/source";
 import { errorReference, referenceFrom } from "@openbot/user-errors/reference";
 import { Context, Deferred, Effect, Exit, Layer, ManagedRuntime, Result, Schema, Scope, Semaphore } from "effect";
@@ -250,6 +256,7 @@ export interface RemoteTeamDiagnostic {
     | "path-check"
     | "event-reset"
     | "event-gap"
+    | "event-skipped"
     | "peer-state"
     | "route"
     | "ice-recovery"
@@ -414,6 +421,13 @@ const ICE_CONSENT_TIMEOUT_MS = 30_000;
  * resumed. The margin covers the seconds before iOS suspends the app.
  */
 export const REMOTE_PEER_LOST_AFTER_MS = 160_000;
+
+/**
+ * The Team API protocols that a client of this peer reads: the WebRTC peer of protocol 3 and the
+ * request and event codecs up to protocol 8. A host whose range misses all of them needs an update
+ * of one side (`teamProtocolUpdateDirection`).
+ */
+export const REMOTE_PEER_PROTOCOLS = { minimum: TEAM_PROTOCOL_V3, maximum: TEAM_PROTOCOL_V8 } as const;
 /**
  * A connected peer that received nothing on any channel for this long sends the compatibility probe.
  * A path can stop delivering while both ends still read it as connected: the host then only queues
@@ -1458,7 +1472,14 @@ export function createRemoteTeamPeer(
         diagnose(state, "event-gap", `expected ${state.lastEventSequence + 1}, got ${frame.sequence}`);
         return yield* new RemotePeerError({ message: sourceText("error.remote.eventStreamGap") });
       }
-      const channel = yield* peerDecode(() => optionalTeamEvent(frame.payload));
+      const channel = readOptionalTeamEvent(frame.payload);
+      if (channel === "malformed") {
+        // The next event or read of the same feature brings its state.
+        diagnose(state, "event-skipped", teamEventTypeName(frame.payload));
+        state.lastEventSequence = frame.sequence;
+        yield* sendEventAckEffect(state);
+        return;
+      }
       const decoded = channel
         ? { status: "known" as const, event: optionalTeamEventToCurrent(channel) }
         : yield* peerDecode(() => decodeTeamProtocolV8CurrentEvent(frame));

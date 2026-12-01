@@ -4,7 +4,11 @@ import type { AgentEvent, TeamRealtimeEvent } from "@openbot/contracts/ipc";
 import { isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import { TEAM_BOOTSTRAP_CAPABILITIES, teamCapabilitiesForHost } from "@openbot/contracts/team-protocol/current";
-import { optionalTeamEvent, optionalTeamEventToCurrent } from "@openbot/contracts/team-protocol/optional-events";
+import {
+  optionalTeamEventToCurrent,
+  readOptionalTeamEvent,
+  teamEventTypeName,
+} from "@openbot/contracts/team-protocol/optional-events";
 import { teamSideRouteCodec } from "@openbot/contracts/team-protocol/side-routes";
 import {
   type TeamProtocolV1CurrentEventControl,
@@ -26,6 +30,7 @@ import {
   encodeTeamProtocolV8WebRtcHttpRequest,
 } from "@openbot/contracts/team-protocol/v8-webrtc-adapter";
 import { sourceText } from "@openbot/i18n/source";
+import { createOpenBotLogger } from "@openbot/logging";
 import { remoteWorkspaceReadTimeout } from "@openbot/team-client/remote-recovery";
 import { Context, Deferred, Effect, Fiber, Layer, Result, Schema } from "effect";
 import type { CentralAuthOperationError } from "./central-auth-effects";
@@ -42,6 +47,8 @@ import { RemoteWorkflowError, remoteDecode, toRemoteWorkflowError } from "./remo
 import type { RemoteSessionCache } from "./remote-session-cache";
 import type { TeamWebRtcBridge } from "./team-webrtc-bridge";
 import { TeamWebRtcFileTransfer } from "./team-webrtc-file-transfer";
+
+const logger = createOpenBotLogger("team-webrtc-client");
 
 export const TEAM_WEBRTC_REMOTE_REQUEST_TIMEOUT_MILLISECONDS = 10 * 60_000 + 30_000;
 
@@ -1369,7 +1376,18 @@ export class TeamWebRtcClientTransport extends EventEmitter<TeamWebRtcClientTran
         this.#failProtocol(hostId, sourceText("error.remote.eventGap"));
         return;
       }
-      const optional = frame.type === "event" ? optionalTeamEvent(frame.payload) : null;
+      const optional = frame.type === "event" ? readOptionalTeamEvent(frame.payload) : null;
+      if (optional === "malformed") {
+        // Skipped, not the stream: the host would send it again after a reconnect.
+        logger.warn("A malformed optional event was skipped.", { type: teamEventTypeName(frame.payload) });
+        this.#lastEventSequence.set(hostId, frame.sequence);
+        this.#sendRecoverable(
+          hostId,
+          "events",
+          encodeTeamProtocolV2Frame({ version: 2, type: "event-ack", throughSequence: frame.sequence }),
+        );
+        return;
+      }
       const decoded = optional
         ? { status: "known" as const, event: optionalTeamEventToCurrent(optional) }
         : decodeTeamProtocolV8CurrentEvent(frame);

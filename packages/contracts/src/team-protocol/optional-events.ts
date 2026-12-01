@@ -72,6 +72,25 @@ export function optionalTeamEvent(value: unknown): OptionalTeamEvent | null {
   );
 }
 
+/**
+ * `optionalTeamEvent` for a client's event stream: a malformed optional event, such as a value of a
+ * newer host, is `"malformed"`. The client acknowledges and skips it, and keeps the stream. Ending
+ * the stream would not help: the host sends an unacknowledged event again after the reconnect.
+ */
+export function readOptionalTeamEvent(value: unknown): OptionalTeamEvent | "malformed" | null {
+  try {
+    return optionalTeamEvent(value);
+  } catch {
+    return "malformed";
+  }
+}
+
+/** The `type` of an event payload for a log: a short name, never its content. */
+export function teamEventTypeName(value: unknown): string {
+  const type = typeof value === "object" && value !== null && "type" in value ? value.type : undefined;
+  return typeof type === "string" && /^[a-z][a-z0-9-]{0,63}$/u.test(type) ? type : "unknown";
+}
+
 /** Translate the optional wire event at each native transport boundary. */
 export function optionalTeamEventToCurrent(event: OptionalTeamEvent) {
   if (event.type === "agent-roster-changed")

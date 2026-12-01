@@ -2519,7 +2519,18 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
    */
   const serverNotices = (bar?: boolean) => (
     <>
-      <Show when={!noHost() && workspace.state.status !== "online" && !blockedServer()}>
+      {/* Once the workspace has loaded, a dropped connection reconnects silently, as in Slack: no
+          notice, only a problem the owner must act on (a plan issue, a suspended server). */}
+      <Show
+        when={
+          !noHost() &&
+          workspace.state.status !== "online" &&
+          !blockedServer() &&
+          (!workspace.state.workspaceLoaded ||
+            Boolean(workspace.state.hostedIssue) ||
+            workspace.state.recovery?.phase === "suspended")
+        }
+      >
         <ServerConnectionNotice
           name={workspace.state.host?.name ?? t("webClient.notice.findingHosts")}
           initial={!workspace.state.workspaceLoaded}

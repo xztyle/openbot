@@ -13,7 +13,12 @@ describe("answerTicket", () => {
     vi.stubGlobal("openbot", undefined);
     const sendAgentMessage = vi.fn(async () => undefined);
     const respondToPrompt = vi.fn(async () => undefined);
-    const result = await answerTicket({ sendAgentMessage, agent: { respondToPrompt } }, item, "msg", "ok");
+    const result = await answerTicket(
+      { messageId: () => "m-1", sendAgentMessage, agent: { respondToPrompt } },
+      item,
+      "msg",
+      "ok",
+    );
     expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ agentId: "agent-1", text: "msg" }));
     expect(respondToPrompt).toHaveBeenCalledWith({ requestId: "motion:issue-1", answers: { answer: ["ok"] } });
     expect(result).toEqual({ commented: true });
@@ -24,9 +29,9 @@ describe("answerTicket", () => {
     const sendAgentMessage = vi.fn(async () => {
       throw new Error("The host is offline.");
     });
-    await expect(answerTicket({ sendAgentMessage, agent: { respondToPrompt } }, item, "m", "ok")).rejects.toThrow(
-      "The host is offline.",
-    );
+    await expect(
+      answerTicket({ messageId: () => "m-1", sendAgentMessage, agent: { respondToPrompt } }, item, "m", "ok"),
+    ).rejects.toThrow("The host is offline.");
     expect(respondToPrompt).not.toHaveBeenCalled();
   });
 
@@ -35,7 +40,7 @@ describe("answerTicket", () => {
       throw new Error("Motion is down");
     });
     const result = await answerTicket(
-      { sendAgentMessage: async () => undefined, agent: { respondToPrompt } },
+      { messageId: () => "m-1", sendAgentMessage: async () => undefined, agent: { respondToPrompt } },
       item,
       "m",
       "ok",

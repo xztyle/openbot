@@ -39,6 +39,11 @@ export interface TicketAnswers {
 
 /** What `answerTicket` needs of the client's connection to the host. */
 export interface TicketAnswerPort {
+  /**
+   * A new id for the message, so a retry is one message. Each client gives its own: the phone's
+   * JavaScript engine (Hermes) has no Web Crypto, so this package cannot call `crypto.randomUUID`.
+   */
+  messageId(): string;
   sendAgentMessage(input: { agentId: string; text: string; clientMessageId: string }): Promise<unknown>;
   agent: {
     respondToPrompt(input: { requestId: string | number; answers: Record<string, string[]> }): Promise<unknown>;
@@ -122,7 +127,7 @@ export async function answerTicket(
   verdict?: TicketVerdict,
   decision?: TicketDecision,
 ): Promise<{ commented: boolean }> {
-  await port.sendAgentMessage({ agentId: item.agentId, text: message, clientMessageId: crypto.randomUUID() });
+  await port.sendAgentMessage({ agentId: item.agentId, text: message, clientMessageId: port.messageId() });
   const answers = {
     [TICKET_ANSWER_FIELD]: [answer],
     ...(verdict ? { [TICKET_VERDICT_FIELD]: [verdict] } : {}),

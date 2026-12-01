@@ -23,7 +23,7 @@ import { useText } from "@openbot/ui/text";
 import { type Accessor, createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { useWorkspace } from "./workspace-context";
 import { ticketDetail } from "./workspace-decisions";
-import { answerTicket, ticketAnswers, ticketTitle } from "./workspace-ticket-answer";
+import { answerTicket, ticketAnswerPort, ticketAnswers, ticketTitle } from "./workspace-ticket-answer";
 
 /** How long the strip says "you asked" on its own, before the host's list says it. */
 const ASKED_LOCAL_MS = 60_000;
@@ -88,7 +88,14 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
     try {
       hide(key);
       const message = t("workspace.needsYou.ticket.message", { ticket: item.summary ?? "", answer: trimmed });
-      const { commented } = await answerTicket(ws.channels.port(), item, message, trimmed, verdict, decision);
+      const { commented } = await answerTicket(
+        ticketAnswerPort(ws.channels.port()),
+        item,
+        message,
+        trimmed,
+        verdict,
+        decision,
+      );
       setReplying(null);
       setReply("");
       setNoting(null);

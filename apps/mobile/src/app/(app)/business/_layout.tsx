@@ -31,6 +31,8 @@ export default function BusinessStackLayout() {
       <Stack.Screen name="portfolio" options={{ title: t("portfolio.title") }} />
       <Stack.Screen name="trust" options={{ title: t("trust.title") }} />
       <Stack.Screen name="untrusted" options={{ title: t("agentSettings.trust.restricted") }} />
+      <Stack.Screen name="workflows" options={{ title: t("workflow.canvas.switcher.label") }} />
+      <Stack.Screen name="secrets" options={{ title: t("workspace.view.secrets") }} />
     </Stack>
   );
 }

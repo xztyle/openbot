@@ -1,6 +1,10 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type { McpKeyValue, McpServerConfig, McpTestResult, McpTransport } from "@openbot/contracts/ipc";
+import { MCP_SIGN_IN_APP_CAPABILITY } from "@openbot/contracts/team-protocol/mcp-sign-in-app-v1";
 import { matchingSourceKeys } from "@openbot/i18n/source";
+import { mcpSignInApp, removeMcpSignInApp, saveMcpSignInApp } from "@openbot/team-client/team-admin-requests";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Clipboard from "expo-clipboard";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
@@ -9,6 +13,7 @@ import X from "lucide-react-native/icons/x";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Alert, type TextInputProps, View } from "react-native";
 import { useUniwind } from "uniwind";
+import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import {
   type McpServerDraft,
   mcpServerConfig,
@@ -25,6 +30,8 @@ import {
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import { queryKeys } from "@/features/workspace/model/query-keys";
+import { runTeamRequest } from "@/features/workspace/model/team-request";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { haptics } from "@/shared/lib/haptics";
@@ -82,8 +89,9 @@ function McpServerForm({
 }) {
   const { t, sourceText, errorMessage } = useText();
   const { theme } = useUniwind();
-  const { saveMcpServer, removeMcpServer, setMcpServerEnabled, testMcpServer, signOutMcpServer } =
+  const { saveMcpServer, removeMcpServer, setMcpServerEnabled, testMcpServer, signOutMcpServer, hasServerCapability } =
     useMobileWorkspaceActions();
+  const signInAppSupported = hasServerCapability(serverId, MCP_SIGN_IN_APP_CAPABILITY);
   const { action, perform, setList, setSignIns } = mcp;
   const [draft, setDraft] = useState<McpServerDraft>(() => mcpServerDraft(saved));
   // A new server keeps its switch in the draft. A saved one turns on and off at once.
@@ -374,6 +382,14 @@ function McpServerForm({
           </SettingsRow>
         </SettingsSection>
       ) : null}
+      {draft.transport === "http" && signInAppSupported ? (
+        <McpSignInAppSection
+          serverId={serverId}
+          serverName={mcp.server?.name ?? ""}
+          saved={saved}
+          urlChanged={Boolean(saved && saved.url !== config.url)}
+        />
+      ) : null}
       {action.error ? (
         <Typography.Paragraph accessibilityRole="alert" type="body-xs" className="-mt-4 px-4 text-danger-text">
           {errorMessage(action.error, t("mobile.server.mcp.saveFailed"))}
@@ -615,5 +631,248 @@ function McpPairField({
         }}
       />
     </SettingsSection>
+  );
+}
+
+/** Own OAuth sign-in app credentials for one HTTP MCP server (`mcp-sign-in-app-v1`). */
+function McpSignInAppSection({
+  serverId,
+  serverName,
+  saved,
+  urlChanged,
+}: {
+  serverId: string;
+  serverName: string;
+  saved: McpServerConfig | undefined;
+  urlChanged: boolean;
+}) {
+  const { t, errorMessage } = useText();
+  const { teamApi } = useMobileWorkspaceActions();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const queryKey = queryKeys.serverConnector(queryScope, serverId, `mcp-sign-in-app:${saved?.id ?? "new"}`);
+  const appQuery = useQuery({
+    queryKey,
+    enabled: Boolean(saved && !urlChanged),
+    retry: false,
+    queryFn: () => {
+      if (!saved) return Promise.resolve({ redirectUrl: null, app: null });
+      return runTeamRequest(mcpSignInApp(teamApi(serverId), { mcpServerId: saved.id }));
+    },
+  });
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [clearSecret, setClearSecret] = useState(false);
+  const [scope, setScope] = useState("");
+  const [seeded, setSeeded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!appQuery.data || seeded) return;
+    setClientId(appQuery.data.app?.clientId ?? "");
+    setScope(appQuery.data.app?.scope ?? "");
+    setClearSecret(false);
+    setClientSecret("");
+    setSeeded(true);
+  }, [appQuery.data, seeded]);
+
+  if (!saved)
+    return (
+      <SettingsSection title={t("mcp.panel.appTitle")} footer={t("mcp.panel.appDescription")}>
+        <SettingsRow disclosure={false}>
+          <Typography.Paragraph className="text-grouped-secondary">{t("mcp.panel.appSaveFirst")}</Typography.Paragraph>
+        </SettingsRow>
+      </SettingsSection>
+    );
+
+  if (urlChanged)
+    return (
+      <SettingsSection title={t("mcp.panel.appTitle")} footer={t("mcp.panel.appDescription")}>
+        <SettingsRow disclosure={false}>
+          <Typography.Paragraph className="text-grouped-secondary">{t("mcp.panel.appUrlChanged")}</Typography.Paragraph>
+        </SettingsRow>
+      </SettingsSection>
+    );
+
+  const data = appQuery.data;
+  const app = data?.app ?? null;
+  const trimmedId = clientId.trim();
+  const trimmedScope = scope.trim();
+  const trimmedSecret = clientSecret.trim();
+
+  const saveApp = async () => {
+    if (!trimmedId || busy) return;
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const nextSecret = clearSecret ? "" : trimmedSecret ? trimmedSecret : null;
+      const updated = await runTeamRequest(
+        saveMcpSignInApp(teamApi(serverId), {
+          mcpServerId: saved.id,
+          clientId: trimmedId,
+          clientSecret: nextSecret,
+          scope: trimmedScope,
+        }),
+      );
+      queryClient.setQueryData(queryKey, updated);
+      setClientSecret("");
+      setClearSecret(false);
+      setNote(t("mcp.panel.appSaved"));
+      void haptics.notification("success");
+    } catch (cause) {
+      setError(errorMessage(cause, t("mcp.panel.saveFailed")));
+      void haptics.notification("error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeApp = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const updated = await runTeamRequest(removeMcpSignInApp(teamApi(serverId), { mcpServerId: saved.id }));
+      queryClient.setQueryData(queryKey, updated);
+      setClientId("");
+      setClientSecret("");
+      setScope("");
+      setClearSecret(false);
+      setNote(t("mcp.panel.appRemoved"));
+      void haptics.notification("success");
+    } catch (cause) {
+      setError(errorMessage(cause, t("mcp.panel.saveFailed")));
+      void haptics.notification("error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View className="gap-4">
+      <SettingsSection
+        title={t("mcp.panel.appTitle")}
+        footer={
+          error ??
+          note ??
+          (appQuery.isError
+            ? errorMessage(appQuery.error, t("mcp.panel.appLoadFailed"))
+            : t("mcp.panel.appDescription"))
+        }
+      >
+        {data?.redirectUrl ? (
+          <SettingsRow
+            disclosure={false}
+            supportingText={t("mcp.panel.callbackUrlOnHost", { host: serverName })}
+            trailing={
+              <Typography.Paragraph className="text-accent">{t("workspace.connections.copyLink")}</Typography.Paragraph>
+            }
+            accessibilityLabel={t("mcp.panel.copyCallbackUrl")}
+            onPress={() => {
+              const url = data.redirectUrl;
+              if (!url) return;
+              void Clipboard.setStringAsync(url).then(
+                () => {
+                  setNote(t("workspace.connections.copied"));
+                  void haptics.notification("success");
+                },
+                () => undefined,
+              );
+            }}
+          >
+            <Typography.Paragraph numberOfLines={2}>{data.redirectUrl}</Typography.Paragraph>
+          </SettingsRow>
+        ) : !appQuery.isPending ? (
+          <SettingsRow disclosure={false}>
+            <Typography.Paragraph className="text-grouped-secondary">
+              {t("mcp.panel.callbackUrlUnavailable")}
+            </Typography.Paragraph>
+          </SettingsRow>
+        ) : null}
+      </SettingsSection>
+      {data ? (
+        <>
+          <SheetFormField
+            label={t("mcp.panel.clientId")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={1_024}
+            editable={!busy}
+            value={clientId}
+            onChangeText={(value) => {
+              setClientId(value);
+              setError(null);
+              setNote(null);
+            }}
+          />
+          <SheetFormField
+            label={t("mcp.panel.clientSecret")}
+            placeholder={app?.secretSaved && !clearSecret ? t("mcp.panel.clientSecretSaved") : undefined}
+            hint={
+              clearSecret
+                ? t("mcp.panel.clientSecretRemoved")
+                : app?.secretSaved
+                  ? t("mcp.panel.clientSecretSaved")
+                  : t("mcp.panel.clientSecretDescription")
+            }
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            maxLength={4_096}
+            editable={!busy}
+            value={clientSecret}
+            onChangeText={(value) => {
+              setClientSecret(value);
+              if (value) setClearSecret(false);
+              setError(null);
+              setNote(null);
+            }}
+          />
+          <SheetFormField
+            label={t("mcp.panel.scopes")}
+            hint={t("mcp.panel.scopesDescription")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={2_048}
+            editable={!busy}
+            value={scope}
+            onChangeText={(value) => {
+              setScope(value);
+              setError(null);
+              setNote(null);
+            }}
+          />
+          <SettingsSection>
+            {app?.secretSaved && !clearSecret ? (
+              <SettingsRow
+                disclosure={false}
+                disabled={busy}
+                onPress={() => {
+                  setClearSecret(true);
+                  setClientSecret("");
+                  setNote(null);
+                }}
+              >
+                <Typography.Paragraph className="text-danger-text">
+                  {t("mcp.panel.removeClientSecret")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
+            <SettingsRow disclosure={false} disabled={busy || !trimmedId} onPress={() => void saveApp()}>
+              <Typography.Paragraph className="text-accent">{t("mcp.panel.saveApp")}</Typography.Paragraph>
+            </SettingsRow>
+            {app ? (
+              <SettingsRow disclosure={false} disabled={busy} onPress={() => void removeApp()}>
+                <Typography.Paragraph className="text-danger-text">{t("mcp.panel.removeApp")}</Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
+          </SettingsSection>
+        </>
+      ) : null}
+    </View>
   );
 }

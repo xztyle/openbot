@@ -15,6 +15,8 @@ import {
   type UpdateRoutineInput,
   type RoutineWebhookTrigger as WebhookTriggerFields,
 } from "@openbot/contracts/ipc";
+import type { WebhookReceiptReason } from "@openbot/contracts/ipc-events";
+import { WEBHOOK_TESTS_CAPABILITY } from "@openbot/contracts/team-protocol/webhook-tests-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import {
   type RoutineScheduleDraft,
@@ -23,6 +25,7 @@ import {
   routineScheduleToDraft,
   switchDraftKind,
 } from "@openbot/team-client/routine-schedule-draft";
+import { sendEventRoutineTestEvent } from "@openbot/team-client/team-admin-requests";
 import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
@@ -38,6 +41,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
+import { runTeamRequest } from "@/features/workspace/model/team-request";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { haptics } from "@/shared/lib/haptics";
@@ -46,7 +50,7 @@ import { useText } from "@/shared/lib/text";
 import { type RoutineResultChoice, RoutineResultDestinationSection } from "./routine-result-destination";
 import { RoutineScheduleFields } from "./routine-schedule-fields";
 import { type RoutineTriggerChoice, RoutineTriggerPicker } from "./routine-trigger-picker";
-import { RoutineWebhookActivity } from "./routine-webhook-activity";
+import { RoutineWebhookActivity, routineRunsQueryKey } from "./routine-webhook-activity";
 import { type FilterDraft, filterDrafts, RoutineWebhookTrigger } from "./routine-webhook-trigger";
 
 const DEFAULT_SCHEDULE: RoutineSchedule = { kind: "daily", time: "09:00" };
@@ -55,6 +59,12 @@ const MISSED_POLICY_TEXT = {
   skip: "mobile.agent.record.missedPolicy.skip",
   "run-once": "mobile.agent.record.missedPolicy.runOnce",
 } as const satisfies Record<RoutineMissedPolicy, MobileTextKey>;
+
+const TEST_EVENT_IGNORED_TEXT = {
+  "event-type": "mobile.agent.webhook.activity.ignoredEventType",
+  filter: "mobile.agent.webhook.activity.ignoredFilter",
+  inactive: "mobile.agent.webhook.activity.ignoredInactive",
+} as const satisfies Record<WebhookReceiptReason, MobileTextKey>;
 
 type RoutineRecord = RoutineFields | EventRoutine;
 type WebhookRoutine = EventRoutine & { trigger: WebhookTriggerFields };
@@ -314,13 +324,17 @@ export function RoutineEditor({
     queryKey: QueryKey;
   };
 }) {
-  const { t } = useText();
+  const { t, errorMessage } = useText();
+  const queryClient = useQueryClient();
   const workspace = useMobileWorkspaceActions();
   const action = useRecordAction(port?.queryKey);
   const toggle = useRecordAction(port?.queryKey);
   const testRun = useRecordAction(port?.queryKey, "mobile.agent.record.testFailed");
   const rotate = useRecordAction(port?.queryKey, "mobile.agent.webhook.rotateFailed");
   const [testStarted, setTestStarted] = useState(false);
+  const [testEventPending, setTestEventPending] = useState(false);
+  const [testEventStatus, setTestEventStatus] = useState<string | null>(null);
+  const [testEventError, setTestEventError] = useState<string | null>(null);
   const [activeOverride, setActiveOverride] = useState<boolean | null>(null);
   // The host returns a signing secret one time: from the save that makes a webhook trigger, or from a rotation.
   const [secret, setSecret] = useState<string | null>(null);
@@ -382,6 +396,9 @@ export function RoutineEditor({
   const eventType = edits.eventType ?? savedEventType;
   const filters = edits.filters ?? filterDrafts(savedFilters);
   const eventsSupported = useMobileWorkspaceSelector((current) => current.canManageEvents(agent.serverId));
+  const webhookTestsSupported = useMobileWorkspaceSelector((current) =>
+    current.hasServerCapability(agent.serverId, WEBHOOK_TESTS_CAPABILITY),
+  );
   // Such a host saves a scheduled routine through the event routes, which carry `missedPolicy`.
   const missedRuns = useMobileWorkspaceSelector((current) => current.canManageMissedRuns(agent.serverId));
   const routineResults = useMobileWorkspaceSelector((current) => current.canManageRoutineResults(agent.serverId));
@@ -523,6 +540,40 @@ export function RoutineEditor({
         agent.serverId,
       );
   }
+  async function handleSendTestEvent() {
+    if (!webhookRoutine || !available || testEventPending) return;
+    setTestEventPending(true);
+    setTestEventError(null);
+    setTestEventStatus(null);
+    try {
+      const result = await runTeamRequest(
+        sendEventRoutineTestEvent(workspace.teamApi(agent.serverId), {
+          id: webhookRoutine.id,
+          owner: eventOwner,
+        }),
+      );
+      const message =
+        result.status === "started"
+          ? t("mobile.agent.record.testStarted")
+          : t(result.reason ? TEST_EVENT_IGNORED_TEXT[result.reason] : "mobile.agent.webhook.activity.ignored");
+      setTestEventStatus(message);
+      void haptics.notification("success");
+      Alert.alert(result.eventType || t("mobile.agent.record.trigger.webhook"), message);
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.routineWebhookActivity(agent.serverId, eventOwner.kind, eventOwner.id, webhookRoutine.id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: routineRunsQueryKey(agent.serverId, eventOwner, webhookRoutine.id),
+      });
+    } catch (cause) {
+      void haptics.notification("error");
+      const message = errorMessage(cause, t("mobile.agent.record.testFailed"));
+      setTestEventError(message);
+      Alert.alert(t("mobile.agent.record.trigger.webhook"), message);
+    } finally {
+      setTestEventPending(false);
+    }
+  }
   const shownWebhook = webhookRoutine ?? created ?? undefined;
   // The URL and the secret belong to the saved trigger. An unsaved switch to a webhook has neither yet.
   const savedWebhook = trigger === "webhook" && shownWebhook ? shownWebhook : undefined;
@@ -588,6 +639,8 @@ export function RoutineEditor({
           filters={filters}
           disabled={disabled}
           rotatePending={rotate.pending}
+          testEventPending={testEventPending}
+          testEventStatus={testEventStatus}
           onEventTypeChange={setEventType}
           onFiltersChange={setFilters}
           onSecretDismiss={() => setSecret(null)}
@@ -602,6 +655,9 @@ export function RoutineEditor({
                     setSecret(rotated.secret);
                   })
               : undefined
+          }
+          onSendTestEvent={
+            webhookRoutine && webhookTestsSupported && !dirty ? () => void handleSendTestEvent() : undefined
           }
         />
       )}
@@ -747,6 +803,11 @@ export function RoutineEditor({
           {testRun.error}
         </Typography.Paragraph>
       ) : null}
+      {testEventError ? (
+        <Typography.Paragraph accessibilityRole="alert" className="text-danger-text">
+          {testEventError}
+        </Typography.Paragraph>
+      ) : null}
       {rotate.error ? (
         <Typography.Paragraph accessibilityRole="alert" className="text-danger-text">
           {rotate.error}
@@ -762,8 +823,14 @@ export function RoutineEditor({
           {action.error}
         </Typography.Paragraph>
       ) : null}
-      {eventsSupported && routine ? (
-        <RoutineWebhookActivity key={routine.id} serverId={agent.serverId} owner={eventOwner} routineId={routine.id} />
+      {routine ? (
+        <RoutineWebhookActivity
+          key={routine.id}
+          serverId={agent.serverId}
+          owner={eventOwner}
+          routineId={routine.id}
+          showWebhookActivity={eventsSupported && Boolean(webhookRoutine)}
+        />
       ) : null}
     </View>
   );

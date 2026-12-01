@@ -1,11 +1,16 @@
-import type { MessagingPlatform } from "@openbot/contracts/ipc";
+import { canAdministerServer, type MessagingPlatform } from "@openbot/contracts/ipc";
+import { BITWARDEN_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/bitwarden-connector-v1";
+import { GOOGLE_FLOW_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/google-flow-connector-v1";
+import { bitwardenConnectorRequest, googleFlowConnectorRequest } from "@openbot/team-client/team-admin-requests";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useIsFocused } from "expo-router";
 import { useRef } from "react";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
-import type { MobileConnectorId } from "@/features/servers/model/connectors";
+import type { ServerConnectorId } from "@/features/servers/model/connectors";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
+import { showsOnline } from "@/features/workspace/model/server-status";
+import { runTeamRequest } from "@/features/workspace/model/team-request";
 import { haptics } from "@/shared/lib/haptics";
 
 /**
@@ -19,16 +24,27 @@ const POLL_MS = 3_000;
  * them. The pages use the same queries, so a change on one page shows on the others. Only the page
  * on screen reads them again.
  */
-export function useServerConnectors(serverId: string, poll: MobileConnectorId | "all" | null) {
+export function useServerConnectors(serverId: string, poll: ServerConnectorId | "all" | null) {
   const { servers, agents, canManageConnectors, canManageOnePasswordConnector } = useMobileWorkspace();
-  const { githubConnector, loadOnePasswordConnector, loadMessagingConnections } = useMobileWorkspaceActions();
+  const {
+    githubConnector,
+    loadOnePasswordConnector,
+    loadMessagingConnections,
+    teamApi,
+    hasServerCapability,
+    isForkHost,
+  } = useMobileWorkspaceActions();
   const queryScope = useQueryScope();
   const focused = useIsFocused();
   const server = servers.find((candidate) => candidate.id === serverId);
+  const canAdmin = Boolean(server && showsOnline(server) && canAdministerServer(server.role));
   const connectors = canManageConnectors(serverId);
   const onePasswordAvailable = canManageOnePasswordConnector(serverId);
+  const bitwardenAvailable = canAdmin && hasServerCapability(serverId, BITWARDEN_CONNECTOR_CAPABILITY);
+  const googleFlowAvailable = canAdmin && hasServerCapability(serverId, GOOGLE_FLOW_CONNECTOR_CAPABILITY);
+  const forkAdminAvailable = canAdmin && isForkHost(serverId);
   /** Only the connector that the page on screen shows is read again. */
-  const refetchInterval = (id: MobileConnectorId): number | false =>
+  const refetchInterval = (id: ServerConnectorId): number | false =>
     focused && (poll === "all" || poll === id) ? POLL_MS : false;
   const messaging = (platform: MessagingPlatform) => ({
     queryKey: queryKeys.serverConnector(queryScope, serverId, platform),
@@ -54,15 +70,34 @@ export function useServerConnectors(serverId: string, poll: MobileConnectorId | 
     refetchInterval: refetchInterval("onepassword"),
     queryFn: () => loadOnePasswordConnector(serverId),
   });
+  const bitwarden = useQuery({
+    queryKey: queryKeys.serverConnector(queryScope, serverId, "bitwarden"),
+    enabled: bitwardenAvailable,
+    retry: false,
+    refetchInterval: refetchInterval("bitwarden"),
+    queryFn: () => runTeamRequest(bitwardenConnectorRequest(teamApi(serverId), "status")),
+  });
+  const googleFlow = useQuery({
+    queryKey: queryKeys.serverConnector(queryScope, serverId, "google-flow"),
+    enabled: googleFlowAvailable,
+    retry: false,
+    refetchInterval: refetchInterval("google-flow"),
+    queryFn: () => runTeamRequest(googleFlowConnectorRequest(teamApi(serverId), "status")),
+  });
   return {
     server,
     /** The agents of this server, to find each orchestrator. */
     agents: agents.filter((agent) => agent.serverId === serverId),
     connectors,
     onePasswordAvailable,
+    bitwardenAvailable,
+    googleFlowAvailable,
+    forkAdminAvailable,
     messaging: { slack, discord, telegram },
     github,
     onePassword,
+    bitwarden,
+    googleFlow,
   };
 }
 

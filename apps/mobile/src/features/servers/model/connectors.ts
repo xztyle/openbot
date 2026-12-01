@@ -1,16 +1,30 @@
-import type { MessagingConnection, MessagingPlatform } from "@openbot/contracts/ipc";
+import type {
+  BitwardenConnectorStatus,
+  GoogleFlowConnectorStatus,
+  MessagingConnection,
+  MessagingPlatform,
+} from "@openbot/contracts/ipc";
 import type { AppMobileMessages, MobileTextKey } from "@openbot/i18n/mobile";
 
 /**
- * The connectors of a joined server, in the order of desktop Server settings › Connectors. Bitwarden
- * runs only on the computer that runs OpenBot, so a phone shows it with no action.
+ * The base connectors rendered by `ConnectorLogo` and `ConnectorHeader`.
+ * `SERVER_CONNECTOR_IDS` appends host connectors whose tile renders locally (such as Google Flow).
  */
 export const MOBILE_CONNECTOR_IDS = ["slack", "discord", "telegram", "github", "onepassword", "bitwarden"] as const;
 
 export type MobileConnectorId = (typeof MOBILE_CONNECTOR_IDS)[number];
 
+/** Every connector of a joined server, in the order of desktop Server settings › Connectors. */
+export const SERVER_CONNECTOR_IDS = [...MOBILE_CONNECTOR_IDS, "google-flow"] as const;
+
+export type ServerConnectorId = (typeof SERVER_CONNECTOR_IDS)[number];
+
 export function isMobileConnectorId(value: string | undefined): value is MobileConnectorId {
   return MOBILE_CONNECTOR_IDS.some((id) => id === value);
+}
+
+export function isServerConnectorId(value: string | undefined): value is ServerConnectorId {
+  return SERVER_CONNECTOR_IDS.some((id) => id === value);
 }
 
 /** Slack and Discord install the OpenBot app in a workspace; Telegram links chats to one bot. */
@@ -25,7 +39,12 @@ export const CONNECTOR_TITLE_KEYS = {
   bitwarden: "mobile.server.connectors.bitwarden.title",
 } as const satisfies Record<MobileConnectorId, MobileTextKey>;
 
-/** How a list shows a connector. `idle` is not set up; `unavailable` cannot be set up from a phone. */
+export const SERVER_CONNECTOR_TITLE_KEYS = {
+  ...CONNECTOR_TITLE_KEYS,
+  "google-flow": "connector.googleFlow.title",
+} as const satisfies Record<ServerConnectorId, MobileTextKey>;
+
+/** How a list shows a connector. `idle` is not set up; `unavailable` cannot be used on this host. */
 export type ConnectorStatus = "connected" | "attention" | "connecting" | "idle" | "unavailable" | "unknown";
 
 export const CONNECTOR_STATUS_KEYS = {
@@ -36,6 +55,49 @@ export const CONNECTOR_STATUS_KEYS = {
   unavailable: "mobile.server.connectors.localOnly",
   unknown: "mobile.server.connectors.statusUnknown",
 } as const satisfies Record<ConnectorStatus, MobileTextKey>;
+
+export function bitwardenStatusKind(status: BitwardenConnectorStatus) {
+  if (status.connecting) return "connecting" as const;
+  return status.connected ? ("connected" as const) : ("idle" as const);
+}
+
+export function googleFlowStatusKind(status: GoogleFlowConnectorStatus) {
+  switch (status.state) {
+    case "connected":
+      return "connected" as const;
+    case "expired":
+    case "error":
+      return "attention" as const;
+    case "checking":
+    case "signing-in":
+    case "saving":
+      return "connecting" as const;
+    case "unavailable":
+      return "unavailable" as const;
+    default:
+      return "idle" as const;
+  }
+}
+
+export function googleFlowStatusKey(status: GoogleFlowConnectorStatus): MobileTextKey {
+  switch (status.state) {
+    case "connected":
+      return "connector.googleFlow.connected";
+    case "expired":
+      return "connector.googleFlow.expired";
+    case "error":
+      return "connector.googleFlow.problem";
+    case "checking":
+      return "connector.googleFlow.checking";
+    case "signing-in":
+    case "saving":
+      return "connector.googleFlow.signingIn";
+    case "unavailable":
+      return "connector.googleFlow.unavailable";
+    default:
+      return "connector.googleFlow.disconnected";
+  }
+}
 
 /** What a connection row can do. */
 export type ConnectionKind = "live" | "setup" | "paused" | "attention";

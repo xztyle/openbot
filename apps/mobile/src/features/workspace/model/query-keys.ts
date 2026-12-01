@@ -7,7 +7,19 @@ import type { AgentProviderId } from "@openbot/contracts/ipc";
 export type QueryScope = readonly [apiUrl: string | null | undefined, userId: string | undefined, sessionScope: number];
 
 /** The agent records that a single-part key ends in. */
-type AgentRecordPart = "memories" | "memory-selection" | "routines" | "storage" | "admin" | "host" | "publish";
+type AgentRecordPart =
+  | "memories"
+  | "memory-selection"
+  | "routines"
+  | "storage"
+  | "admin"
+  | "host"
+  | "publish"
+  | "backup-models"
+  | "channel-defaults"
+  | "reviews"
+  | "task-limit"
+  | "browser-profile";
 
 /**
  * The last parts of the agent records that are not in the agent summary. The host sends

@@ -153,9 +153,22 @@ export function ServerSettingsScreen() {
       </SettingsSection>
       <ServerGeneralSettings serverId={serverId} />
       {isForkHost(serverId) && canAdministerServer(server.role) ? (
-        <SettingsSection title={t("mobile.server.motion.section")}>
+        <SettingsSection title={t("workspace.sidebar.label")}>
+          <SettingsRow
+            onPress={() => router.push({ pathname: "/server-settings/workspace-settings", params: { serverId } })}
+          >
+            <Typography.Paragraph>{t("workspace.sidebar.label")}</Typography.Paragraph>
+          </SettingsRow>
           <SettingsRow onPress={() => router.push({ pathname: "/server-motion-events", params: { serverId } })}>
             <Typography.Paragraph>{t("mobile.server.motion.enabled")}</Typography.Paragraph>
+          </SettingsRow>
+          <SettingsRow
+            onPress={() => router.push({ pathname: "/server-settings/browser-profiles", params: { serverId } })}
+          >
+            <Typography.Paragraph>{t("agentSettings.browserProfile.label")}</Typography.Paragraph>
+          </SettingsRow>
+          <SettingsRow onPress={() => router.push({ pathname: "/server-settings/billing", params: { serverId } })}>
+            <Typography.Paragraph>{t("billing.title")}</Typography.Paragraph>
           </SettingsRow>
         </SettingsSection>
       ) : null}
@@ -169,14 +182,33 @@ export function ServerSettingsScreen() {
               <Typography.Paragraph>{t("mobile.server.settings.connectors")}</Typography.Paragraph>
             </SettingsRow>
           ) : null}
+          {isForkHost(serverId) && canAdministerServer(server.role) ? (
+            <>
+              <SettingsRow
+                onPress={() => router.push({ pathname: "/server-settings/connector-access", params: { serverId } })}
+              >
+                <Typography.Paragraph>{t("mcp.chat.title")}</Typography.Paragraph>
+              </SettingsRow>
+              <SettingsRow
+                onPress={() => router.push({ pathname: "/server-settings/mailboxes", params: { serverId } })}
+              >
+                <Typography.Paragraph>{t("workspace.mailboxes.title")}</Typography.Paragraph>
+              </SettingsRow>
+            </>
+          ) : null}
         </SettingsSection>
       ) : null}
-      {canViewHostedSites(serverId) || canReadServerStorage(serverId) ? (
+      {canViewHostedSites(serverId) || canReadServerStorage(serverId) || isForkHost(serverId) ? (
         <SettingsSection title={t("mobile.server.settings.dataSection")}>
           {canViewHostedSites(serverId) ? <ServerSitesRow serverId={serverId} /> : null}
           {canReadServerStorage(serverId) ? (
             <SettingsRow onPress={() => router.push({ pathname: "/server-settings/storage", params: { serverId } })}>
               <Typography.Paragraph>{t("mobile.server.settings.storage")}</Typography.Paragraph>
+            </SettingsRow>
+          ) : null}
+          {isForkHost(serverId) && canAdministerServer(server.role) ? (
+            <SettingsRow onPress={() => router.push({ pathname: "/server-settings/backups", params: { serverId } })}>
+              <Typography.Paragraph>{t("backups.sectionTitle")}</Typography.Paragraph>
             </SettingsRow>
           ) : null}
         </SettingsSection>

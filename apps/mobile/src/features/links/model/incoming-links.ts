@@ -390,6 +390,12 @@ export function navigateToWorkspaceTarget(
         case "routines":
           openStack(params ? { pathname: "/(app)/server-routines", params } : "/(app)/server-routines");
           return;
+        case "secrets":
+          openStack(params ? { pathname: "/(app)/business/secrets", params } : "/(app)/business/secrets");
+          return;
+        case "storage":
+          openStack(params ? { pathname: "/(app)/server-settings/storage", params } : "/(app)/server-settings/storage");
+          return;
         default:
           openTab("/(app)/(tabs)/more");
           return;

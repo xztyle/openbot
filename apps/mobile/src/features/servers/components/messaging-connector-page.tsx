@@ -1,16 +1,34 @@
 import {
+  type DiscordChannelConfig,
+  type DiscordChannelSetting,
+  type DiscordRoleList,
   MESSAGING_LIMITS,
   type MessagingConnection,
   type MessagingOverview,
   type MessagingPlatform,
 } from "@openbot/contracts/ipc";
-import type { MessagingConnectorPage as HostPage } from "@openbot/team-client/team-admin-requests";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { DISCORD_ACCESS_CAPABILITY } from "@openbot/contracts/team-protocol/discord-access-v1";
+
+type DiscordRole = DiscordRoleList["roles"][number];
+
+import {
+  discordAccess,
+  discordChannelConfig,
+  discordChannels,
+  discordRoles,
+  type MessagingConnectorPage as HostPage,
+  setDiscordAccess,
+  setDiscordChannelConfig,
+} from "@openbot/team-client/team-admin-requests";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openAuthSessionAsync } from "expo-web-browser";
 import { Typography } from "heroui-native";
-import { Alert, Linking } from "react-native";
-import { useUniwind } from "uniwind";
+import Check from "lucide-react-native/icons/check";
+import { useEffect, useState } from "react";
+import { Alert, Linking, View } from "react-native";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { ConnectorError, ConnectorHeader } from "@/features/servers/components/connector-header";
 import {
   attentionCount,
@@ -33,9 +51,12 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/features/settings/components/settings-content";
-import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import { queryKeys } from "@/features/workspace/model/query-keys";
+import { runTeamRequest } from "@/features/workspace/model/team-request";
 import type { MobileAgent, MobileServer } from "@/features/workspace/model/workspace-types";
+import { haptics } from "@/shared/lib/haptics";
 import { currentText, type MobileText, useText } from "@/shared/lib/text";
 
 const KIND_KEYS = {
@@ -154,7 +175,11 @@ export function MessagingConnectorPage({
     disconnectMessaging,
     setMessagingEnabled,
     addMessagingOrchestrator,
+    hasServerCapability,
+    isForkHost,
   } = useMobileWorkspaceActions();
+  const discordAccessAvailable = platform === "discord" && hasServerCapability(server.id, DISCORD_ACCESS_CAPABILITY);
+  const discordChannelsAvailable = platform === "discord" && isForkHost(server.id);
   const action = useConnectorAction(query.refetch);
   const connections = query.data?.connections;
   const host = server.name;
@@ -305,77 +330,92 @@ export function MessagingConnectorPage({
         const kind = connectionKind(connection);
         const name = connection.workspaceName;
         return (
-          <SettingsSection
-            key={connection.workspaceId}
-            title={
-              workspace
-                ? t(workspace.connectionTitle)
-                : t(
-                    isTelegramGroup(connection)
-                      ? "mobile.server.connectors.telegram.groupTitle"
-                      : "mobile.server.connectors.telegram.directTitle",
-                  )
-            }
-          >
-            <SettingsRow
-              disclosure={false}
-              supportingText={note(connection)}
-              trailing={
-                <Typography.Paragraph
-                  type="body-xs"
-                  className={kind === "attention" ? "text-warning-text" : "text-grouped-secondary"}
-                >
-                  {t(KIND_KEYS[kind])}
-                </Typography.Paragraph>
+          <View key={connection.workspaceId} className="gap-4">
+            <SettingsSection
+              title={
+                workspace
+                  ? t(workspace.connectionTitle)
+                  : t(
+                      isTelegramGroup(connection)
+                        ? "mobile.server.connectors.telegram.groupTitle"
+                        : "mobile.server.connectors.telegram.directTitle",
+                    )
               }
             >
-              <Typography.Paragraph>{name}</Typography.Paragraph>
-            </SettingsRow>
-            {kind === "live" || kind === "paused" ? (
-              <SettingsRow>
-                <SettingsSwitch
-                  value={connection.enabled}
-                  disabled={action.busy}
-                  label={t("mobile.server.connectors.answerMessages")}
-                  dark={theme === "dark"}
-                  onValueChange={(enabled) =>
-                    void action.perform(async () => {
-                      await setMessagingEnabled({ platform, workspaceId: connection.workspaceId, enabled }, server.id);
-                    })
-                  }
-                />
+              <SettingsRow
+                disclosure={false}
+                supportingText={note(connection)}
+                trailing={
+                  <Typography.Paragraph
+                    type="body-xs"
+                    className={kind === "attention" ? "text-warning-text" : "text-grouped-secondary"}
+                  >
+                    {t(KIND_KEYS[kind])}
+                  </Typography.Paragraph>
+                }
+              >
+                <Typography.Paragraph>{name}</Typography.Paragraph>
               </SettingsRow>
-            ) : null}
-            {/* A removed Telegram chat is unlinked. Only a new link with the bot brings it back. */}
-            {kind === "attention" && connection.state !== "removed" ? (
+              {kind === "live" || kind === "paused" ? (
+                <SettingsRow>
+                  <SettingsSwitch
+                    value={connection.enabled}
+                    disabled={action.busy}
+                    label={t("mobile.server.connectors.answerMessages")}
+                    dark={theme === "dark"}
+                    onValueChange={(enabled) =>
+                      void action.perform(async () => {
+                        await setMessagingEnabled(
+                          { platform, workspaceId: connection.workspaceId, enabled },
+                          server.id,
+                        );
+                      })
+                    }
+                  />
+                </SettingsRow>
+              ) : null}
+              {/* A removed Telegram chat is unlinked. Only a new link with the bot brings it back. */}
+              {kind === "attention" && connection.state !== "removed" ? (
+                <SettingsRow
+                  disclosure={false}
+                  disabled={action.busy}
+                  accessibilityLabel={t("mobile.server.connectors.rowAction", {
+                    action: t("mobile.server.connectors.reconnect"),
+                    name,
+                  })}
+                  onPress={() => reconnect(connection)}
+                >
+                  <Typography.Paragraph className="text-accent">
+                    {t("mobile.server.connectors.reconnect")}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
               <SettingsRow
                 disclosure={false}
                 disabled={action.busy}
                 accessibilityLabel={t("mobile.server.connectors.rowAction", {
-                  action: t("mobile.server.connectors.reconnect"),
+                  action: t("mobile.server.connectors.disconnect"),
                   name,
                 })}
-                onPress={() => reconnect(connection)}
+                onPress={() => disconnect(connection)}
               >
-                <Typography.Paragraph className="text-accent">
-                  {t("mobile.server.connectors.reconnect")}
+                <Typography.Paragraph className="text-danger-text">
+                  {t("mobile.server.connectors.disconnect")}
                 </Typography.Paragraph>
               </SettingsRow>
+            </SettingsSection>
+            {discordAccessAvailable ? (
+              <DiscordAccessSection serverId={server.id} workspaceId={connection.workspaceId} />
             ) : null}
-            <SettingsRow
-              disclosure={false}
-              disabled={action.busy}
-              accessibilityLabel={t("mobile.server.connectors.rowAction", {
-                action: t("mobile.server.connectors.disconnect"),
-                name,
-              })}
-              onPress={() => disconnect(connection)}
-            >
-              <Typography.Paragraph className="text-danger-text">
-                {t("mobile.server.connectors.disconnect")}
-              </Typography.Paragraph>
-            </SettingsRow>
-          </SettingsSection>
+            {discordChannelsAvailable ? (
+              <DiscordChannelsSection
+                serverId={server.id}
+                workspaceId={connection.workspaceId}
+                workspaceName={name}
+                agents={agents}
+              />
+            ) : null}
+          </View>
         );
       })}
       {connections.length > 0 ? (
@@ -466,5 +506,402 @@ export function MessagingConnectorPage({
         </SettingsSection>
       )}
     </SettingsContent>
+  );
+}
+
+/** Which Discord roles can mention Atelier in one Discord server (`discord-access-v1`). */
+function DiscordAccessSection({ serverId, workspaceId }: { serverId: string; workspaceId: string }) {
+  const { t, format, errorMessage } = useText();
+  const { teamApi } = useMobileWorkspaceActions();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const accent = String(useCSSVariable("--openbot-accent"));
+  const [expanded, setExpanded] = useState(false);
+  const [selected, setSelected] = useState<DiscordRole[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const accessKey = queryKeys.serverConnector(queryScope, serverId, `discord-access:${workspaceId}`);
+  const accessQuery = useQuery({
+    queryKey: accessKey,
+    retry: false,
+    queryFn: () => runTeamRequest(discordAccess(teamApi(serverId), { workspaceId })),
+  });
+  const rolesQuery = useQuery({
+    queryKey: queryKeys.serverConnector(queryScope, serverId, `discord-roles:${workspaceId}`),
+    enabled: expanded,
+    retry: false,
+    queryFn: () => runTeamRequest(discordRoles(teamApi(serverId), { workspaceId })),
+  });
+
+  const savedRoles = accessQuery.data?.allowedRoles ?? [];
+  const draft = selected ?? savedRoles;
+  const selectedIds = new Set(draft.map((role) => role.id));
+
+  const discordRoleList = rolesQuery.data?.roles ?? [];
+  const discordRoleIds = new Set(discordRoleList.map((role) => role.id));
+  const deletedRoles = draft.filter((role) => !discordRoleIds.has(role.id));
+
+  const dirty =
+    selected !== null &&
+    (selected.length !== savedRoles.length ||
+      selected.some((role) => !savedRoles.some((saved) => saved.id === role.id)));
+
+  const toggle = (role: DiscordRole) => {
+    void haptics.selection();
+    setSaveError(null);
+    const current = selected ?? savedRoles;
+    setSelected(
+      current.some((entry) => entry.id === role.id)
+        ? current.filter((entry) => entry.id !== role.id)
+        : [...current, role],
+    );
+  };
+
+  const save = async () => {
+    if (!dirty || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await runTeamRequest(setDiscordAccess(teamApi(serverId), { workspaceId, allowedRoles: draft }));
+      queryClient.setQueryData(accessKey, updated);
+      setSelected(null);
+      setExpanded(false);
+      void haptics.notification("success");
+    } catch (cause) {
+      setSaveError(errorMessage(cause, t("connector.discord.actionFailed")));
+      void haptics.notification("error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const summary =
+    savedRoles.length === 0
+      ? t("connector.discord.accessEveryone")
+      : t("connector.discord.accessRoles", { roles: format.list(savedRoles.map((role) => role.name)) });
+
+  return (
+    <SettingsSection
+      title={t("connector.discord.accessTitle")}
+      footer={
+        saveError ??
+        (expanded ? t("connector.discord.accessDialogDescription") : t("connector.discord.accessDescription"))
+      }
+    >
+      <SettingsRow
+        disclosure={false}
+        expanded={expanded}
+        supportingText={summary}
+        trailing={
+          <Typography.Paragraph className="text-accent">
+            {t(expanded ? "common.cancel" : "connector.discord.accessChoose")}
+          </Typography.Paragraph>
+        }
+        onPress={() => {
+          setExpanded((current) => !current);
+          setSelected(null);
+          setSaveError(null);
+        }}
+      >
+        <Typography.Paragraph>{t("connector.discord.accessTitle")}</Typography.Paragraph>
+      </SettingsRow>
+      {expanded ? (
+        rolesQuery.isPending ? (
+          <SettingsRow disclosure={false}>
+            <Typography.Paragraph className="text-grouped-secondary">
+              {t("connector.discord.accessLoading")}
+            </Typography.Paragraph>
+          </SettingsRow>
+        ) : rolesQuery.isError ? (
+          <SettingsRow disclosure={false} onPress={() => void rolesQuery.refetch()}>
+            <Typography.Paragraph className="text-warning-text">
+              {errorMessage(rolesQuery.error, t("connector.discord.accessLoadFailed"))}
+            </Typography.Paragraph>
+          </SettingsRow>
+        ) : discordRoleList.length === 0 && deletedRoles.length === 0 ? (
+          <SettingsRow disclosure={false}>
+            <Typography.Paragraph className="text-grouped-secondary">
+              {t("connector.discord.accessNoRoles")}
+            </Typography.Paragraph>
+          </SettingsRow>
+        ) : (
+          <>
+            {discordRoleList.map((role) => {
+              const checked = selectedIds.has(role.id);
+              return (
+                <SettingsRow
+                  key={role.id}
+                  disclosure={false}
+                  checked={checked}
+                  disabled={saving}
+                  trailing={checked ? <Check size={18} color={accent} strokeWidth={2.2} /> : undefined}
+                  onPress={() => toggle(role)}
+                >
+                  <Typography.Paragraph>{role.name}</Typography.Paragraph>
+                </SettingsRow>
+              );
+            })}
+            {deletedRoles.map((role) => (
+              <SettingsRow
+                key={role.id}
+                disclosure={false}
+                checked
+                disabled={saving}
+                trailing={<Check size={18} color={accent} strokeWidth={2.2} />}
+                onPress={() => toggle(role)}
+              >
+                <Typography.Paragraph className="text-grouped-secondary">
+                  {t("connector.discord.accessRoleDeleted", { role: role.name })}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ))}
+            <SettingsRow disclosure={false} disabled={saving || !dirty} onPress={() => void save()}>
+              <Typography.Paragraph className="text-accent">{t("connector.discord.accessSave")}</Typography.Paragraph>
+            </SettingsRow>
+          </>
+        )
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+const DEFAULT_AGENT = "default";
+
+interface ChannelDraft {
+  agentId: string;
+  answerAll: boolean;
+  mainChat: boolean;
+}
+
+interface ChannelsDraft {
+  serverAgentId: string;
+  channels: Record<string, ChannelDraft>;
+}
+
+function buildChannelsDraft(
+  config: DiscordChannelConfig,
+  channels: readonly { id: string; name: string }[],
+): ChannelsDraft {
+  const settings = new Map(config.channels.map((channel) => [channel.channelId, channel]));
+  const entries: Record<string, ChannelDraft> = {};
+  for (const channel of channels) {
+    const setting = settings.get(channel.id);
+    entries[channel.id] = {
+      agentId: setting?.agentId ?? DEFAULT_AGENT,
+      answerAll: setting?.answerAll ?? false,
+      mainChat: setting?.mainChat ?? false,
+    };
+  }
+  return { serverAgentId: config.serverAgentId ?? DEFAULT_AGENT, channels: entries };
+}
+
+function serializeChannelsDraft(draft: ChannelsDraft, kept: readonly DiscordChannelSetting[]): DiscordChannelConfig {
+  const channels: DiscordChannelSetting[] = Object.entries(draft.channels)
+    .filter(([, channel]) => channel.agentId !== DEFAULT_AGENT || channel.answerAll || channel.mainChat)
+    .map(([channelId, channel]) => ({
+      channelId,
+      agentId: channel.agentId === DEFAULT_AGENT ? null : channel.agentId,
+      answerAll: channel.answerAll,
+      ...(channel.mainChat ? { mainChat: true } : {}),
+    }));
+  for (const setting of kept) if (!(setting.channelId in draft.channels)) channels.push({ ...setting });
+  return { serverAgentId: draft.serverAgentId === DEFAULT_AGENT ? null : draft.serverAgentId, channels };
+}
+
+/** Which agent answers in one Discord server and in each text channel (`fork-host-v1`). */
+function DiscordChannelsSection({
+  serverId,
+  workspaceId,
+  workspaceName,
+  agents,
+}: {
+  serverId: string;
+  workspaceId: string;
+  workspaceName: string;
+  agents: readonly MobileAgent[];
+}) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const { teamApi } = useMobileWorkspaceActions();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const [expanded, setExpanded] = useState(false);
+  const [draft, setDraft] = useState<ChannelsDraft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const queryKey = queryKeys.serverConnector(queryScope, serverId, `discord-channels:${workspaceId}`);
+  const channelsQuery = useQuery({
+    queryKey,
+    enabled: expanded,
+    retry: false,
+    queryFn: async () => {
+      const api = teamApi(serverId);
+      const [config, list] = await Promise.all([
+        runTeamRequest(discordChannelConfig(api, { workspaceId })),
+        runTeamRequest(discordChannels(api, { workspaceId })),
+      ]);
+      return { config, channels: list.channels };
+    },
+  });
+
+  useEffect(() => {
+    if (!expanded || !channelsQuery.data) return;
+    setDraft(buildChannelsDraft(channelsQuery.data.config, channelsQuery.data.channels));
+  }, [expanded, channelsQuery.data]);
+
+  const savedDraft = channelsQuery.data
+    ? buildChannelsDraft(channelsQuery.data.config, channelsQuery.data.channels)
+    : null;
+  const dirty = draft !== null && savedDraft !== null && JSON.stringify(draft) !== JSON.stringify(savedDraft);
+
+  const save = async () => {
+    if (!draft || !channelsQuery.data || !dirty || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const payload = serializeChannelsDraft(draft, channelsQuery.data.config.channels);
+      const stored = await runTeamRequest(setDiscordChannelConfig(teamApi(serverId), { workspaceId, ...payload }));
+      queryClient.setQueryData(queryKey, { config: stored, channels: channelsQuery.data.channels });
+      setDraft(buildChannelsDraft(stored, channelsQuery.data.channels));
+      setExpanded(false);
+      void haptics.notification("success");
+    } catch (cause) {
+      setSaveError(errorMessage(cause, t("connector.discord.channelsSaveFailed")));
+      void haptics.notification("error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const agentOptions = (fallback: string) => [
+    { value: DEFAULT_AGENT, label: fallback },
+    ...agents.map((agent) => ({ value: agent.id, label: agent.name })),
+  ];
+  const validAgent = (id: string) => (agents.some((agent) => agent.id === id) ? id : DEFAULT_AGENT);
+
+  return (
+    <SettingsSection
+      title={t("connector.discord.channelsTitle", { workspace: workspaceName })}
+      footer={saveError ?? t("connector.discord.channelsDescription")}
+    >
+      <SettingsRow
+        disclosure={false}
+        expanded={expanded}
+        trailing={
+          <Typography.Paragraph className="text-accent">
+            {t(expanded ? "common.cancel" : "connector.discord.channelsConfigure")}
+          </Typography.Paragraph>
+        }
+        onPress={() => {
+          setExpanded((current) => !current);
+          setSaveError(null);
+        }}
+      >
+        <Typography.Paragraph>{t("connector.discord.channelsListTitle")}</Typography.Paragraph>
+      </SettingsRow>
+      {expanded ? (
+        channelsQuery.isPending || !draft ? (
+          <SettingsRow disclosure={false}>
+            <Typography.Paragraph className="text-grouped-secondary">
+              {t("connector.discord.channelsLoading")}
+            </Typography.Paragraph>
+          </SettingsRow>
+        ) : channelsQuery.isError ? (
+          <SettingsRow disclosure={false} onPress={() => void channelsQuery.refetch()}>
+            <Typography.Paragraph className="text-warning-text">
+              {errorMessage(channelsQuery.error, t("connector.discord.channelsLoadFailed"))}
+            </Typography.Paragraph>
+          </SettingsRow>
+        ) : (
+          <>
+            <SettingsRow
+              disclosure={false}
+              trailing={
+                <SettingsPicker<string>
+                  value={validAgent(draft.serverAgentId)}
+                  options={agentOptions(t("connector.discord.channelsOrchestratorDefault"))}
+                  enabled={!saving}
+                  dark={theme === "dark"}
+                  label={t("connector.discord.channelsServerAgent")}
+                  onChange={(serverAgentId) => setDraft((current) => (current ? { ...current, serverAgentId } : null))}
+                />
+              }
+            >
+              <Typography.Paragraph>{t("connector.discord.channelsServerAgent")}</Typography.Paragraph>
+            </SettingsRow>
+            {channelsQuery.data.channels.length === 0 ? (
+              <SettingsRow disclosure={false}>
+                <Typography.Paragraph className="text-grouped-secondary">
+                  {t("connector.discord.channelsNone")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : (
+              channelsQuery.data.channels.map((channel) => {
+                const entry = draft.channels[channel.id] ?? {
+                  agentId: DEFAULT_AGENT,
+                  answerAll: false,
+                  mainChat: false,
+                };
+                const hasAgent = entry.agentId !== DEFAULT_AGENT || draft.serverAgentId !== DEFAULT_AGENT;
+                const updateChannel = (patch: Partial<ChannelDraft>) =>
+                  setDraft((current) =>
+                    current
+                      ? {
+                          ...current,
+                          channels: {
+                            ...current.channels,
+                            [channel.id]: { ...entry, ...patch },
+                          },
+                        }
+                      : null,
+                  );
+                return (
+                  <View key={channel.id}>
+                    <SettingsRow
+                      disclosure={false}
+                      trailing={
+                        <SettingsPicker<string>
+                          value={validAgent(entry.agentId)}
+                          options={agentOptions(t("connector.discord.channelsServerDefault"))}
+                          enabled={!saving}
+                          dark={theme === "dark"}
+                          label={t("connector.discord.channelsChannelAgent", { channel: channel.name })}
+                          onChange={(agentId) => updateChannel({ agentId })}
+                        />
+                      }
+                    >
+                      <Typography.Paragraph>{`#${channel.name}`}</Typography.Paragraph>
+                    </SettingsRow>
+                    <SettingsRow>
+                      <SettingsSwitch
+                        value={entry.answerAll}
+                        disabled={saving}
+                        label={t("connector.discord.channelsAnswerAll")}
+                        dark={theme === "dark"}
+                        onValueChange={(answerAll) => updateChannel({ answerAll })}
+                      />
+                    </SettingsRow>
+                    <SettingsRow>
+                      <SettingsSwitch
+                        value={entry.mainChat && hasAgent}
+                        disabled={saving || !hasAgent}
+                        label={t("connector.discord.channelsMainChat")}
+                        dark={theme === "dark"}
+                        onValueChange={(mainChat) => updateChannel({ mainChat })}
+                      />
+                    </SettingsRow>
+                  </View>
+                );
+              })
+            )}
+            <SettingsRow disclosure={false} disabled={saving || !dirty} onPress={() => void save()}>
+              <Typography.Paragraph className="text-accent">{t("connector.discord.channelsSave")}</Typography.Paragraph>
+            </SettingsRow>
+          </>
+        )
+      ) : null}
+    </SettingsSection>
   );
 }

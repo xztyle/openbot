@@ -12,7 +12,8 @@ const RUNTIME_POLL_MS = 1000;
 const STATUS_POLL_MS = 3000;
 
 /**
- * The providers of a host (`providers-v1`), as the Providers page and each provider page show them.
+ * The providers of a host (`providers-v1`..`providers-v8`, `provider-accounts-v1`,
+ * `provider-account-pool-v1`), as the Providers page and each provider page show them.
  * Both pages read the same queries, so a change on one shows on the other.
  */
 export function useServerProviders(serverId: string, options: { watchStatus?: boolean } = {}) {
@@ -24,9 +25,10 @@ export function useServerProviders(serverId: string, options: { watchStatus?: bo
   const admin = useMemo(() => (available ? providerAdmin(serverId) : null), [available, providerAdmin, serverId]);
   const statusKey = queryKeys.providerStatus(queryScope, serverId);
   const runtimesKey = queryKeys.providerRuntimes(queryScope, serverId);
+  const accountsKey = queryKeys.serverConnector(queryScope, serverId, "provider-accounts");
   // The scope is a new array on each render, so the callbacks read the keys of the latest render.
-  const keys = useRef({ statusKey, runtimesKey });
-  keys.current = { statusKey, runtimesKey };
+  const keys = useRef({ statusKey, runtimesKey, accountsKey });
+  keys.current = { statusKey, runtimesKey, accountsKey };
   /** Shows the status that an action answered, and stops an older read from replacing it. */
   const applyStatus = useCallback(
     async (next: AgentStatus) => {
@@ -48,6 +50,10 @@ export function useServerProviders(serverId: string, options: { watchStatus?: bo
     () => queryClient.invalidateQueries({ queryKey: keys.current.statusKey, exact: true }),
     [queryClient],
   );
+  const refreshAccounts = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: keys.current.accountsKey, exact: true }),
+    [queryClient],
+  );
   const status = useQuery({
     queryKey: statusKey,
     retry: false,
@@ -67,6 +73,13 @@ export function useServerProviders(serverId: string, options: { watchStatus?: bo
         : false,
     queryFn: admin ? () => admin.readRuntimes() : skipToken,
   });
+  const accounts = useQuery({
+    queryKey: accountsKey,
+    retry: false,
+    staleTime: 0,
+    refetchInterval: options.watchStatus ? STATUS_POLL_MS : false,
+    queryFn: admin?.supports.accounts ? () => admin.accounts() : skipToken,
+  });
   const rows = useMemo(
     () => (admin ? providerRows(status.data, runtimes.data, admin.capabilities) : []),
     [admin, status.data, runtimes.data],
@@ -76,9 +89,11 @@ export function useServerProviders(serverId: string, options: { watchStatus?: bo
     admin,
     status,
     runtimes,
+    accounts,
     rows,
     applyStatus,
     applyRuntimes,
     refreshStatus,
+    refreshAccounts,
   };
 }

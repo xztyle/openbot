@@ -1,20 +1,52 @@
+import {
+  AGENT_ROLE_LIMIT,
+  type AgentModelPolicy,
+  type PerformanceGrade,
+  type PerformanceReview,
+} from "@openbot/contracts/agent-efficiency";
+import { agentManagerRefusal, agentManagers } from "@openbot/contracts/agent-org";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
+  AGENT_TASK_LIMIT_DEFAULT,
+  AGENT_TASK_LIMIT_MAX,
+  type AgentBackupModelSettings,
+  type AgentBackupModels,
+  type AgentBrowserProfile,
+  type AgentModelChoice,
   type AvatarHue,
   agentPermissionLevel,
+  type BrowserProfileList,
+  CHANNEL_ANSWER_MODES,
+  CHANNEL_FOCUS_LIMIT,
+  type ChannelAnswerMode,
   canAdministerServer,
   DEFAULT_PROVIDER_ACCOUNT_ID,
   type HostProviderAccounts,
   type UpdateAgentInput,
+  type WorkspaceAgentChannelDefaults,
+  type WorkspaceSettings,
 } from "@openbot/contracts/ipc";
-import { useQueryClient } from "@tanstack/react-query";
+import { AGENT_BACKUP_MODELS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-backup-models-v1";
+import { AGENT_TASK_LIMIT_CAPABILITY } from "@openbot/contracts/team-protocol/agent-task-limit-v1";
+import { BROWSER_PROFILES_CAPABILITY } from "@openbot/contracts/team-protocol/browser-profiles-v1";
+import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
+import type { MobileTextKey } from "@openbot/i18n/mobile";
+import { hostBrowserProfileCalls } from "@openbot/team-client/browser-profiles-port";
+import { hostEfficiencyCalls } from "@openbot/team-client/efficiency-port";
+import { hostAgentAdminCalls, hostWorkspaceSettingsCalls } from "@openbot/team-client/host-feature-clients";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
-import { Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Pencil from "lucide-react-native/icons/pencil";
+import Trash2 from "lucide-react-native/icons/trash-2";
+import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, View } from "react-native";
+import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
+import { useUniwind } from "uniwind";
 import {
   AgentAccessFields,
   PERMISSION_LABEL,
@@ -36,23 +68,93 @@ import { AgentSharedTables } from "@/features/agents/components/agent-shared-tab
 import { AgentTasksRow } from "@/features/agents/components/agent-tasks-row";
 import { BloubAvatarPreview } from "@/features/agents/components/bloub-avatar";
 import { InstructionsLimit, instructionsTooLong } from "@/features/agents/components/instructions-limit";
-import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { useQueryScope } from "@/features/auth/context/mobile-session-context";
+import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { agentSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
+import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
   type MobileServer,
   useMobileWorkspace,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
+import { typeScale } from "@/shared/lib/type-scale";
 
 type AgentEdits = Pick<
   UpdateAgentInput,
-  "name" | "title" | "description" | "avatarSeed" | "avatarHue" | "provider" | "model" | "reasoningEffort"
+  | "name"
+  | "title"
+  | "description"
+  | "playbookRole"
+  | "avatarSeed"
+  | "avatarHue"
+  | "provider"
+  | "model"
+  | "reasoningEffort"
 >;
+
+const GRADE_LABEL = {
+  great: "efficiency.review.grade.great",
+  good: "efficiency.review.grade.good",
+  watch: "efficiency.review.grade.watch",
+  poor: "efficiency.review.grade.poor",
+} as const satisfies Record<PerformanceGrade, MobileTextKey>;
+
+const ANSWER_MODE_LABEL = {
+  mention: "workspace.answerMode.mention",
+  always: "workspace.answerMode.always",
+  "always-no-gate": "workspace.answerMode.alwaysNoGate",
+  lead: "workspace.answerMode.lead",
+} as const satisfies Record<ChannelAnswerMode, MobileTextKey>;
+
+const WORKSPACE_DEFAULT_MODE = "workspace-default";
+type ChannelModeChoice = ChannelAnswerMode | typeof WORKSPACE_DEFAULT_MODE;
+
+function withAgentChannelDefaults(
+  settings: WorkspaceSettings,
+  agentId: string,
+  change: WorkspaceAgentChannelDefaults,
+): WorkspaceSettings {
+  const next: WorkspaceAgentChannelDefaults = { ...settings.defaults.agents?.[agentId], ...change };
+  const entry: WorkspaceAgentChannelDefaults = {
+    ...(next.answerMode === undefined ? {} : { answerMode: next.answerMode }),
+    ...(next.focus === undefined || !next.focus.trim() ? {} : { focus: next.focus.trim() }),
+    ...(next.shareMainChat ? { shareMainChat: true } : {}),
+  };
+  const rest = Object.fromEntries(Object.entries(settings.defaults.agents ?? {}).filter(([id]) => id !== agentId));
+  return {
+    ...settings,
+    defaults: {
+      ...settings.defaults,
+      agents: Object.keys(entry).length > 0 ? { ...rest, [agentId]: entry } : rest,
+    },
+  };
+}
+
+function browserProfileKey(profile: AgentBrowserProfile): string {
+  return profile.kind === "profile" ? `profile:${profile.profileId}` : profile.kind;
+}
+
+function parseBrowserProfileKey(key: string): AgentBrowserProfile {
+  if (key === "shared") return { kind: "shared" };
+  if (key === "agent") return { kind: "agent" };
+  return { kind: "profile", profileId: key.replace(/^profile:/, "") };
+}
+
+function sameBackupChoice(left: AgentModelChoice, right: AgentModelChoice): boolean {
+  return (
+    left.provider === right.provider &&
+    left.model === right.model &&
+    (left.providerAccountId ?? "") === (right.providerAccountId ?? "")
+  );
+}
 
 type AgentPage =
   | "info"
@@ -148,6 +250,7 @@ function AgentForm({
   const name = edits.name ?? agent.name;
   const title = edits.title ?? agent.title;
   const description = edits.description ?? agent.description;
+  const playbookRole = edits.playbookRole !== undefined ? (edits.playbookRole ?? "") : (agent.playbookRole ?? "");
   const avatarSeed = edits.avatarSeed ?? agent.avatarSeed;
   const avatarHue = edits.avatarHue === undefined ? agent.avatarHue : edits.avatarHue;
   const photoChanged = photo !== undefined && (photo !== null || Boolean(agent.avatarUrl));
@@ -156,6 +259,7 @@ function AgentForm({
     name.trim() !== agent.name ||
     title.trim() !== agent.title ||
     description.trim() !== agent.description ||
+    playbookRole.trim() !== (agent.playbookRole ?? "") ||
     avatarSeed !== agent.avatarSeed ||
     avatarHue !== agent.avatarHue ||
     (edits.provider !== undefined && edits.provider !== agent.provider) ||
@@ -167,6 +271,7 @@ function AgentForm({
     (Boolean(name.trim()) &&
       name.length <= INPUT_LIMITS.agentName &&
       title.length <= INPUT_LIMITS.agentTitle &&
+      playbookRole.length <= AGENT_ROLE_LIMIT &&
       !instructionsTooLong(description));
 
   // Discard turns prevention off before it repeats the action, so the hook does not warn.
@@ -232,6 +337,7 @@ function AgentForm({
             ...(edits.name === undefined ? {} : { name: name.trim() }),
             ...(edits.title === undefined ? {} : { title: title.trim() }),
             ...(edits.description === undefined ? {} : { description: description.trim() }),
+            ...(edits.playbookRole === undefined ? {} : { playbookRole: playbookRole.trim() || null }),
             ...(edits.avatarSeed === undefined ? {} : { avatarSeed }),
             ...(edits.avatarHue === undefined ? {} : { avatarHue }),
             ...(edits.provider === undefined ? {} : { provider: edits.provider }),
@@ -326,6 +432,18 @@ function AgentForm({
             editable={!saving}
             onChangeText={(value) => change({ title: value })}
           />
+          {showAgentNoise ? (
+            <SheetFormField
+              label={t("efficiency.role.label")}
+              appearance="soft"
+              placeholder={t("efficiency.role.placeholderNone")}
+              hint={t("efficiency.role.hint")}
+              maxLength={AGENT_ROLE_LIMIT}
+              value={playbookRole}
+              editable={!saving}
+              onChangeText={(value) => change({ playbookRole: value })}
+            />
+          ) : null}
           <SheetFormField
             label={t("mobile.agent.edit.instructions")}
             appearance="soft"
@@ -438,7 +556,15 @@ function AgentForm({
             >
               <Typography.Paragraph>{t("mobile.agent.runtime.model")}</Typography.Paragraph>
             </SettingsRow>
+            {showAgentNoise ? <AgentModelPolicyRow agent={agent} available={available} /> : null}
+            {showAgentNoise && host && canAdministerServer(host.role) ? (
+              <AgentBackupModelsRow agent={agent} available={available} />
+            ) : null}
           </SettingsSection>
+          {showAgentNoise ? <AgentWhereSection agent={agent} available={available} /> : null}
+          {showAgentNoise && host && canAdministerServer(host.role) ? (
+            <AgentChannelDefaultsSection key={`${agent.serverId}:${agent.id}`} agent={agent} available={available} />
+          ) : null}
           <SettingsSection title={t("mobile.agent.groups.knows")}>
             <SettingsRow
               onPress={() =>
@@ -450,6 +576,9 @@ function AgentForm({
             >
               <Typography.Paragraph>{t("mobile.agent.info.memories.title")}</Typography.Paragraph>
             </SettingsRow>
+            {showAgentNoise && host && canAdministerServer(host.role) ? (
+              <AgentMemoryTidyRow agent={agent} available={available} />
+            ) : null}
             <SettingsRow
               onPress={() =>
                 router.push({
@@ -530,6 +659,10 @@ function AgentForm({
               </SettingsRow>
             ) : null}
           </SettingsSection>
+          {showAgentNoise && host && canAdministerServer(host.role) ? (
+            <AgentPerformanceReviewSection key={`${agent.serverId}:${agent.id}`} agent={agent} available={available} />
+          ) : null}
+          {showAgentNoise ? <AgentStatusAndWorkSection agent={agent} host={host} available={available} /> : null}
           {host && canAdministerServer(host.role) ? (
             <AgentSessionSettingsSection key={`${agent.serverId}:${agent.id}`} agent={agent} available={available} />
           ) : null}
@@ -596,5 +729,930 @@ function AgentForm({
         </>
       ) : null}
     </SheetScrollView>
+  );
+}
+
+/** Fixed vs Automatic model policy row under Brain. */
+function AgentModelPolicyRow({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const { updateAgent } = useMobileWorkspace();
+  const [pending, setPending] = useState<AgentModelPolicy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const value: AgentModelPolicy = pending ?? agent.modelPolicy ?? "fixed";
+
+  async function save(next: AgentModelPolicy) {
+    if (next === value || !available || pending !== null) return;
+    void haptics.selection();
+    setPending(next);
+    setError(null);
+    try {
+      await updateAgent({ agentId: agent.id, modelPolicy: next }, agent.serverId);
+      void haptics.notification("success");
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.saveFailed")));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <>
+      <SettingsRow
+        disclosure={false}
+        supportingText={t("efficiency.policy.hint")}
+        trailing={
+          <SettingsPicker<AgentModelPolicy>
+            value={value}
+            options={[
+              { value: "fixed", label: t("efficiency.policy.fixed") },
+              { value: "auto", label: t("efficiency.policy.auto") },
+            ]}
+            enabled={available && pending === null}
+            dark={theme === "dark"}
+            label={t("efficiency.policy.label")}
+            onChange={(next) => void save(next)}
+          />
+        }
+      >
+        <Typography.Paragraph>{t("efficiency.policy.label")}</Typography.Paragraph>
+      </SettingsRow>
+      {error ? (
+        <View className="px-4 pb-3">
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+/** Backup models & failover modal row under Brain. */
+function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const muted = String(useThemeColor("muted"));
+  const foreground = String(useThemeColor("foreground"));
+  const { teamApi, hasServerCapability, loadAgentModels } = useMobileWorkspace();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const supported = hasServerCapability(agent.serverId, AGENT_BACKUP_MODELS_CAPABILITY);
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [addingModelId, setAddingModelId] = useState("");
+
+  const adminCalls = useMemo(() => hostAgentAdminCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+  const queryKey = queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "backup-models");
+  const backupQuery = useQuery({
+    queryKey,
+    queryFn: () => adminCalls.getAgentBackupModels(agent.id),
+    enabled: available && supported,
+    retry: false,
+    staleTime: 0,
+  });
+  const modelsQuery = useQuery({
+    queryKey: queryKeys.agentModels(queryScope, agent.serverId),
+    queryFn: () => loadAgentModels(agent.serverId),
+    enabled: available && open && supported,
+    retry: false,
+  });
+
+  if (!supported) return null;
+
+  const current: AgentBackupModels = backupQuery.data?.backupModels ?? { automatic: false, order: [] };
+  const modeLabel = t(
+    current.automatic ? "agentSettings.backupModels.valueAutomatic" : "agentSettings.backupModels.valueAsk",
+  );
+  const summary =
+    current.order.length > 0
+      ? t("agentSettings.backupModels.valueCount", { mode: modeLabel, count: current.order.length })
+      : modeLabel;
+
+  async function save(next: AgentBackupModels | null) {
+    if (!available || saving) return;
+    setSaving(true);
+    setError(null);
+    const previous = backupQuery.data;
+    queryClient.setQueryData<AgentBackupModelSettings>(queryKey, {
+      backupModels: next,
+      usageLimitReturn: previous?.usageLimitReturn ?? null,
+    });
+    try {
+      const saved = await adminCalls.updateAgentBackupModels({ agentId: agent.id, backupModels: next });
+      queryClient.setQueryData(queryKey, saved);
+      void haptics.notification("success");
+    } catch (cause) {
+      if (previous) queryClient.setQueryData(queryKey, previous);
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.saveFailed")));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const availableModels = (modelsQuery.data ?? []).filter(
+    (option) =>
+      !(option.provider === agent.provider && option.id === agent.model) &&
+      !current.order.some((choice) => choice.provider === option.provider && choice.model === option.id),
+  );
+  const selectedAdd =
+    availableModels.find((option) => `${option.provider}:${option.id}` === addingModelId) ?? availableModels[0];
+
+  const modelName = (choice: AgentModelChoice) =>
+    modelsQuery.data?.find((option) => option.provider === choice.provider && option.id === choice.model)?.name ??
+    choice.model;
+
+  function move(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= current.order.length) return;
+    const order = [...current.order];
+    const moving = order[index];
+    const swap = order[target];
+    if (!moving || !swap) return;
+    order[index] = swap;
+    order[target] = moving;
+    void save({ ...current, order });
+  }
+
+  function remove(choice: AgentModelChoice) {
+    const order = current.order.filter((entry) => !sameBackupChoice(entry, choice));
+    const next: AgentBackupModels | null = !current.automatic && order.length === 0 ? null : { ...current, order };
+    void save(next);
+  }
+
+  function addSelected() {
+    if (!selectedAdd) return;
+    const nextChoice: AgentModelChoice = { provider: selectedAdd.provider, model: selectedAdd.id };
+    void save({ ...current, order: [...current.order, nextChoice] });
+  }
+
+  return (
+    <>
+      <SettingsRow
+        supportingText={backupQuery.isPending ? t("common.loading") : summary}
+        disabled={!available}
+        onPress={() => {
+          setError(null);
+          setOpen(true);
+        }}
+      >
+        <Typography.Paragraph>{t("agentSettings.backupModels.title")}</Typography.Paragraph>
+      </SettingsRow>
+      <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpen(false)}>
+        <View className="flex-1 bg-sheet">
+          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
+            <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+              {t("agentSettings.backupModels.title")}
+            </Typography.Paragraph>
+            <Button
+              isIconOnly
+              variant="ghost"
+              size="sm"
+              accessibilityLabel={t("common.close")}
+              onPress={() => setOpen(false)}
+            >
+              <X size={18} color={foreground} />
+            </Button>
+          </View>
+          <ScrollView contentContainerClassName="gap-5 px-5 py-5 pb-safe-offset-5">
+            <Typography.Paragraph type="body-sm" className="text-grouped-secondary">
+              {t(current.automatic ? "agentSettings.backupModels.introAutomatic" : "agentSettings.backupModels.intro", {
+                name: agent.name,
+                model: agent.model ?? t("mobile.agent.runtime.unavailable"),
+              })}
+            </Typography.Paragraph>
+            <SettingsSection>
+              <SettingsRow>
+                <SettingsSwitch
+                  value={!current.automatic}
+                  disabled={!available || saving}
+                  label={t("agentSettings.backupModels.ask")}
+                  dark={theme === "dark"}
+                  onValueChange={(askFirst) => {
+                    const automatic = !askFirst;
+                    const next: AgentBackupModels | null =
+                      !automatic && current.order.length === 0 ? null : { ...current, automatic };
+                    void save(next);
+                  }}
+                />
+              </SettingsRow>
+            </SettingsSection>
+            <SettingsSection
+              title={t("agentSettings.backupModels.order")}
+              footer={t("agentSettings.backupModels.note", {
+                name: agent.name,
+                model: agent.model ?? t("mobile.agent.runtime.unavailable"),
+              })}
+            >
+              {current.order.length === 0 ? (
+                <SettingsRow>
+                  <Typography.Paragraph className="text-grouped-secondary" type="body-sm">
+                    {t("agentSettings.backupModels.empty", { name: agent.name })}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              ) : (
+                current.order.map((choice, index) => {
+                  const label = modelName(choice);
+                  return (
+                    <SettingsRow
+                      key={`${choice.provider}:${choice.model}:${choice.providerAccountId ?? ""}`}
+                      trailing={
+                        <View className="flex-row items-center gap-1">
+                          <Button
+                            isIconOnly
+                            variant="ghost"
+                            size="sm"
+                            isDisabled={saving || index === 0}
+                            accessibilityLabel={t("agentSettings.backupModels.moveUp", { model: label })}
+                            onPress={() => move(index, -1)}
+                          >
+                            <ArrowUp size={16} color={muted} />
+                          </Button>
+                          <Button
+                            isIconOnly
+                            variant="ghost"
+                            size="sm"
+                            isDisabled={saving || index === current.order.length - 1}
+                            accessibilityLabel={t("agentSettings.backupModels.moveDown", { model: label })}
+                            onPress={() => move(index, 1)}
+                          >
+                            <ArrowDown size={16} color={muted} />
+                          </Button>
+                          <Button
+                            isIconOnly
+                            variant="ghost"
+                            size="sm"
+                            isDisabled={saving}
+                            accessibilityLabel={t("agentSettings.backupModels.remove", { model: label })}
+                            onPress={() => remove(choice)}
+                          >
+                            <Trash2 size={16} color={muted} />
+                          </Button>
+                        </View>
+                      }
+                    >
+                      <Typography.Paragraph numberOfLines={1}>{label}</Typography.Paragraph>
+                    </SettingsRow>
+                  );
+                })
+              )}
+            </SettingsSection>
+            {availableModels.length > 0 ? (
+              <SettingsSection title={t("agentSettings.backupModels.add")}>
+                <SettingsRow
+                  trailing={
+                    <SettingsPicker<string>
+                      value={selectedAdd ? `${selectedAdd.provider}:${selectedAdd.id}` : ""}
+                      options={availableModels.map((option) => ({
+                        value: `${option.provider}:${option.id}`,
+                        label: option.name,
+                      }))}
+                      enabled={available && !saving}
+                      dark={theme === "dark"}
+                      label={t("agentSettings.backupModels.add")}
+                      onChange={setAddingModelId}
+                    />
+                  }
+                >
+                  <Typography.Paragraph>{t("mobile.agent.runtime.model")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow disclosure={false} disabled={!available || saving || !selectedAdd} onPress={addSelected}>
+                  <Typography.Paragraph className="text-accent">
+                    {t("agentSettings.backupModels.add")}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              </SettingsSection>
+            ) : null}
+            {error ? (
+              <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+                {error}
+              </Typography.Paragraph>
+            ) : null}
+          </ScrollView>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+/** Space & Manager rows under "Where it works". */
+function AgentWhereSection({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const { agents, spacesStore, updateAgent } = useMobileWorkspace();
+  const spacesSnapshot = useServerSpaces(agent.serverId);
+  const [movingSpace, setMovingSpace] = useState(false);
+  const [savingManager, setSavingManager] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const currentSpaceId = agentSpaceFromSnapshot(spacesSnapshot, agent.id);
+  const serverAgents = useMemo(
+    () => agents.filter((candidate) => candidate.serverId === agent.serverId),
+    [agents, agent.serverId],
+  );
+  const sameSpaceAgents = useMemo(
+    () => serverAgents.filter((candidate) => agentSpaceFromSnapshot(spacesSnapshot, candidate.id) === currentSpaceId),
+    [serverAgents, spacesSnapshot, currentSpaceId],
+  );
+  const currentManagerId = useMemo(
+    () => agentManagers(sameSpaceAgents).get(agent.id) ?? null,
+    [sameSpaceAgents, agent.id],
+  );
+  const managerOptions = useMemo(() => {
+    const items: { value: string; label: string }[] = [{ value: "", label: t("workspace.org.topLevel") }];
+    for (const candidate of sameSpaceAgents) {
+      if (agentManagerRefusal(sameSpaceAgents, agent.id, candidate.id, () => true) === null) {
+        items.push({ value: candidate.id, label: candidate.name });
+      }
+    }
+    return items;
+  }, [sameSpaceAgents, agent.id, t]);
+
+  async function moveSpace(nextSpaceId: string) {
+    if (nextSpaceId === currentSpaceId || !available || movingSpace) return;
+    void haptics.selection();
+    setMovingSpace(true);
+    setError(null);
+    try {
+      await spacesStore.act(agent.serverId, { kind: "move", spaceId: nextSpaceId, agentIds: [agent.id] });
+      void haptics.notification("success");
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("workspace.spaces.moveFailed")));
+    } finally {
+      setMovingSpace(false);
+    }
+  }
+
+  async function saveManager(nextValue: string) {
+    const nextManagerId = nextValue || null;
+    if (nextManagerId === currentManagerId || !available || savingManager) return;
+    void haptics.selection();
+    setSavingManager(true);
+    setError(null);
+    try {
+      await updateAgent({ agentId: agent.id, reportsToAgentId: nextManagerId }, agent.serverId);
+      void haptics.notification("success");
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("workspace.org.moveFailed")));
+    } finally {
+      setSavingManager(false);
+    }
+  }
+
+  return (
+    <SettingsSection title={t("agentSettings.group.where")} footer={t("agentSettings.group.whereDescription")}>
+      {spacesSnapshot.available && spacesSnapshot.data.spaces.length > 0 ? (
+        <SettingsRow
+          disclosure={false}
+          supportingText={t("agentSettings.spaceDescription")}
+          trailing={
+            <SettingsPicker<string>
+              value={currentSpaceId}
+              options={spacesSnapshot.data.spaces.map((space) => ({
+                value: space.id,
+                label: space.icon ? `${space.icon} ${space.name}` : space.name,
+              }))}
+              enabled={available && !movingSpace && spacesSnapshot.data.spaces.length > 1}
+              dark={theme === "dark"}
+              label={t("workspace.spaces.space")}
+              onChange={(next) => void moveSpace(next)}
+            />
+          }
+        >
+          <Typography.Paragraph>{t("workspace.spaces.space")}</Typography.Paragraph>
+        </SettingsRow>
+      ) : null}
+      <SettingsRow
+        disclosure={false}
+        supportingText={t("workspace.org.managerPickerHint", { name: agent.name })}
+        trailing={
+          <SettingsPicker<string>
+            value={currentManagerId ?? ""}
+            options={managerOptions}
+            enabled={available && !savingManager}
+            dark={theme === "dark"}
+            label={t("workspace.org.panel.manager")}
+            onChange={(next) => void saveManager(next)}
+          />
+        }
+      >
+        <Typography.Paragraph>{t("workspace.org.panel.manager")}</Typography.Paragraph>
+      </SettingsRow>
+      {error ? (
+        <View className="px-4 pb-3">
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+/** Per-agent channel defaults (answer mode, focus, share main chat) stored in WorkspaceSettings. */
+function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const { teamApi, hasServerCapability } = useMobileWorkspace();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const supported = hasServerCapability(agent.serverId, WORKSPACE_CAPABILITY);
+  const wsCalls = useMemo(() => hostWorkspaceSettingsCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+  const queryKey = queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "channel-defaults");
+
+  const settingsQuery = useQuery({
+    queryKey,
+    queryFn: () => wsCalls.getWorkspaceSettings(),
+    enabled: available && supported,
+    retry: false,
+    staleTime: 0,
+  });
+
+  const savedEntry = settingsQuery.data?.defaults.agents?.[agent.id];
+  const workspaceMode: ChannelAnswerMode = settingsQuery.data?.defaults.agentAnswerMode ?? "mention";
+  const [focusDraft, setFocusDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!supported || (!settingsQuery.data && !settingsQuery.isError)) return null;
+
+  const focusValue = focusDraft ?? savedEntry?.focus ?? "";
+  const focusDirty = focusDraft !== null && focusDraft.trim() !== (savedEntry?.focus ?? "");
+  const modeValue: ChannelModeChoice = savedEntry?.answerMode ?? WORKSPACE_DEFAULT_MODE;
+
+  async function save(change: WorkspaceAgentChannelDefaults) {
+    if (!available || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const latest = await wsCalls.getWorkspaceSettings();
+      const updated = await wsCalls.setWorkspaceSettings(withAgentChannelDefaults(latest, agent.id, change));
+      queryClient.setQueryData(queryKey, updated);
+      if (change.focus !== undefined) setFocusDraft(null);
+      void haptics.notification("success");
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.saveFailed")));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingsSection title={t("agentSettings.channels.title")} footer={t("agentSettings.channels.description")}>
+      {settingsQuery.isError ? (
+        <SettingsRow>
+          <Typography.Paragraph className="text-danger-text" style={typeScale.caption}>
+            {t("agentSettings.channels.readFailed")}
+          </Typography.Paragraph>
+        </SettingsRow>
+      ) : (
+        <>
+          <SettingsRow
+            disclosure={false}
+            trailing={
+              <SettingsPicker<ChannelModeChoice>
+                value={modeValue}
+                options={[
+                  {
+                    value: WORKSPACE_DEFAULT_MODE,
+                    label: t("agentSettings.channels.workspaceDefault", { mode: t(ANSWER_MODE_LABEL[workspaceMode]) }),
+                  },
+                  ...CHANNEL_ANSWER_MODES.map((mode) => ({
+                    value: mode,
+                    label: t(ANSWER_MODE_LABEL[mode]),
+                  })),
+                ]}
+                enabled={available && !saving}
+                dark={theme === "dark"}
+                label={t("agentSettings.channels.answerMode")}
+                onChange={(next) => {
+                  if (next === modeValue) return;
+                  void haptics.selection();
+                  void save({ answerMode: next === WORKSPACE_DEFAULT_MODE ? undefined : next });
+                }}
+              />
+            }
+          >
+            <Typography.Paragraph>{t("agentSettings.channels.answerMode")}</Typography.Paragraph>
+          </SettingsRow>
+          <View className="gap-2 px-4 py-3">
+            <SheetFormField
+              appearance="soft"
+              label={t("agentSettings.channels.focus")}
+              placeholder={t("agentSettings.channels.focusPlaceholder")}
+              hint={t("agentSettings.channels.focusDescription")}
+              maxLength={CHANNEL_FOCUS_LIMIT}
+              value={focusValue}
+              editable={available && !saving}
+              onChangeText={setFocusDraft}
+            />
+            {focusDirty ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="self-start"
+                isDisabled={!available || saving}
+                onPress={() => void save({ focus: focusValue.trim() })}
+              >
+                <Button.Label>{t(saving ? "common.saving" : "common.save")}</Button.Label>
+              </Button>
+            ) : null}
+          </View>
+          <SettingsRow supportingText={t("agentSettings.channels.shareMainChatHint")}>
+            <SettingsSwitch
+              value={Boolean(savedEntry?.shareMainChat)}
+              disabled={!available || saving}
+              label={t("agentSettings.channels.shareMainChat")}
+              dark={theme === "dark"}
+              onValueChange={(shareMainChat) => void save({ shareMainChat })}
+            />
+          </SettingsRow>
+        </>
+      )}
+      {error ? (
+        <View className="px-4 pb-3">
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+/** Memory tidy (dream) action row under Knows. */
+function AgentMemoryTidyRow({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t, errorMessage } = useText();
+  const { teamApi } = useMobileWorkspace();
+  const [tidying, setTidying] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const calls = useMemo(() => hostEfficiencyCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+
+  async function tidyNow() {
+    if (!available || tidying) return;
+    void haptics.impact("light");
+    setTidying(true);
+    setNote(null);
+    setError(null);
+    try {
+      const items = await calls.dream(agent.id);
+      void haptics.notification("success");
+      setNote(t("efficiency.learning.dreamDone", { count: items.length }));
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("efficiency.learning.dreamFailed")));
+    } finally {
+      setTidying(false);
+    }
+  }
+
+  return (
+    <>
+      <SettingsRow
+        disclosure={false}
+        supportingText={note ?? t("agentSettings.memory.tidyDescription")}
+        trailing={
+          <Button variant="secondary" size="sm" isDisabled={!available || tidying} onPress={() => void tidyNow()}>
+            <Button.Label>
+              {t(tidying ? "efficiency.learning.dreamRunning" : "agentSettings.memory.tidyButton")}
+            </Button.Label>
+          </Button>
+        }
+      >
+        <Typography.Paragraph>{t("agentSettings.memory.tidy")}</Typography.Paragraph>
+      </SettingsRow>
+      {error ? (
+        <View className="px-4 pb-3">
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+/** Weekly performance review summary + "Review now" action section. */
+function AgentPerformanceReviewSection({ agent, available }: { agent: MobileAgent; available: boolean }) {
+  const { t, format, errorMessage } = useText();
+  const { teamApi } = useMobileWorkspace();
+  const queryScope = useQueryScope();
+  const calls = useMemo(() => hostEfficiencyCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+  const [running, setRunning] = useState(false);
+  const [latestOverride, setLatestOverride] = useState<PerformanceReview | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const reviewsQuery = useQuery({
+    queryKey: queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "reviews"),
+    queryFn: () => calls.reviews({ agentId: agent.id }),
+    enabled: available,
+    retry: false,
+    staleTime: 0,
+  });
+
+  const latest = latestOverride ?? reviewsQuery.data?.reviews[0] ?? null;
+
+  async function runNow() {
+    if (!available || running) return;
+    void haptics.impact("light");
+    setRunning(true);
+    setNote(null);
+    setError(null);
+    try {
+      const review = await calls.runReview(agent.id);
+      if (review) {
+        setLatestOverride(review);
+        void haptics.notification("success");
+      } else {
+        setNote(t("efficiency.review.nothing"));
+      }
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("efficiency.review.failed")));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <SettingsSection
+      title={t("agentSettings.group.performance")}
+      footer={t("agentSettings.group.performanceDescription")}
+    >
+      <SettingsRow
+        disclosure={false}
+        supportingText={
+          latest
+            ? t("agentSettings.review.latest", {
+                grade: t(GRADE_LABEL[latest.grade]),
+                date: format.date(Date.parse(latest.createdAt), { dateStyle: "medium" }),
+              })
+            : t("efficiency.review.none")
+        }
+        trailing={
+          <Button variant="secondary" size="sm" isDisabled={!available || running} onPress={() => void runNow()}>
+            <Button.Label>{t(running ? "efficiency.review.running" : "efficiency.review.run")}</Button.Label>
+          </Button>
+        }
+      >
+        <Typography.Paragraph>{t("efficiency.review.title")}</Typography.Paragraph>
+      </SettingsRow>
+      {latest?.summary ? (
+        <SettingsRow>
+          <Typography.Paragraph type="body-sm" className="text-grouped-secondary">
+            {latest.summary}
+          </Typography.Paragraph>
+        </SettingsRow>
+      ) : null}
+      {note ? <SettingsNote>{note}</SettingsNote> : null}
+      {error ? (
+        <View className="px-4 pb-3">
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+/** Asleep, Background teammate, Task limit, and Browser profile rows. */
+function AgentStatusAndWorkSection({
+  agent,
+  host,
+  available,
+}: {
+  agent: MobileAgent;
+  host: MobileServer | undefined;
+  available: boolean;
+}) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const { teamApi, hasServerCapability, updateAgent, refreshServer } = useMobileWorkspace();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const isAdmin = Boolean(host && canAdministerServer(host.role));
+
+  const [sleepPending, setSleepPending] = useState<boolean | null>(null);
+  const [backgroundPending, setBackgroundPending] = useState<boolean | null>(null);
+  const [taskLimitSaving, setTaskLimitSaving] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const efficiencyCalls = useMemo(() => hostEfficiencyCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+  const adminCalls = useMemo(() => hostAgentAdminCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+  const browserCalls = useMemo(() => hostBrowserProfileCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
+
+  const supportsTaskLimit = isAdmin && hasServerCapability(agent.serverId, AGENT_TASK_LIMIT_CAPABILITY);
+  const supportsBrowserProfiles = isAdmin && hasServerCapability(agent.serverId, BROWSER_PROFILES_CAPABILITY);
+
+  const taskLimitKey = queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "task-limit");
+  const taskLimitQuery = useQuery({
+    queryKey: taskLimitKey,
+    queryFn: () => adminCalls.getAgentTaskLimit(agent.id),
+    enabled: available && supportsTaskLimit,
+    retry: false,
+    staleTime: 0,
+  });
+
+  const browserProfileKeyQuery = queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "browser-profile");
+  const browserProfilesQuery = useQuery<{ list: BrowserProfileList; current: AgentBrowserProfile }>({
+    queryKey: browserProfileKeyQuery,
+    queryFn: async () => {
+      const [list, current] = await Promise.all([browserCalls.list(), browserCalls.readAgent(agent.id)]);
+      return { list, current };
+    },
+    enabled: available && supportsBrowserProfiles,
+    retry: false,
+    staleTime: 0,
+  });
+
+  async function toggleSleep(sleeping: boolean) {
+    if (!available || sleepPending !== null) return;
+    setSleepPending(sleeping);
+    setError(null);
+    try {
+      await efficiencyCalls.sleep({ kind: "agent", id: agent.id }, sleeping);
+      void haptics.notification("success");
+      void refreshServer(agent.serverId);
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("efficiency.sleep.failed")));
+    } finally {
+      setSleepPending(null);
+    }
+  }
+
+  async function toggleBackground(background: boolean) {
+    if (!available || backgroundPending !== null) return;
+    setBackgroundPending(background);
+    setError(null);
+    try {
+      await updateAgent({ agentId: agent.id, background }, agent.serverId);
+      void haptics.notification("success");
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.saveFailed.background")));
+    } finally {
+      setBackgroundPending(null);
+    }
+  }
+
+  async function saveTaskLimit(nextValue: string) {
+    if (!available || taskLimitSaving) return;
+    const taskLimit = nextValue === "default" ? null : Number(nextValue);
+    setTaskLimitSaving(true);
+    setError(null);
+    const previous = taskLimitQuery.data;
+    queryClient.setQueryData(taskLimitKey, { taskLimit });
+    try {
+      const saved = await adminCalls.updateAgentTaskLimit({ agentId: agent.id, taskLimit });
+      queryClient.setQueryData(taskLimitKey, saved);
+      void haptics.notification("success");
+    } catch (cause) {
+      if (previous) queryClient.setQueryData(taskLimitKey, previous);
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.saveFailed")));
+    } finally {
+      setTaskLimitSaving(false);
+    }
+  }
+
+  async function saveBrowserProfile(nextKey: string) {
+    if (!available || profileSaving) return;
+    const profile = parseBrowserProfileKey(nextKey);
+    setProfileSaving(true);
+    setError(null);
+    const previous = browserProfilesQuery.data;
+    if (previous) {
+      queryClient.setQueryData(browserProfileKeyQuery, { ...previous, current: profile });
+    }
+    try {
+      const saved = await browserCalls.updateAgent({ agentId: agent.id, profile });
+      if (previous) {
+        queryClient.setQueryData(browserProfileKeyQuery, { ...previous, current: saved });
+      }
+      void haptics.notification("success");
+    } catch (cause) {
+      if (previous) queryClient.setQueryData(browserProfileKeyQuery, previous);
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.saveFailed")));
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  const taskLimitValue =
+    taskLimitQuery.data?.taskLimit === null || taskLimitQuery.data?.taskLimit === undefined
+      ? "default"
+      : String(taskLimitQuery.data.taskLimit);
+  const taskLimitOptions = [
+    { value: "default", label: t("agentSettings.taskLimit.default", { count: AGENT_TASK_LIMIT_DEFAULT }) },
+    ...Array.from({ length: AGENT_TASK_LIMIT_MAX }, (_, idx) => ({
+      value: String(idx + 1),
+      label: String(idx + 1),
+    })),
+  ];
+
+  const profileData = browserProfilesQuery.data;
+  const currentProfileKey = profileData ? browserProfileKey(profileData.current) : "shared";
+  const profileOptions = useMemo(() => {
+    const items: { value: string; label: string }[] = [
+      { value: "shared", label: t("agentSettings.browserProfile.shared") },
+      { value: "agent", label: t("agentSettings.browserProfile.agent") },
+    ];
+    const named = profileData?.list.profiles ?? [];
+    for (const entry of named) {
+      items.push({ value: `profile:${entry.id}`, label: entry.name });
+    }
+    const currentProfile = profileData?.current;
+    if (currentProfile?.kind === "profile" && !named.some((entry) => entry.id === currentProfile.profileId)) {
+      items.push({ value: currentProfileKey, label: t("agentSettings.browserProfile.missing") });
+    }
+    return items;
+  }, [profileData, currentProfileKey, t]);
+
+  return (
+    <SettingsSection title={t("agentSettings.group.state")} footer={t("agentSettings.group.stateDescription")}>
+      {isAdmin ? (
+        <SettingsRow supportingText={t("efficiency.sleep.hint")}>
+          <SettingsSwitch
+            value={sleepPending ?? Boolean(agent.sleepingSince)}
+            disabled={!available || sleepPending !== null}
+            label={t("efficiency.sleep.label")}
+            dark={theme === "dark"}
+            onValueChange={(next) => void toggleSleep(next)}
+          />
+        </SettingsRow>
+      ) : null}
+      <SettingsRow supportingText={t("agentSettings.background.description")}>
+        <SettingsSwitch
+          value={backgroundPending ?? Boolean(agent.background)}
+          disabled={!available || backgroundPending !== null}
+          label={t("agentSettings.background.title")}
+          dark={theme === "dark"}
+          onValueChange={(next) => void toggleBackground(next)}
+        />
+      </SettingsRow>
+      {supportsTaskLimit ? (
+        <SettingsRow
+          disclosure={false}
+          supportingText={t("agentSettings.runtime.taskLimitDescription")}
+          trailing={
+            taskLimitQuery.isPending ? (
+              <Spinner size="sm" />
+            ) : (
+              <SettingsPicker<string>
+                value={taskLimitValue}
+                options={taskLimitOptions}
+                enabled={available && !taskLimitSaving}
+                dark={theme === "dark"}
+                label={t("agentSettings.runtime.taskLimit")}
+                onChange={(next) => void saveTaskLimit(next)}
+              />
+            )
+          }
+        >
+          <Typography.Paragraph>{t("agentSettings.runtime.taskLimit")}</Typography.Paragraph>
+        </SettingsRow>
+      ) : null}
+      {supportsBrowserProfiles ? (
+        <SettingsRow
+          disclosure={false}
+          supportingText={t("agentSettings.browserProfile.manageDescription")}
+          trailing={
+            browserProfilesQuery.isPending ? (
+              <Spinner size="sm" />
+            ) : (
+              <SettingsPicker<string>
+                value={currentProfileKey}
+                options={profileOptions}
+                enabled={available && !profileSaving && Boolean(profileData)}
+                dark={theme === "dark"}
+                label={t("agentSettings.browserProfile.label")}
+                onChange={(next) => void saveBrowserProfile(next)}
+              />
+            )
+          }
+        >
+          <Typography.Paragraph>{t("agentSettings.browserProfile.label")}</Typography.Paragraph>
+        </SettingsRow>
+      ) : null}
+      {error ? (
+        <View className="px-4 pb-3">
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+    </SettingsSection>
   );
 }

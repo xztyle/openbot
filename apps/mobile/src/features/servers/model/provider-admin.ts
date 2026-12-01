@@ -1,71 +1,45 @@
 import {
   AGENT_PROVIDERS,
   type AgentProviderId,
+  type AgentProviderRef,
   type AgentProviderStatus,
   type AgentStatus,
   agentProviderDescriptor,
   agentProviderName,
-  isAgentStatus,
+  type ConnectProviderAccountInput,
+  type HostProviderAccounts,
+  isAgentProvider,
+  isForeignProviderId,
   isLocalOnlyProvider,
   loopbackCallback,
+  MANAGED_RUNTIME_PROVIDERS,
   type ManagedProviderId,
   type ProviderApiKeyStatus,
   type ProviderCodeLoginStart,
+  type ProviderHostSignInStatus,
   type ProviderRuntimeSnapshot,
   type ProviderRuntimeStatus,
+  type ProviderUsageResetOutcome,
+  type ProviderUsageResets,
+  providerDisplayName,
+  type RemoveProviderAccountInput,
+  type RenameProviderAccountInput,
+  type ResetProviderUsageInput,
+  type SetProviderAccountPoolInput,
   type SignInRelayStatus,
 } from "@openbot/contracts/ipc";
 import { isOneOf } from "@openbot/contracts/runtime-values";
-import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
-import {
-  PROVIDERS_ADMIN_CODE_SIGN_IN_PROVIDERS,
-  PROVIDERS_ADMIN_ROUTES,
-} from "@openbot/contracts/team-protocol/providers-v1";
-import {
-  PROVIDERS_RUNTIMES_V2_CAPABILITY,
-  PROVIDERS_RUNTIMES_V2_ROUTES,
-} from "@openbot/contracts/team-protocol/providers-v2";
-import {
-  PROVIDERS_SIGN_IN_V3_CAPABILITY,
-  PROVIDERS_SIGN_IN_V3_PROVIDERS,
-  PROVIDERS_SIGN_IN_V3_ROUTES,
-} from "@openbot/contracts/team-protocol/providers-v3";
-import {
-  PROVIDERS_V4_CAPABILITY,
-  PROVIDERS_V4_ROUTES,
-  PROVIDERS_V4_RUNTIME_PROVIDERS,
-  PROVIDERS_V4_SIGN_IN_PROVIDERS,
-} from "@openbot/contracts/team-protocol/providers-v4";
-import {
-  PROVIDERS_V5_CAPABILITY,
-  PROVIDERS_V5_ROUTES,
-  PROVIDERS_V5_RUNTIME_PROVIDERS,
-} from "@openbot/contracts/team-protocol/providers-v5";
+import { PROVIDER_ACCOUNT_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
+import { PROVIDERS_V8_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v8";
 import { SIGN_IN_RELAY_CAPABILITY, SIGN_IN_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import {
-  cancelProviderCodeLogin,
-  cancelProviderRuntime,
-  cancelProviderSignInRelay,
-  checkProviderRuntimeUpdates,
-  clearProviderApiKey,
-  completeSignInRelay,
-  downloadProviderRuntime,
-  getProviderApiKeyState,
-  getProviderRuntimes,
-  setProviderApiKey,
-  signInRelayStatus,
-  startProviderCodeLogin,
-  startProviderSignInRelay,
-  submitProviderCodeLogin,
-} from "@openbot/team-client/team-admin-requests";
+  createHostProviderAdmin,
+  providerCodeSignInProviders,
+  providerRuntimeIds,
+  providerSupportsApiKey,
+} from "@openbot/team-client/provider-admin-client";
 import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
-import { runTeamRequest } from "@/features/workspace/model/team-request";
-import { currentText } from "@/shared/lib/text";
-
-/** The runtimes that `providers-v1` reads and downloads. Later route sets add providers. */
-const V1_RUNTIME_PROVIDERS = ["codex", "claude", "grok", "opencode"] as const;
-const V2_RUNTIME_PROVIDERS = [...V1_RUNTIME_PROVIDERS, "antigravity"] as const;
 
 /**
  * How Connect signs in a provider of the host. A phone cannot take a sign-in callback.
@@ -74,17 +48,12 @@ const V2_RUNTIME_PROVIDERS = [...V1_RUNTIME_PROVIDERS, "antigravity"] as const;
  * - `relay`: the host starts the sign-in and the phone opens the page (`sign-in-relay-v1`). A page that
  *   returns to the host's loopback address needs that address pasted back.
  */
-type ProviderSignInMethod = "code" | "relay";
+export type ProviderSignInMethod = "code" | "relay";
 
-function codeSignInProviders(capabilities: readonly string[]): readonly AgentProviderId[] {
-  if (capabilities.includes(PROVIDERS_V4_CAPABILITY)) {
-    const paste = capabilities.includes(PROVIDERS_SIGN_IN_V3_CAPABILITY);
-    return PROVIDERS_V4_SIGN_IN_PROVIDERS.filter(
-      (provider) => paste || agentProviderDescriptor(provider).localCodeSignIn !== "paste",
-    );
-  }
-  if (capabilities.includes(PROVIDERS_SIGN_IN_V3_CAPABILITY)) return PROVIDERS_SIGN_IN_V3_PROVIDERS;
-  return PROVIDERS_ADMIN_CODE_SIGN_IN_PROVIDERS;
+function codeSignInProviders(has: (capability: string) => boolean): readonly AgentProviderId[] {
+  if (has(PROVIDERS_V8_CAPABILITY))
+    return AGENT_PROVIDERS.filter((provider) => agentProviderDescriptor(provider).localCodeSignIn !== null);
+  return providerCodeSignInProviders(has);
 }
 
 /**
@@ -92,26 +61,23 @@ function codeSignInProviders(capabilities: readonly string[]): readonly AgentPro
  * route first, because it needs nothing pasted back, then the relayed page. The host's own browser
  * page needs the live view, which the phone does not show.
  */
-function providerSignInMethod(provider: AgentProviderId, capabilities: readonly string[]): ProviderSignInMethod | null {
-  if (codeSignInProviders(capabilities).includes(provider)) return "code";
-  return capabilities.includes(SIGN_IN_RELAY_CAPABILITY) && isOneOf(SIGN_IN_RELAY_PROVIDERS, provider) ? "relay" : null;
+function providerSignInMethod(
+  provider: AgentProviderId,
+  has: (capability: string) => boolean,
+): ProviderSignInMethod | null {
+  if (codeSignInProviders(has).includes(provider)) return "code";
+  return has(SIGN_IN_RELAY_CAPABILITY) && isOneOf(SIGN_IN_RELAY_PROVIDERS, provider) ? "relay" : null;
 }
 
-function runtimeProviders(capabilities: readonly string[]): readonly ManagedProviderId[] {
-  if (capabilities.includes(PROVIDERS_V5_CAPABILITY)) return PROVIDERS_V5_RUNTIME_PROVIDERS;
-  if (capabilities.includes(PROVIDERS_V4_CAPABILITY)) return PROVIDERS_V4_RUNTIME_PROVIDERS;
-  if (capabilities.includes(PROVIDERS_RUNTIMES_V2_CAPABILITY)) return V2_RUNTIME_PROVIDERS;
-  return V1_RUNTIME_PROVIDERS;
-}
-
-/** The providers whose API key the host saves: OpenCode Go, and Muse and Gemini from `providers-v5`. */
-function providerHasApiKey(provider: AgentProviderId, capabilities: readonly string[]): boolean {
-  if (provider === "opencode") return true;
-  return capabilities.includes(PROVIDERS_V5_CAPABILITY) && (provider === "muse" || provider === "antigravity");
+function runtimeProviders(has: (capability: string) => boolean): readonly ManagedProviderId[] {
+  if (has(PROVIDERS_V8_CAPABILITY)) return MANAGED_RUNTIME_PROVIDERS;
+  return providerRuntimeIds(has);
 }
 
 export interface ProviderRow {
-  id: AgentProviderId;
+  id: AgentProviderRef;
+  /** False when the host sent an open provider id that this mobile build does not know yet. */
+  known: boolean;
   name: string;
   status: AgentProviderStatus | undefined;
   /** Absent when the host's route set does not download this provider. */
@@ -119,20 +85,25 @@ export interface ProviderRow {
   /** Installed, idle, and the host has a different version. */
   updatable: boolean;
   signIn: ProviderSignInMethod | null;
+  /** Standard provider API key route (`apiKeyState` / `apiKeySet` / `apiKeyClear`). */
   apiKey: boolean;
+  /** MiniMax stores its M Plan key in the host's shared secrets ledger (`MINIMAX_API_KEY`). */
+  secretKey: boolean;
 }
 
 /**
- * The rows of the Providers page, as the desktop Providers tab builds them for a joined server: a
- * provider that only newer protocols carry is listed only when the host's status names it.
+ * The rows of the Providers page, as the desktop Providers tab builds them for a joined server:
+ * a provider that only newer protocols carry is listed only when the host's status names it,
+ * and open provider IDs from `providers-v8` hosts appear below known providers with their host display name.
  */
 export function providerRows(
   status: AgentStatus | undefined,
   snapshot: ProviderRuntimeSnapshot | undefined,
   capabilities: readonly string[],
 ): ProviderRow[] {
-  const runtimes = runtimeProviders(capabilities);
-  return AGENT_PROVIDERS.filter(
+  const has = (capability: string) => capabilities.includes(capability);
+  const runtimes = runtimeProviders(has);
+  const knownRows: ProviderRow[] = AGENT_PROVIDERS.filter(
     (provider) =>
       provider !== "acp" &&
       (!isLocalOnlyProvider(provider) || status?.providers?.some((candidate) => candidate.id === provider) === true),
@@ -154,6 +125,7 @@ export function providerRows(
       const availableVersion = runtime?.availableVersion ?? null;
       return {
         id: provider,
+        known: true,
         name: agentProviderName(provider),
         status: agent,
         runtime: managed && runtime ? { ...runtime, provider: managed } : undefined,
@@ -163,10 +135,31 @@ export function providerRows(
             availableVersion !== null &&
             availableVersion !== runtime.version,
         ),
-        signIn: providerSignInMethod(provider, capabilities),
-        apiKey: providerHasApiKey(provider, capabilities),
+        signIn: providerSignInMethod(provider, has),
+        apiKey: providerSupportsApiKey(provider, has),
+        secretKey: provider === "minimax",
       };
     });
+
+  // Open provider IDs from a newer v8 host that this build does not know by enum.
+  const openRows: ProviderRow[] = [];
+  for (const candidate of status?.providers ?? []) {
+    const id: AgentProviderRef = candidate.id;
+    if (!isForeignProviderId(id)) continue;
+    openRows.push({
+      id,
+      known: false,
+      name: providerDisplayName(id, candidate.displayName),
+      status: candidate,
+      runtime: undefined,
+      updatable: false,
+      signIn: null,
+      apiKey: false,
+      secretKey: false,
+    });
+  }
+
+  return [...knownRows, ...openRows];
 }
 
 /** The status text of a row, in the order of the desktop badge. A download shows its percentage. */
@@ -201,9 +194,11 @@ export function providerRuntimeBusy(row: ProviderRow): boolean {
   return row.runtime?.phase === "downloading" || row.runtime?.phase === "finishing";
 }
 
-function decodeAgentStatus(value: unknown): AgentStatus {
-  if (!isAgentStatus(value)) throw new Error("The host returned an invalid status.");
-  return value;
+/** Whether the host supports relayed sign-in for an additional account of `provider`. */
+export function supportsAccountRelay(provider: AgentProviderRef, has: (capability: string) => boolean): boolean {
+  return (
+    isAgentProvider(provider) && has("provider-account-relay-v1") && isOneOf(PROVIDER_ACCOUNT_RELAY_PROVIDERS, provider)
+  );
 }
 
 /**
@@ -228,64 +223,59 @@ export function relayPage(
 }
 
 /**
- * The Providers admin of one host (`providers-v1` to `providers-v5`, `sign-in-relay-v1`), with the
- * newest route set that the host serves. The host checks the role on every route.
+ * The Providers admin of one host (`providers-v1` through `providers-v8`, `provider-accounts-v1`,
+ * `provider-account-pool-v1`, `provider-account-relay-v1`, `provider-usage-reset-v1`,
+ * `claude-api-key-v1`, `sign-in-relay-v1`), delegating to the unified `createHostProviderAdmin` client.
  */
 export function createProviderAdmin(request: TeamApiRequest, capabilities: readonly string[]) {
   const has = (capability: string) => capabilities.includes(capability);
-  const runtimeRoutes = has(PROVIDERS_V5_CAPABILITY)
-    ? PROVIDERS_V5_ROUTES
-    : has(PROVIDERS_V4_CAPABILITY)
-      ? PROVIDERS_V4_ROUTES
-      : has(PROVIDERS_RUNTIMES_V2_CAPABILITY)
-        ? PROVIDERS_RUNTIMES_V2_ROUTES
-        : PROVIDERS_ADMIN_ROUTES;
-  const signInRoutes = has(PROVIDERS_V4_CAPABILITY)
-    ? PROVIDERS_V4_ROUTES
-    : has(PROVIDERS_SIGN_IN_V3_CAPABILITY)
-      ? PROVIDERS_SIGN_IN_V3_ROUTES
-      : PROVIDERS_ADMIN_ROUTES;
-  const keyRoutes = has(PROVIDERS_V5_CAPABILITY) ? PROVIDERS_V5_ROUTES : PROVIDERS_ADMIN_ROUTES;
+  const host = createHostProviderAdmin(() => request, has);
+
   return {
     capabilities,
-    readStatus: (): Promise<AgentStatus> => request("GET", TEAM_API_ROUTES.agents.status, decodeAgentStatus),
-    readRuntimes: (): Promise<ProviderRuntimeSnapshot> => runTeamRequest(getProviderRuntimes(request, runtimeRoutes)),
-    download: (provider: ManagedProviderId) =>
-      runTeamRequest(downloadProviderRuntime(request, provider, runtimeRoutes)),
+    supports: {
+      v8: has(PROVIDERS_V8_CAPABILITY),
+      accounts: host.capabilities.accounts(),
+      accountPools: host.capabilities.accountPools(),
+      accountRelay: host.capabilities.accountRelay(),
+      signInRelay: host.capabilities.signInRelay(),
+      usageReset: host.capabilities.usageReset(),
+      claudeApiKey: host.capabilities.claudeApiKey(),
+    },
+    readStatus: (): Promise<AgentStatus> => host.readStatus(),
+    readRuntimes: (): Promise<ProviderRuntimeSnapshot> => host.getRuntimes(),
+    download: (provider: ManagedProviderId): Promise<ProviderRuntimeSnapshot> => host.downloadRuntime(provider),
     /** The host asks for the newest version of each runtime that it manages. */
-    checkUpdates: () => runTeamRequest(checkProviderRuntimeUpdates(request, runtimeRoutes)),
-    cancelDownload: (provider: ManagedProviderId) =>
-      runTeamRequest(cancelProviderRuntime(request, provider, runtimeRoutes)),
-    startCodeSignIn: (provider: AgentProviderId): Promise<ProviderCodeLoginStart> =>
-      runTeamRequest(startProviderCodeLogin(request, provider, signInRoutes)),
+    checkUpdates: (): Promise<ProviderRuntimeSnapshot> => host.checkRuntimeUpdates(),
+    cancelDownload: (provider: ManagedProviderId): Promise<ProviderRuntimeSnapshot> => host.cancelRuntime(provider),
+    startCodeSignIn: (provider: AgentProviderId): Promise<ProviderCodeLoginStart> => host.startCodeLogin(provider),
     /** The code is a credential: it goes to the host in the body, and no reply carries it. */
     submitCode: (provider: AgentProviderId, code: string): Promise<AgentStatus> =>
-      runTeamRequest(
-        submitProviderCodeLogin(
-          request,
-          { provider, code },
-          signInRoutes === PROVIDERS_V4_ROUTES ? signInRoutes : PROVIDERS_SIGN_IN_V3_ROUTES,
-        ),
-      ),
-    cancelCodeSignIn: (provider: AgentProviderId): Promise<AgentStatus> =>
-      runTeamRequest(cancelProviderCodeLogin(request, provider, signInRoutes)),
-    startRelay: async (provider: AgentProviderId): Promise<string> => {
-      if (!isOneOf(SIGN_IN_RELAY_PROVIDERS, provider))
-        throw new Error(currentText().t("mobile.server.providers.signInUnsupported"));
-      return (await runTeamRequest(startProviderSignInRelay(request, provider))).flowId;
-    },
-    relayStatus: (flowId: string): Promise<SignInRelayStatus> => runTeamRequest(signInRelayStatus(request, flowId)),
+      host.submitCodeLogin({ provider, code }),
+    cancelCodeSignIn: (provider: AgentProviderId): Promise<AgentStatus> => host.cancelCodeLogin(provider),
+    startRelay: async (provider: AgentProviderId): Promise<string> => (await host.startSignInRelay(provider)).flowId,
+    startAccountRelay: async (input: ConnectProviderAccountInput): Promise<string> =>
+      (await host.startAccountSignInRelay(input)).flowId,
+    relayStatus: (flowId: string): Promise<SignInRelayStatus> => host.signInRelayStatus(flowId),
     /** `query` holds a grant. It goes only to the host, on the encrypted Team channel. */
     completeRelay: (flowId: string, query: string): Promise<SignInRelayStatus> =>
-      runTeamRequest(completeSignInRelay(request, flowId, query)),
-    cancelRelay: (flowId: string): Promise<AgentStatus> => runTeamRequest(cancelProviderSignInRelay(request, flowId)),
+      host.completeSignInRelay(flowId, query),
+    cancelRelay: (flowId: string): Promise<AgentStatus> => host.cancelSignInRelay(flowId),
     keyState: async (provider: AgentProviderId): Promise<ProviderApiKeyStatus> =>
-      (await runTeamRequest(getProviderApiKeyState(request, provider, keyRoutes))).status,
+      (await host.getApiKeyState(provider)).status,
     /** Only the key's state comes back. The phone does not keep the key. */
-    setKey: (provider: AgentProviderId, key: string): Promise<AgentStatus> =>
-      runTeamRequest(setProviderApiKey(request, { provider, key }, keyRoutes)),
-    clearKey: (provider: AgentProviderId): Promise<AgentStatus> =>
-      runTeamRequest(clearProviderApiKey(request, provider, keyRoutes)),
+    setKey: (provider: AgentProviderId, key: string): Promise<AgentStatus> => host.setApiKey({ provider, key }),
+    clearKey: (provider: AgentProviderId): Promise<AgentStatus> => host.clearApiKey(provider),
+    accounts: (): Promise<HostProviderAccounts> => host.accounts(),
+    startAccountSignIn: (input: ConnectProviderAccountInput): Promise<void> => host.startAccountSignIn(input),
+    accountSignInStatus: (provider: AgentProviderId): Promise<ProviderHostSignInStatus> =>
+      host.accountSignInStatus(provider),
+    cancelAccountSignIn: (provider: AgentProviderId): Promise<void> => host.cancelAccountSignIn(provider),
+    renameAccount: (input: RenameProviderAccountInput): Promise<void> => host.renameAccount(input),
+    removeAccount: (input: RemoveProviderAccountInput): Promise<void> => host.removeAccount(input),
+    setAccountPool: (input: SetProviderAccountPoolInput): Promise<void> => host.setAccountPool(input),
+    usageResets: (provider: AgentProviderId): Promise<ProviderUsageResets[]> => host.usageResets(provider),
+    resetUsage: (input: ResetProviderUsageInput): Promise<ProviderUsageResetOutcome> => host.resetUsage(input),
   };
 }
 

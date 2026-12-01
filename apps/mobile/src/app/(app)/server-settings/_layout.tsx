@@ -53,6 +53,12 @@ export default function ServerSettingsLayout() {
       <Stack.Screen name="provider" options={{ title: t("mobile.server.route.provider") }} />
       <Stack.Screen name="mcp" options={{ title: t("mobile.server.route.mcp") }} />
       <Stack.Screen name="mcp-server" options={{ title: t("mobile.server.route.mcpServer") }} />
+      <Stack.Screen name="connector-access" options={{ title: t("mcp.chat.title") }} />
+      <Stack.Screen name="mailboxes" options={{ title: t("workspace.mailboxes.title") }} />
+      <Stack.Screen name="backups" options={{ title: t("backups.sectionTitle") }} />
+      <Stack.Screen name="browser-profiles" options={{ title: t("agentSettings.browserProfile.label") }} />
+      <Stack.Screen name="workspace-settings" options={{ title: t("workspace.sidebar.label") }} />
+      <Stack.Screen name="billing" options={{ title: t("billing.title") }} />
       <Stack.Screen name="crop-logo" options={{ title: t("mobile.server.route.cropLogo") }} />
     </Stack>
   );

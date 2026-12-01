@@ -6,12 +6,13 @@ import {
 } from "@openbot/contracts/event-filter-value";
 import type { EventFilter } from "@openbot/contracts/ipc-events";
 import * as Clipboard from "expo-clipboard";
-import { Button, Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Copy from "lucide-react-native/icons/copy";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import Send from "lucide-react-native/icons/send";
 import { type ReactNode, useState } from "react";
 import { Alert, View } from "react-native";
 import { useCSSVariable } from "uniwind";
@@ -108,10 +109,13 @@ export function RoutineWebhookTrigger({
   filters,
   disabled,
   rotatePending,
+  testEventPending = false,
+  testEventStatus = null,
   onEventTypeChange,
   onFiltersChange,
   onSecretDismiss,
   onRotate,
+  onSendTestEvent,
 }: {
   /** The first row of the card: the picker that changes the trigger. */
   header: ReactNode;
@@ -122,15 +126,20 @@ export function RoutineWebhookTrigger({
   filters: FilterDraft[];
   disabled: boolean;
   rotatePending: boolean;
+  testEventPending?: boolean;
+  testEventStatus?: string | null;
   onEventTypeChange: (value: string) => void;
   onFiltersChange: (filters: FilterDraft[]) => void;
   onSecretDismiss: () => void;
   /** Makes a new secret. Left out, the action is hidden. */
   onRotate?: () => void;
+  /** Sends a signed test event through the host webhook pipeline. Left out, the action is hidden. */
+  onSendTestEvent?: () => void;
 }) {
   const { t } = useText();
   const { copied, copy } = useCopy();
   const muted = String(useCSSVariable("--openbot-text-grouped-secondary"));
+  const accent = String(useCSSVariable("--openbot-accent"));
   const [eventsOpen, setEventsOpen] = useState(false);
   const update = (id: string, change: Partial<FilterDraft>) =>
     onFiltersChange(filters.map((item) => (item.id === id ? { ...item, ...change } : item)));
@@ -228,6 +237,19 @@ export function RoutineWebhookTrigger({
             <Button.Label>{t("common.done")}</Button.Label>
           </Button>
         </View>
+      ) : null}
+      {saved && onSendTestEvent ? (
+        <SettingsRow
+          disclosure={false}
+          disabled={disabled || testEventPending}
+          supportingText={testEventStatus ?? undefined}
+          leading={testEventPending ? <Spinner size="sm" /> : <Send size={16} color={accent} />}
+          onPress={onSendTestEvent}
+        >
+          <Typography.Paragraph className="text-accent">
+            {t(testEventPending ? "common.sending" : "mobile.agent.record.testRun")}
+          </Typography.Paragraph>
+        </SettingsRow>
       ) : null}
       {showEvents ? null : (
         <SettingsRow disclosure={false} disabled={disabled} onPress={() => setEventsOpen(true)}>

@@ -2,16 +2,24 @@ import {
   CLEARABLE_STORAGE_CATEGORIES,
   type ClearableStorageCategory,
   canAdministerServer,
+  STORAGE_HYGIENE_RULES,
   type StorageCategory,
+  type StorageDisk,
+  type StorageHygieneRule,
+  type StorageHygieneSettings,
+  type StorageHygieneState,
+  storageHygieneSelectedBytes,
 } from "@openbot/contracts/ipc";
-import { isOneOf } from "@openbot/contracts/runtime-values";
+import { isDynamicRecord, isOneOf } from "@openbot/contracts/runtime-values";
+import { STORAGE_DISK_CAPABILITY, STORAGE_DISK_ROUTES } from "@openbot/contracts/team-protocol/storage-disk-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
+import { hostStorageHygieneCalls } from "@openbot/team-client/storage-hygiene-port";
 import { router, Stack, useLocalSearchParams } from "expo-router";
-import { Typography } from "heroui-native";
+import { Button, Typography } from "heroui-native";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
-import { useState } from "react";
-import { Alert, View } from "react-native";
-import { useCSSVariable } from "uniwind";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Alert, View } from "react-native";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { Size, StoredFile } from "@/features/agents/components/agent-files";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -24,11 +32,17 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/features/settings/components/settings-content";
-import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import {
+  useMobileWorkspace,
+  useMobileWorkspaceActions,
+  useMobileWorkspaceReader,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
+import { useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 
 /** The groups and the colors of the desktop storage bar, in its fixed order, so a group keeps its color. */
 const GROUPS = ["workspaces", "files", "chats", "downloads", "runtimes", "app"] as const;
@@ -59,24 +73,158 @@ const CLEAR_CONFIRM: Record<ClearableStorageCategory, { title: MobileTextKey; bo
   caches: { title: "mobile.server.storage.clearTitle.caches", body: "mobile.server.storage.clearBody.caches" },
   logs: { title: "mobile.server.storage.clearTitle.logs", body: "mobile.server.storage.clearBody.logs" },
 };
+const HYGIENE_RULE_LABELS = {
+  "cargo-target": "storageHygiene.rule.cargo-target",
+  "node-modules": "storageHygiene.rule.node-modules",
+  "godot-cache": "storageHygiene.rule.godot-cache",
+  "build-output": "storageHygiene.rule.build-output",
+  "repo-copy": "storageHygiene.rule.repo-copy",
+  "build-export": "storageHygiene.rule.build-export",
+  "stale-worktree": "storageHygiene.rule.stale-worktree",
+  "stale-copy": "storageHygiene.rule.stale-copy",
+  "evidence-media": "storageHygiene.rule.evidence-media",
+} as const satisfies Record<StorageHygieneRule, MobileTextKey>;
+
+const DISK_PERCENT_OPTIONS = [70, 80, 85, 90, 95] as const;
+const IDLE_HOUR_OPTIONS = [6, 12, 24, 48, 72, 168] as const;
+const RECENT_MINUTE_OPTIONS = [10, 15, 30, 60, 120] as const;
+const CONVERT_DAY_OPTIONS = [3, 7, 14, 30] as const;
+const DELETE_DAY_OPTIONS = [14, 30, 60, 90, 180] as const;
 const LARGEST_CHATS = 5;
+const HYGIENE_POLL_MS = 2_500;
+
+function decodeStorageDisk(value: unknown): StorageDisk {
+  if (!isDynamicRecord(value)) return { freeBytes: null, totalBytes: null };
+  const freeBytes = typeof value.freeBytes === "number" && Number.isFinite(value.freeBytes) ? value.freeBytes : null;
+  const totalBytes =
+    typeof value.totalBytes === "number" && Number.isFinite(value.totalBytes) ? value.totalBytes : null;
+  return { freeBytes, totalBytes };
+}
+
+function sameHygieneSettings(a: StorageHygieneSettings | null, b: StorageHygieneSettings | null): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.autoPrune === b.autoPrune &&
+    a.autoPruneDiskPercent === b.autoPruneDiskPercent &&
+    a.autoPruneIdleHours === b.autoPruneIdleHours &&
+    a.staleIdleHours === b.staleIdleHours &&
+    a.recentMinutes === b.recentMinutes &&
+    a.evidenceConvert === b.evidenceConvert &&
+    a.evidenceConvertAfterDays === b.evidenceConvertAfterDays &&
+    a.evidenceDelete === b.evidenceDelete &&
+    a.evidenceDeleteAfterDays === b.evidenceDeleteAfterDays
+  );
+}
 
 /**
- * Server sheet > Storage: how much space OpenBot takes on the host, which agents and chats take it,
- * and every stored file, like Server Settings > Storage on desktop. Every member reads it; an owner
- * or admin also clears caches and logs. Chats and workspaces are never cleared from here.
+ * Server sheet > Storage: how much space OpenBot takes on the host, disk free/total stats,
+ * which agents and chats take it, stored files, cache/log clearing, and (on fork hosts) Storage
+ * Hygiene scanning, recommended cleanup, and retention rules.
  */
 export function ServerStorageScreen() {
   const { t, format, errorMessage } = useText();
+  const { theme } = useUniwind();
   const { serverId } = useLocalSearchParams<{ serverId: string }>();
   const { servers, agents } = useMobileWorkspace();
-  const { clearServerStorage } = useMobileWorkspaceActions();
+  const read = useMobileWorkspaceReader();
+  const actions = useMobileWorkspaceActions();
   const server = servers.find((item) => item.id === serverId);
   const { available, query, rescan } = useServerStorage(serverId);
   const groupColor = useStorageGroupColors();
+
+  const isAdmin = Boolean(server && canAdministerServer(server.role));
+  const isForkHost = read().isForkHost(serverId);
+  const supportsDisk = read().hasServerCapability(serverId, STORAGE_DISK_CAPABILITY);
+  const hygieneAvailable = Boolean(server && available && isForkHost && isAdmin);
+  const hygieneCalls = useMemo(() => hostStorageHygieneCalls(() => actions.teamApi(serverId)), [actions, serverId]);
+
   const [selectedGroup, setSelectedGroup] = useState<StorageGroup | null>(null);
   const [measuring, setMeasuring] = useState(false);
   const [clearing, setClearing] = useState<ClearableStorageCategory | null>(null);
+
+  // --- Disk stats (`storage-disk-v1`) ---
+  const [diskInfo, setDiskInfo] = useState<StorageDisk | null>(null);
+
+  const loadDisk = useCallback(async () => {
+    if (!server || !supportsDisk) return;
+    try {
+      const next = await actions.teamApi(serverId)("POST", STORAGE_DISK_ROUTES.disk, decodeStorageDisk, {});
+      setDiskInfo(next);
+    } catch {
+      // Fall back to usage.freeBytes or hygiene report disk info.
+    }
+  }, [actions, server, serverId, supportsDisk]);
+
+  useEffect(() => {
+    void loadDisk();
+  }, [loadDisk]);
+
+  // --- Storage Hygiene state & settings (`fork-host-v1`) ---
+  const [hygieneState, setHygieneState] = useState<StorageHygieneState | null>(null);
+  const [hygieneLoading, setHygieneLoading] = useState(false);
+  const [hygieneError, setHygieneError] = useState<string | null>(null);
+  const [hygieneApplying, setHygieneApplying] = useState(false);
+
+  const [savedSettings, setSavedSettings] = useState<StorageHygieneSettings | null>(null);
+  const [draftSettings, setDraftSettings] = useState<StorageHygieneSettings | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsSavedNote, setSettingsSavedNote] = useState(false);
+
+  const loadHygieneState = useCallback(
+    async (options: { refresh?: boolean; force?: boolean; silent?: boolean } = {}) => {
+      if (!hygieneAvailable) return;
+      if (!options.silent) {
+        setHygieneLoading(true);
+        setHygieneError(null);
+      }
+      try {
+        const next = await hygieneCalls.getState({
+          ...(options.refresh ? { refresh: true } : {}),
+          ...(options.force ? { force: true } : {}),
+        });
+        setHygieneState(next);
+      } catch (caught: unknown) {
+        if (!options.silent) {
+          setHygieneError(errorMessage(caught, t("storageHygiene.loadFailed")));
+        }
+      } finally {
+        if (!options.silent) setHygieneLoading(false);
+      }
+    },
+    [errorMessage, hygieneAvailable, hygieneCalls, t],
+  );
+
+  const loadHygieneSettings = useCallback(async () => {
+    if (!hygieneAvailable) return;
+    setSettingsError(null);
+    try {
+      const loaded = await hygieneCalls.getSettings();
+      setSavedSettings(loaded);
+      setDraftSettings(loaded);
+    } catch (caught: unknown) {
+      setSettingsError(errorMessage(caught, t("storageHygiene.settings.loadFailed")));
+    }
+  }, [errorMessage, hygieneAvailable, hygieneCalls, t]);
+
+  useEffect(() => {
+    if (!hygieneAvailable) return;
+    void loadHygieneState();
+    void loadHygieneSettings();
+  }, [hygieneAvailable, loadHygieneSettings, loadHygieneState]);
+
+  const hygieneBusy = Boolean(hygieneState?.scan.running || hygieneState?.cleanup.running);
+
+  useForegroundPoll({
+    enabled: hygieneAvailable && hygieneBusy,
+    intervalMs: HYGIENE_POLL_MS,
+    tag: "storage-hygiene",
+    run: async () => {
+      await loadHygieneState({ silent: true });
+      await loadDisk();
+    },
+  });
+
   if (!server || !available)
     return (
       <SettingsContent>
@@ -85,6 +233,7 @@ export function ServerStorageScreen() {
         </SettingsNote>
       </SettingsContent>
     );
+
   const usage = query.data;
   const busy = measuring || query.isFetching;
   const agentName = (agentId: string) =>
@@ -94,7 +243,7 @@ export function ServerStorageScreen() {
   function measure() {
     if (busy) return;
     setMeasuring(true);
-    rescan()
+    Promise.all([rescan(), loadDisk()])
       .catch(() => undefined)
       .finally(() => setMeasuring(false));
   }
@@ -107,7 +256,8 @@ export function ServerStorageScreen() {
         style: "destructive",
         onPress: () => {
           setClearing(category);
-          clearServerStorage(category, serverId)
+          actions
+            .clearServerStorage(category, serverId)
             .then(() => {
               void haptics.notification("success");
             })
@@ -128,6 +278,95 @@ export function ServerStorageScreen() {
         },
       },
     ]);
+  }
+
+  const report = hygieneState?.report ?? null;
+  const recommendedIds = report ? report.items.filter((item) => item.recommended).map((item) => item.id) : [];
+  const recommendedTotals = report
+    ? storageHygieneSelectedBytes(report.items, new Set(recommendedIds))
+    : { bytes: 0, count: 0 };
+
+  const ruleBreakdowns = report
+    ? STORAGE_HYGIENE_RULES.map((rule) => {
+        const matching = report.items.filter((item) => item.rule === rule);
+        const ids = new Set(matching.map((item) => item.id));
+        const { bytes, count } = storageHygieneSelectedBytes(matching, ids);
+        return { rule, bytes, count };
+      }).filter((entry) => entry.count > 0 && entry.bytes > 0)
+    : [];
+
+  const classTotals = report
+    ? report.areas.reduce(
+        (acc, area) => ({
+          real: acc.real + area.breakdown.real,
+          regenerable: acc.regenerable + area.breakdown.regenerable,
+          stale: acc.stale + area.breakdown.stale,
+          evidence: acc.evidence + area.breakdown.evidence,
+        }),
+        { real: 0, regenerable: 0, stale: 0, evidence: 0 },
+      )
+    : null;
+
+  function confirmApplyRecommended() {
+    if (!report || recommendedIds.length === 0 || hygieneApplying || hygieneBusy) return;
+    const recentMinutes = draftSettings?.recentMinutes ?? savedSettings?.recentMinutes ?? 30;
+    Alert.alert(
+      t("storageHygiene.cleanup.confirmTitle", { size: format.fileSize(recommendedTotals.bytes) }),
+      t("storageHygiene.cleanup.confirmDescription", {
+        count: recommendedTotals.count,
+        minutes: recentMinutes,
+      }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("storageHygiene.cleanup.confirm"),
+          style: "destructive",
+          onPress: () => {
+            setHygieneApplying(true);
+            setHygieneError(null);
+            hygieneCalls
+              .apply({ itemIds: recommendedIds })
+              .then((next) => {
+                setHygieneState(next);
+                void haptics.notification("success");
+                measure();
+              })
+              .catch((cause: unknown) => {
+                void haptics.notification("error");
+                const text = currentText();
+                showFailureAlert(
+                  cause,
+                  "maintenance",
+                  text.t("storageHygiene.cleanup.confirm"),
+                  text.errorMessage(cause, text.t("storageHygiene.loadFailed")),
+                );
+              })
+              .finally(() => {
+                setHygieneApplying(false);
+              });
+          },
+        },
+      ],
+    );
+  }
+
+  async function saveHygieneSettings() {
+    if (!draftSettings || savingSettings || sameHygieneSettings(savedSettings, draftSettings)) return;
+    setSavingSettings(true);
+    setSettingsError(null);
+    setSettingsSavedNote(false);
+    try {
+      const updated = await hygieneCalls.setSettings(draftSettings);
+      setSavedSettings(updated);
+      setDraftSettings(updated);
+      setSettingsSavedNote(true);
+      void haptics.notification("success");
+    } catch (caught: unknown) {
+      void haptics.notification("error");
+      setSettingsError(errorMessage(caught, t("storageHygiene.settings.saveFailed")));
+    } finally {
+      setSavingSettings(false);
+    }
   }
 
   const measureAction = <MeasureAction disabled={busy} onPress={measure} />;
@@ -153,6 +392,15 @@ export function ServerStorageScreen() {
       </SettingsContent>
     );
 
+  const freeBytes = diskInfo?.freeBytes ?? report?.disk.freeBytes ?? usage.freeBytes;
+  const totalBytes = diskInfo?.totalBytes ?? report?.disk.totalBytes ?? null;
+  const usedDiskBytes =
+    freeBytes !== null && totalBytes !== null && totalBytes >= freeBytes ? totalBytes - freeBytes : null;
+  const diskUsedRatio =
+    usedDiskBytes !== null && totalBytes !== null && totalBytes > 0
+      ? Math.min(1, Math.max(0, usedDiskBytes / totalBytes))
+      : null;
+
   const total = usage.breakdown.reduce((sum, entry) => sum + entry.bytes, 0);
   const groups = GROUPS.map((group) => ({
     key: group,
@@ -167,7 +415,7 @@ export function ServerStorageScreen() {
   const agentRows = [...usage.agents].sort((left, right) => right.bytes - left.bytes);
   const chats = [...usage.conversations].sort((left, right) => right.bytes - left.bytes).slice(0, LARGEST_CHATS);
   const filesBytes = usage.files.reduce((sum, file) => sum + file.size, 0);
-  const removable = canAdministerServer(server.role)
+  const removable = isAdmin
     ? usage.breakdown.flatMap((entry) =>
         entry.removable && entry.bytes > 0 && isOneOf(CLEARABLE_STORAGE_CATEGORIES, entry.category)
           ? [{ category: entry.category, bytes: entry.bytes }]
@@ -175,17 +423,47 @@ export function ServerStorageScreen() {
       )
     : [];
   const removableBytes = removable.reduce((sum, entry) => sum + entry.bytes, 0);
+  const dark = theme === "dark";
+  const settingsDirty = !sameHygieneSettings(savedSettings, draftSettings);
 
   return (
     <SettingsContent>
       {measureAction}
+
+      {/* Disk free / total stats */}
+      <SettingsSection title={t("storageHygiene.disk.label")}>
+        <SettingsRow disclosure={false}>
+          <View className="gap-2">
+            <Typography.Paragraph>
+              {usedDiskBytes !== null && totalBytes !== null && freeBytes !== null
+                ? t("storageHygiene.disk.summary", {
+                    used: format.fileSize(usedDiskBytes),
+                    total: format.fileSize(totalBytes),
+                    free: format.fileSize(freeBytes),
+                  })
+                : freeBytes !== null
+                  ? t("mobile.server.storage.free", { size: format.fileSize(freeBytes) })
+                  : t("storageHygiene.disk.unknown")}
+            </Typography.Paragraph>
+            {diskUsedRatio !== null ? (
+              <View className="h-2 overflow-hidden rounded-full bg-control">
+                <View
+                  className={diskUsedRatio >= 0.9 ? "h-full rounded-full bg-danger" : "h-full rounded-full bg-accent"}
+                  style={{ width: `${Math.round(diskUsedRatio * 100)}%` }}
+                />
+              </View>
+            ) : null}
+          </View>
+        </SettingsRow>
+      </SettingsSection>
+
       <SettingsSection
         title={t("mobile.server.storage.total", { name: server.name })}
         footer={
           query.isError
             ? errorMessage(query.error, t("mobile.server.storage.loadFailed"))
-            : usage.freeBytes !== null
-              ? t("mobile.server.storage.free", { size: format.fileSize(usage.freeBytes) })
+            : freeBytes !== null
+              ? t("mobile.server.storage.free", { size: format.fileSize(freeBytes) })
               : undefined
         }
       >
@@ -222,6 +500,376 @@ export function ServerStorageScreen() {
           </SettingsRow>
         ) : null}
       </SettingsSection>
+
+      {/* Storage Hygiene section (fork-host-v1, admins/owners) */}
+      {hygieneAvailable ? (
+        <>
+          <SettingsSection
+            title={t("storageHygiene.plan.title")}
+            footer={
+              hygieneError ??
+              t("storageHygiene.plan.description", {
+                minutes: draftSettings?.recentMinutes ?? savedSettings?.recentMinutes ?? 30,
+              })
+            }
+          >
+            <SettingsRow
+              disclosure={false}
+              disabled={hygieneLoading || hygieneBusy}
+              trailing={
+                hygieneLoading || hygieneBusy ? (
+                  <ActivityIndicator size="small" />
+                ) : (
+                  <Typography.Paragraph className="text-accent">
+                    {t(report ? "storageHygiene.scanAgain" : "storageHygiene.scan")}
+                  </Typography.Paragraph>
+                )
+              }
+              onPress={() => {
+                void haptics.impact("light");
+                void loadHygieneState({ force: true });
+              }}
+            >
+              <Typography.Paragraph>
+                {hygieneState?.scan.running
+                  ? hygieneState.scan.entries
+                    ? t("storageHygiene.scanning", { count: hygieneState.scan.entries })
+                    : t("storageHygiene.scanningStart")
+                  : hygieneState?.cleanup.running
+                    ? t("storageHygiene.cleaning")
+                    : report
+                      ? t("storageHygiene.scanned", {
+                          time: format.date(new Date(report.scannedAt), {
+                            dateStyle: "short",
+                            timeStyle: "short",
+                          }),
+                          duration: t("workflow.node.runTime", {
+                            seconds: Math.max(1, Math.round(report.durationMs / 1000)),
+                          }),
+                        })
+                      : t("storageHygiene.empty")}
+              </Typography.Paragraph>
+            </SettingsRow>
+
+            {classTotals ? (
+              <>
+                <SettingsRow trailing={<Size bytes={classTotals.regenerable} />}>
+                  <Typography.Paragraph>{t("storageHygiene.class.regenerable")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow trailing={<Size bytes={classTotals.stale} />}>
+                  <Typography.Paragraph>{t("storageHygiene.class.stale")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow trailing={<Size bytes={classTotals.evidence} />}>
+                  <Typography.Paragraph>{t("storageHygiene.class.evidence")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow trailing={<Size bytes={classTotals.real} />}>
+                  <Typography.Paragraph>{t("storageHygiene.class.real")}</Typography.Paragraph>
+                </SettingsRow>
+              </>
+            ) : null}
+
+            {ruleBreakdowns.map((entry) => (
+              <SettingsRow
+                key={entry.rule}
+                supportingText={t("storageHygiene.plan.items", { count: entry.count })}
+                trailing={<Size bytes={entry.bytes} />}
+              >
+                <Typography.Paragraph numberOfLines={1}>{t(HYGIENE_RULE_LABELS[entry.rule])}</Typography.Paragraph>
+              </SettingsRow>
+            ))}
+
+            {report && recommendedTotals.count > 0 ? (
+              <SettingsRow disclosure={false}>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  isDisabled={hygieneApplying || hygieneBusy}
+                  onPress={confirmApplyRecommended}
+                >
+                  <Button.Label>
+                    {hygieneApplying || hygieneState?.cleanup.running
+                      ? t("storageHygiene.cleanup.pending")
+                      : t("storageHygiene.cleanup.button", { size: format.fileSize(recommendedTotals.bytes) })}
+                  </Button.Label>
+                </Button>
+              </SettingsRow>
+            ) : report && !hygieneBusy ? (
+              <SettingsRow>
+                <Typography.Paragraph className="text-grouped-secondary">
+                  {t("storageHygiene.plan.empty")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
+          </SettingsSection>
+
+          {hygieneState?.lastCleanup ? (
+            <SettingsSection title={t("storageHygiene.last.title")}>
+              <SettingsRow
+                supportingText={[
+                  t("storageHygiene.last.deleted", { count: hygieneState.lastCleanup.deleted }),
+                  hygieneState.lastCleanup.skippedCount > 0
+                    ? t("storageHygiene.last.skipped", { count: hygieneState.lastCleanup.skippedCount })
+                    : null,
+                  hygieneState.lastCleanup.converted > 0
+                    ? t("storageHygiene.last.converted", { count: hygieneState.lastCleanup.converted })
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              >
+                <Typography.Paragraph>
+                  {t("storageHygiene.last.summary", {
+                    size: format.fileSize(hygieneState.lastCleanup.freedBytes),
+                    time: format.date(new Date(hygieneState.lastCleanup.finishedAt), {
+                      dateStyle: "short",
+                      timeStyle: "short",
+                    }),
+                  })}
+                </Typography.Paragraph>
+              </SettingsRow>
+            </SettingsSection>
+          ) : null}
+
+          {draftSettings ? (
+            <SettingsSection
+              title={t("storageHygiene.settings.title")}
+              footer={
+                settingsError ??
+                (settingsSavedNote ? t("storageHygiene.settings.saved") : t("storageHygiene.settings.description"))
+              }
+            >
+              <SettingsRow disclosure={false} supportingText={t("storageHygiene.settings.autoPruneDescription")}>
+                <SettingsSwitch
+                  value={draftSettings.autoPrune}
+                  disabled={savingSettings}
+                  label={t("storageHygiene.settings.autoPrune")}
+                  dark={dark}
+                  onValueChange={(next) => {
+                    void haptics.selection();
+                    setSettingsSavedNote(false);
+                    setDraftSettings((current) => (current ? { ...current, autoPrune: next } : current));
+                  }}
+                />
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={draftSettings.autoPruneDiskPercent}
+                    options={[...new Set([...DISK_PERCENT_OPTIONS, draftSettings.autoPruneDiskPercent])]
+                      .sort((a, b) => a - b)
+                      .map((value) => ({
+                        value,
+                        label: t("storageHygiene.settings.percentValue", { value }),
+                      }))}
+                    enabled={!savingSettings && draftSettings.autoPrune}
+                    dark={dark}
+                    label={t("storageHygiene.settings.diskPercent")}
+                    onChange={(value) => {
+                      void haptics.selection();
+                      setSettingsSavedNote(false);
+                      setDraftSettings((current) =>
+                        current ? { ...current, autoPruneDiskPercent: Number(value) } : current,
+                      );
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("storageHygiene.settings.diskPercent")}</Typography.Paragraph>
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={draftSettings.autoPruneIdleHours}
+                    options={[...new Set([...IDLE_HOUR_OPTIONS, draftSettings.autoPruneIdleHours])]
+                      .sort((a, b) => a - b)
+                      .map((count) => ({
+                        value: count,
+                        label: t("storageHygiene.settings.hoursValue", { count }),
+                      }))}
+                    enabled={!savingSettings && draftSettings.autoPrune}
+                    dark={dark}
+                    label={t("storageHygiene.settings.idleHours")}
+                    onChange={(value) => {
+                      void haptics.selection();
+                      setSettingsSavedNote(false);
+                      setDraftSettings((current) =>
+                        current ? { ...current, autoPruneIdleHours: Number(value) } : current,
+                      );
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("storageHygiene.settings.idleHours")}</Typography.Paragraph>
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={draftSettings.staleIdleHours}
+                    options={[...new Set([...IDLE_HOUR_OPTIONS, draftSettings.staleIdleHours])]
+                      .sort((a, b) => a - b)
+                      .map((count) => ({
+                        value: count,
+                        label: t("storageHygiene.settings.hoursValue", { count }),
+                      }))}
+                    enabled={!savingSettings}
+                    dark={dark}
+                    label={t("storageHygiene.settings.staleHours")}
+                    onChange={(value) => {
+                      void haptics.selection();
+                      setSettingsSavedNote(false);
+                      setDraftSettings((current) =>
+                        current ? { ...current, staleIdleHours: Number(value) } : current,
+                      );
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("storageHygiene.settings.staleHours")}</Typography.Paragraph>
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={draftSettings.recentMinutes}
+                    options={[...new Set([...RECENT_MINUTE_OPTIONS, draftSettings.recentMinutes])]
+                      .sort((a, b) => a - b)
+                      .map((count) => ({
+                        value: count,
+                        label: t("storageHygiene.settings.minutesValue", { count }),
+                      }))}
+                    enabled={!savingSettings}
+                    dark={dark}
+                    label={t("storageHygiene.settings.recentMinutes")}
+                    onChange={(value) => {
+                      void haptics.selection();
+                      setSettingsSavedNote(false);
+                      setDraftSettings((current) => (current ? { ...current, recentMinutes: Number(value) } : current));
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("storageHygiene.settings.recentMinutes")}</Typography.Paragraph>
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                supportingText={
+                  hygieneState?.webpTool === null
+                    ? t("storageHygiene.settings.evidenceConvertMissing")
+                    : t("storageHygiene.settings.evidenceConvertDescription")
+                }
+              >
+                <SettingsSwitch
+                  value={draftSettings.evidenceConvert}
+                  disabled={savingSettings}
+                  label={t("storageHygiene.settings.evidenceConvert")}
+                  dark={dark}
+                  onValueChange={(next) => {
+                    void haptics.selection();
+                    setSettingsSavedNote(false);
+                    setDraftSettings((current) => (current ? { ...current, evidenceConvert: next } : current));
+                  }}
+                />
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={draftSettings.evidenceConvertAfterDays}
+                    options={[...new Set([...CONVERT_DAY_OPTIONS, draftSettings.evidenceConvertAfterDays])]
+                      .sort((a, b) => a - b)
+                      .map((count) => ({
+                        value: count,
+                        label: t("storageHygiene.settings.daysValue", { count }),
+                      }))}
+                    enabled={!savingSettings && draftSettings.evidenceConvert}
+                    dark={dark}
+                    label={t("storageHygiene.settings.convertDays")}
+                    onChange={(value) => {
+                      void haptics.selection();
+                      setSettingsSavedNote(false);
+                      setDraftSettings((current) =>
+                        current ? { ...current, evidenceConvertAfterDays: Number(value) } : current,
+                      );
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("storageHygiene.settings.convertDays")}</Typography.Paragraph>
+              </SettingsRow>
+              <SettingsRow disclosure={false} supportingText={t("storageHygiene.settings.evidenceDeleteDescription")}>
+                <SettingsSwitch
+                  value={draftSettings.evidenceDelete}
+                  disabled={savingSettings}
+                  label={t("storageHygiene.settings.evidenceDelete")}
+                  dark={dark}
+                  onValueChange={(next) => {
+                    void haptics.selection();
+                    setSettingsSavedNote(false);
+                    setDraftSettings((current) => (current ? { ...current, evidenceDelete: next } : current));
+                  }}
+                />
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={draftSettings.evidenceDeleteAfterDays}
+                    options={[...new Set([...DELETE_DAY_OPTIONS, draftSettings.evidenceDeleteAfterDays])]
+                      .sort((a, b) => a - b)
+                      .map((count) => ({
+                        value: count,
+                        label: t("storageHygiene.settings.daysValue", { count }),
+                      }))}
+                    enabled={!savingSettings && draftSettings.evidenceDelete}
+                    dark={dark}
+                    label={t("storageHygiene.settings.deleteDays")}
+                    onChange={(value) => {
+                      void haptics.selection();
+                      setSettingsSavedNote(false);
+                      setDraftSettings((current) =>
+                        current ? { ...current, evidenceDeleteAfterDays: Number(value) } : current,
+                      );
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("storageHygiene.settings.deleteDays")}</Typography.Paragraph>
+              </SettingsRow>
+              {settingsDirty ? (
+                <SettingsRow disclosure={false}>
+                  <View className="flex-row items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      isDisabled={savingSettings}
+                      onPress={() => void saveHygieneSettings()}
+                    >
+                      <Button.Label>
+                        {t(savingSettings ? "common.saving" : "storageHygiene.settings.save")}
+                      </Button.Label>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={savingSettings}
+                      onPress={() => {
+                        void haptics.selection();
+                        setDraftSettings(savedSettings);
+                      }}
+                    >
+                      <Button.Label>{t("storageHygiene.settings.reset")}</Button.Label>
+                    </Button>
+                  </View>
+                </SettingsRow>
+              ) : null}
+            </SettingsSection>
+          ) : null}
+        </>
+      ) : null}
+
       {agentRows.length ? (
         <SettingsSection title={t("mobile.server.storage.agents")}>
           {agentRows.map((row) => {

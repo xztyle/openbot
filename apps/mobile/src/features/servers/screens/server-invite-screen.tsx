@@ -9,8 +9,9 @@ import Check from "lucide-react-native/icons/check";
 import Link from "lucide-react-native/icons/link";
 import Mail from "lucide-react-native/icons/mail";
 import Repeat from "lucide-react-native/icons/repeat";
-import { useState } from "react";
-import { Alert, Share } from "react-native";
+import { useMemo, useState } from "react";
+import { Alert, Share, View } from "react-native";
+import Svg, { Path, Rect } from "react-native-svg";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { SERVER_ROLE_KEYS, SERVER_ROLE_LABEL_KEYS } from "@/features/servers/model/server-role";
@@ -240,6 +241,7 @@ export function ServerInviteScreen() {
       ) : null}
       {created && !created.email ? (
         <SettingsSection title={t("mobile.server.members.newLink")} footer={createdNote}>
+          {!inviteUsed ? <InviteQrCode value={created.inviteUrl} label={t("mobile.server.join.scan")} /> : null}
           <SettingsRow disclosure={false}>
             <Typography.Paragraph
               selectable
@@ -319,5 +321,401 @@ export function ServerInviteScreen() {
         </SettingsSection>
       ) : null}
     </SettingsContent>
+  );
+}
+
+const QR_SIZE = 196;
+const QR_QUIET_ZONE = 4;
+
+/** EC level M parameters for ISO/IEC 18004 QR versions 1–14: [totalCodewords, ecPerBlock, blocks]. */
+const QR_LEVEL_M_VERSIONS: readonly (readonly [number, number, number])[] = [
+  [26, 10, 1],
+  [44, 16, 1],
+  [70, 26, 1],
+  [100, 18, 2],
+  [134, 24, 2],
+  [172, 16, 4],
+  [196, 18, 4],
+  [242, 22, 4],
+  [292, 22, 5],
+  [346, 26, 5],
+  [404, 30, 5],
+  [466, 22, 8],
+  [532, 22, 9],
+  [581, 24, 9],
+];
+
+const QR_ALIGNMENT_CENTERS: readonly (readonly number[])[] = [
+  [],
+  [6, 18],
+  [6, 22],
+  [6, 26],
+  [6, 30],
+  [6, 34],
+  [6, 22, 38],
+  [6, 24, 42],
+  [6, 26, 46],
+  [6, 28, 50],
+  [6, 30, 54],
+  [6, 32, 58],
+  [6, 34, 62],
+  [6, 26, 46, 66],
+];
+
+function gfMultiply(left: number, right: number): number {
+  let result = 0;
+  let a = left;
+  let b = right;
+  for (let bit = 0; bit < 8; bit += 1) {
+    if ((b & 1) !== 0) result ^= a;
+    const high = a & 0x80;
+    a = (a << 1) & 0xff;
+    if (high !== 0) a ^= 0x1d;
+    b >>= 1;
+  }
+  return result;
+}
+
+function reedSolomonGenerator(degree: number): Uint8Array {
+  let poly = new Uint8Array([1]);
+  let root = 1;
+  for (let index = 0; index < degree; index += 1) {
+    const next = new Uint8Array(poly.length + 1);
+    for (let j = 0; j < poly.length; j += 1) {
+      const coeff = poly[j] ?? 0;
+      next[j] = (next[j] ?? 0) ^ coeff;
+      next[j + 1] = (next[j + 1] ?? 0) ^ gfMultiply(coeff, root);
+    }
+    poly = next;
+    root = gfMultiply(root, 2);
+  }
+  return poly;
+}
+
+function reedSolomonRemainder(data: Uint8Array, ecCount: number): Uint8Array {
+  const generator = reedSolomonGenerator(ecCount);
+  const remainder = new Uint8Array(ecCount);
+  for (let i = 0; i < data.length; i += 1) {
+    const factor = (data[i] ?? 0) ^ (remainder[0] ?? 0);
+    for (let j = 0; j < ecCount - 1; j += 1) {
+      remainder[j] = remainder[j + 1] ?? 0;
+    }
+    remainder[ecCount - 1] = 0;
+    for (let j = 0; j < ecCount; j += 1) {
+      remainder[j] = (remainder[j] ?? 0) ^ gfMultiply(generator[j + 1] ?? 0, factor);
+    }
+  }
+  return remainder;
+}
+
+function qrBchCode(value: number, bits: number, generator: number): number {
+  let rem = value << bits;
+  const topBit = 1 << (bits + 5);
+  for (let shift = 5; shift >= 0; shift -= 1) {
+    if ((rem & (topBit >> (5 - shift))) !== 0) rem ^= generator << shift;
+  }
+  return (value << bits) | rem;
+}
+
+function qrMaskBit(mask: number, row: number, col: number): boolean {
+  switch (mask) {
+    case 0:
+      return (row + col) % 2 === 0;
+    case 1:
+      return row % 2 === 0;
+    case 2:
+      return col % 3 === 0;
+    case 3:
+      return (row + col) % 3 === 0;
+    case 4:
+      return (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
+    case 5:
+      return ((row * col) % 2) + ((row * col) % 3) === 0;
+    case 6:
+      return (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
+    default:
+      return (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
+  }
+}
+
+function encodeQrSvgPath(value: string): { size: number; path: string } | null {
+  const bytes = new TextEncoder().encode(value);
+  let version = 0;
+  let totalCodewords = 0;
+  let ecPerBlock = 0;
+  let blockCount = 0;
+  let dataCodewords = 0;
+
+  for (let index = 0; index < QR_LEVEL_M_VERSIONS.length; index += 1) {
+    const entry = QR_LEVEL_M_VERSIONS[index];
+    if (!entry) continue;
+    const candidateVersion = index + 1;
+    const candidateData = entry[0] - entry[1] * entry[2];
+    const headerBits = 4 + (candidateVersion < 10 ? 8 : 16);
+    if (headerBits + bytes.length * 8 <= candidateData * 8) {
+      version = candidateVersion;
+      totalCodewords = entry[0];
+      ecPerBlock = entry[1];
+      blockCount = entry[2];
+      dataCodewords = candidateData;
+      break;
+    }
+  }
+  if (version === 0) return null;
+
+  // Build byte-mode bit stream.
+  const bits: number[] = [];
+  const pushBits = (val: number, length: number) => {
+    for (let shift = length - 1; shift >= 0; shift -= 1) bits.push((val >> shift) & 1);
+  };
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, version < 10 ? 8 : 16);
+  for (let i = 0; i < bytes.length; i += 1) pushBits(bytes[i] ?? 0, 8);
+  const capacityBits = dataCodewords * 8;
+  pushBits(0, Math.min(4, capacityBits - bits.length));
+  while (bits.length % 8 !== 0) bits.push(0);
+  const padBytes = [0xec, 0x11];
+  let padIndex = 0;
+  while (bits.length < capacityBits) {
+    pushBits(padBytes[padIndex % 2] ?? 0xec, 8);
+    padIndex += 1;
+  }
+
+  const data = new Uint8Array(dataCodewords);
+  for (let i = 0; i < dataCodewords; i += 1) {
+    let byte = 0;
+    for (let bit = 0; bit < 8; bit += 1) byte = (byte << 1) | (bits[i * 8 + bit] ?? 0);
+    data[i] = byte;
+  }
+
+  // Split into RS blocks and interleave data + error correction codewords.
+  const shortBlocks = blockCount - (dataCodewords % blockCount);
+  const shortLen = Math.floor(dataCodewords / blockCount);
+  const dataBlocks: Uint8Array[] = [];
+  const ecBlocks: Uint8Array[] = [];
+  let offset = 0;
+  for (let block = 0; block < blockCount; block += 1) {
+    const len = shortLen + (block >= shortBlocks ? 1 : 0);
+    const slice = data.subarray(offset, offset + len);
+    offset += len;
+    dataBlocks.push(slice);
+    ecBlocks.push(reedSolomonRemainder(slice, ecPerBlock));
+  }
+
+  const codewords = new Uint8Array(totalCodewords);
+  let cwIndex = 0;
+  const maxDataLen = shortLen + (shortBlocks < blockCount ? 1 : 0);
+  for (let i = 0; i < maxDataLen; i += 1) {
+    for (const block of dataBlocks) {
+      if (i < block.length) {
+        codewords[cwIndex] = block[i] ?? 0;
+        cwIndex += 1;
+      }
+    }
+  }
+  for (let i = 0; i < ecPerBlock; i += 1) {
+    for (const block of ecBlocks) {
+      codewords[cwIndex] = block[i] ?? 0;
+      cwIndex += 1;
+    }
+  }
+
+  // Place function patterns on the matrix.
+  const dim = version * 4 + 17;
+  const modules = new Uint8Array(dim * dim);
+  const isFunction = new Uint8Array(dim * dim);
+  const setFn = (row: number, col: number, dark: boolean) => {
+    if (row < 0 || row >= dim || col < 0 || col >= dim) return;
+    const idx = row * dim + col;
+    modules[idx] = dark ? 1 : 0;
+    isFunction[idx] = 1;
+  };
+
+  const drawFinder = (centerRow: number, centerCol: number) => {
+    for (let dr = -4; dr <= 4; dr += 1) {
+      for (let dc = -4; dc <= 4; dc += 1) {
+        const dist = Math.max(Math.abs(dr), Math.abs(dc));
+        setFn(centerRow + dr, centerCol + dc, dist !== 2 && dist !== 4);
+      }
+    }
+  };
+  drawFinder(3, 3);
+  drawFinder(3, dim - 4);
+  drawFinder(dim - 4, 3);
+
+  const centers = QR_ALIGNMENT_CENTERS[version - 1] ?? [];
+  for (const r of centers) {
+    for (const c of centers) {
+      if ((r <= 8 && c <= 8) || (r <= 8 && c >= dim - 9) || (r >= dim - 9 && c <= 8)) continue;
+      for (let dr = -2; dr <= 2; dr += 1) {
+        for (let dc = -2; dc <= 2; dc += 1) {
+          setFn(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < dim; i += 1) {
+    if (isFunction[6 * dim + i] === 0) setFn(6, i, i % 2 === 0);
+    if (isFunction[i * dim + 6] === 0) setFn(i, 6, i % 2 === 0);
+  }
+  setFn(dim - 8, 8, true);
+
+  // Reserve format info slots.
+  for (let i = 0; i <= 8; i += 1) {
+    if (i !== 6) {
+      setFn(8, i, false);
+      setFn(i, 8, false);
+    }
+  }
+  for (let i = dim - 8; i < dim; i += 1) {
+    setFn(8, i, false);
+    setFn(i, 8, false);
+  }
+
+  // Version info for versions >= 7.
+  if (version >= 7) {
+    const vBits = qrBchCode(version, 12, 0x1f25);
+    for (let i = 0; i < 18; i += 1) {
+      const dark = ((vBits >> i) & 1) !== 0;
+      const a = Math.floor(i / 3);
+      const b = dim - 11 + (i % 3);
+      setFn(a, b, dark);
+      setFn(b, a, dark);
+    }
+  }
+
+  // Place data bits in zigzag columns.
+  let bitIndex = 0;
+  const totalBits = codewords.length * 8;
+  for (let right = dim - 1; right >= 1; right -= 2) {
+    const colBase = right === 6 ? 5 : right;
+    const upward = ((dim - 1 - colBase) >> 1) % 2 === 0;
+    for (let vert = 0; vert < dim; vert += 1) {
+      const row = upward ? dim - 1 - vert : vert;
+      for (let delta = 0; delta < 2; delta += 1) {
+        const col = colBase - delta;
+        const idx = row * dim + col;
+        if (isFunction[idx] !== 0) continue;
+        let dark = false;
+        if (bitIndex < totalBits) {
+          const cw = codewords[bitIndex >> 3] ?? 0;
+          dark = ((cw >> (7 - (bitIndex & 7))) & 1) !== 0;
+          bitIndex += 1;
+        }
+        modules[idx] = dark ? 1 : 0;
+      }
+    }
+    if (right === 6) right = 5;
+  }
+
+  // Pick the lowest-penalty mask (0–7).
+  const writeFormat = (grid: Uint8Array, mask: number) => {
+    // EC level M = 0b00
+    const formatBits = qrBchCode(mask, 10, 0x537) ^ 0x5412;
+    const set = (row: number, col: number, bit: number) => {
+      grid[row * dim + col] = (formatBits >> bit) & 1;
+    };
+    for (let i = 0; i <= 5; i += 1) set(i, 8, i);
+    set(7, 8, 6);
+    set(8, 8, 7);
+    set(8, 7, 8);
+    for (let i = 9; i < 15; i += 1) set(8, 14 - i, i);
+    for (let i = 0; i < 8; i += 1) set(8, dim - 1 - i, i);
+    for (let i = 8; i < 15; i += 1) set(dim - 15 + i, 8, i);
+    grid[(dim - 8) * dim + 8] = 1;
+  };
+
+  let bestGrid: Uint8Array | null = null;
+  let bestPenalty = Number.POSITIVE_INFINITY;
+  for (let mask = 0; mask < 8; mask += 1) {
+    const candidate = new Uint8Array(modules);
+    for (let r = 0; r < dim; r += 1) {
+      for (let c = 0; c < dim; c += 1) {
+        const idx = r * dim + c;
+        if (isFunction[idx] === 0 && qrMaskBit(mask, r, c)) {
+          candidate[idx] = (candidate[idx] ?? 0) ^ 1;
+        }
+      }
+    }
+    writeFormat(candidate, mask);
+    let penalty = 0;
+    let darkCount = 0;
+    for (let r = 0; r < dim; r += 1) {
+      let runLen = 1;
+      let prev = candidate[r * dim] ?? 0;
+      darkCount += prev;
+      for (let c = 1; c < dim; c += 1) {
+        const cur = candidate[r * dim + c] ?? 0;
+        darkCount += cur;
+        if (cur === prev) {
+          runLen += 1;
+          if (runLen === 5) penalty += 3;
+          else if (runLen > 5) penalty += 1;
+        } else {
+          prev = cur;
+          runLen = 1;
+        }
+      }
+    }
+    for (let c = 0; c < dim; c += 1) {
+      let runLen = 1;
+      let prev = candidate[c] ?? 0;
+      for (let r = 1; r < dim; r += 1) {
+        const cur = candidate[r * dim + c] ?? 0;
+        if (cur === prev) {
+          runLen += 1;
+          if (runLen === 5) penalty += 3;
+          else if (runLen > 5) penalty += 1;
+        } else {
+          prev = cur;
+          runLen = 1;
+        }
+      }
+    }
+    for (let r = 0; r < dim - 1; r += 1) {
+      for (let c = 0; c < dim - 1; c += 1) {
+        const v = candidate[r * dim + c] ?? 0;
+        if (
+          v === (candidate[r * dim + c + 1] ?? 0) &&
+          v === (candidate[(r + 1) * dim + c] ?? 0) &&
+          v === (candidate[(r + 1) * dim + c + 1] ?? 0)
+        ) {
+          penalty += 3;
+        }
+      }
+    }
+    const balance = Math.floor(Math.abs(darkCount * 20 - dim * dim * 10) / (dim * dim));
+    penalty += balance * 10;
+    if (penalty < bestPenalty) {
+      bestPenalty = penalty;
+      bestGrid = candidate;
+    }
+  }
+
+  if (!bestGrid) return null;
+  let path = "";
+  for (let row = 0; row < dim; row += 1) {
+    for (let col = 0; col < dim; col += 1) {
+      if ((bestGrid[row * dim + col] ?? 0) !== 0) {
+        path += `M${col + QR_QUIET_ZONE} ${row + QR_QUIET_ZONE}h1v1h-1z`;
+      }
+    }
+  }
+  return { size: dim + QR_QUIET_ZONE * 2, path };
+}
+
+function InviteQrCode({ value, label }: { value: string; label: string }) {
+  const qr = useMemo(() => encodeQrSvgPath(value), [value]);
+  if (!qr) return null;
+  return (
+    <View accessible accessibilityRole="image" accessibilityLabel={label} className="items-center px-4 py-5">
+      <View className="overflow-hidden rounded-2xl bg-white p-2">
+        <Svg width={QR_SIZE} height={QR_SIZE} viewBox={`0 0 ${qr.size} ${qr.size}`}>
+          <Rect width={qr.size} height={qr.size} fill="#ffffff" />
+          <Path d={qr.path} fill="#000000" />
+        </Svg>
+      </View>
+    </View>
   );
 }

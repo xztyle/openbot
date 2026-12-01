@@ -1,19 +1,29 @@
+import {
+  BROWSER_PAGE_STATE_CAPABILITY,
+  type BrowserPageState,
+} from "@openbot/contracts/team-protocol/browser-page-state-v1";
+import { BROWSER_USER_CONTROL_CAPABILITY } from "@openbot/contracts/team-protocol/browser-user-control-v1";
 import type { BrowserViewContextMenu, BrowserViewInput } from "@openbot/contracts/team-protocol/browser-view-v1";
+import { hostBrowserControlCalls } from "@openbot/team-client/host-feature-clients";
 import * as Clipboard from "expo-clipboard";
 import { GlassView } from "expo-glass-effect";
 import { router, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Check from "lucide-react-native/icons/check";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import ChevronsUpDown from "lucide-react-native/icons/chevrons-up-down";
 import CircleQuestionMark from "lucide-react-native/icons/circle-question-mark";
 import ClipboardList from "lucide-react-native/icons/clipboard-list";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
+import Hand from "lucide-react-native/icons/hand";
 import Keyboard from "lucide-react-native/icons/keyboard";
 import Plus from "lucide-react-native/icons/plus";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import X from "lucide-react-native/icons/x";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionSheetIOS,
   TextInput,
@@ -34,7 +44,11 @@ import {
   useBrowserRequests,
   useBrowserTabsLoaded,
 } from "@/features/workspace/components/use-live-workspace";
-import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useMobileWorkspace,
+  useMobileWorkspaceActions,
+  useMobileWorkspaceReader,
+} from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgent, MobileBrowserViewSupport } from "@/features/workspace/model/workspace-types";
 import { type MenuAction, type MenuComponentRef, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
@@ -42,6 +56,7 @@ import { useReducedMotion } from "@/shared/lib/motion";
 import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
+import { useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 import { useLiquidGlass } from "@/shared/lib/use-liquid-glass";
 import { BrowserLiveStage, type BrowserLiveStageHandle } from "../components/browser-live-stage";
 import { useBrowserFeature } from "../components/use-browser-feature";
@@ -144,15 +159,24 @@ function BrowserView({
   const insets = useSafeAreaInsets();
   const liquidGlass = useLiquidGlass();
   const reducedMotion = useReducedMotion();
-  const [foreground, fieldBackground] = useThemeColor(["foreground", "default"]);
+  const [foreground, fieldBackground, accent] = useThemeColor(["foreground", "default", "accent"]);
   const { theme } = useUniwind();
   const appearance = theme === "dark" ? "dark" : "light";
   const iconColor = String(foreground);
+  const accentColor = String(accent);
+  const read = useMobileWorkspaceReader();
+  const actions = useMobileWorkspaceActions();
   const { servers, browserViewSupport, respondToBrowserTakeover, controlBrowserTab, conversationStore } =
     useMobileWorkspace();
   const server = servers.find((candidate) => candidate.id === agent.serverId);
   const online = server?.state === "online";
   const support = online ? browserViewSupport(agent.serverId) : NO_SUPPORT;
+  const supportsUserControl = online && read().hasServerCapability(agent.serverId, BROWSER_USER_CONTROL_CAPABILITY);
+  const supportsPageState = online && read().hasServerCapability(agent.serverId, BROWSER_PAGE_STATE_CAPABILITY);
+  const browserControlCalls = useMemo(
+    () => hostBrowserControlCalls(() => actions.teamApi(agent.serverId)),
+    [actions, agent.serverId],
+  );
   const allowed = useBrowserFeature();
   // The agent's thread, from its chat. A tab with no agent owner belongs to the agent by its thread.
   const threadId = conversationStore.get(agent.id)?.threadId ?? null;
@@ -188,6 +212,53 @@ function BrowserView({
   const takeover = useBrowserRequests(agent.serverId).find(
     (request) => request.agentId === agent.id && (!request.secret || request.secret.requiresReload),
   );
+  const [heldTabIds, setHeldTabIds] = useState<string[]>([]);
+  const [pageStates, setPageStates] = useState<BrowserPageState[]>([]);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
+
+  const syncControlAndPageState = useCallback(async () => {
+    if (!online || !tab) return;
+    const tasks: Promise<void>[] = [];
+    if (supportsUserControl) {
+      tasks.push(
+        browserControlCalls
+          .userControlState()
+          .then((snapshot) => setHeldTabIds(snapshot.tabIds))
+          .catch(() => undefined),
+      );
+    }
+    if (supportsPageState) {
+      tasks.push(
+        browserControlCalls
+          .pageState()
+          .then((snapshot) => setPageStates(snapshot.tabs))
+          .catch(() => undefined),
+      );
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+  }, [browserControlCalls, online, supportsPageState, supportsUserControl, tab]);
+
+  useEffect(() => {
+    setPageLoading(false);
+    void syncControlAndPageState();
+  }, [syncControlAndPageState]);
+
+  useEffect(() => {
+    if (!pageLoading) return;
+    const timer = setTimeout(() => setPageLoading(false), 6_000);
+    return () => clearTimeout(timer);
+  }, [pageLoading]);
+
+  useForegroundPoll({
+    enabled: Boolean(online && tab && (supportsUserControl || supportsPageState)),
+    intervalMs: 3_000,
+    tag: "browser-control",
+    run: syncControlAndPageState,
+  });
+
+  const isHoldingControl = Boolean(tab && heldTabIds.includes(tab.id));
+  const currentPageState = tab ? (pageStates.find((candidate) => candidate.tabId === tab.id) ?? null) : null;
 
   // The connection came back: a view that ended with it opens again.
   const wasOnline = useRef(online);
@@ -270,17 +341,52 @@ function BrowserView({
   const navigate = (direction: "back" | "forward") => {
     if (!tab) return;
     void haptics.impact("soft");
-    void controlBrowserTab(agent.serverId, { type: "navigate", tabId: tab.id, direction }).catch(() =>
-      fail(t("mobile.browser.notice.navigateFailed")),
-    );
+    setPageLoading(true);
+    void controlBrowserTab(agent.serverId, { type: "navigate", tabId: tab.id, direction })
+      .then(() => syncControlAndPageState())
+      .catch(() => {
+        setPageLoading(false);
+        fail(t("mobile.browser.notice.navigateFailed"));
+      });
   };
 
   const reload = () => {
     if (!tab) return;
     void haptics.impact("soft");
-    void controlBrowserTab(agent.serverId, { type: "reload", tabId: tab.id }).catch(() =>
-      fail(t("mobile.browser.notice.navigateFailed")),
-    );
+    setPageLoading(true);
+    void controlBrowserTab(agent.serverId, { type: "reload", tabId: tab.id })
+      .then(() => syncControlAndPageState())
+      .catch(() => {
+        setPageLoading(false);
+        fail(t("mobile.browser.notice.navigateFailed"));
+      });
+  };
+
+  const stopLoading = () => {
+    if (!tab || !supportsPageState) return;
+    void haptics.impact("soft");
+    setPageLoading(false);
+    void browserControlCalls
+      .stopTab(tab.id)
+      .then((snapshot) => setPageStates(snapshot.tabs))
+      .catch(() => fail(t("mobile.browser.notice.navigateFailed")));
+  };
+
+  const toggleUserControl = async () => {
+    if (!tab || !supportsUserControl || controlBusy) return;
+    void haptics.impact("medium");
+    setControlBusy(true);
+    try {
+      const snapshot = isHoldingControl
+        ? await browserControlCalls.releaseControl(tab.id)
+        : await browserControlCalls.takeControl(tab.id);
+      setHeldTabIds(snapshot.tabIds);
+      void haptics.notification("success");
+    } catch (caught: unknown) {
+      fail(errorMessage(caught, t("mobile.browser.notice.handBackFailed")));
+    } finally {
+      setControlBusy(false);
+    }
   };
 
   /** Loads an address in the tab on screen. A host that cannot do that opens it in a new tab. */
@@ -410,25 +516,33 @@ function BrowserView({
       state: mode === "trackpad" ? "on" : "off",
     },
     { id: "recenter", title: t("mobile.browser.recenterPointer"), image: "scope" },
-    ...(tab
-      ? [{ id: "reload", title: t("mobile.browser.reload"), image: "arrow.clockwise" } satisfies MenuAction]
-      : []),
-    ...(takeover
-      ? [
-          {
-            id: "hand-back",
-            title: t("mobile.chat.browserSecret.done"),
-            image: "checkmark.circle",
-          } satisfies MenuAction,
-        ]
-      : []),
   ];
+  if (tab) {
+    options.push({ id: "reload", title: t("mobile.browser.reload"), image: "arrow.clockwise" });
+  }
+  if (tab && supportsPageState) {
+    options.push({ id: "stop-loading", title: t("workflow.node.stop"), image: "xmark.circle" });
+  }
+  if (tab && supportsUserControl && !takeover) {
+    options.push({
+      id: "toggle-control",
+      title: t(isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver"),
+      image: isHoldingControl ? "checkmark.circle" : "hand.raised",
+    });
+  }
+  if (takeover) {
+    options.push({
+      id: "hand-back",
+      title: t("mobile.chat.browserSecret.done"),
+      image: "checkmark.circle",
+    });
+  }
   const clipboardActions: MenuAction[] = [
     { id: "paste", title: t("mobile.browser.pasteFromPhone"), image: "doc.on.clipboard" },
-    ...(support.clipboard
-      ? [{ id: "copy", title: t("mobile.browser.copyToPhone"), image: "doc.on.doc" } satisfies MenuAction]
-      : []),
   ];
+  if (support.clipboard) {
+    clipboardActions.push({ id: "copy", title: t("mobile.browser.copyToPhone"), image: "doc.on.doc" });
+  }
 
   const status = (() => {
     if (!allowed) return { text: t("mobile.browser.status.off"), action: null };
@@ -446,6 +560,8 @@ function BrowserView({
     return null;
   })();
   const canUseTab = ready && tab !== null;
+  const canGoBack = canUseTab && (!supportsPageState || currentPageState === null || currentPageState.canGoBack);
+  const canGoForward = canUseTab && (!supportsPageState || currentPageState === null || currentPageState.canGoForward);
   // The bar acts on the host's tabs, so it shows only for a host and an app version that allow it:
   // the tab's controls, or one New tab button when the agent has no tab.
   const showControls = allowed && support.view && tab !== null;
@@ -541,7 +657,7 @@ function BrowserView({
                 accessibilityLabel={t("mobile.browser.previousPage")}
                 fallbackBackground={fieldBackground}
                 liquidGlassAvailable={liquidGlass}
-                disabled={!canUseTab}
+                disabled={!canGoBack}
                 hidden={!showControls}
                 onPress={() => navigate("back")}
               >
@@ -551,11 +667,30 @@ function BrowserView({
                 accessibilityLabel={t("mobile.browser.nextPage")}
                 fallbackBackground={fieldBackground}
                 liquidGlassAvailable={liquidGlass}
-                disabled={!canUseTab}
+                disabled={!canGoForward}
                 hidden={!showControls}
                 onPress={() => navigate("forward")}
               >
                 <ChevronRight color={iconColor} size={24} strokeWidth={2} />
+              </ChatGlassIconButton>
+              <ChatGlassIconButton
+                accessibilityLabel={
+                  pageLoading && supportsPageState ? t("workflow.node.stop") : t("mobile.browser.reload")
+                }
+                fallbackBackground={fieldBackground}
+                liquidGlassAvailable={liquidGlass}
+                disabled={!canUseTab}
+                hidden={!showControls}
+                onPress={() => {
+                  if (pageLoading && supportsPageState) stopLoading();
+                  else reload();
+                }}
+              >
+                {pageLoading && supportsPageState ? (
+                  <X color={iconColor} size={22} strokeWidth={2} />
+                ) : (
+                  <RotateCw color={iconColor} size={20} strokeWidth={2} />
+                )}
               </ChatGlassIconButton>
               <HideableMenu hidden={!showControls}>
                 <MenuView
@@ -734,6 +869,10 @@ function BrowserView({
               stage.current?.recenterPointer();
             } else if (nativeEvent.event === "reload") {
               reload();
+            } else if (nativeEvent.event === "stop-loading") {
+              stopLoading();
+            } else if (nativeEvent.event === "toggle-control") {
+              void toggleUserControl();
             } else if (nativeEvent.event === "hand-back") {
               void handBack();
             }
@@ -752,6 +891,40 @@ function BrowserView({
           </GlassCircle>
         </MenuView>
       </View>
+
+      {showControls && supportsUserControl && !takeover ? (
+        <View
+          pointerEvents="box-none"
+          className="absolute inset-x-0 z-20 items-center"
+          style={{ top: insets.top + CONTROL_OFFSET + CONTROL_SIZE + 8 }}
+        >
+          <ChatGlassButton
+            accessibilityLabel={t(
+              isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver",
+            )}
+            className="h-10 items-center justify-center px-4"
+            fallbackBackground={fieldBackground}
+            liquidGlassAvailable={liquidGlass}
+            disabled={controlBusy}
+            onPress={() => void toggleUserControl()}
+          >
+            <View className="flex-row items-center gap-2">
+              {isHoldingControl ? (
+                <Check color={accentColor} size={16} strokeWidth={2.2} />
+              ) : (
+                <Hand color={iconColor} size={16} strokeWidth={2} />
+              )}
+              <Typography.Paragraph
+                weight="semibold"
+                type="body-sm"
+                className={isHoldingControl ? "text-accent" : "text-foreground"}
+              >
+                {t(isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver")}
+              </Typography.Paragraph>
+            </View>
+          </ChatGlassButton>
+        </View>
+      ) : null}
 
       {/* The phone keyboard types into this field. What changes in it goes to the page. */}
       <TextInput

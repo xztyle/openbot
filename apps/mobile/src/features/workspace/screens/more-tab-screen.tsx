@@ -10,6 +10,8 @@ import CircleDollarSign from "lucide-react-native/icons/circle-dollar-sign";
 import ClipboardCheck from "lucide-react-native/icons/clipboard-check";
 import FileStack from "lucide-react-native/icons/file-stack";
 import FolderKanban from "lucide-react-native/icons/folder-kanban";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import KeyRound from "lucide-react-native/icons/key-round";
 import Layers3 from "lucide-react-native/icons/layers";
 import MessagesSquare from "lucide-react-native/icons/messages-square";
 import Network from "lucide-react-native/icons/network";
@@ -155,6 +157,18 @@ export function MoreTabScreen() {
               onPress={() => router.push({ pathname: "/business/untrusted", params: { serverId } })}
             >
               <Typography.Paragraph>{t("agentSettings.trust.restricted")}</Typography.Paragraph>
+            </SettingsRow>
+            <SettingsRow
+              leading={<GitBranch size={19} color={muted} strokeWidth={1.8} />}
+              onPress={() => router.push({ pathname: "/business/workflows", params: { serverId } })}
+            >
+              <Typography.Paragraph>{t("workflow.canvas.switcher.label")}</Typography.Paragraph>
+            </SettingsRow>
+            <SettingsRow
+              leading={<KeyRound size={19} color={muted} strokeWidth={1.8} />}
+              onPress={() => router.push({ pathname: "/business/secrets", params: { serverId } })}
+            >
+              <Typography.Paragraph>{t("workspace.view.secrets")}</Typography.Paragraph>
             </SettingsRow>
           </SettingsSection>
         ) : null}

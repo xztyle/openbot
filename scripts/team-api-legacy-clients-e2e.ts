@@ -7,7 +7,8 @@
 // - v3: agent duplication, its idempotent retry, and the refused request shapes.
 // - v7 and v8: a v7 client on this host gets no v8 field; the v8 decoder reads the released v4-v7
 //   fixtures; the v7 decoder still refuses a provider that it does not know.
-// - v8 over WebRTC: a browser tab opened from an agent's panel keeps its owner agent.
+// - v8 over WebRTC: a browser tab opened from an agent's panel keeps its owner agent, and a list of
+//   more than 128 capabilities passes only with `capability-lists-v1`.
 // Run: `bun scripts/team-api-legacy-clients-e2e.ts`.
 // Writes .openbot-build/team-api-legacy-clients-e2e/report.json.
 import assert from "node:assert/strict";
@@ -43,6 +44,7 @@ import {
   teamCapabilitiesForProtocol,
   teamProtocolV2AuthenticationTranscript,
 } from "@openbot/contracts/team-protocol";
+import { CAPABILITY_LISTS_CAPABILITY } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import { plugin } from "bun";
 import { Effect } from "effect";
 import type { AgentBrowserHost } from "../src/backend/agent/turn-lifecycle";
@@ -826,31 +828,36 @@ try {
     return { agents: agentsOverV2.length, queueKeys: Object.keys(record(queue.body, "queue")).sort() };
   });
 
-  await step("v8 RPC: a browser tab opened over WebRTC keeps its owner agent", async () => {
-    // What a current desktop client sends when the user opens a tab in an agent's browser panel.
-    const path = "/v1/browser/open";
-    const owners = { ownerThreadId: `openbot-thread-${source.id}`, ownerAgentId: source.id };
+  /** One current-client `http.request` over the v2 session, answered with its response frame. */
+  async function v8Request(
+    method: "DELETE" | "POST",
+    path: string,
+    body: unknown,
+    capabilities: readonly string[] = teamCapabilitiesForProtocol(8),
+  ) {
     const requestId = randomUUID();
     const from = v2.bridge.sent.length;
-    openedTabOwners.length = 0;
-    v2.bridge.emit(
-      "data",
-      "peer-v2",
-      "rpc",
-      encodeTeamProtocolV2Frame(
-        createTeamProtocolV2Request(requestId, "http.request", {
-          method: "POST",
-          path,
-          body: encodeTeamProtocolV8WebRtcHttpRequest("POST", path, {
-            url: "https://example.com/",
-            ...owners,
-            focus: true,
-          }),
-          capabilities: [...teamCapabilitiesForProtocol(8)],
-        }),
-      ),
-    );
+    const wireBody = encodeTeamProtocolV8WebRtcHttpRequest(method, path, body);
+    const request = createTeamProtocolV2Request(requestId, "http.request", {
+      method,
+      path,
+      body: wireBody,
+      capabilities: [...capabilities],
+    });
+    v2.bridge.emit("data", "peer-v2", "rpc", encodeTeamProtocolV2Frame(request));
     const frame = await v2.bridge.rpcFrom(from, rpcResponse(requestId));
+    return { frame, status: "result" in frame ? record(frame.result, "RPC result").status : frame.error?.status };
+  }
+
+  await step("v8 RPC: a browser tab opened over WebRTC keeps its owner agent", async () => {
+    // What a current desktop client sends when the user opens a tab in an agent's browser panel.
+    const owners = { ownerThreadId: `openbot-thread-${source.id}`, ownerAgentId: source.id };
+    openedTabOwners.length = 0;
+    const { frame } = await v8Request("POST", "/v1/browser/open", {
+      url: "https://example.com/",
+      ...owners,
+      focus: true,
+    });
     assert.ok("result" in frame, `The browser open frame failed: ${JSON.stringify(frame)}.`);
     assert.deepEqual(openedTabOwners, [owners], "The host opened the tab without its owner agent.");
     return owners;
@@ -859,24 +866,7 @@ try {
   await step("v8 RPC: a DELETE over WebRTC reaches the Team API", async () => {
     // A current client sends `{}` with a DELETE. No frozen codec has a body for it, so the host must
     // forward it and let the route answer, not fail it as a host error.
-    const path = `/v1/agents/${source.id}/avatar`;
-    const requestId = randomUUID();
-    const from = v2.bridge.sent.length;
-    v2.bridge.emit(
-      "data",
-      "peer-v2",
-      "rpc",
-      encodeTeamProtocolV2Frame(
-        createTeamProtocolV2Request(requestId, "http.request", {
-          method: "DELETE",
-          path,
-          body: encodeTeamProtocolV8WebRtcHttpRequest("DELETE", path, {}),
-          capabilities: [...teamCapabilitiesForProtocol(8)],
-        }),
-      ),
-    );
-    const frame = await v2.bridge.rpcFrom(from, rpcResponse(requestId));
-    const status = "result" in frame ? record(frame.result, "RPC result").status : frame.error?.status;
+    const { frame, status } = await v8Request("DELETE", `/v1/agents/${source.id}/avatar`, {});
     assert.ok(
       "result" in frame || frame.error?.code !== "host_error",
       `The host failed the DELETE: ${JSON.stringify(frame)}.`,
@@ -888,31 +878,30 @@ try {
     // What the phone sends from the secure password card. The host peer forwards the body in wire keys
     // (`botId`); the secret route must still read its `agentId`. No card waits here, so a read body
     // answers 409 (the request is gone), and a body the route could not read answered 400.
-    const path = "/v1/browser-secrets/respond";
-    const requestId = randomUUID();
-    const from = v2.bridge.sent.length;
-    v2.bridge.emit(
-      "data",
-      "peer-v2",
-      "rpc",
-      encodeTeamProtocolV2Frame(
-        createTeamProtocolV2Request(requestId, "http.request", {
-          method: "POST",
-          path,
-          body: encodeTeamProtocolV8WebRtcHttpRequest("POST", path, {
-            requestId: randomUUID(),
-            agentId: source.id,
-            decision: "submit",
-            secret: "not-a-real-password",
-          }),
-          capabilities: [...teamCapabilitiesForProtocol(8)],
-        }),
-      ),
-    );
-    const frame = await v2.bridge.rpcFrom(from, rpcResponse(requestId));
-    const status = "result" in frame ? record(frame.result, "RPC result").status : frame.error?.status;
+    const { frame, status } = await v8Request("POST", "/v1/browser-secrets/respond", {
+      requestId: randomUUID(),
+      agentId: source.id,
+      decision: "submit",
+      secret: "not-a-real-password",
+    });
     assert.equal(status, 409, `The secret route did not read the body: ${JSON.stringify(frame)}.`);
     return { status };
+  });
+
+  await step("v8 RPC: a list of more than 128 capabilities needs `capability-lists-v1`", async () => {
+    // A current client sends its whole list only to a host that lists the capability. Without it, a
+    // longer list is refused as before, so a released host and this one keep the same bound.
+    const padding = Array.from({ length: 80 }, (_, index) => `e2e-padding-${index}`);
+    const wide = [...teamCapabilitiesForProtocol(8), ...padding];
+    const classic = wide.filter((capability) => capability !== CAPABILITY_LISTS_CAPABILITY);
+    const path = `/v1/agents/${source.id}/avatar`;
+    const withCapability = await v8Request("DELETE", path, {}, wide);
+    const without = await v8Request("DELETE", path, {}, classic);
+    const refused = (frame: typeof without.frame) =>
+      !("result" in frame) && frame.error?.code === "unsupported_operation";
+    assert.ok(!refused(withCapability.frame), `The host refused a wide list: ${JSON.stringify(withCapability)}.`);
+    assert.ok(refused(without.frame), "The host took a long list without the capability.");
+    return { count: wide.length, withCapability: withCapability.status, without: without.status };
   });
 
   await step("v2 handshake: a forged proof or an RPC before the proof gets no session", async () => {

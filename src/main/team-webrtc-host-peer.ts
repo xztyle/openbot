@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { browserViewStreamSessionId } from "@openbot/contracts/team-protocol/browser-view-v1";
+import { capabilityListLimit } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import {
   CONNECTION_REPORT_OPERATION,
   decodeConnectionReport,
@@ -1155,12 +1156,12 @@ function isHttpRequest(value: TeamProtocolV2Json): value is TeamProtocolV2Json &
     Object.hasOwn(value, "body") &&
     (value.capabilities === undefined ||
       (Array.isArray(value.capabilities) &&
+        value.capabilities.every(isString) &&
         value.capabilities.length <=
           (value.capabilities.includes(TEAM_PI_MUSE_CAPABILITY) ||
           value.capabilities.includes(TEAM_OPEN_PROVIDERS_CAPABILITY)
-            ? 128
-            : 64) &&
-        value.capabilities.every(isString))) &&
+            ? capabilityListLimit(value.capabilities)
+            : 64))) &&
     (value.bodyTransferId === undefined || isString(value.bodyTransferId)) &&
     (value.contentType === undefined || isString(value.contentType))
   );

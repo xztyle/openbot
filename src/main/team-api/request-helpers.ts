@@ -42,6 +42,12 @@ import {
 } from "@openbot/contracts/ipc";
 import { type DynamicRecord, isBoolean, isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import {
+  CLASSIC_CAPABILITY_HEADER_LIMIT,
+  capabilityListLimit,
+  hasWideCapabilityLists,
+  WIDE_CAPABILITY_HEADER_LIMIT,
+} from "@openbot/contracts/team-protocol/capability-lists-v1";
+import {
   isTeamCurrentCapability,
   supportsTeamSemanticTags,
   TEAM_AGENT_CREATE_MODEL_CAPABILITY,
@@ -66,9 +72,11 @@ export const WEBRTC_FRAME_BODY_BUDGET = Math.floor(TEAM_PROTOCOL_V2_MAX_JSON_FRA
 export function requestCapabilities(request: IncomingMessage): Set<string> {
   const header = request.headers[TEAM_CAPABILITIES_HEADER.toLowerCase()];
   const value = Array.isArray(header) ? header.join(",") : header;
-  if (!value || value.length > 4_096) return new Set();
+  if (!value) return new Set();
   const capabilities = value.split(",").map((capability) => capability.trim());
-  if (capabilities.length > (requestProtocol(request) >= 7 ? 128 : 64)) return new Set();
+  const wide = hasWideCapabilityLists(capabilities);
+  if (value.length > (wide ? WIDE_CAPABILITY_HEADER_LIMIT : CLASSIC_CAPABILITY_HEADER_LIMIT)) return new Set();
+  if (capabilities.length > (requestProtocol(request) >= 7 ? capabilityListLimit(capabilities) : 64)) return new Set();
   return new Set(capabilities.filter(isTeamCurrentCapability));
 }
 

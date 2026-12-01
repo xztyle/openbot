@@ -1,4 +1,4 @@
-import { decodeTeamProtocolSupportV7Base } from "@openbot/contracts/team-protocol/v7-base";
+import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
 // One Team API call, from picking a wire format to recording that it failed.
 //
 // **Two encodings, on purpose. Never merge them.** The HTTPS path frames V1 or V3 according to the
@@ -27,7 +27,7 @@ import {
   TEAM_AGENT_CREATE_MODEL_CAPABILITY,
   TEAM_BOOTSTRAP_CAPABILITIES,
   type TeamCurrentCapability,
-  teamCapabilitiesForProtocol,
+  teamCapabilitiesForHost,
 } from "@openbot/contracts/team-protocol/current";
 import {
   highestCommonTeamProtocol,
@@ -255,7 +255,10 @@ export class RemoteServerClient {
       headers.set(TEAM_PROTOCOL_VERSION_HEADER, String(compatibility.negotiatedProtocol));
       if (this.#appVersion) {
         headers.set(TEAM_APP_VERSION_HEADER, this.#appVersion);
-        headers.set(TEAM_CAPABILITIES_HEADER, teamCapabilitiesForProtocol(compatibility.negotiatedProtocol).join(","));
+        headers.set(
+          TEAM_CAPABILITIES_HEADER,
+          teamCapabilitiesForHost(compatibility.negotiatedProtocol, compatibility.capabilities).join(","),
+        );
       }
       const response = yield* remoteFetch(input, { ...init, headers }, timeoutMs).pipe(
         Effect.mapError(
@@ -295,7 +298,7 @@ export class RemoteServerClient {
     return {
       ...(protocol === null ? {} : { protocol }),
       ...(appVersion === null ? {} : { appVersion }),
-      ...(appVersion ? { capabilities: teamCapabilitiesForProtocol(protocol) } : {}),
+      ...(appVersion ? { capabilities: teamCapabilitiesForHost(protocol, compatibility.capabilities) } : {}),
       preserveSemanticTags: supportsTeamSemanticTags(compatibility.capabilities),
     };
   }
@@ -386,7 +389,7 @@ export class RemoteServerClient {
       // treating a host talking nonsense as healthy.
       const value = yield* this.#hostRequestEffect(serverId, TEAM_API_ROUTES.compatibility);
       return yield* remoteDecode(() =>
-        decodeOrProtocolError(decodeTeamProtocolSupportV7Base, value, sourceText("error.remote.invalidCompatibility")),
+        decodeOrProtocolError(decodeTeamProtocolSupportWide, value, sourceText("error.remote.invalidCompatibility")),
       );
     }).pipe(Effect.result);
     if (Result.isFailure(attempt3)) {
@@ -412,7 +415,7 @@ export class RemoteServerClient {
   ): Effect.fn.Return<ServerCompatibility, RemoteWorkflowError> {
     if (!this.#appVersion) return assumedCompatibility(this.#appVersion);
     const attempt4 = yield* Effect.gen({ self: this }, function* () {
-      return yield* requestJson(apiUrl, TEAM_API_ROUTES.compatibility, decodeTeamProtocolSupportV7Base, {
+      return yield* requestJson(apiUrl, TEAM_API_ROUTES.compatibility, decodeTeamProtocolSupportWide, {
         protocol: 7,
         capabilities: TEAM_BOOTSTRAP_CAPABILITIES,
       }).pipe(
@@ -586,7 +589,7 @@ export class RemoteServerClient {
     return yield* remoteDecode(() =>
       webRtcCompatibility(
         this.#appVersion,
-        decodeOrProtocolError(decodeTeamProtocolSupportV7Base, value, sourceText("error.remote.invalidCompatibility")),
+        decodeOrProtocolError(decodeTeamProtocolSupportWide, value, sourceText("error.remote.invalidCompatibility")),
       ),
     );
   });

@@ -17,12 +17,14 @@ import {
   decodeTeamProtocolV8WebRtcHttpResponse,
   encodeTeamProtocolV2Frame,
   encodeTeamProtocolV8WebRtcHttpRequest,
+  TEAM_BOOTSTRAP_CAPABILITIES,
   TEAM_PROTOCOL_V2_CHANNELS,
   type TeamProtocolV2AuthFrame,
   type TeamProtocolV2Json,
-  teamCapabilitiesForProtocol,
+  teamCapabilitiesForHost,
   teamProtocolV2AuthenticationTranscript,
 } from "@openbot/contracts/team-protocol";
+import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import {
   CONNECTION_REPORT_OPERATION,
   type ConnectionReportReason,
@@ -35,7 +37,6 @@ import {
   type TeamProtocolV1CurrentEventControl,
   toWireTeamProtocolV1ClientEvent,
 } from "@openbot/contracts/team-protocol/v1-adapter";
-import { decodeTeamProtocolSupportV7Base } from "@openbot/contracts/team-protocol/v7-base";
 import { sourceText } from "@openbot/i18n/source";
 import { errorReference, referenceFrom } from "@openbot/user-errors/reference";
 import { Context, Deferred, Effect, Exit, Layer, ManagedRuntime, Result, Schema, Scope, Semaphore } from "effect";
@@ -1405,7 +1406,7 @@ export function createRemoteTeamPeer(
           const status = frame.result.status;
           const body = frame.result.body;
           if (pending.method === "GET" && pending.path === TEAM_API_ROUTES.compatibility && status === 200) {
-            const support = yield* peerDecode(() => decodeTeamProtocolSupportV7Base(body));
+            const support = yield* peerDecode(() => decodeTeamProtocolSupportWide(body));
             state.hostProtocol = support.protocol.maximum;
             hostSupport = { hostId: state.hostId, capabilities: support.capabilities };
             yield* sendConnectionReport(state);
@@ -1579,7 +1580,14 @@ export function createRemoteTeamPeer(
               path,
               body: payloadBody,
               ...(bodyTransferId && upload ? { bodyTransferId, contentType: upload.mimeType } : {}),
-              capabilities: [...teamCapabilitiesForProtocol(checksConnection ? undefined : state.hostProtocol)],
+              capabilities: [
+                ...(checksConnection
+                  ? TEAM_BOOTSTRAP_CAPABILITIES
+                  : teamCapabilitiesForHost(
+                      state.hostProtocol,
+                      hostSupport?.hostId === state.hostId ? hostSupport.capabilities : null,
+                    )),
+              ],
             },
           }),
         );

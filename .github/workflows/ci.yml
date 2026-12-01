@@ -313,6 +313,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:team-legacy-clients
 
+      - name: Run the Team API capability lists E2E test
+        if: ${{ !cancelled() }}
+        run: bun run test:team-capability-lists
+
       - name: Run the Team session revoke and reconnect E2E test
         if: ${{ !cancelled() }}
         run: bun run test:team-session-revoke
@@ -492,6 +496,7 @@ jobs:
           name: reverse-actions-e2e
           path: |
             .openbot-build/team-api-legacy-clients-e2e/
+            .openbot-build/team-api-capability-lists-e2e/
             .openbot-build/remote-read-deadline-e2e/
             .openbot-build/team-session-revoke-e2e/
             .openbot-build/sign-in-relay-paste-e2e/

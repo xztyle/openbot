@@ -31,6 +31,7 @@ import {
   TEAM_BROWSER_VIEW_FRAME_POINT_CAPABILITY,
   TEAM_BROWSER_VIEW_VIEWPORT_CAPABILITY,
 } from "./browser-view-v1";
+import { CAPABILITY_LISTS_CAPABILITY, CLASSIC_CAPABILITIES, capabilitiesForPeer } from "./capability-lists-v1";
 import { TEAM_CHANNEL_ATTENTION_CAPABILITY } from "./channel-attention-v1";
 import { CLAUDE_API_KEY_CAPABILITY } from "./claude-api-key-v1";
 import { CLAUDE_CONTEXT_CAPABILITY } from "./claude-context-v1";
@@ -322,6 +323,7 @@ export const TEAM_CURRENT_CAPABILITIES = [
   PROVIDER_ENVIRONMENT_CAPABILITY,
   WORKSPACE_TYPING_STATES_CAPABILITY,
   GOOGLE_FLOW_CONNECTOR_CAPABILITY,
+  CAPABILITY_LISTS_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -390,8 +392,11 @@ export function isAgentMessageRoute(method: string, path: string): boolean {
 // host return the expanded list; older hosts ignore the marker and retain all old features.
 // A protocol 6 peer reads at most 64 capabilities, so each new capability is v7 only.
 // The v8 marker stays out: a client sends it only after the host reports protocol 8.
+// A capability added after `capability-lists-v1` stays out too, so this list never passes the
+// classic bound of 128 that every released host reads.
 export const TEAM_BOOTSTRAP_CAPABILITIES = TEAM_CURRENT_CAPABILITIES.filter(
   (capability) =>
+    CLASSIC_CAPABILITIES.has(capability) &&
     capability !== TEAM_OPEN_PROVIDERS_CAPABILITY &&
     capability !== AGENT_MEMORIES_CAPABILITY &&
     capability !== AGENT_SESSION_SETTINGS_CAPABILITY &&
@@ -454,6 +459,17 @@ export function teamCapabilitiesForProtocol(protocol: number | null | undefined)
   if (protocol === null || protocol === undefined || protocol < 7) return TEAM_BOOTSTRAP_CAPABILITIES;
   return protocol >= 8 ? TEAM_CURRENT_CAPABILITIES : TEAM_PROTOCOL_V7_CURRENT_CAPABILITIES;
 }
+/**
+ * This app's capabilities for a host whose `GET /v1/compatibility` listed `hostCapabilities`: the
+ * protocol's list, cut to the classic ones unless the host lists `capability-lists-v1`. Pass null
+ * while the host's list is not known.
+ */
+export function teamCapabilitiesForHost(
+  protocol: number | null | undefined,
+  hostCapabilities: Iterable<string> | null | undefined,
+): readonly TeamCurrentCapability[] {
+  return capabilitiesForPeer(teamCapabilitiesForProtocol(protocol), hostCapabilities);
+}
 export function legacyTeamCapabilities(capabilities: readonly string[]): string[] {
   return capabilities.filter(
     (capability) =>
@@ -510,6 +526,7 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== PROVIDER_ACCOUNT_POOL_CAPABILITY &&
       capability !== PROVIDER_ENVIRONMENT_CAPABILITY &&
       capability !== WORKSPACE_TYPING_STATES_CAPABILITY &&
-      capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY,
+      capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY &&
+      capability !== CAPABILITY_LISTS_CAPABILITY,
   );
 }

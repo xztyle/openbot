@@ -46,6 +46,7 @@ import {
 import { BROWSER_PAGE_STATE_CAPABILITY } from "@openbot/contracts/team-protocol/browser-page-state-v1";
 import { BROWSER_PROFILES_CAPABILITY } from "@openbot/contracts/team-protocol/browser-profiles-v1";
 import { BROWSER_USER_CONTROL_CAPABILITY } from "@openbot/contracts/team-protocol/browser-user-control-v1";
+import { CLASSIC_CAPABILITIES, hasWideCapabilityLists } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import { CLAUDE_API_KEY_CAPABILITY } from "@openbot/contracts/team-protocol/claude-api-key-v1";
 import { CLAUDE_CONTEXT_CAPABILITY } from "@openbot/contracts/team-protocol/claude-context-v1";
 import {
@@ -835,7 +836,11 @@ export class TeamApiServer {
       // a browser fetching the viewer sends neither protocol headers nor a bearer token. It is not a
       // route in the table; the gateway decides for itself which paths are its own.
       if (method === "GET" && url.pathname === TEAM_API_ROUTES.compatibility) {
-        return this.#json(response, 200, this.#protocolSupport(requestProtocol(request) >= 7));
+        return this.#json(
+          response,
+          200,
+          this.#protocolSupport(requestProtocol(request) >= 7, hasWideCapabilityLists(requestCapabilities(request))),
+        );
       }
 
       if (this.#options.remoteScreen?.handlesHttp(url)) {
@@ -2330,12 +2335,14 @@ export class TeamApiServer {
     });
   }
 
-  #protocolSupport(expanded = false): TeamProtocolSupportV1 {
+  /** `wide`: the client lists `capability-lists-v1`, so it reads more than the classic capabilities. */
+  #protocolSupport(expanded = false, wide = false): TeamProtocolSupportV1 {
     return {
       appVersion: this.#options.appVersion ?? "0.0.0",
       protocol: { minimum: TEAM_PROTOCOL_V1, maximum: TEAM_PROTOCOL_V8 },
       capabilities: TEAM_CURRENT_CAPABILITIES.filter((capability) => {
         if (!expanded && !legacyTeamCapabilities([capability]).length) return false;
+        if (!wide && !CLASSIC_CAPABILITIES.has(capability)) return false;
         if (capability === "channel-chats-v1" || capability === CHANNEL_DELETE_CAPABILITY)
           return this.#options.channels !== undefined;
         // Advertised only when this host can serve it: a client that negotiated it gets a route,

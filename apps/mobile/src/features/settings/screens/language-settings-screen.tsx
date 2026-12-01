@@ -6,6 +6,7 @@ import { dictationLanguageOptions } from "@/features/chat/model/voice-dictation"
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { saveAppLanguage, useAppLanguage } from "@/features/settings/model/app-language";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   AUTOMATIC_DICTATION_LANGUAGE,
   saveDictationLanguage,
@@ -107,8 +108,8 @@ export function LanguageSettingsScreen() {
   const { theme } = useUniwind();
   return (
     <SettingsContent>
-      <AppLanguageSection dark={theme === "dark"} />
-      <DictationSection dark={theme === "dark"} />
+      <AppLanguageSection dark={isDarkTheme(theme)} />
+      <DictationSection dark={isDarkTheme(theme)} />
     </SettingsContent>
   );
 }

@@ -78,6 +78,7 @@ import {
   indexChatMessages,
   type RoutineMarkerEvent,
 } from "@/features/chat/model/chat-messages";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useAgentColorMessages } from "@/features/settings/model/message-color";
 import { useConnectionAppearance } from "@/features/workspace/components/use-connection-appearance";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
@@ -571,7 +572,7 @@ function ChannelMessageMoreMenu({
 
   return (
     <MenuView
-      colorScheme={theme === "dark" ? "dark" : "light"}
+      colorScheme={isDarkTheme(theme) ? "dark" : "light"}
       actions={menuActions}
       onPressAction={({ nativeEvent }) => {
         void haptics.selection();

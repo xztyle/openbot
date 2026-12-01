@@ -12,6 +12,7 @@ import Animated, { cubicBezier } from "react-native-reanimated";
 import { useUniwind } from "uniwind";
 import { type CodePreviewEntry, storeCodePreview } from "@/features/chat/model/code-preview-store";
 import { useMermaidDiagram } from "@/features/chat/model/mermaid-diagrams";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
@@ -184,7 +185,7 @@ function DiagramCardPreview({
 }) {
   const { t } = useText();
   const { theme } = useUniwind();
-  const diagram = useMermaidDiagram(text, theme === "dark", draw);
+  const diagram = useMermaidDiagram(text, isDarkTheme(theme), draw);
   if (diagram?.status === "failed") return <CodeExcerpt text={text} />;
   if (!diagram || diagram.status === "drawing")
     return (

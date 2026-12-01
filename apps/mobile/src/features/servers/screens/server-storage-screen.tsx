@@ -33,6 +33,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useMobileWorkspace,
   useMobileWorkspaceActions,
@@ -423,7 +424,7 @@ export function ServerStorageScreen() {
       )
     : [];
   const removableBytes = removable.reduce((sum, entry) => sum + entry.bytes, 0);
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
   const settingsDirty = !sameHygieneSettings(savedSettings, draftSettings);
 
   return (

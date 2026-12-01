@@ -6,6 +6,7 @@ import { useUniwind } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -44,7 +45,7 @@ export function AgentNoiseRow({ agent, available }: { agent: MobileAgent; availa
           value={value}
           options={options}
           enabled={available}
-          dark={theme === "dark"}
+          dark={isDarkTheme(theme)}
           label={t("mobile.agent.noise.title")}
           onChange={(next) => {
             if (next === value) return;
@@ -96,7 +97,7 @@ export function AgentNotificationsRow({ agent, available }: { agent: MobileAgent
         value={pending ?? agent.notifications}
         disabled={!available || pending !== null}
         label={t("mobile.agent.notifications.title")}
-        dark={theme === "dark"}
+        dark={isDarkTheme(theme)}
         onValueChange={(next) => void save(next)}
       />
     </SettingsRow>

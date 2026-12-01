@@ -1,4 +1,5 @@
 import { useCSSVariable, useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 
 import { SPLASH_EASE_IN_OUT } from "@/shared/lib/splash-motion";
 
@@ -43,7 +44,7 @@ export function useBloubColors() {
   const logo = String(useCSSVariable("--openbot-logo-production") ?? "#d6adf2");
   const canvas = String(useCSSVariable("--openbot-bg-native-canvas") ?? "#141414");
   const eye = String(useCSSVariable("--openbot-logo-eye") ?? "#040007");
-  const dark = useUniwind().theme === "dark";
+  const dark = isDarkTheme(useUniwind().theme);
   const dimBody = mix(logo, canvas, DARK_BODY_SHARE);
   return {
     dark,

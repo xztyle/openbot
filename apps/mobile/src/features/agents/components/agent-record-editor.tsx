@@ -35,6 +35,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, View } from "react-native";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   type MobileAgent,
   useMobileWorkspaceActions,
@@ -723,7 +724,7 @@ export function RoutineEditor({
         <SettingsSection>
           <SettingsRow
             trailing={
-              <Host matchContents colorScheme={theme === "dark" ? "dark" : "light"}>
+              <Host matchContents colorScheme={isDarkTheme(theme) ? "dark" : "light"}>
                 <Switch
                   label={t("mobile.agent.record.enabled")}
                   value={activeOverride ?? routine.active}

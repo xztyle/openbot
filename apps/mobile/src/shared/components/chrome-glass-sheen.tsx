@@ -2,6 +2,7 @@ import { useId } from "react";
 import { StyleSheet } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 
 /**
  * The light that falls on the top of the design glass, for the Android glass of `useChromeGlass`. It
@@ -10,7 +11,7 @@ import { useUniwind } from "uniwind";
 export function ChromeGlassSheen() {
   const id = `chrome-glass-sheen-${useId()}`;
   // Dark glass takes less light, or it reads brighter than the design.
-  const light = useUniwind().theme === "dark" ? 0.06 : 0.12;
+  const light = isDarkTheme(useUniwind().theme) ? 0.06 : 0.12;
   return (
     <Svg pointerEvents="none" style={StyleSheet.absoluteFill} height="100%" width="100%">
       <Defs>

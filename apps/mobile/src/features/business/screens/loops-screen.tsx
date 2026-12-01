@@ -44,6 +44,7 @@ import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -612,7 +613,7 @@ export function LoopsScreen() {
                       {stage.gate ? (
                         <GateGlyph
                           kind={stage.gate.kind}
-                          color={selected ? (theme === "dark" ? "#141414" : "#ffffff") : warning}
+                          color={selected ? (isDarkTheme(theme) ? "#141414" : "#ffffff") : warning}
                           size={13}
                         />
                       ) : null}
@@ -869,7 +870,7 @@ export function LoopsScreen() {
             draft={fieldDrafts[openedItem.id] ?? {}}
             canEdit={canEdit}
             busy={busy}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             error={itemError}
             blocked={blockedReasons}
             blockedTargetStageId={blockedTargetStageId}

@@ -16,6 +16,7 @@ import { useUniwind } from "uniwind";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   type MobileAgent,
   useMobileWorkspaceActions,
@@ -156,7 +157,7 @@ export function AgentRuntimeFields({
                     ]
               }
               enabled={foreignProvider === undefined && available && !saving && Boolean(models.data?.length)}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.agent.runtime.provider")}
               onChange={(value) => {
                 if (hostDefault && value === "") {
@@ -187,7 +188,7 @@ export function AgentRuntimeFields({
                   })),
                 ]}
                 enabled={available && !saving}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.agent.runtime.account")}
                 onChange={onAccountChange}
               />
@@ -213,7 +214,7 @@ export function AgentRuntimeFields({
                   ...options.map((option) => ({ value: option.id, label: pickerLabel(option.name) })),
                 ]}
                 enabled={enabled}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.agent.runtime.model")}
                 onChange={(id) => {
                   const next = options.find((option) => option.id === id);
@@ -252,7 +253,7 @@ export function AgentRuntimeFields({
                   })) ?? []),
                 ]}
                 enabled={enabled && Boolean(selected?.supportedReasoningEfforts.length)}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.agent.runtime.reasoning")}
                 onChange={(effort) => {
                   const next = selected?.supportedReasoningEfforts.find((option) => option === effort);

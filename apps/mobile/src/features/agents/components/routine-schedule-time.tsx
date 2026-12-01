@@ -3,6 +3,7 @@ import { Typography } from "heroui-native";
 import { useState } from "react";
 import { useUniwind } from "uniwind";
 import { SettingsRow } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 
@@ -31,7 +32,7 @@ export function RoutineTimePicker({
       mode="time"
       display={isAndroid ? "default" : "compact"}
       disabled={disabled}
-      themeVariant={theme === "dark" ? "dark" : "light"}
+      themeVariant={isDarkTheme(theme) ? "dark" : "light"}
       onDismiss={() => setOpen(false)}
       onChange={(event, next) => {
         setOpen(false);

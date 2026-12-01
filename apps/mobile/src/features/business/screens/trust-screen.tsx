@@ -45,6 +45,7 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Share,
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -183,7 +184,7 @@ export function TrustScreen() {
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
-  const colorScheme = theme === "dark" ? "dark" : "light";
+  const colorScheme = isDarkTheme(theme) ? "dark" : "light";
 
   const serverAgents = useMemo(
     () => agents.filter((agent) => agent.serverId === serverId).sort((a, b) => a.name.localeCompare(b.name)),

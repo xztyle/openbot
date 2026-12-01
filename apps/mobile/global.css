@@ -5,6 +5,7 @@
 
 @import "@openbot/brand/tokens.css";
 @import "@openbot/brand/tokens-native.css";
+@import "@openbot/brand/atelier-themes-native.css";
 
 @theme inline {
   --color-sheet: var(--openbot-bg-sheet);

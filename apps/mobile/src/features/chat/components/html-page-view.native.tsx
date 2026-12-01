@@ -4,6 +4,7 @@ import { useMemo, useRef } from "react";
 import { Platform, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import type { HtmlPageProps } from "./html-page";
 
 /** The margin of a page on the preview screen, as the desktop file panel gives it. */
@@ -37,7 +38,7 @@ function openWebLink(url: string): void {
  */
 export function HtmlPageView({ source, title, mode, insets = { top: 0, bottom: 0 } }: HtmlPageProps) {
   const { theme } = useUniwind();
-  const appearance = theme === "dark" ? "dark" : "light";
+  const appearance = isDarkTheme(theme) ? "dark" : "light";
   const screen = mode === "screen";
   const lastTouch = useRef(0);
   const html = useMemo(() => {

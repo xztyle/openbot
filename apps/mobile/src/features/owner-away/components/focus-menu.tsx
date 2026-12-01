@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { Alert, View } from "react-native";
 import { useUniwind } from "uniwind";
 import type { OwnerAwayHandle } from "@/features/owner-away/model/use-owner-away";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
@@ -80,7 +81,7 @@ export function FocusMenu({ serverId, ownerAway, compact = true }: FocusMenuProp
 
   return (
     <MenuView
-      colorScheme={theme === "dark" ? "dark" : "light"}
+      colorScheme={isDarkTheme(theme) ? "dark" : "light"}
       actions={actions}
       onPressAction={({ nativeEvent }) => handleAction(nativeEvent.event)}
     >

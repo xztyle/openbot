@@ -31,4 +31,5 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
 module.exports = withUniwindConfig(config, {
   cssEntryFile: "./global.css",
   dtsFile: "./src/uniwind-types.d.ts",
+  extraThemes: ["craft-light", "craft-dark", "modern-light", "modern-dark", "riso-light", "riso-dark"],
 });

@@ -37,6 +37,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
@@ -677,7 +678,7 @@ function ProviderAccountsSection({
               trailing={
                 menuActions.length > 0 ? (
                   <MenuView
-                    colorScheme={theme === "dark" ? "dark" : "light"}
+                    colorScheme={isDarkTheme(theme) ? "dark" : "light"}
                     actions={menuActions}
                     onPressAction={({ nativeEvent }) => {
                       if (busy) return;
@@ -715,7 +716,7 @@ function ProviderAccountsSection({
               value={poolEnabled}
               disabled={busy}
               label={t("provider.account.pool")}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               onValueChange={togglePool}
             />
           </SettingsRow>

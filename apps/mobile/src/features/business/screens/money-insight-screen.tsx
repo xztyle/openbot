@@ -43,6 +43,7 @@ import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar"
 import { UsageSegments } from "@/features/agents/components/usage-segments";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -973,7 +974,7 @@ export function MoneyInsightScreen() {
                 draft={briefingDraft}
                 spaceList={spaceList}
                 agentsById={agentsById}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 saving={briefingSaving}
                 sending={briefingSending}
                 notice={briefingNotice}
@@ -1045,7 +1046,7 @@ export function MoneyInsightScreen() {
                         value={moneyDraft.spaceId}
                         options={spaceList.map((space) => ({ value: space.id, label: space.name }))}
                         enabled={!moneySaving}
-                        dark={theme === "dark"}
+                        dark={isDarkTheme(theme)}
                         label={t("insight.space")}
                         onChange={(spaceId) =>
                           setMoneyDraft((current) => (current ? { ...current, spaceId } : current))
@@ -1183,7 +1184,7 @@ export function MoneyInsightScreen() {
                         value={goalDraft.spaceId}
                         options={spaceList.map((space) => ({ value: space.id, label: space.name }))}
                         enabled={!goalSaving}
-                        dark={theme === "dark"}
+                        dark={isDarkTheme(theme)}
                         label={t("insight.space")}
                         onChange={(spaceId) => setGoalDraft((current) => (current ? { ...current, spaceId } : current))}
                       />
@@ -1235,7 +1236,7 @@ export function MoneyInsightScreen() {
                       value={goalDraft.source}
                       options={INSIGHT_GOAL_SOURCES.map((source) => ({ value: source, label: t(SOURCE_KEY[source]) }))}
                       enabled={!goalSaving}
-                      dark={theme === "dark"}
+                      dark={isDarkTheme(theme)}
                       label={t("insight.goal.source")}
                       onChange={(source) => setGoalDraft((current) => (current ? { ...current, source } : current))}
                     />

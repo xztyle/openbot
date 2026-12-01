@@ -42,6 +42,8 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
+import { notifyWorkspaceThemeChanged } from "@/features/workspace/components/workspace-theme-sync";
 import {
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
@@ -318,6 +320,7 @@ export function ServerWorkspaceSettingsScreen() {
           ...(fullSettings.motionEvents ? { motionEvents: fullSettings.motionEvents } : {}),
         };
         const updated = await hostWorkspaceSettingsCalls(request).setWorkspaceSettings(payload);
+        notifyWorkspaceThemeChanged(serverId, updated.appearance?.theme ?? null);
         setFullSettings(updated);
         const refreshed = draftFromSettings(updated);
         setSavedWorkspace(refreshed);
@@ -378,7 +381,7 @@ export function ServerWorkspaceSettingsScreen() {
     );
   }
 
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
 
   const themeOptions = WORKSPACE_THEMES.map((value) => ({
     value,

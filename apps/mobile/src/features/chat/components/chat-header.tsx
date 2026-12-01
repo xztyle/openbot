@@ -17,6 +17,7 @@ import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
 import { ChannelAvatar } from "@/features/channels/components/channel-avatar";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceActions,
@@ -245,7 +246,7 @@ export function ChatHeader({
             ) : null}
             {bellShown ? (
               <MenuView
-                colorScheme={theme === "dark" ? "dark" : "light"}
+                colorScheme={isDarkTheme(theme) ? "dark" : "light"}
                 actions={bellActions}
                 onPressAction={({ nativeEvent }) => handleBellAction(nativeEvent.event)}
               >

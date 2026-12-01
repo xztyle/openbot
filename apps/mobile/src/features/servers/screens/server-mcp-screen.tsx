@@ -18,6 +18,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
@@ -203,7 +204,7 @@ function McpChatGrantsSection({ serverId }: { serverId: string }) {
               value={currentTarget.key}
               options={targets.map((entry) => ({ value: entry.key, label: entry.label }))}
               enabled={!saving}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mcp.chat.title")}
               onChange={(key) => {
                 setSelectedKey(key);
@@ -238,7 +239,7 @@ function McpChatGrantsSection({ serverId }: { serverId: string }) {
                   value={mode}
                   options={modeOptions}
                   enabled={!saving}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   label={connection.name}
                   onChange={(next) => void setGrantMode(connection.id, next)}
                 />

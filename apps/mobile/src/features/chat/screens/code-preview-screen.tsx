@@ -30,6 +30,7 @@ import { PdfPreview } from "@/features/chat/components/pdf-preview";
 import { PREVIEW_TEXT_LIMIT } from "@/features/chat/model/attachment-file-preview";
 import { type CodePreviewEntry, codePreview } from "@/features/chat/model/code-preview-store";
 import { useMermaidDiagram } from "@/features/chat/model/mermaid-diagrams";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
@@ -218,7 +219,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
           <DiagramPreview
             source={entry.source}
             title={title}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             insets={{ top: headerBottom, bottom: insets.bottom }}
             background={String(background)}
           />

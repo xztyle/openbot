@@ -30,6 +30,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { useLiveServerRecovery } from "@/features/workspace/context/server-recovery-countdown";
 import { queryKeys } from "@/features/workspace/model/query-keys";
@@ -432,7 +433,7 @@ function ServerGeneralSettings({ serverId }: { serverId: string }) {
                   (choice) => ({ value: choice, label: String(choice) }),
                 )}
                 enabled={!saving}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.server.settings.memoryLimit")}
                 onChange={chooseLimit}
               />

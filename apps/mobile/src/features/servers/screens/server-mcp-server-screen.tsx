@@ -29,6 +29,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
@@ -231,7 +232,7 @@ function McpServerForm({
                   { value: "http", label: t("mobile.server.mcp.http") },
                 ]}
                 enabled={!locked}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.server.mcp.transport")}
                 onChange={(transport) => {
                   if (transport === draft.transport) return;
@@ -347,7 +348,7 @@ function McpServerForm({
             value={enabled}
             disabled={locked}
             label={t("mobile.server.mcp.enabledLabel")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(next) => {
               if (!saved) {
                 setNewEnabled(next);

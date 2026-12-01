@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -95,7 +96,7 @@ export function UntrustedAgentsScreen() {
   const [muted, warning] = useThemeColor(["muted", "warning"]);
   const mutedColor = String(muted);
   const warningColor = String(warning);
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
 
   const serverAgents = useMemo(
     () => agents.filter((agent) => agent.serverId === serverId).sort((a, b) => a.name.localeCompare(b.name)),

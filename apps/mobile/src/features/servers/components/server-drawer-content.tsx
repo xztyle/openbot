@@ -33,6 +33,7 @@ import {
   refreshHostedServerAvailability,
   useHostedServerAvailability,
 } from "@/features/servers/model/hosted-server-availability";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import type { MobileServer } from "@/features/workspace/context/mobile-workspace-context";
 import { moveServerId } from "@/features/workspace/model/server-order";
 import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
@@ -313,7 +314,7 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
               ref: (menu: MenuComponentRef | null) => {
                 menus.current.set(serverItem.id, menu);
               },
-              colorScheme: theme === "dark" ? ("dark" as const) : ("light" as const),
+              colorScheme: isDarkTheme(theme) ? ("dark" as const) : ("light" as const),
             }
           : null)}
         shouldOpenOnLongPress

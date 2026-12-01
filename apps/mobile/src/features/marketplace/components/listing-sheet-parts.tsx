@@ -7,6 +7,7 @@ import RotateCw from "lucide-react-native/icons/rotate-cw";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
 import { CoveringMenuView } from "@/shared/components/covering-menu-view";
 import type { MenuAction } from "@/shared/components/menu-view";
@@ -126,7 +127,7 @@ export function TryPressable({
   if (targets.agents.length > 1)
     return (
       <CoveringMenuView
-        colorScheme={theme === "dark" ? "dark" : "light"}
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         title={t("mobile.marketplace.try.choose")}
         actions={targets.agents.map((agent): MenuAction => ({ id: agent.id, title: agent.name }))}
         onPressAction={({ nativeEvent }) => targets.onTry(nativeEvent.event)}

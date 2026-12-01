@@ -20,6 +20,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
@@ -229,7 +230,7 @@ export function ServerMotionEventsScreen() {
             value={draft.enabled}
             disabled={saving}
             label={t("mobile.server.motion.enabled")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(next) => {
               void haptics.selection();
               updateDraft((current) => ({ ...current, enabled: next }));
@@ -246,7 +247,7 @@ export function ServerMotionEventsScreen() {
               value={currentWarn}
               options={warnOptions}
               enabled={!off}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.server.motion.warn")}
               onChange={(value) => {
                 void haptics.selection();
@@ -277,7 +278,7 @@ export function ServerMotionEventsScreen() {
                 { value: "assignee", label: t("mobile.server.motion.overdueAssignee") },
               ]}
               enabled={!off}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.server.motion.overdue")}
               onChange={(value) => {
                 void haptics.selection();
@@ -296,7 +297,7 @@ export function ServerMotionEventsScreen() {
             value={draft.waitingToNeedsYou}
             disabled={off}
             label={t("mobile.server.motion.waiting")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(next) => {
               void haptics.selection();
               updateDraft((current) => ({ ...current, waitingToNeedsYou: next }));
@@ -313,7 +314,7 @@ export function ServerMotionEventsScreen() {
               value={currentQuiet}
               options={quietOptions}
               enabled={!off}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.server.motion.quiet")}
               onChange={(value) => {
                 void haptics.selection();
@@ -341,7 +342,7 @@ export function ServerMotionEventsScreen() {
               value={String(draft.burstMinutes)}
               options={burstOptions}
               enabled={!off}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.server.motion.burst")}
               onChange={(value) => {
                 void haptics.selection();

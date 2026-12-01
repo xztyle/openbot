@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { agentSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useAgentActivity, useAgentWaitReason } from "@/features/workspace/components/use-agent-activity";
 import { useAgentFailedTurn } from "@/features/workspace/components/use-live-workspace";
@@ -248,7 +249,7 @@ const OrgTreeRow = memo(function OrgTreeRow({
       </Pressable>
 
       <MenuView
-        colorScheme={theme === "dark" ? "dark" : "light"}
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         actions={menuActions}
         onPressAction={({ nativeEvent }) => handleMenuAction(nativeEvent.event)}
       >

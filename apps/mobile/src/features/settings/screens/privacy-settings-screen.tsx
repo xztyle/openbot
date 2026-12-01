@@ -4,6 +4,7 @@ import { useUniwind } from "uniwind";
 import { saveAnalyticsPreference, useAnalyticsPreference } from "@/features/analytics/preference";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -30,7 +31,7 @@ export function PrivacySettingsScreen() {
             value={analytics.enabled}
             disabled={!analytics.ready || analytics.saving}
             label={t("mobile.settings.privacy.analytics")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={save}
           />
         </SettingsRow>

@@ -34,6 +34,7 @@ import { Alert, Modal, ScrollView, View } from "react-native";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MobileAgent, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
@@ -253,7 +254,7 @@ export function AgentEventChecks({
               <Host
                 matchContents={{ vertical: true }}
                 style={{ width: "100%" }}
-                colorScheme={theme === "dark" ? "dark" : "light"}
+                colorScheme={isDarkTheme(theme) ? "dark" : "light"}
               >
                 <Switch
                   label={check.name}
@@ -513,7 +514,7 @@ function EditEventCheckModal({
                 value={active}
                 disabled={saving || deleting}
                 label={t("agentSettings.eventCheck.active")}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 onValueChange={setActive}
               />
             </SettingsRow>
@@ -545,7 +546,7 @@ function EditEventCheckModal({
                     value={digestSeconds}
                     options={digestOptions}
                     enabled={!saving && !deleting}
-                    dark={theme === "dark"}
+                    dark={isDarkTheme(theme)}
                     label={t("agentSettings.eventCheck.digest")}
                     onChange={setDigestSeconds}
                   />
@@ -829,7 +830,7 @@ function EventCheckTemplatesModal({
                           value={(configValues[field.name] ?? field.value) === "true"}
                           disabled={installing}
                           label={field.label}
-                          dark={theme === "dark"}
+                          dark={isDarkTheme(theme)}
                           onValueChange={(next) =>
                             setConfigValues((current) => ({ ...current, [field.name]: next ? "true" : "false" }))
                           }

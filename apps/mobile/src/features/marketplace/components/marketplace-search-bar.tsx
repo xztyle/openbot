@@ -11,6 +11,7 @@ import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller
 import Animated, { FadeIn, FadeOut, useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { GLASS_CAPSULE_HEIGHT, GlassCapsule } from "@/shared/components/glass-capsule";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
@@ -209,7 +210,7 @@ export function MarketplaceSearchBar({
       {/* Its own capsule, beside the field: the iOS menu grows out of the button it opens from, so a
           button inside the field would take the whole field into the menu. */}
       <MenuView
-        colorScheme={theme === "dark" ? "dark" : "light"}
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         title={t("mobile.marketplace.filter.title")}
         actions={actions}
         onPressAction={({ nativeEvent }) => choose(nativeEvent.event)}

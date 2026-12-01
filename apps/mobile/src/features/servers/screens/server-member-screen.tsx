@@ -13,6 +13,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { ProfileAvatar } from "@/shared/components/profile-avatar";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -91,7 +92,7 @@ export function ServerMemberScreen() {
                     { value: "admin", label: t(SERVER_ROLE_LABEL_KEYS.admin) },
                   ]}
                   enabled={!action.isPending}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   label={t("mobile.server.members.role")}
                   onChange={(value) => {
                     if (value === memberRole) return;

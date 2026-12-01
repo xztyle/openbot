@@ -23,6 +23,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -417,7 +418,7 @@ export function ServerMailboxesScreen() {
                     }
                     options={agentOptions}
                     enabled={!busy}
-                    dark={theme === "dark"}
+                    dark={isDarkTheme(theme)}
                     label={t("workspace.mailboxes.agent")}
                     onChange={(agentId) => updateDraft({ agentId })}
                   />
@@ -433,7 +434,7 @@ export function ServerMailboxesScreen() {
                   value={draft.mode}
                   options={modeOptions}
                   enabled={!busy}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   label={t("workspace.mailboxes.mode")}
                   onChange={(mode) => updateDraft({ mode })}
                 />
@@ -446,7 +447,7 @@ export function ServerMailboxesScreen() {
                 value={draft.ownerApprovesEverySend}
                 disabled={busy}
                 label={t("workspace.mailboxes.ownerApprovesEverySend")}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 onValueChange={(ownerApprovesEverySend) => updateDraft({ ownerApprovesEverySend })}
               />
             </SettingsRow>

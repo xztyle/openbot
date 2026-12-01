@@ -14,6 +14,7 @@ import { useUniwind } from "uniwind";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   type MobileAgent,
   type MobileServer,
@@ -112,7 +113,7 @@ export function AgentHostPermissionFields(props: AgentHostFieldsProps) {
             value={current.computerUse}
             disabled={!enabled}
             label={t("mobile.agent.host.computerUse")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(computerUse) => void save(current, { computerUse })}
           />
         </SettingsRow>
@@ -123,7 +124,7 @@ export function AgentHostPermissionFields(props: AgentHostFieldsProps) {
             value={current.allowAutomation}
             disabled={!enabled}
             label={t("mobile.agent.host.automation")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(allowAutomation) => void save(current, { allowAutomation })}
           />
         </SettingsRow>
@@ -163,7 +164,7 @@ export function AgentBusyMessageField(props: AgentHostFieldsProps) {
                 { value: "steer", label: t(BUSY_MESSAGE_LABEL.steer) },
               ]}
               enabled={enabled}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.agent.busyMessage.label")}
               onChange={(next) => {
                 if (next !== choice) void save(current, { busyMessageMode: next === "default" ? null : next });

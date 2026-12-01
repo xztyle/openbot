@@ -15,6 +15,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { haptics } from "@/shared/lib/haptics";
@@ -165,7 +166,7 @@ export function ServerRoleScreen() {
                 value={level(agent.id)}
                 options={AGENT_ACCESS_LEVELS.map((value) => ({ value, label: t(LEVEL_KEYS[value]) }))}
                 enabled={!action.isPending}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.server.roles.agentLevel", { role: title, agent: agent.name })}
                 onChange={(next) => setLevel(agent.id, next)}
               />

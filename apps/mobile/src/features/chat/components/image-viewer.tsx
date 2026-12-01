@@ -29,6 +29,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { useText } from "@/shared/lib/text";
@@ -563,7 +564,7 @@ export function ImageViewer({
         {blur ? (
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
             <AnimatedBlurView
-              tint={theme === "dark" ? "dark" : "light"}
+              tint={isDarkTheme(theme) ? "dark" : "light"}
               animatedProps={blurProps}
               style={StyleSheet.absoluteFill}
             />

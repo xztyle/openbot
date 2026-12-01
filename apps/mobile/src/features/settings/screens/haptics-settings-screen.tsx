@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useUniwind } from "uniwind";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { saveHapticsPreference, useHapticsPreference } from "@/features/settings/model/haptics";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -27,7 +28,7 @@ export function HapticsSettingsScreen() {
             value={preference.enabled}
             disabled={!preference.ready || preference.saving}
             label={t("mobile.settings.feedback.haptics")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={save}
           />
         </SettingsRow>

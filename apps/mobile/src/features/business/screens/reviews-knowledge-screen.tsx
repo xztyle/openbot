@@ -40,6 +40,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -695,7 +696,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
             value={weeklyEnabled}
             disabled={!canAccess}
             label={t("efficiency.view.weekly")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={handleToggleWeekly}
           />
         </SettingsRow>
@@ -1044,7 +1045,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               value={learningSettings.dreaming}
               disabled={!canAccess}
               label={t("efficiency.learning.dreaming")}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               onValueChange={(dreaming) => handleUpdateLearningSettings({ dreaming })}
             />
           </SettingsRow>
@@ -1053,7 +1054,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               value={learningSettings.taskLearning}
               disabled={!canAccess}
               label={t("efficiency.learning.taskLearning")}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               onValueChange={(taskLearning) => handleUpdateLearningSettings({ taskLearning })}
             />
           </SettingsRow>

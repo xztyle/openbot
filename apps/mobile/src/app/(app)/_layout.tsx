@@ -4,7 +4,7 @@ import { Stack } from "expo-router/stack";
 import { useThemeColor } from "heroui-native/hooks";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TextInput } from "react-native";
-import { useCSSVariable } from "uniwind";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { AgentPinTransitionProvider } from "@/features/agents/components/agent-pin-transition";
 import { ChatNavigationGateContext } from "@/features/agents/components/chat-link-pressable";
 import { createChatNavigationGate } from "@/features/agents/model/chat-navigation-gate";
@@ -24,12 +24,13 @@ import { setQuickActionNavigator } from "@/features/quick-actions/quick-actions-
 import { requestHomeSearch } from "@/features/search/model/home-search-request";
 import { AppDrawerShell, useAppDrawer } from "@/features/servers/components/app-drawer-shell";
 import { setShareSheetOpener } from "@/features/share/model/share-sheet-opener";
+import { WorkspaceThemeSync } from "@/features/workspace/components/workspace-theme-sync";
 import {
   MobileWorkspaceProvider,
   useMobileWorkspaceReader,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { androidBackOptions } from "@/shared/components/android-header-button";
-import { headerFontOptions } from "@/shared/lib/app-font";
+import { themeHeaderFontOptions } from "@/shared/lib/app-font";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -46,6 +47,7 @@ function AuthenticatedStack() {
   // Reduced motion, from the device or from Settings, replaces the full-screen slide with a cross-fade.
   const pushAnimation = useReducedMotion() ? "fade" : "slide_from_right";
   const { t } = useText();
+  const { theme } = useUniwind();
   const background = useThemeColor("background");
   const sheetBackground = String(useCSSVariable("--openbot-bg-sheet") ?? background);
   const largeTitlePage = {
@@ -174,7 +176,7 @@ function AuthenticatedStack() {
           // The full screens put the back arrow in the glass circle, as the home buttons are.
           ...androidBackOptions(props, { glass: true }),
           headerBackButtonDisplayMode: "minimal",
-          ...headerFontOptions,
+          ...themeHeaderFontOptions(theme),
           headerShadowVisible: false,
           headerTransparent: isIOS,
           sheetExpandsWhenScrolledToEdge: false,
@@ -645,6 +647,7 @@ export default function AuthenticatedLayout() {
               <AudioWaveformHost />
               <NeedsYouNotifications />
               <AgentsWorkingNotification />
+              <WorkspaceThemeSync />
             </QueuedMessagesProvider>
           </AppDrawerShell>
         </AgentPinTransitionProvider>

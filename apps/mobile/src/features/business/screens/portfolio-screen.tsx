@@ -26,6 +26,7 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, TextIn
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -98,7 +99,7 @@ export function PortfolioScreen() {
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const spaceAgents = useMemo(

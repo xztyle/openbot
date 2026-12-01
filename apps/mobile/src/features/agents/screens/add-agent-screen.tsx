@@ -1,3 +1,4 @@
+import type { AgentFaceSkin, AgentFaceStyle } from "@openbot/contracts/agent-face";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
   type AgentImportPreview,
@@ -5,6 +6,7 @@ import {
   type CreateAgentInput,
   canAdministerServer,
 } from "@openbot/contracts/ipc";
+import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { AGENT_IMPORT_CAPABILITY, AGENT_IMPORT_UPLOAD_BYTES } from "@openbot/contracts/team-protocol/agent-import-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostEfficiencyCalls } from "@openbot/team-client/efficiency-port";
@@ -19,10 +21,10 @@ import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import Upload from "lucide-react-native/icons/upload";
 import X from "lucide-react-native/icons/x";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
 import { useCSSVariable } from "uniwind";
-import { AgentAppearancePicker } from "@/features/agents/components/agent-appearance-picker";
+import { AgentAppearancePicker, type AgentFaceChange } from "@/features/agents/components/agent-appearance-picker";
 import { AgentRuntimeFields } from "@/features/agents/components/agent-runtime-fields";
 import { InstructionsLimit, instructionsTooLong } from "@/features/agents/components/instructions-limit";
 import { agentInitialMessage } from "@/features/agents/model/agent-initial-message";
@@ -30,6 +32,7 @@ import { SettingsRow, SettingsSection } from "@/features/settings/components/set
 import { useMobileWorkspace, useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
+import { ignoreResponse, updateAgentPayload } from "@/features/workspace/model/workspace-records";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
@@ -68,6 +71,7 @@ export function AddAgentScreen() {
   const workspace = useMobileWorkspaceReader();
   // The agent is created on the server that was active when the form opened.
   const [serverId] = useState(() => workspace().activeServer.id);
+  const [forkHost] = useState(() => workspace().isForkHost(serverId));
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [selectedSuggestionId, setSelectedSuggestionId] = useState<string | null>(null);
@@ -75,7 +79,11 @@ export function AddAgentScreen() {
   const [runtime, setRuntime] = useState<AgentRuntimeChoice>({});
   const [avatarSeed, setAvatarSeed] = useState(() => `mobile:${Crypto.randomUUID().replaceAll("-", "")}`);
   const [avatarHue, setAvatarHue] = useState<AvatarHue | null>(null);
+  const [faceStyle, setFaceStyle] = useState<AgentFaceStyle | null>(() => (forkHost ? "portrait" : null));
+  const [faceSeed, setFaceSeed] = useState<string | null>(null);
+  const [faceSkin, setFaceSkin] = useState<AgentFaceSkin | null>(null);
   const [initialAvatarSeed] = useState(avatarSeed);
+  const [initialFaceStyle] = useState(faceStyle);
   const pending = useRef(false);
   const [finished, setFinished] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -97,8 +105,17 @@ export function AddAgentScreen() {
       description.trim() ||
       avatarSeed !== initialAvatarSeed ||
       avatarHue !== null ||
+      faceStyle !== initialFaceStyle ||
+      faceSeed !== null ||
+      faceSkin !== null ||
       runtime.provider !== undefined,
   );
+
+  const handleFaceChange = useCallback((change: AgentFaceChange) => {
+    if (change.faceStyle !== undefined) setFaceStyle(change.faceStyle);
+    if (change.faceSeed !== undefined) setFaceSeed(change.faceSeed);
+    if (change.faceSkin !== undefined) setFaceSkin(change.faceSkin);
+  }, []);
   // Discard turns prevention off before it repeats the action, so the hook does not warn.
   const [discarding, setDiscarding] = useState(false);
   usePreventRemove(!discarding && !finished && (dirty || saving), ({ repeat }) => {
@@ -165,7 +182,7 @@ export function AddAgentScreen() {
     setSaving(true);
     setError(null);
     try {
-      await workspace().createAgent({
+      const createdId = await workspace().createAgent({
         name: name.trim(),
         description: description.trim(),
         initialMessage: agentInitialMessage(description),
@@ -173,6 +190,18 @@ export function AddAgentScreen() {
         avatarHue,
         ...(workspace().activeServer.id === serverId ? runtime : {}),
       });
+      if (forkHost && (faceStyle !== null || faceSeed !== null || faceSkin !== null)) {
+        const facePayload = updateAgentPayload({
+          agentId: createdId,
+          ...(faceStyle === null ? {} : { faceStyle }),
+          ...(faceSeed === null ? {} : { faceSeed }),
+          ...(faceSkin === null ? {} : { faceSkin }),
+        });
+        await workspace()
+          .teamApi(serverId)("PATCH", TEAM_API_ROUTES.agent.one(createdId), ignoreResponse, facePayload)
+          .catch(() => undefined);
+        void workspace().refreshServer(serverId);
+      }
       void haptics.notification("success");
       setFinished(true);
     } catch (cause) {
@@ -311,10 +340,15 @@ export function AddAgentScreen() {
         onSave={() => void submit()}
       />
       <AgentAppearancePicker
+        serverId={serverId}
         seed={avatarSeed}
         hue={avatarHue}
         name={name}
         colorGlow
+        faceStyle={forkHost ? faceStyle : undefined}
+        faceSeed={forkHost ? faceSeed : undefined}
+        faceSkin={forkHost ? faceSkin : undefined}
+        onFaceChange={forkHost ? handleFaceChange : undefined}
         nameField={
           <SheetFormField
             editable={!saving}

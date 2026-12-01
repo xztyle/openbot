@@ -122,7 +122,7 @@
     "android:build:local": "bunx eas-cli@latest build --platform android --profile production --local --output /private/tmp/openbot-play.aab",
     "android:release:play": "gh workflow run release-android.yml --ref main",
     "lint": "biome check --max-diagnostics=none src",
-    "codegen": "expo customize tsconfig.json && uniwind generate-artifacts --css ./global.css --dts ./src/uniwind-types.d.ts",
+    "codegen": "expo customize tsconfig.json && uniwind generate-artifacts --css ./global.css --theme craft-light --theme craft-dark --theme modern-light --theme modern-dark --theme riso-light --theme riso-dark --dts ./src/uniwind-types.d.ts",
     "typecheck": "bun ../../scripts/mobile-codegen.ts && bun ../../scripts/type-checker.ts --noEmit",
     "doctor": "bunx expo-doctor@latest"
   },

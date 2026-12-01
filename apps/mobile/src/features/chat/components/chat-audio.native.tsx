@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { MAX_FRAME_WIDTH } from "../model/attachment-frame";
@@ -147,7 +148,7 @@ function AudioCard({
   // On the agent color the icon is white in dark mode, and dark in light mode, as the user's
   // messages are. Without agent colors the button has the chat background and the text color.
   const accentForeground = tint
-    ? theme === "dark"
+    ? isDarkTheme(theme)
       ? String(themeAccentForeground)
       : tint.foreground
     : String(foreground);

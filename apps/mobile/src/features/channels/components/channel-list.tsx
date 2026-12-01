@@ -16,6 +16,7 @@ import { ChatZoomSource } from "@/features/agents/components/chat-zoom-source";
 import { PinnedChatItem } from "@/features/agents/components/pinned-agents-grid";
 import { useChatSectionMenu } from "@/features/agents/components/use-chat-section-menu";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
@@ -215,7 +216,7 @@ function OpenChannelMenu({
   return (
     <MenuView
       ref={menu}
-      colorScheme={theme === "dark" ? "dark" : "light"}
+      colorScheme={isDarkTheme(theme) ? "dark" : "light"}
       shouldOpenOnLongPress
       actions={actions}
       onCloseMenu={onClose}

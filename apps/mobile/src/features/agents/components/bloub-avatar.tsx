@@ -1,4 +1,6 @@
 import { type AvatarMood, avatarMoodPresentation } from "@openbot/brand/bloub-avatar-motion";
+import type { FaceState } from "@openbot/brand/faces";
+import type { AgentFaceSkin, AgentFaceStyle } from "@openbot/contracts/agent-face";
 import type { AvatarHue } from "@openbot/contracts/ipc";
 import { memo, useMemo } from "react";
 import Animated, {
@@ -12,6 +14,7 @@ import Animated, {
 import Svg, { Circle, Path } from "react-native-svg";
 import { useAgentColorTransition } from "@/features/agents/components/agent-color-glow";
 import { AgentOrbitRings } from "@/features/agents/components/agent-orbit-rings";
+import { AtelierFace, AtelierFaceThumbnail } from "@/features/agents/components/atelier-face";
 import { useBloubActivityFrame } from "@/features/agents/components/use-bloub-activity-frame";
 import {
   type BloubActivityFrame,
@@ -24,12 +27,28 @@ import {
   DISCONNECTED_APPEARANCE,
   useConnectionAppearance,
 } from "@/features/workspace/components/use-connection-appearance";
+import { useAgentFailedTurn } from "@/features/workspace/components/use-live-workspace";
 import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
-import { agentActivityMood } from "@/features/workspace/model/agent-activity";
+import { agentActivityMood, type MobileAgentActivity } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { AgentPhoto, type AgentPhotoProps } from "./agent-photo";
 
-interface BloubAvatarProps extends AgentPhotoProps {
+interface AtelierFaceOverrides {
+  /** Optional agent name for role hat / orchestrator rosette matching. */
+  name?: string;
+  /** Optional agent title for role hat / orchestrator rosette matching. */
+  title?: string;
+  /** Atelier face family override (`null` previews workspace default; `undefined` uses agent record). */
+  faceStyle?: AgentFaceStyle | null;
+  /** Atelier face re-roll seed override (`null` previews agent seed; `undefined` uses agent record). */
+  faceSeed?: string | null;
+  /** Atelier face skin tone override (`null` previews workspace default; `undefined` uses agent record). */
+  faceSkin?: AgentFaceSkin | null;
+  /** Explicit Atelier face expression state override. */
+  faceState?: FaceState;
+}
+
+interface BloubAvatarProps extends AgentPhotoProps, AtelierFaceOverrides {
   agentId: string;
   hue: AvatarHue | null;
   seed: string;
@@ -37,6 +56,39 @@ interface BloubAvatarProps extends AgentPhotoProps {
   animateIdle?: boolean;
   /** Turns the desktop's orbit rings around the avatar while the agent works. */
   rings?: boolean;
+}
+
+const MOOD_TO_FACE_STATE: Readonly<Record<AvatarMood, FaceState>> = {
+  idle: "idle",
+  working: "working",
+  talking: "talking",
+  waiting: "waiting",
+  failed: "failed",
+  responded: "idle",
+  connecting: "working",
+  asleep: "sleeping",
+};
+
+function resolveAgentFaceState({
+  activity,
+  sleepingSince,
+  failed,
+  disconnected,
+}: {
+  activity: MobileAgentActivity | undefined;
+  sleepingSince: string | undefined;
+  failed: boolean;
+  disconnected: boolean;
+}): FaceState {
+  if (disconnected) return sleepingSince ? "sleeping" : "idle";
+  if (activity) {
+    if (activity.phase === "waiting") return "waiting";
+    if (activity.phase === "responding") return "talking";
+    return "working";
+  }
+  if (sleepingSince) return "sleeping";
+  if (failed) return "failed";
+  return "idle";
 }
 
 const AVATAR_PAPER = "#f9f9f9";
@@ -72,14 +124,32 @@ export function BloubAvatar({
   size = 54,
   animateIdle = true,
   rings = false,
+  name,
+  title,
+  faceStyle,
+  faceSeed,
+  faceSkin,
+  faceState,
 }: BloubAvatarProps) {
-  const serverId = useMobileWorkspaceSelector(
-    (workspace) => hostId ?? workspace.agents.find((agent) => agent.id === agentId)?.serverId,
+  const agent = useMobileWorkspaceSelector((workspace) =>
+    workspace.agents.find(
+      (candidate) => candidate.id === agentId && (hostId === undefined || candidate.serverId === hostId),
+    ),
   );
+  const serverId = hostId ?? agent?.serverId;
   const disconnected = useMobileWorkspaceSelector(
     (workspace) => !workspace.servers.some((server) => server.id === serverId && showsOnline(server)),
   );
   const activity = useAgentActivity(agentId);
+  const failedTurnId = useAgentFailedTurn(serverId ?? "", agentId);
+  const resolvedFaceState =
+    faceState ??
+    resolveAgentFaceState({
+      activity,
+      sleepingSince: agent?.sleepingSince,
+      failed: Boolean(failedTurnId),
+      disconnected,
+    });
   return (
     <BloubAvatarPreview
       agentId={agentId}
@@ -91,6 +161,12 @@ export function BloubAvatar({
       rings={rings}
       disconnected={disconnected}
       mood={disconnected ? "idle" : agentActivityMood(activity)}
+      name={name ?? agent?.name}
+      title={title ?? agent?.title}
+      faceStyle={faceStyle}
+      faceSeed={faceSeed}
+      faceSkin={faceSkin}
+      faceState={resolvedFaceState}
     />
   );
 }
@@ -106,12 +182,50 @@ export const BloubAvatarPreview = memo(function BloubAvatarPreview(
   props: Omit<BloubAvatarProps, "agentId"> & AgentPhotoProps & AvatarPreviewOptions,
 ) {
   const size = props.size ?? 54;
+  const agent = useMobileWorkspaceSelector((workspace) =>
+    props.agentId
+      ? workspace.agents.find(
+          (candidate) =>
+            candidate.id === props.agentId && (props.serverId === undefined || candidate.serverId === props.serverId),
+        )
+      : undefined,
+  );
+  const resolvedServerId = props.serverId ?? agent?.serverId;
+  const forkHost = useMobileWorkspaceSelector((workspace) =>
+    resolvedServerId ? workspace.isForkHost(resolvedServerId) : false,
+  );
+  const effectiveFaceStyle = props.faceStyle === undefined ? agent?.faceStyle : props.faceStyle;
+  const effectiveFaceSeed = props.faceSeed === undefined ? agent?.faceSeed : props.faceSeed;
+  const effectiveFaceSkin = props.faceSkin === undefined ? agent?.faceSkin : props.faceSkin;
+  const useAtelierFace = Boolean(forkHost || effectiveFaceStyle || effectiveFaceSeed || effectiveFaceSkin);
+  const resolvedFaceState: FaceState =
+    props.faceState ??
+    (agent?.sleepingSince && props.mood !== "working" && props.mood !== "talking"
+      ? "sleeping"
+      : MOOD_TO_FACE_STATE[props.mood ?? "idle"]);
+  const hasCustomPhoto = props.imageUrl === undefined ? Boolean(agent?.avatarUrl) : Boolean(props.imageUrl);
+
   const avatar = (
     <AgentPhoto {...props} size={size}>
-      <AnimatedAvatarPreview {...props} />
+      {useAtelierFace ? (
+        <AtelierFace
+          id={props.seed}
+          name={props.name ?? agent?.name}
+          title={props.title ?? agent?.title}
+          style={effectiveFaceStyle}
+          faceSeed={effectiveFaceSeed}
+          skin={effectiveFaceSkin}
+          state={resolvedFaceState}
+          size={size}
+          animated={props.animateIdle !== false || resolvedFaceState !== "idle"}
+          disconnected={props.disconnected}
+        />
+      ) : (
+        <AnimatedAvatarPreview {...props} />
+      )}
     </AgentPhoto>
   );
-  if (!props.rings) return avatar;
+  if (!props.rings || (useAtelierFace && !hasCustomPhoto)) return avatar;
   // The ring wrapper stays mounted when work starts and stops, so the face keeps its glide.
   return (
     <AgentOrbitRings active={!props.disconnected && avatarMoodPresentation(props.mood ?? "idle").rings} size={size}>
@@ -174,9 +288,41 @@ function AvatarBody({ frame, color }: { frame: DerivedValue<BloubActivityFrame>;
 export const BloubAvatarThumbnail = memo(function BloubAvatarThumbnail(
   props: Omit<BloubAvatarProps, "agentId"> & AgentPhotoProps & { disconnected?: boolean },
 ) {
+  const size = props.size ?? 48;
+  const agent = useMobileWorkspaceSelector((workspace) =>
+    props.agentId
+      ? workspace.agents.find(
+          (candidate) =>
+            candidate.id === props.agentId && (props.serverId === undefined || candidate.serverId === props.serverId),
+        )
+      : undefined,
+  );
+  const resolvedServerId = props.serverId ?? agent?.serverId;
+  const forkHost = useMobileWorkspaceSelector((workspace) =>
+    resolvedServerId ? workspace.isForkHost(resolvedServerId) : false,
+  );
+  const effectiveFaceStyle = props.faceStyle === undefined ? agent?.faceStyle : props.faceStyle;
+  const effectiveFaceSeed = props.faceSeed === undefined ? agent?.faceSeed : props.faceSeed;
+  const effectiveFaceSkin = props.faceSkin === undefined ? agent?.faceSkin : props.faceSkin;
+  const useAtelierFace = Boolean(forkHost || effectiveFaceStyle || effectiveFaceSeed || effectiveFaceSkin);
+
   return (
-    <AgentPhoto {...props} size={props.size ?? 48}>
-      <AvatarThumbnail {...props} />
+    <AgentPhoto {...props} size={size}>
+      {useAtelierFace ? (
+        <AtelierFaceThumbnail
+          id={props.seed}
+          name={props.name ?? agent?.name}
+          title={props.title ?? agent?.title}
+          style={effectiveFaceStyle}
+          faceSeed={effectiveFaceSeed}
+          skin={effectiveFaceSkin}
+          state={props.faceState ?? (agent?.sleepingSince ? "sleeping" : "idle")}
+          size={size}
+          disconnected={props.disconnected}
+        />
+      ) : (
+        <AvatarThumbnail {...props} />
+      )}
     </AgentPhoto>
   );
 });

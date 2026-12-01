@@ -15,6 +15,7 @@ import { appLockEnabled, LOCK_AFTER_OPTIONS_MS } from "@/features/app-lock/model
 import { type DeviceUnlockKind, deviceUnlockKind } from "@/features/app-lock/model/device-unlock";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { haptics } from "@/shared/lib/haptics";
 import { type MobileText, useText } from "@/shared/lib/text";
 
@@ -27,7 +28,7 @@ function lockAfterLabel(ms: number, t: MobileText["t"]): string {
 export function AppLockSettingsScreen() {
   const { t } = useText();
   const { theme } = useUniwind();
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
   const accent = String(useCSSVariable("--openbot-accent"));
   const status = useAppLock((state) => state.status);
   const config = useAppLock((state) => state.config);

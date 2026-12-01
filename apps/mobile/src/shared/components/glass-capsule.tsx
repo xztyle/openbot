@@ -4,6 +4,7 @@ import type { PropsWithChildren, RefObject } from "react";
 import { Platform, StyleSheet, View, type ViewInstance } from "react-native";
 import Animated, { cubicBezier } from "react-native-reanimated";
 import { useCSSVariable, useUniwind } from "uniwind";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { ChromeGlassSheen } from "@/shared/components/chrome-glass-sheen";
 import { useChromeGlass } from "@/shared/lib/chrome-glass";
 import { isAndroid } from "@/shared/lib/platform";
@@ -95,7 +96,7 @@ export function GlassCapsule({
               blurMethod={blurs ? "dimezisBlurViewSdk31Plus" : "none"}
               intensity={BLUR_RADIUS}
               blurReductionFactor={1}
-              tint={theme === "dark" ? "dark" : "light"}
+              tint={isDarkTheme(theme) ? "dark" : "light"}
               style={StyleSheet.absoluteFill}
             />
           ) : null}

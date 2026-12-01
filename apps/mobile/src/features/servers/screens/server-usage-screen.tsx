@@ -11,6 +11,7 @@ import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { LargeTitleScrollView } from "@/shared/components/large-title";
@@ -70,7 +71,7 @@ export function ServerUsageScreen() {
                   ...serverAgents.map((agent) => ({ value: agent.id, label: agent.name })),
                 ]}
                 enabled
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("mobile.server.usage.agent")}
                 onChange={(value) => selectAgent(value || undefined)}
               />

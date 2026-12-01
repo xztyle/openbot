@@ -4,6 +4,7 @@ import { datePickerStyle, fixedSize, labelsHidden } from "@expo/ui/swift-ui/modi
 import { Typography } from "heroui-native";
 import { useUniwind } from "uniwind";
 import { SettingsRow } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { localDate, localDay } from "./usage-date";
 
 /** A calendar day of a usage range, with the compact native date picker. */
@@ -25,7 +26,7 @@ export function UsageDateRow({
       trailing={
         <Host
           matchContents
-          colorScheme={theme === "dark" ? "dark" : "light"}
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
           // Match the trailing inset of the native menu picker arrows.
           style={{ marginRight: 12 }}
         >

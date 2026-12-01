@@ -24,6 +24,7 @@ import { ChannelDetailsScreen } from "@/features/channels/screens/channel-detail
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -375,7 +376,7 @@ function WorkspaceChannelCreateForm({
           <SettingsSwitch
             value={isPrivate}
             disabled={disabled}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             label={t("workspace.create.private")}
             onValueChange={setIsPrivate}
           />
@@ -391,7 +392,7 @@ function WorkspaceChannelCreateForm({
                 value={effectiveSpaceId}
                 options={spaces.data.spaces.map((space) => ({ value: space.id, label: space.name }))}
                 enabled={!disabled}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("workspace.spaces.space")}
                 onChange={setSpaceId}
               />

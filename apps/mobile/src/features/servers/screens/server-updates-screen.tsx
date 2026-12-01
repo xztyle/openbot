@@ -19,6 +19,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, type MobileText, useText } from "@/shared/lib/text";
@@ -241,7 +242,7 @@ export function ServerUpdatesScreen() {
                 value={status.autoDownload}
                 disabled={disabled}
                 label={t("mobile.server.update.autoDownloadTitle")}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 onValueChange={(autoDownload) => changeSettings({ autoDownload })}
               />
             </SettingsRow>
@@ -252,7 +253,7 @@ export function ServerUpdatesScreen() {
                 value={status.autoInstall}
                 disabled={disabled}
                 label={t("mobile.server.update.autoInstallTitle")}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 onValueChange={(autoInstall) => changeSettings({ autoInstall })}
               />
             </SettingsRow>

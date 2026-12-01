@@ -52,6 +52,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
@@ -362,7 +363,7 @@ export function MessagingConnectorPage({
                     value={connection.enabled}
                     disabled={action.busy}
                     label={t("mobile.server.connectors.answerMessages")}
-                    dark={theme === "dark"}
+                    dark={isDarkTheme(theme)}
                     onValueChange={(enabled) =>
                       void action.perform(async () => {
                         await setMessagingEnabled(
@@ -823,7 +824,7 @@ function DiscordChannelsSection({
                   value={validAgent(draft.serverAgentId)}
                   options={agentOptions(t("connector.discord.channelsOrchestratorDefault"))}
                   enabled={!saving}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   label={t("connector.discord.channelsServerAgent")}
                   onChange={(serverAgentId) => setDraft((current) => (current ? { ...current, serverAgentId } : null))}
                 />
@@ -866,7 +867,7 @@ function DiscordChannelsSection({
                           value={validAgent(entry.agentId)}
                           options={agentOptions(t("connector.discord.channelsServerDefault"))}
                           enabled={!saving}
-                          dark={theme === "dark"}
+                          dark={isDarkTheme(theme)}
                           label={t("connector.discord.channelsChannelAgent", { channel: channel.name })}
                           onChange={(agentId) => updateChannel({ agentId })}
                         />
@@ -879,7 +880,7 @@ function DiscordChannelsSection({
                         value={entry.answerAll}
                         disabled={saving}
                         label={t("connector.discord.channelsAnswerAll")}
-                        dark={theme === "dark"}
+                        dark={isDarkTheme(theme)}
                         onValueChange={(answerAll) => updateChannel({ answerAll })}
                       />
                     </SettingsRow>
@@ -888,7 +889,7 @@ function DiscordChannelsSection({
                         value={entry.mainChat && hasAgent}
                         disabled={saving || !hasAgent}
                         label={t("connector.discord.channelsMainChat")}
-                        dark={theme === "dark"}
+                        dark={isDarkTheme(theme)}
                         onValueChange={(mainChat) => updateChannel({ mainChat })}
                       />
                     </SettingsRow>

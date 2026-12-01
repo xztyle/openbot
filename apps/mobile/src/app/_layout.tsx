@@ -23,7 +23,7 @@ import { loadOnboardingProgress } from "@/features/onboarding/model/onboarding-p
 import { installNotificationHandler } from "@/features/push-notifications/use-notification-taps";
 import { installQuickActions, resetQuickActions } from "@/features/quick-actions/quick-actions-native";
 import { loadAppLanguage } from "@/features/settings/model/app-language";
-import { loadAppearance, useAppearance } from "@/features/settings/model/appearance";
+import { isDarkTheme, loadAppearance, useAppearance } from "@/features/settings/model/appearance";
 import { loadDictationLanguage } from "@/features/settings/model/dictation-language";
 import { loadHapticsPreference } from "@/features/settings/model/haptics";
 import { loadLiveActivitiesPreference } from "@/features/settings/model/live-activities";
@@ -36,7 +36,7 @@ import { AppLoadingOverlayProvider, useAppLoadingOverlay } from "@/shared/compon
 import { BloubStage } from "@/shared/components/bloub-stage/bloub-stage";
 import { BloubStageProvider, useBloubStageRequest } from "@/shared/components/bloub-stage/bloub-stage-context";
 import { BLOUB_PRIORITY } from "@/shared/components/bloub-stage/bloub-stage-store";
-import { headerFontOptions, navigationFonts } from "@/shared/lib/app-font";
+import { themeHeaderFontOptions, themeNavigationFonts } from "@/shared/lib/app-font";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { nativeSplash } from "@/shared/lib/native-splash";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
@@ -55,7 +55,6 @@ installAppLock();
 installNotificationHandler();
 
 const UniwindGestureHandlerRootView = withUniwind(GestureHandlerRootView);
-const lightTheme = { ...DefaultTheme, fonts: navigationFonts };
 
 // The sign-in screen and the app replace each other with this fade (iOS). After sign-in the stage
 // covers both, so the fade only shows when the user signs out.
@@ -67,6 +66,7 @@ const LOADING_ROOT_PATHS = new Set(["/", "/connected", "/today", "/chat", "/agen
 
 function RootNavigator() {
   const { t } = useText();
+  const { theme } = useUniwind();
   const { loading, session } = useMobileSession();
   const pathname = usePathname();
   const { setLoadingLabel, isLoaderPresent } = useAppLoadingOverlay();
@@ -131,7 +131,7 @@ function RootNavigator() {
               <Stack
                 screenOptions={{
                   headerBackButtonDisplayMode: "minimal",
-                  ...headerFontOptions,
+                  ...themeHeaderFontOptions(theme),
                   headerShadowVisible: false,
                   headerTransparent: isIOS,
                 }}
@@ -178,14 +178,19 @@ function RootNavigator() {
 
 export default function RootLayout() {
   const { theme: colorScheme } = useUniwind();
+  const dark = isDarkTheme(colorScheme);
   const animations = useMotionPreferences((state) => state.allAnimations);
   const heroConfig = useMemo(() => (animations ? {} : { animation: "disable-all" as const }), [animations]);
   const canvas = String(useCSSVariable("--openbot-bg-native-canvas"));
-  // React Navigation paints its near-black dark background behind screens during transitions.
-  const darkTheme = useMemo(
-    () => ({ ...DarkTheme, colors: { ...DarkTheme.colors, background: canvas }, fonts: navigationFonts }),
-    [canvas],
-  );
+  // React Navigation paints its default background behind screens during transitions; align both light and dark themes with the active canvas and typography.
+  const navigationTheme = useMemo(() => {
+    const base = dark ? DarkTheme : DefaultTheme;
+    return {
+      ...base,
+      colors: { ...base.colors, background: canvas },
+      fonts: themeNavigationFonts(colorScheme),
+    };
+  }, [canvas, colorScheme, dark]);
   // Android shows the window background behind the system bars. Without this it keeps the light splash color.
   // iOS shows the window background behind sheets, so it keeps its default.
   useEffect(() => {
@@ -222,8 +227,8 @@ export default function RootLayout() {
           <HeroUINativeProvider config={heroConfig}>
             {/* Off in Settings reduces every animation that follows the system Reduce Motion setting. */}
             {animations ? null : <ReducedMotionConfig mode={ReduceMotion.Always} />}
-            <ThemeProvider value={colorScheme === "dark" ? darkTheme : lightTheme}>
-              <StatusBar style={colorScheme === "dark" ? "light" : "dark"} />
+            <ThemeProvider value={navigationTheme}>
+              <StatusBar style={dark ? "light" : "dark"} />
               <BloubStageProvider>
                 <MobileSessionProvider>
                   <MobileAnalyticsLifecycle />

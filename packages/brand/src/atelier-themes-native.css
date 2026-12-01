@@ -1,0 +1,641 @@
+/*
+ * Native Atelier workspace themes for Uniwind (apps/mobile).
+ *
+ * Translates the approved Atelier palettes in atelier-themes.css (Craft Studio, Modern Atelier,
+ * Riso Press) into concrete hex/rgba tokens without web-only CSS functions (such as color-mix).
+ * Each @variant block declares the full set of --openbot-* tokens from tokens-native.css and
+ * HeroUI Native semantic aliases so Uniwind resolves every variable cleanly across all themes.
+ *
+ * Declaring the six @custom-variant selectors here matches what Uniwind writes to uniwind.css
+ * and breaks the bootstrap cycle when `uniwind generate-artifacts` compiles package CSS imports
+ * before uniwind.css has been regenerated on a fresh install.
+ */
+
+@custom-variant craft-light (&:where(.craft-light, .craft-light *));
+@custom-variant craft-dark (&:where(.craft-dark, .craft-dark *));
+@custom-variant modern-light (&:where(.modern-light, .modern-light *));
+@custom-variant modern-dark (&:where(.modern-dark, .modern-dark *));
+@custom-variant riso-light (&:where(.riso-light, .riso-light *));
+@custom-variant riso-dark (&:where(.riso-dark, .riso-dark *));
+
+@layer theme {
+  /* Craft Studio — Light: warm paper, dark ink, terracotta. */
+  :root {
+    @variant craft-light {
+      --openbot-bg-canvas: #f6f1e7;
+      --openbot-bg-native-canvas: #f6f1e7;
+      --openbot-bg-native-sidebar: #ede4d3;
+      --openbot-bg-sidebar: #ede4d3;
+      --openbot-bg-surface: #fffdf8;
+      --openbot-bg-surface-raised: #efe8da;
+      --openbot-bg-control: #efe8da;
+      --openbot-bg-control-active: #dad3c6;
+      --openbot-bg-overlay: rgba(31, 26, 21, 0.28);
+      --openbot-border: #e3d9c7;
+      --openbot-border-strong: #c8beae;
+      --openbot-text-primary: #1f1a15;
+      --openbot-text-secondary: #362e27;
+      --openbot-text-muted: #6a5e50;
+      --openbot-text-dim: #726759;
+      --openbot-text-on-accent: #ffffff;
+      --openbot-text-on-light: #1f1a15;
+      --openbot-text-on-status: #ffffff;
+      --openbot-action: #1f1a15;
+      --openbot-action-foreground: #f6f1e7;
+      --openbot-accent: #b4441f;
+      --openbot-accent-text: #b4441f;
+      --openbot-logo-production: #cdadec;
+      --openbot-logo-eye: #040007;
+      --openbot-success: #2f7a47;
+      --openbot-warning: #c8811a;
+      --openbot-danger: #b3261e;
+      --openbot-success-text: #2f7a47;
+      --openbot-warning-text: #935708;
+      --openbot-danger-text: #b3261e;
+      --openbot-drawer-scrim: #000000;
+      --openbot-scroll-edge-overlay: rgba(246, 241, 231, 0.72);
+      --openbot-shadow-card: 0 1px 2px rgba(31, 26, 21, 0.06);
+      --openbot-shadow-overlay: 0 12px 32px rgba(31, 26, 21, 0.14);
+      --openbot-tracking-tight: -0.1px;
+      --openbot-tracking-wide: 0.02em;
+      --openbot-bg-sheet: #f6f1e7;
+      --openbot-bg-grouped: #fffdf8;
+      --openbot-text-grouped-secondary: #6a5e50;
+      --openbot-border-grouped: #e3d9c7;
+      --openbot-radius-grouped: 14px;
+      --openbot-bg-chrome-glass: rgba(255, 253, 248, 0.94);
+      --openbot-border-chrome-glass: rgba(31, 26, 21, 0.12);
+      --openbot-bg-chrome-blur: rgba(255, 253, 248, 0.62);
+      --openbot-file-blue: #1f6fd1;
+      --openbot-file-blue-soft: rgba(31, 111, 209, 0.12);
+      --openbot-file-yellow: #935708;
+      --openbot-file-yellow-soft: rgba(200, 129, 26, 0.14);
+      --openbot-file-orange: #b4441f;
+      --openbot-file-orange-soft: rgba(180, 68, 31, 0.12);
+      --openbot-file-teal: #1c7f92;
+      --openbot-file-teal-soft: rgba(28, 127, 146, 0.12);
+      --openbot-file-green: #2f7a47;
+      --openbot-file-green-soft: rgba(47, 122, 71, 0.14);
+      --openbot-file-red: #b3261e;
+      --openbot-file-red-soft: rgba(179, 38, 30, 0.14);
+      --openbot-file-pink: #a3478f;
+      --openbot-file-pink-soft: rgba(163, 71, 143, 0.12);
+      --openbot-file-default: #b4441f;
+      --openbot-file-default-soft: rgba(180, 68, 31, 0.14);
+
+      /* HeroUI Native semantic tokens */
+      --background: #f6f1e7;
+      --foreground: #1f1a15;
+      --surface: #fffdf8;
+      --surface-foreground: #1f1a15;
+      --surface-secondary: #efe8da;
+      --surface-secondary-foreground: #1f1a15;
+      --surface-tertiary: #dad3c6;
+      --surface-tertiary-foreground: #1f1a15;
+      --overlay: #fffdf8;
+      --overlay-foreground: #1f1a15;
+      --backdrop: rgba(31, 26, 21, 0.28);
+      --muted: #6a5e50;
+      --default: #efe8da;
+      --default-foreground: #1f1a15;
+      --accent: #b4441f;
+      --accent-foreground: #ffffff;
+      --field-background: #fffdf8;
+      --field-foreground: #1f1a15;
+      --field-placeholder: #6a5e50;
+      --field-border: #c8beae;
+      --success: #2f7a47;
+      --success-foreground: #ffffff;
+      --warning: #c8811a;
+      --warning-foreground: #07130c;
+      --danger: #b3261e;
+      --danger-foreground: #ffffff;
+      --segment: #fffdf8;
+      --segment-foreground: #1f1a15;
+      --border: #e3d9c7;
+      --separator: #c8beae;
+      --focus: #b4441f;
+      --link: #b4441f;
+      --surface-shadow: 0 1px 2px rgba(31, 26, 21, 0.06);
+      --overlay-shadow: 0 12px 32px rgba(31, 26, 21, 0.14);
+      --field-shadow: 0 0 0 0 transparent inset;
+    }
+  }
+
+  /* Craft Studio — Dark: warm umber paper, cream ink, terracotta glow. */
+  :root {
+    @variant craft-dark {
+      --openbot-bg-canvas: #171411;
+      --openbot-bg-native-canvas: #171411;
+      --openbot-bg-native-sidebar: #100e0c;
+      --openbot-bg-sidebar: #100e0c;
+      --openbot-bg-surface: #211d19;
+      --openbot-bg-surface-raised: #2b2620;
+      --openbot-bg-control: #2b2620;
+      --openbot-bg-control-active: #3f3a33;
+      --openbot-bg-overlay: rgba(23, 20, 17, 0.92);
+      --openbot-border: #3a332b;
+      --openbot-border-strong: #544d44;
+      --openbot-text-primary: #f3ece1;
+      --openbot-text-secondary: #ddd4c8;
+      --openbot-text-muted: #a99d8d;
+      --openbot-text-dim: #a09586;
+      --openbot-text-on-accent: #1a120d;
+      --openbot-text-on-light: #171411;
+      --openbot-text-on-status: #07130c;
+      --openbot-action: #f3ece1;
+      --openbot-action-foreground: #171411;
+      --openbot-accent: #ec8358;
+      --openbot-accent-text: #ec8358;
+      --openbot-logo-production: #d6adf2;
+      --openbot-logo-eye: #040007;
+      --openbot-success: #7cc48f;
+      --openbot-warning: #e7b04f;
+      --openbot-danger: #f07b6e;
+      --openbot-success-text: #7cc48f;
+      --openbot-warning-text: #e7b04f;
+      --openbot-danger-text: #f07b6e;
+      --openbot-drawer-scrim: #000000;
+      --openbot-scroll-edge-overlay: rgba(23, 20, 17, 0.72);
+      --openbot-shadow-card: 0 0 0 transparent;
+      --openbot-shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --openbot-tracking-tight: -0.1px;
+      --openbot-tracking-wide: 0.02em;
+      --openbot-bg-sheet: #171411;
+      --openbot-bg-grouped: #211d19;
+      --openbot-text-grouped-secondary: #a99d8d;
+      --openbot-border-grouped: #3a332b;
+      --openbot-radius-grouped: 14px;
+      --openbot-bg-chrome-glass: rgba(43, 38, 32, 0.96);
+      --openbot-border-chrome-glass: rgba(243, 236, 225, 0.1);
+      --openbot-bg-chrome-blur: rgba(23, 20, 17, 0.68);
+      --openbot-file-blue: #74b9ff;
+      --openbot-file-blue-soft: rgba(116, 185, 255, 0.14);
+      --openbot-file-yellow: #e7b04f;
+      --openbot-file-yellow-soft: rgba(231, 176, 79, 0.14);
+      --openbot-file-orange: #ec8358;
+      --openbot-file-orange-soft: rgba(236, 131, 88, 0.14);
+      --openbot-file-teal: #6bc7d9;
+      --openbot-file-teal-soft: rgba(107, 199, 217, 0.14);
+      --openbot-file-green: #7cc48f;
+      --openbot-file-green-soft: rgba(124, 196, 143, 0.14);
+      --openbot-file-red: #f07b6e;
+      --openbot-file-red-soft: rgba(240, 123, 110, 0.16);
+      --openbot-file-pink: #d98ac9;
+      --openbot-file-pink-soft: rgba(217, 138, 201, 0.14);
+      --openbot-file-default: #ec8358;
+      --openbot-file-default-soft: rgba(236, 131, 88, 0.14);
+
+      /* HeroUI Native semantic tokens */
+      --background: #171411;
+      --foreground: #f3ece1;
+      --surface: #211d19;
+      --surface-foreground: #f3ece1;
+      --surface-secondary: #2b2620;
+      --surface-secondary-foreground: #f3ece1;
+      --surface-tertiary: #3f3a33;
+      --surface-tertiary-foreground: #f3ece1;
+      --overlay: #2b2620;
+      --overlay-foreground: #f3ece1;
+      --backdrop: rgba(23, 20, 17, 0.92);
+      --muted: #a99d8d;
+      --default: #2b2620;
+      --default-foreground: #f3ece1;
+      --accent: #ec8358;
+      --accent-foreground: #1a120d;
+      --field-background: #2b2620;
+      --field-foreground: #f3ece1;
+      --field-placeholder: #a99d8d;
+      --field-border: #544d44;
+      --success: #7cc48f;
+      --success-foreground: #07130c;
+      --warning: #e7b04f;
+      --warning-foreground: #07130c;
+      --danger: #f07b6e;
+      --danger-foreground: #07130c;
+      --segment: #2b2620;
+      --segment-foreground: #f3ece1;
+      --border: #3a332b;
+      --separator: #544d44;
+      --focus: #ec8358;
+      --link: #ec8358;
+      --surface-shadow: 0 0 0 transparent;
+      --overlay-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --field-shadow: 0 0 0 0 transparent inset;
+    }
+  }
+
+  /* Modern Atelier — Light: gallery white, charcoal ink, ultramarine accent. */
+  :root {
+    @variant modern-light {
+      --openbot-bg-canvas: #fafaf9;
+      --openbot-bg-native-canvas: #fafaf9;
+      --openbot-bg-native-sidebar: #f2f2f0;
+      --openbot-bg-sidebar: #f2f2f0;
+      --openbot-bg-surface: #ffffff;
+      --openbot-bg-surface-raised: #f1f1ef;
+      --openbot-bg-control: #f1f1ef;
+      --openbot-bg-control-active: #dadad8;
+      --openbot-bg-overlay: rgba(11, 11, 12, 0.28);
+      --openbot-border: #e4e4e1;
+      --openbot-border-strong: #c6c6c3;
+      --openbot-text-primary: #0b0b0c;
+      --openbot-text-secondary: #262629;
+      --openbot-text-muted: #66666c;
+      --openbot-text-dim: #6f6f74;
+      --openbot-text-on-accent: #ffffff;
+      --openbot-text-on-light: #0b0b0c;
+      --openbot-text-on-status: #ffffff;
+      --openbot-action: #0b0b0c;
+      --openbot-action-foreground: #fafaf9;
+      --openbot-accent: #2e3bff;
+      --openbot-accent-text: #2e3bff;
+      --openbot-logo-production: #cdadec;
+      --openbot-logo-eye: #040007;
+      --openbot-success: #157f4a;
+      --openbot-warning: #d97a00;
+      --openbot-danger: #d12c2c;
+      --openbot-success-text: #157f4a;
+      --openbot-warning-text: #a35e00;
+      --openbot-danger-text: #d12c2c;
+      --openbot-drawer-scrim: #000000;
+      --openbot-scroll-edge-overlay: rgba(250, 250, 249, 0.72);
+      --openbot-shadow-card: 0 1px 2px rgba(11, 11, 12, 0.05);
+      --openbot-shadow-overlay: 0 12px 32px rgba(11, 11, 12, 0.12);
+      --openbot-tracking-tight: -0.1px;
+      --openbot-tracking-wide: 0.02em;
+      --openbot-bg-sheet: #fafaf9;
+      --openbot-bg-grouped: #ffffff;
+      --openbot-text-grouped-secondary: #66666c;
+      --openbot-border-grouped: #e4e4e1;
+      --openbot-radius-grouped: 12px;
+      --openbot-bg-chrome-glass: rgba(255, 255, 255, 0.94);
+      --openbot-border-chrome-glass: rgba(11, 11, 12, 0.1);
+      --openbot-bg-chrome-blur: rgba(255, 255, 255, 0.62);
+      --openbot-file-blue: #2e3bff;
+      --openbot-file-blue-soft: rgba(46, 59, 255, 0.12);
+      --openbot-file-yellow: #a35e00;
+      --openbot-file-yellow-soft: rgba(217, 122, 0, 0.14);
+      --openbot-file-orange: #b55a1f;
+      --openbot-file-orange-soft: rgba(181, 90, 31, 0.12);
+      --openbot-file-teal: #1c7f92;
+      --openbot-file-teal-soft: rgba(28, 127, 146, 0.12);
+      --openbot-file-green: #157f4a;
+      --openbot-file-green-soft: rgba(21, 127, 74, 0.14);
+      --openbot-file-red: #d12c2c;
+      --openbot-file-red-soft: rgba(209, 44, 44, 0.14);
+      --openbot-file-pink: #a3478f;
+      --openbot-file-pink-soft: rgba(163, 71, 143, 0.12);
+      --openbot-file-default: #2e3bff;
+      --openbot-file-default-soft: rgba(46, 59, 255, 0.14);
+
+      /* HeroUI Native semantic tokens */
+      --background: #fafaf9;
+      --foreground: #0b0b0c;
+      --surface: #ffffff;
+      --surface-foreground: #0b0b0c;
+      --surface-secondary: #f1f1ef;
+      --surface-secondary-foreground: #0b0b0c;
+      --surface-tertiary: #dadad8;
+      --surface-tertiary-foreground: #0b0b0c;
+      --overlay: #ffffff;
+      --overlay-foreground: #0b0b0c;
+      --backdrop: rgba(11, 11, 12, 0.28);
+      --muted: #66666c;
+      --default: #f1f1ef;
+      --default-foreground: #0b0b0c;
+      --accent: #2e3bff;
+      --accent-foreground: #ffffff;
+      --field-background: #ffffff;
+      --field-foreground: #0b0b0c;
+      --field-placeholder: #66666c;
+      --field-border: #c6c6c3;
+      --success: #157f4a;
+      --success-foreground: #ffffff;
+      --warning: #d97a00;
+      --warning-foreground: #07130c;
+      --danger: #d12c2c;
+      --danger-foreground: #ffffff;
+      --segment: #ffffff;
+      --segment-foreground: #0b0b0c;
+      --border: #e4e4e1;
+      --separator: #c6c6c3;
+      --focus: #2e3bff;
+      --link: #2e3bff;
+      --surface-shadow: 0 1px 2px rgba(11, 11, 12, 0.05);
+      --overlay-shadow: 0 12px 32px rgba(11, 11, 12, 0.12);
+      --field-shadow: 0 0 0 0 transparent inset;
+    }
+  }
+
+  /* Modern Atelier — Dark: gallery obsidian, crisp white, periwinkle ultramarine. */
+  :root {
+    @variant modern-dark {
+      --openbot-bg-canvas: #0b0b0c;
+      --openbot-bg-native-canvas: #0b0b0c;
+      --openbot-bg-native-sidebar: #060607;
+      --openbot-bg-sidebar: #060607;
+      --openbot-bg-surface: #141416;
+      --openbot-bg-surface-raised: #1c1c1f;
+      --openbot-bg-control: #1c1c1f;
+      --openbot-bg-control-active: #323234;
+      --openbot-bg-overlay: rgba(11, 11, 12, 0.92);
+      --openbot-border: #2a2a2e;
+      --openbot-border-strong: #46464a;
+      --openbot-text-primary: #f4f4f5;
+      --openbot-text-secondary: #d9d9dc;
+      --openbot-text-muted: #9b9ba3;
+      --openbot-text-dim: #92929a;
+      --openbot-text-on-accent: #0b0b0c;
+      --openbot-text-on-light: #0b0b0c;
+      --openbot-text-on-status: #07130c;
+      --openbot-action: #f4f4f5;
+      --openbot-action-foreground: #0b0b0c;
+      --openbot-accent: #8a93ff;
+      --openbot-accent-text: #8a93ff;
+      --openbot-logo-production: #d6adf2;
+      --openbot-logo-eye: #040007;
+      --openbot-success: #4ade80;
+      --openbot-warning: #f5b544;
+      --openbot-danger: #ff6b6b;
+      --openbot-success-text: #4ade80;
+      --openbot-warning-text: #f5b544;
+      --openbot-danger-text: #ff6b6b;
+      --openbot-drawer-scrim: #000000;
+      --openbot-scroll-edge-overlay: rgba(11, 11, 12, 0.72);
+      --openbot-shadow-card: 0 0 0 transparent;
+      --openbot-shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --openbot-tracking-tight: -0.1px;
+      --openbot-tracking-wide: 0.02em;
+      --openbot-bg-sheet: #0b0b0c;
+      --openbot-bg-grouped: #141416;
+      --openbot-text-grouped-secondary: #9b9ba3;
+      --openbot-border-grouped: #2a2a2e;
+      --openbot-radius-grouped: 12px;
+      --openbot-bg-chrome-glass: rgba(28, 28, 31, 0.96);
+      --openbot-border-chrome-glass: rgba(244, 244, 245, 0.08);
+      --openbot-bg-chrome-blur: rgba(11, 11, 12, 0.68);
+      --openbot-file-blue: #8a93ff;
+      --openbot-file-blue-soft: rgba(138, 147, 255, 0.14);
+      --openbot-file-yellow: #f5b544;
+      --openbot-file-yellow-soft: rgba(245, 181, 68, 0.14);
+      --openbot-file-orange: #f0a06a;
+      --openbot-file-orange-soft: rgba(240, 160, 106, 0.14);
+      --openbot-file-teal: #6bc7d9;
+      --openbot-file-teal-soft: rgba(107, 199, 217, 0.14);
+      --openbot-file-green: #4ade80;
+      --openbot-file-green-soft: rgba(74, 222, 128, 0.14);
+      --openbot-file-red: #ff6b6b;
+      --openbot-file-red-soft: rgba(255, 107, 107, 0.16);
+      --openbot-file-pink: #d98ac9;
+      --openbot-file-pink-soft: rgba(217, 138, 201, 0.14);
+      --openbot-file-default: #8a93ff;
+      --openbot-file-default-soft: rgba(138, 147, 255, 0.14);
+
+      /* HeroUI Native semantic tokens */
+      --background: #0b0b0c;
+      --foreground: #f4f4f5;
+      --surface: #141416;
+      --surface-foreground: #f4f4f5;
+      --surface-secondary: #1c1c1f;
+      --surface-secondary-foreground: #f4f4f5;
+      --surface-tertiary: #323234;
+      --surface-tertiary-foreground: #f4f4f5;
+      --overlay: #1c1c1f;
+      --overlay-foreground: #f4f4f5;
+      --backdrop: rgba(11, 11, 12, 0.92);
+      --muted: #9b9ba3;
+      --default: #1c1c1f;
+      --default-foreground: #f4f4f5;
+      --accent: #8a93ff;
+      --accent-foreground: #0b0b0c;
+      --field-background: #1c1c1f;
+      --field-foreground: #f4f4f5;
+      --field-placeholder: #9b9ba3;
+      --field-border: #46464a;
+      --success: #4ade80;
+      --success-foreground: #07130c;
+      --warning: #f5b544;
+      --warning-foreground: #07130c;
+      --danger: #ff6b6b;
+      --danger-foreground: #07130c;
+      --segment: #1c1c1f;
+      --segment-foreground: #f4f4f5;
+      --border: #2a2a2e;
+      --separator: #46464a;
+      --focus: #8a93ff;
+      --link: #8a93ff;
+      --surface-shadow: 0 0 0 transparent;
+      --overlay-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --field-shadow: 0 0 0 0 transparent inset;
+    }
+  }
+
+  /* Riso Press — Light: newsprint paper, riso navy ink, fluoro pink.
+   * The mobile drawer uses --openbot-text-primary (#1d2a6b) on --openbot-bg-native-sidebar, so the
+   * drawer surface uses newsprint #eae4d6 instead of navy #1d2a6b to preserve text contrast. */
+  :root {
+    @variant riso-light {
+      --openbot-bg-canvas: #f3efe6;
+      --openbot-bg-native-canvas: #f3efe6;
+      --openbot-bg-native-sidebar: #eae4d6;
+      --openbot-bg-sidebar: #eae4d6;
+      --openbot-bg-surface: #fbf9f4;
+      --openbot-bg-surface-raised: #eae4d6;
+      --openbot-bg-control: #eae4d6;
+      --openbot-bg-control-active: #d6d1cb;
+      --openbot-bg-overlay: rgba(29, 42, 107, 0.28);
+      --openbot-border: #dcd3c1;
+      --openbot-border-strong: #c1bbb5;
+      --openbot-text-primary: #1d2a6b;
+      --openbot-text-secondary: #2c3771;
+      --openbot-text-muted: #4e557e;
+      --openbot-text-dim: #585e84;
+      --openbot-text-on-accent: #ffffff;
+      --openbot-text-on-light: #1d2a6b;
+      --openbot-text-on-status: #ffffff;
+      --openbot-action: #1d2a6b;
+      --openbot-action-foreground: #f3efe6;
+      --openbot-accent: #d81b74;
+      --openbot-accent-text: #b3135f;
+      --openbot-logo-production: #cdadec;
+      --openbot-logo-eye: #040007;
+      --openbot-success: #1e7a55;
+      --openbot-warning: #f2b23a;
+      --openbot-danger: #c42b36;
+      --openbot-success-text: #1e7a55;
+      --openbot-warning-text: #8e5a00;
+      --openbot-danger-text: #c42b36;
+      --openbot-drawer-scrim: #000000;
+      --openbot-scroll-edge-overlay: rgba(243, 239, 230, 0.72);
+      --openbot-shadow-card: 0 1px 2px rgba(29, 42, 107, 0.06);
+      --openbot-shadow-overlay: 0 12px 32px rgba(29, 42, 107, 0.14);
+      --openbot-tracking-tight: -0.1px;
+      --openbot-tracking-wide: 0.02em;
+      --openbot-bg-sheet: #f3efe6;
+      --openbot-bg-grouped: #fbf9f4;
+      --openbot-text-grouped-secondary: #4e557e;
+      --openbot-border-grouped: #dcd3c1;
+      --openbot-radius-grouped: 6px;
+      --openbot-bg-chrome-glass: rgba(251, 249, 244, 0.94);
+      --openbot-border-chrome-glass: rgba(29, 42, 107, 0.14);
+      --openbot-bg-chrome-blur: rgba(251, 249, 244, 0.62);
+      --openbot-file-blue: #1d2a6b;
+      --openbot-file-blue-soft: rgba(29, 42, 107, 0.12);
+      --openbot-file-yellow: #8e5a00;
+      --openbot-file-yellow-soft: rgba(242, 178, 58, 0.16);
+      --openbot-file-orange: #b55a1f;
+      --openbot-file-orange-soft: rgba(181, 90, 31, 0.12);
+      --openbot-file-teal: #1c7f92;
+      --openbot-file-teal-soft: rgba(28, 127, 146, 0.12);
+      --openbot-file-green: #1e7a55;
+      --openbot-file-green-soft: rgba(30, 122, 85, 0.14);
+      --openbot-file-red: #c42b36;
+      --openbot-file-red-soft: rgba(196, 43, 54, 0.14);
+      --openbot-file-pink: #b3135f;
+      --openbot-file-pink-soft: rgba(216, 27, 116, 0.14);
+      --openbot-file-default: #b3135f;
+      --openbot-file-default-soft: rgba(216, 27, 116, 0.14);
+
+      /* HeroUI Native semantic tokens */
+      --background: #f3efe6;
+      --foreground: #1d2a6b;
+      --surface: #fbf9f4;
+      --surface-foreground: #1d2a6b;
+      --surface-secondary: #eae4d6;
+      --surface-secondary-foreground: #1d2a6b;
+      --surface-tertiary: #d6d1cb;
+      --surface-tertiary-foreground: #1d2a6b;
+      --overlay: #fbf9f4;
+      --overlay-foreground: #1d2a6b;
+      --backdrop: rgba(29, 42, 107, 0.28);
+      --muted: #4e557e;
+      --default: #eae4d6;
+      --default-foreground: #1d2a6b;
+      --accent: #d81b74;
+      --accent-foreground: #ffffff;
+      --field-background: #fbf9f4;
+      --field-foreground: #1d2a6b;
+      --field-placeholder: #4e557e;
+      --field-border: #c1bbb5;
+      --success: #1e7a55;
+      --success-foreground: #ffffff;
+      --warning: #f2b23a;
+      --warning-foreground: #07130c;
+      --danger: #c42b36;
+      --danger-foreground: #ffffff;
+      --segment: #fbf9f4;
+      --segment-foreground: #1d2a6b;
+      --border: #dcd3c1;
+      --separator: #c1bbb5;
+      --focus: #d81b74;
+      --link: #b3135f;
+      --surface-shadow: 0 1px 2px rgba(29, 42, 107, 0.06);
+      --overlay-shadow: 0 12px 32px rgba(29, 42, 107, 0.14);
+      --field-shadow: 0 0 0 0 transparent inset;
+    }
+  }
+
+  /* Riso Press — Dark: midnight navy, newsprint ink, fluoro pink. */
+  :root {
+    @variant riso-dark {
+      --openbot-bg-canvas: #121428;
+      --openbot-bg-native-canvas: #121428;
+      --openbot-bg-native-sidebar: #0b0d1d;
+      --openbot-bg-sidebar: #0b0d1d;
+      --openbot-bg-surface: #1a1d38;
+      --openbot-bg-surface-raised: #232748;
+      --openbot-bg-control: #232748;
+      --openbot-bg-control-active: #383b58;
+      --openbot-bg-overlay: rgba(18, 20, 40, 0.92);
+      --openbot-border: #33385e;
+      --openbot-border-strong: #4e5271;
+      --openbot-text-primary: #f3efe6;
+      --openbot-text-secondary: #dddade;
+      --openbot-text-muted: #a9aacb;
+      --openbot-text-dim: #a0a1c1;
+      --openbot-text-on-accent: #121428;
+      --openbot-text-on-light: #121428;
+      --openbot-text-on-status: #07130c;
+      --openbot-action: #f3efe6;
+      --openbot-action-foreground: #121428;
+      --openbot-accent: #ff5aae;
+      --openbot-accent-text: #ff7dbe;
+      --openbot-logo-production: #d6adf2;
+      --openbot-logo-eye: #040007;
+      --openbot-success: #5fd3a0;
+      --openbot-warning: #f2b84b;
+      --openbot-danger: #ff6b7a;
+      --openbot-success-text: #5fd3a0;
+      --openbot-warning-text: #f2b84b;
+      --openbot-danger-text: #ff6b7a;
+      --openbot-drawer-scrim: #000000;
+      --openbot-scroll-edge-overlay: rgba(18, 20, 40, 0.72);
+      --openbot-shadow-card: 0 0 0 transparent;
+      --openbot-shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --openbot-tracking-tight: -0.1px;
+      --openbot-tracking-wide: 0.02em;
+      --openbot-bg-sheet: #121428;
+      --openbot-bg-grouped: #1a1d38;
+      --openbot-text-grouped-secondary: #a9aacb;
+      --openbot-border-grouped: #33385e;
+      --openbot-radius-grouped: 6px;
+      --openbot-bg-chrome-glass: rgba(35, 39, 72, 0.96);
+      --openbot-border-chrome-glass: rgba(243, 239, 230, 0.1);
+      --openbot-bg-chrome-blur: rgba(18, 20, 40, 0.68);
+      --openbot-file-blue: #74b9ff;
+      --openbot-file-blue-soft: rgba(116, 185, 255, 0.14);
+      --openbot-file-yellow: #f2b84b;
+      --openbot-file-yellow-soft: rgba(242, 184, 75, 0.14);
+      --openbot-file-orange: #f0a06a;
+      --openbot-file-orange-soft: rgba(240, 160, 106, 0.14);
+      --openbot-file-teal: #6bc7d9;
+      --openbot-file-teal-soft: rgba(107, 199, 217, 0.14);
+      --openbot-file-green: #5fd3a0;
+      --openbot-file-green-soft: rgba(95, 211, 160, 0.14);
+      --openbot-file-red: #ff6b7a;
+      --openbot-file-red-soft: rgba(255, 107, 122, 0.16);
+      --openbot-file-pink: #ff7dbe;
+      --openbot-file-pink-soft: rgba(255, 90, 174, 0.14);
+      --openbot-file-default: #ff7dbe;
+      --openbot-file-default-soft: rgba(255, 90, 174, 0.14);
+
+      /* HeroUI Native semantic tokens */
+      --background: #121428;
+      --foreground: #f3efe6;
+      --surface: #1a1d38;
+      --surface-foreground: #f3efe6;
+      --surface-secondary: #232748;
+      --surface-secondary-foreground: #f3efe6;
+      --surface-tertiary: #383b58;
+      --surface-tertiary-foreground: #f3efe6;
+      --overlay: #232748;
+      --overlay-foreground: #f3efe6;
+      --backdrop: rgba(18, 20, 40, 0.92);
+      --muted: #a9aacb;
+      --default: #232748;
+      --default-foreground: #f3efe6;
+      --accent: #ff5aae;
+      --accent-foreground: #121428;
+      --field-background: #232748;
+      --field-foreground: #f3efe6;
+      --field-placeholder: #a9aacb;
+      --field-border: #4e5271;
+      --success: #5fd3a0;
+      --success-foreground: #07130c;
+      --warning: #f2b84b;
+      --warning-foreground: #07130c;
+      --danger: #ff6b7a;
+      --danger-foreground: #07130c;
+      --segment: #232748;
+      --segment-foreground: #f3efe6;
+      --border: #33385e;
+      --separator: #4e5271;
+      --focus: #ff5aae;
+      --link: #ff7dbe;
+      --surface-shadow: 0 0 0 transparent;
+      --overlay-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --field-shadow: 0 0 0 0 transparent inset;
+    }
+  }
+}

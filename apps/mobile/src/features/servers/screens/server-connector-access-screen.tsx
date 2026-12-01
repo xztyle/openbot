@@ -25,6 +25,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -371,7 +372,7 @@ export function ServerConnectorAccessScreen() {
                   value={scheme}
                   options={schemeOptions}
                   enabled={!busy}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   label={t("workspace.connections.sender")}
                   onChange={setScheme}
                 />

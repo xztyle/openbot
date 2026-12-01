@@ -7,6 +7,7 @@ import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MobileAgent, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { currentText, useText } from "@/shared/lib/text";
@@ -84,7 +85,7 @@ export function AgentSessionSettingsSection({ agent, available }: { agent: Mobil
                     value={typeof saved === "string" && !invalid ? saved : option.currentValue}
                     options={option.options.map((choice) => ({ value: choice.value, label: choice.name }))}
                     enabled={available && !busy}
-                    dark={theme === "dark"}
+                    dark={isDarkTheme(theme)}
                     onChange={(value) => void save(option.id, value)}
                   />
                 ) : undefined
@@ -95,7 +96,7 @@ export function AgentSessionSettingsSection({ agent, available }: { agent: Mobil
                   value={typeof saved === "boolean" ? saved : option.currentValue}
                   disabled={!available || busy}
                   label={option.name}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   onValueChange={(value) => void save(option.id, value)}
                 />
               ) : (

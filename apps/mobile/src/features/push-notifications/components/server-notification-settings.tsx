@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useUniwind } from "uniwind";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useLiveActivitiesPreference } from "@/features/settings/model/live-activities";
 import {
   mutedUntil,
@@ -85,7 +86,7 @@ export function ServerNotificationSettings({
               label: t(LEVEL_KEYS[level]),
             }))}
             enabled={enabled}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             label={t("mobile.settings.notifications.notifyAbout")}
             onChange={(level) => save({ level })}
           />
@@ -121,7 +122,7 @@ export function ServerNotificationSettings({
               { value: "forever", label: t("mobile.settings.notifications.mute.untilTurnedOn") },
             ]}
             enabled={enabled}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             label={t("mobile.settings.notifications.mute")}
             onChange={(choice) => {
               if (choice === "current") return;

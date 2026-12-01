@@ -23,6 +23,7 @@ import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { DAY_STRIP_LENGTH, DayStrip } from "@/features/servers/components/day-strip";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
@@ -273,7 +274,7 @@ export function ServerRoutinesScreen() {
       options={{
         headerRight: () => (
           <MenuView
-            colorScheme={theme === "dark" ? "dark" : "light"}
+            colorScheme={isDarkTheme(theme) ? "dark" : "light"}
             actions={[
               {
                 id: "today",

@@ -20,6 +20,7 @@ import { useChannels } from "@/features/channels/components/use-channels";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -198,7 +199,7 @@ export function BrowseChannelsScreen() {
           <SettingsSwitch
             value={hideMine}
             disabled={false}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             label={t("workspace.browse.hideMine")}
             onValueChange={setHideMine}
           />

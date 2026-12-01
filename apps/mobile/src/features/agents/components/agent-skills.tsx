@@ -11,6 +11,7 @@ import { Alert } from "react-native";
 import { useUniwind } from "uniwind";
 import { requestComposerFocus, requestComposerText } from "@/features/chat/model/composer-requests";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MobileAgent, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
 import { haptics } from "@/shared/lib/haptics";
@@ -234,7 +235,7 @@ function ManagedSkill({
         <Host
           matchContents={{ vertical: true }}
           style={{ width: "100%" }}
-          colorScheme={theme === "dark" ? "dark" : "light"}
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         >
           {/* Older hosts send no `enabled`; such a skill is on. */}
           <Switch

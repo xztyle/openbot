@@ -49,6 +49,7 @@ import { useChannels } from "@/features/channels/components/use-channels";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -80,7 +81,7 @@ const GATE_FALLBACK_KEY = {
 export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string; channelId: string }) {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
   const workspace = useMobileWorkspaceReader();

@@ -10,6 +10,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -76,7 +77,7 @@ export function ServerMemberRolesScreen() {
               value={role.memberIds.includes(member.membershipId)}
               disabled={action.isPending}
               label={role.name}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               onValueChange={(on) => {
                 void haptics.selection();
                 void save((change) => setRoleMember(change, role.id, member.membershipId, on));

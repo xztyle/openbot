@@ -36,6 +36,7 @@ import { useMobileSession } from "@/features/auth/context/mobile-session-context
 import { useChannels } from "@/features/channels/components/use-channels";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -422,7 +423,7 @@ export function WorkspaceSearchScreen() {
         contentContainerClassName="flex-row items-center gap-2"
       >
         <MenuView
-          colorScheme={theme === "dark" ? "dark" : "light"}
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
           actions={inActions}
           onPressAction={({ nativeEvent }) => {
             void haptics.selection();
@@ -447,7 +448,7 @@ export function WorkspaceSearchScreen() {
         </MenuView>
 
         <MenuView
-          colorScheme={theme === "dark" ? "dark" : "light"}
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
           actions={fromActions}
           onPressAction={({ nativeEvent }) => {
             void haptics.selection();
@@ -491,7 +492,7 @@ export function WorkspaceSearchScreen() {
         </Pressable>
 
         <MenuView
-          colorScheme={theme === "dark" ? "dark" : "light"}
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
           actions={dateActions}
           onPressAction={({ nativeEvent }) => {
             void haptics.selection();

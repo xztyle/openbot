@@ -6,6 +6,7 @@ import { useUniwind } from "uniwind";
 import { useAgentPinTransition } from "@/features/agents/components/agent-pin-transition";
 import { useChatSectionMenu } from "@/features/agents/components/use-chat-section-menu";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useAgentUnread } from "@/features/workspace/components/use-live-workspace";
 import {
   type MobileAgent,
@@ -254,7 +255,7 @@ function OpenAgentMenu({
   return (
     <MenuView
       ref={menu}
-      colorScheme={theme === "dark" ? "dark" : "light"}
+      colorScheme={isDarkTheme(theme) ? "dark" : "light"}
       shouldOpenOnLongPress
       actions={actions}
       onCloseMenu={onClose}

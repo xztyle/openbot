@@ -12,6 +12,7 @@ import { useCSSVariable, useUniwind } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -281,7 +282,7 @@ export function SpaceSwitcherScreen() {
                   {selected ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
                   {isAdmin ? (
                     <MenuView
-                      colorScheme={theme === "dark" ? "dark" : "light"}
+                      colorScheme={isDarkTheme(theme) ? "dark" : "light"}
                       actions={buildMenuActions(space, index)}
                       onPressAction={({ nativeEvent }) => {
                         const action = nativeEvent.event;

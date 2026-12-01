@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 import { useUniwind } from "uniwind";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MotionPreference, useMotionPreferences } from "@/features/settings/model/motion";
 import { saveMotionPreference } from "@/features/settings/model/motion-storage";
 import { haptics } from "@/shared/lib/haptics";
@@ -63,7 +64,7 @@ export function AnimationsSettingsScreen() {
             value={preferences.allAnimations}
             disabled={!preferences.ready}
             label={t("mobile.settings.animations.all")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(enabled) => save("allAnimations", enabled)}
           />
         </SettingsRow>
@@ -77,7 +78,7 @@ export function AnimationsSettingsScreen() {
                 value={preferences[animation.name] && !reduced}
                 disabled={!preferences.ready || reduced}
                 label={animation.label}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 onValueChange={(enabled) => save(animation.name, enabled)}
               />
             </SettingsRow>

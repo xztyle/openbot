@@ -24,6 +24,7 @@ export const MOBILE_CODEGEN_INPUTS = [
   // `global.css` imports these.
   "packages/brand/src/tokens.css",
   "packages/brand/src/tokens-native.css",
+  "packages/brand/src/atelier-themes-native.css",
   // The Expo, Uniwind and HeroUI versions.
   "bun.lock",
 ];

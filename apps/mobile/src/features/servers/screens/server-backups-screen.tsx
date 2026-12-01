@@ -32,6 +32,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
@@ -119,7 +120,7 @@ export function ServerBackupsScreen() {
   const mutedColor = String(muted);
   const fgColor = String(foreground);
   const accentColor = String(accent);
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
 
   const [localOverview, setLocalOverview] = useState<HostBackupsOverview | null>(null);
   const [localLoading, setLocalLoading] = useState(true);

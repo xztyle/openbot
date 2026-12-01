@@ -56,6 +56,7 @@ import {
   useHomeSearch,
 } from "@/features/search/components/home-search";
 import { setHomeSearchUnavailable } from "@/features/search/model/home-search-request";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useAgentWaitReason, useWaitingAgentIds } from "@/features/workspace/components/use-agent-activity";
@@ -265,7 +266,7 @@ const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
         {collapsed && hasUnread ? <View className="size-2 rounded-full bg-accent" /> : null}
       </Pressable>
       <MenuView
-        colorScheme={theme === "dark" ? "dark" : "light"}
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         actions={actions}
         onPressAction={({ nativeEvent }) => handleAction(nativeEvent.event)}
       >
@@ -571,7 +572,7 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
       </ChatLinkPressable>
 
       <MenuView
-        colorScheme={theme === "dark" ? "dark" : "light"}
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         actions={rowActions}
         onPressAction={({ nativeEvent }) => handleRowAction(nativeEvent.event)}
       >

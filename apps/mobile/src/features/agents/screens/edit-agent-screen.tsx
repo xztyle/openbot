@@ -52,7 +52,7 @@ import {
   PERMISSION_LABEL,
   useAgentAdminSettings,
 } from "@/features/agents/components/agent-access-fields";
-import { AgentAppearancePicker } from "@/features/agents/components/agent-appearance-picker";
+import { AgentAppearancePicker, type AgentFaceChange } from "@/features/agents/components/agent-appearance-picker";
 import {
   AgentNewChatSection,
   AgentNoiseRow,
@@ -71,6 +71,7 @@ import { InstructionsLimit, instructionsTooLong } from "@/features/agents/compon
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { agentSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -95,6 +96,9 @@ type AgentEdits = Pick<
   | "playbookRole"
   | "avatarSeed"
   | "avatarHue"
+  | "faceStyle"
+  | "faceSeed"
+  | "faceSkin"
   | "provider"
   | "model"
   | "reasoningEffort"
@@ -253,6 +257,9 @@ function AgentForm({
   const playbookRole = edits.playbookRole !== undefined ? (edits.playbookRole ?? "") : (agent.playbookRole ?? "");
   const avatarSeed = edits.avatarSeed ?? agent.avatarSeed;
   const avatarHue = edits.avatarHue === undefined ? agent.avatarHue : edits.avatarHue;
+  const faceStyle = edits.faceStyle === undefined ? (agent.faceStyle ?? null) : edits.faceStyle;
+  const faceSeed = edits.faceSeed === undefined ? (agent.faceSeed ?? null) : edits.faceSeed;
+  const faceSkin = edits.faceSkin === undefined ? (agent.faceSkin ?? null) : edits.faceSkin;
   const photoChanged = photo !== undefined && (photo !== null || Boolean(agent.avatarUrl));
   const dirty =
     photoChanged ||
@@ -262,6 +269,9 @@ function AgentForm({
     playbookRole.trim() !== (agent.playbookRole ?? "") ||
     avatarSeed !== agent.avatarSeed ||
     avatarHue !== agent.avatarHue ||
+    faceStyle !== (agent.faceStyle ?? null) ||
+    faceSeed !== (agent.faceSeed ?? null) ||
+    faceSkin !== (agent.faceSkin ?? null) ||
     (edits.provider !== undefined && edits.provider !== agent.provider) ||
     (edits.model !== undefined && edits.model !== agent.model) ||
     (edits.reasoningEffort !== undefined && edits.reasoningEffort !== agent.reasoningEffort) ||
@@ -304,6 +314,10 @@ function AgentForm({
     setEdits((current) => ({ ...current, avatarHue }));
     setError(null);
   }, []);
+  const changeFace = useCallback((change: AgentFaceChange) => {
+    setEdits((current) => ({ ...current, ...change }));
+    setError(null);
+  }, []);
   const hasPhoto = photo === undefined ? Boolean(agent.avatarUrl) : Boolean(photo);
   const photoField = useMemo(
     () => (
@@ -340,6 +354,9 @@ function AgentForm({
             ...(edits.playbookRole === undefined ? {} : { playbookRole: playbookRole.trim() || null }),
             ...(edits.avatarSeed === undefined ? {} : { avatarSeed }),
             ...(edits.avatarHue === undefined ? {} : { avatarHue }),
+            ...(edits.faceStyle === undefined ? {} : { faceStyle: edits.faceStyle }),
+            ...(edits.faceSeed === undefined ? {} : { faceSeed: edits.faceSeed }),
+            ...(edits.faceSkin === undefined ? {} : { faceSkin: edits.faceSkin }),
             ...(edits.provider === undefined ? {} : { provider: edits.provider }),
             ...(edits.model === undefined ? {} : { model: edits.model }),
             ...(edits.reasoningEffort === undefined ? {} : { reasoningEffort: edits.reasoningEffort }),
@@ -404,6 +421,11 @@ function AgentForm({
                 serverId={agent.serverId}
                 seed={avatarSeed}
                 hue={avatarHue}
+                name={name}
+                title={title}
+                faceStyle={faceStyle}
+                faceSeed={faceSeed}
+                faceSkin={faceSkin}
                 size={112}
               />
               {/* A photo fills the circle; the generated avatar leaves space around its shape. */}
@@ -464,12 +486,17 @@ function AgentForm({
           seed={avatarSeed}
           hue={avatarHue}
           name={name}
+          title={title}
           nameField={null}
           showFaces={!hasPhoto}
           photoField={photoField}
           disabled={saving || pickingPhoto}
           onSeedChange={changeAvatarSeed}
           onHueChange={changeAvatarHue}
+          faceStyle={showAgentNoise ? faceStyle : undefined}
+          faceSeed={showAgentNoise ? faceSeed : undefined}
+          faceSkin={showAgentNoise ? faceSkin : undefined}
+          onFaceChange={showAgentNoise ? changeFace : undefined}
         />
       ) : null}
       {page === "runtime" ? (
@@ -770,7 +797,7 @@ function AgentModelPolicyRow({ agent, available }: { agent: MobileAgent; availab
               { value: "auto", label: t("efficiency.policy.auto") },
             ]}
             enabled={available && pending === null}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             label={t("efficiency.policy.label")}
             onChange={(next) => void save(next)}
           />
@@ -930,7 +957,7 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
                   value={!current.automatic}
                   disabled={!available || saving}
                   label={t("agentSettings.backupModels.ask")}
-                  dark={theme === "dark"}
+                  dark={isDarkTheme(theme)}
                   onValueChange={(askFirst) => {
                     const automatic = !askFirst;
                     const next: AgentBackupModels | null =
@@ -1011,7 +1038,7 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
                         label: option.name,
                       }))}
                       enabled={available && !saving}
-                      dark={theme === "dark"}
+                      dark={isDarkTheme(theme)}
                       label={t("agentSettings.backupModels.add")}
                       onChange={setAddingModelId}
                     />
@@ -1118,7 +1145,7 @@ function AgentWhereSection({ agent, available }: { agent: MobileAgent; available
                 label: space.icon ? `${space.icon} ${space.name}` : space.name,
               }))}
               enabled={available && !movingSpace && spacesSnapshot.data.spaces.length > 1}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("workspace.spaces.space")}
               onChange={(next) => void moveSpace(next)}
             />
@@ -1135,7 +1162,7 @@ function AgentWhereSection({ agent, available }: { agent: MobileAgent; available
             value={currentManagerId ?? ""}
             options={managerOptions}
             enabled={available && !savingManager}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             label={t("workspace.org.panel.manager")}
             onChange={(next) => void saveManager(next)}
           />
@@ -1229,7 +1256,7 @@ function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent;
                   })),
                 ]}
                 enabled={available && !saving}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("agentSettings.channels.answerMode")}
                 onChange={(next) => {
                   if (next === modeValue) return;
@@ -1269,7 +1296,7 @@ function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent;
               value={Boolean(savedEntry?.shareMainChat)}
               disabled={!available || saving}
               label={t("agentSettings.channels.shareMainChat")}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               onValueChange={(shareMainChat) => void save({ shareMainChat })}
             />
           </SettingsRow>
@@ -1588,7 +1615,7 @@ function AgentStatusAndWorkSection({
             value={sleepPending ?? Boolean(agent.sleepingSince)}
             disabled={!available || sleepPending !== null}
             label={t("efficiency.sleep.label")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(next) => void toggleSleep(next)}
           />
         </SettingsRow>
@@ -1598,7 +1625,7 @@ function AgentStatusAndWorkSection({
           value={backgroundPending ?? Boolean(agent.background)}
           disabled={!available || backgroundPending !== null}
           label={t("agentSettings.background.title")}
-          dark={theme === "dark"}
+          dark={isDarkTheme(theme)}
           onValueChange={(next) => void toggleBackground(next)}
         />
       </SettingsRow>
@@ -1614,7 +1641,7 @@ function AgentStatusAndWorkSection({
                 value={taskLimitValue}
                 options={taskLimitOptions}
                 enabled={available && !taskLimitSaving}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("agentSettings.runtime.taskLimit")}
                 onChange={(next) => void saveTaskLimit(next)}
               />
@@ -1636,7 +1663,7 @@ function AgentStatusAndWorkSection({
                 value={currentProfileKey}
                 options={profileOptions}
                 enabled={available && !profileSaving && Boolean(profileData)}
-                dark={theme === "dark"}
+                dark={isDarkTheme(theme)}
                 label={t("agentSettings.browserProfile.label")}
                 onChange={(next) => void saveBrowserProfile(next)}
               />

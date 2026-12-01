@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useUniwind } from "uniwind";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
-import { saveAppearance, useAppearance } from "@/features/settings/model/appearance";
+import { isDarkTheme, saveAppearance, useAppearance } from "@/features/settings/model/appearance";
 import { saveAgentColorMessages, useAgentColorMessages } from "@/features/settings/model/message-color";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -28,7 +28,7 @@ export function AppearanceSettingsScreen() {
                 { value: "dark", label: t("mobile.settings.appearance.dark") },
               ]}
               enabled={ready && !saving}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.settings.appearance.theme")}
               onChange={(next) => {
                 setError(null);
@@ -50,7 +50,7 @@ export function AppearanceSettingsScreen() {
             value={agentColorMessages.enabled}
             disabled={!agentColorMessages.ready || agentColorMessages.saving}
             label={t("mobile.settings.appearance.agentColorMessages")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(enabled) => {
               setAgentColorError(null);
               void saveAgentColorMessages(enabled).catch(() => {

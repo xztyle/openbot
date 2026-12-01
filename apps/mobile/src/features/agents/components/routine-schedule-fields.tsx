@@ -19,6 +19,7 @@ import { Pressable, View } from "react-native";
 import { useUniwind } from "uniwind";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
 import { nativeLabelFont } from "@/shared/lib/native-label-font";
@@ -57,7 +58,7 @@ export function RoutineScheduleFields({
 }) {
   const { t, format } = useText();
   const { theme } = useUniwind();
-  const colorScheme = theme === "dark" ? "dark" : "light";
+  const colorScheme = isDarkTheme(theme) ? "dark" : "light";
   const problem = routineDraftProblemCode(draft);
   const weekdayName = (day: number) => format.date(Date.UTC(2023, 0, 1 + day), { weekday: "long", timeZone: "UTC" });
 

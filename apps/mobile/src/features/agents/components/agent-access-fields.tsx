@@ -16,6 +16,7 @@ import { useUniwind } from "uniwind";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   type MobileAgent,
   type MobileServer,
@@ -126,7 +127,7 @@ export function AgentAccessFields({
                 label: t(PERMISSION_LABEL[level]),
               }))}
               enabled={enabled}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.agent.access.label")}
               onChange={changeLevel}
             />

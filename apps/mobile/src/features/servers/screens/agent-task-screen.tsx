@@ -36,6 +36,7 @@ import { projectChatMessages } from "@/features/chat/model/chat-messages";
 import type { AgentChatTarget } from "@/features/chat/model/chat-target";
 import { voiceAccent, voicePalette } from "@/features/chat/model/voice-palette";
 import { agentTaskHoldText } from "@/features/servers/model/agent-task-text";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { ConnectionStatus } from "@/features/workspace/components/connection-status";
 import { useApprovalRequests, useBrowserRequests } from "@/features/workspace/components/use-live-workspace";
 import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
@@ -331,7 +332,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
   const actions =
     taskActionId === null ? null : (
       <MenuView
-        colorScheme={theme === "dark" ? "dark" : "light"}
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
         actions={[
           {
             id: taskActionId,

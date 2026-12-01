@@ -7,6 +7,7 @@ import { ServerNotificationSettings } from "@/features/push-notifications/compon
 import { pushNotificationsNative } from "@/features/push-notifications/push-notifications-native";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { saveLiveActivitiesPreference, useLiveActivitiesPreference } from "@/features/settings/model/live-activities";
 import {
   savePushNotificationPreference,
@@ -31,7 +32,7 @@ export function NotificationsSettingsScreen() {
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
   const [liveActivitiesError, setLiveActivitiesError] = useState<string | null>(null);
-  const dark = theme === "dark";
+  const dark = isDarkTheme(theme);
   const busy = !preference.ready || preference.saving;
   const denied = preference.enabled && preference.permission === "denied";
   const soundAvailable = !busy && (preference.enabled || (!isAndroid && liveActivities.enabled));

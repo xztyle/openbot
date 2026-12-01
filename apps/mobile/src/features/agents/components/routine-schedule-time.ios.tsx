@@ -4,6 +4,7 @@ import { datePickerStyle, disabled as disabledModifier, fixedSize, labelsHidden 
 import { Typography } from "heroui-native";
 import { useUniwind } from "uniwind";
 import { SettingsRow } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useText } from "@/shared/lib/text";
 
 export function RoutineTimePicker({
@@ -27,7 +28,7 @@ export function RoutineTimePicker({
       trailing={
         <Host
           matchContents
-          colorScheme={theme === "dark" ? "dark" : "light"}
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
           // Match the trailing inset of the native menu picker arrows.
           style={{ marginRight: 12 }}
         >

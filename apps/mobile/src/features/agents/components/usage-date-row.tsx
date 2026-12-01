@@ -3,6 +3,7 @@ import { Typography } from "heroui-native";
 import { useState } from "react";
 import { useUniwind } from "uniwind";
 import { SettingsRow } from "@/features/settings/components/settings-content";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { localDate, localDay } from "./usage-date";
@@ -29,7 +30,7 @@ export function UsageDateRow({
       maximumDate={localDate(max)}
       mode="date"
       display={isAndroid ? "default" : "compact"}
-      themeVariant={theme === "dark" ? "dark" : "light"}
+      themeVariant={isDarkTheme(theme) ? "dark" : "light"}
       onDismiss={() => setOpen(false)}
       onChange={(event, next) => {
         setOpen(false);

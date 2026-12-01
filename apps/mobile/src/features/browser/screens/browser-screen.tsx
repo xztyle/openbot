@@ -38,6 +38,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { ChatGlassButton, ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useAgentBrowserTab,
   useAgentBrowserTabs,
@@ -161,7 +162,7 @@ function BrowserView({
   const reducedMotion = useReducedMotion();
   const [foreground, fieldBackground, accent] = useThemeColor(["foreground", "default", "accent"]);
   const { theme } = useUniwind();
-  const appearance = theme === "dark" ? "dark" : "light";
+  const appearance = isDarkTheme(theme) ? "dark" : "light";
   const iconColor = String(foreground);
   const accentColor = String(accent);
   const read = useMobileWorkspaceReader();

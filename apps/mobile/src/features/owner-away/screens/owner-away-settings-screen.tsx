@@ -13,6 +13,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
@@ -151,7 +152,7 @@ export function OwnerAwaySettingsScreen() {
             value={enabled}
             disabled={saving}
             label={t("workspace.away.quietOn")}
-            dark={theme === "dark"}
+            dark={isDarkTheme(theme)}
             onValueChange={(next) => {
               setEnabled(next);
               setError(null);

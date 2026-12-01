@@ -49,6 +49,7 @@ import { useCSSVariable, useUniwind } from "uniwind";
 import { authenticateWithDevice } from "@/features/app-lock/model/device-unlock";
 import { HeaderAddAction } from "@/features/servers/components/header-add-action";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -223,7 +224,7 @@ export function SecretsVaultScreen() {
   const fgColor = String(foreground);
   const mutedColor = String(muted);
   const accentFgColor = String(accentForeground);
-  const colorScheme = theme === "dark" ? "dark" : "light";
+  const colorScheme = isDarkTheme(theme) ? "dark" : "light";
 
   const [tab, setTab] = useState<VaultTab>("secrets");
   const [overview, setOverview] = useState<SecretOverview | null>(null);

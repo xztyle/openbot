@@ -23,6 +23,7 @@ import {
   SettingsSection,
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { haptics } from "@/shared/lib/haptics";
@@ -222,7 +223,7 @@ export function ServerInviteScreen() {
                 { value: "admin", label: t(SERVER_ROLE_LABEL_KEYS.admin) },
               ]}
               enabled={!action.isPending}
-              dark={theme === "dark"}
+              dark={isDarkTheme(theme)}
               label={t("mobile.server.members.role")}
               onChange={(value) => {
                 void haptics.selection();

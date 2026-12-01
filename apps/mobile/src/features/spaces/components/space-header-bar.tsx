@@ -14,6 +14,7 @@ import { useUniwind } from "uniwind";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { requestHomeSearch } from "@/features/search/model/home-search-request";
 import { useAppDrawer } from "@/features/servers/components/app-drawer-shell";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -206,7 +207,7 @@ export function SpaceHeaderBar({
             </Pressable>
           ) : (
             <MenuView
-              colorScheme={theme === "dark" ? "dark" : "light"}
+              colorScheme={isDarkTheme(theme) ? "dark" : "light"}
               actions={createActions}
               onPressAction={({ nativeEvent }) => handleCreateAction(nativeEvent.event)}
             >
@@ -223,7 +224,7 @@ export function SpaceHeaderBar({
 
           {overflowActions && overflowActions.length > 0 && onOverflowAction ? (
             <MenuView
-              colorScheme={theme === "dark" ? "dark" : "light"}
+              colorScheme={isDarkTheme(theme) ? "dark" : "light"}
               actions={overflowActions}
               onPressAction={({ nativeEvent }) => onOverflowAction(nativeEvent.event)}
             >

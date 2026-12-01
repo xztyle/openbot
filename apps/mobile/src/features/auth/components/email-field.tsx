@@ -20,6 +20,8 @@ interface EmailFieldProps {
   /** The field stays mounted and only shows or hides, so focus never waits for a mount. */
   visible: boolean;
   reduced: boolean;
+  /** `server`: the address of the server, which takes a web address keyboard. */
+  kind?: "email" | "server";
 }
 
 /** The email field of the email step. A lavender ring marks focus; a red ring marks an error. */
@@ -35,6 +37,7 @@ export function EmailField({
   editable,
   visible,
   reduced,
+  kind = "email",
 }: EmailFieldProps) {
   const colors = useSignInColors();
   const [focused, setFocused] = useState(false);
@@ -75,13 +78,13 @@ export function EmailField({
           placeholder={placeholder}
           placeholderTextColor={colors.muted}
           accessibilityLabel={label}
-          keyboardType="email-address"
+          keyboardType={kind === "server" ? "url" : "email-address"}
           autoCapitalize="none"
-          autoComplete="email"
-          textContentType="emailAddress"
+          autoComplete={kind === "server" ? "url" : "email"}
+          textContentType={kind === "server" ? "URL" : "emailAddress"}
           autoCorrect={false}
           spellCheck={false}
-          returnKeyType="send"
+          returnKeyType={kind === "server" ? "next" : "send"}
           submitBehavior="submit"
           maxLength={INPUT_LIMITS.email}
           {...selectionColorProps(colors.brand)}

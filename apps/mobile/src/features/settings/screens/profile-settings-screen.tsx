@@ -152,6 +152,29 @@ export function ProfileSettingsScreen() {
           </Typography.Paragraph>
         </SettingsRow>
       </SettingsSection>
+      <SettingsSection title={t("mobile.settings.profile.server")}>
+        <SettingsRow>
+          <Typography.Paragraph selectable className="text-grouped-secondary">
+            {new URL(session.apiUrl).host}
+          </Typography.Paragraph>
+        </SettingsRow>
+        <SettingsRow
+          disabled={busy}
+          onPress={() =>
+            // Atelier uses one server. Another server is a new sign-in, not a switch inside the app.
+            Alert.alert(t("mobile.settings.profile.switchServerTitle"), t("mobile.settings.profile.switchServerBody"), [
+              { text: t("common.cancel"), style: "cancel" },
+              {
+                text: t("mobile.settings.profile.switchServer"),
+                style: "destructive",
+                onPress: () => void perform("sign-out", signOut),
+              },
+            ])
+          }
+        >
+          <Typography.Paragraph>{t("mobile.settings.profile.switchServer")}</Typography.Paragraph>
+        </SettingsRow>
+      </SettingsSection>
       <SettingsSection title={t("mobile.settings.profile.security")}>
         <SettingsRow disabled={busy} onPress={() => router.push("/settings/sessions")}>
           <Typography.Paragraph>{t("mobile.settings.profile.accountSessions")}</Typography.Paragraph>

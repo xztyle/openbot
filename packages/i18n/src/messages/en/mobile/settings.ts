@@ -161,6 +161,10 @@ export const messages = defineMessages("mobile.settings", {
   "mobile.settings.profile.security": "Security",
   "mobile.settings.profile.accountSessions": "Account sessions",
   "mobile.settings.profile.signOutTitle": "Sign out?",
-  "mobile.settings.profile.signOutBody": "Reconnect by scanning a new code from Atelier on your desktop.",
+  "mobile.settings.profile.signOutBody": "Sign in again with your email or a code from Atelier on your computer.",
   "mobile.settings.profile.signOut": "Sign out",
+  "mobile.settings.profile.server": "Server",
+  "mobile.settings.profile.switchServer": "Switch server",
+  "mobile.settings.profile.switchServerTitle": "Switch server?",
+  "mobile.settings.profile.switchServerBody": "Atelier works with one server at a time. To use another one, you sign out here and sign in again with the other server's address.",
 });

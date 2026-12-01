@@ -167,6 +167,10 @@ export const messages = {
   "mobile.settings.profile.security": "Seguridad",
   "mobile.settings.profile.accountSessions": "Sesiones de la cuenta",
   "mobile.settings.profile.signOutTitle": "¿Cerrar sesión?",
-  "mobile.settings.profile.signOutBody": "Vuelve a conectarte escaneando un nuevo código desde Atelier en tu equipo.",
+  "mobile.settings.profile.signOutBody": "Vuelve a entrar con tu correo o con un código de Atelier en tu ordenador.",
   "mobile.settings.profile.signOut": "Cerrar sesión",
+  "mobile.settings.profile.server": "Servidor",
+  "mobile.settings.profile.switchServer": "Cambiar de servidor",
+  "mobile.settings.profile.switchServerTitle": "¿Cambiar de servidor?",
+  "mobile.settings.profile.switchServerBody": "Atelier trabaja con un servidor a la vez. Para usar otro, cierras la sesión aquí y vuelves a entrar con la dirección del otro servidor.",
 } as const satisfies PartialTranslation<typeof source>;

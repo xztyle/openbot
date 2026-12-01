@@ -92,4 +92,7 @@ export const messages = {
   "mobile.auth.error.profileSaveFailed": "No se pudo guardar tu perfil. Comprueba tu conexión e inténtalo de nuevo.",
   "mobile.auth.error.signOutUnconfirmed":
     "No se pudo confirmar el cierre de sesión. Comprueba tu conexión e inténtalo de nuevo.",
+  "mobile.auth.server.label": "Dirección del servidor",
+  "mobile.auth.server.placeholder": "bots.ejemplo.com",
+  "mobile.auth.server.invalid": "Escribe la dirección de tu servidor de Atelier, por ejemplo bots.ejemplo.com.",
 } as const satisfies PartialTranslation<typeof source>;

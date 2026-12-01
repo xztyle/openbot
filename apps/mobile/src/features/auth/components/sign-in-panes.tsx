@@ -373,6 +373,21 @@ export function EmailPane({
       </PaneItem>
       <PaneItem index={2} motion={motion} className="mt-5">
         <EmailField
+          kind="server"
+          value={signIn.server}
+          onChangeText={signIn.setServer}
+          onSubmit={() => focusInput(emailInput)}
+          placeholder={t("mobile.auth.server.placeholder")}
+          label={t("mobile.auth.server.label")}
+          invalid={signIn.emailIssue?.code === "invalid_server"}
+          rejection={signIn.rejection}
+          editable={!sending}
+          visible
+          reduced={reduced}
+        />
+      </PaneItem>
+      <PaneItem index={2} motion={motion} className="mt-2.5">
+        <EmailField
           ref={emailInput}
           value={signIn.email}
           onChangeText={signIn.setEmail}
@@ -517,3 +532,8 @@ export function CodePane({
 
 /** The help rises with the block's own move. */
 export const HELP_MOVE = { duration: BLOUB_MOVE_MS, easing: SPLASH_EASE_IN_OUT };
+
+/** Moves focus to the next field of the email step. */
+function focusInput(input: Ref<TextInputInstance>) {
+  if (input && typeof input === "object" && "current" in input) input.current?.focus();
+}

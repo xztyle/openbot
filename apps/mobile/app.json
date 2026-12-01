@@ -1,27 +1,25 @@
 {
   "expo": {
-    "name": "OpenBot",
-    "slug": "openbot",
+    "name": "Atelier",
+    "slug": "atelier",
     "platforms": ["ios", "android"],
     "version": "1.4.1",
     "orientation": "portrait",
     "icon": "./assets/icons/app-icon.png",
-    "scheme": "openbot",
+    "scheme": ["atelier", "openbot"],
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "run.openbot.mobile",
-      "associatedDomains": ["applinks:openbot.run"],
+      "bundleIdentifier": "com.delynith.atelier",
       "infoPlist": {
-        "NSLocalNetworkUsageDescription": "Allow OpenBot to connect to your desktop during local development.",
+        "NSLocalNetworkUsageDescription": "Allow Atelier to connect to your computer during local development.",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
         },
         "ITSAppUsesNonExemptEncryption": false
-      },
-      "icon": "./assets/icons/app-icon.icon"
+      }
     },
     "android": {
-      "package": "run.openbot.mobile",
+      "package": "com.delynith.atelier",
       "icon": "./assets/icons/app-icon.png",
       "predictiveBackGestureEnabled": false,
       "permissions": ["android.permission.CAMERA"],
@@ -40,24 +38,24 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#CDADEC",
-          "image": "./assets/splash/eyes.png",
-          "imageWidth": 240,
+          "backgroundColor": "#F6F1E7",
+          "image": "./assets/splash/atelier-light.png",
+          "imageWidth": 160,
           "resizeMode": "contain",
           "dark": {
-            "backgroundColor": "#756183",
-            "image": "./assets/splash/eyes.png"
+            "backgroundColor": "#171411",
+            "image": "./assets/splash/atelier-dark.png"
           },
           "android": {
-            "imageWidth": 188
+            "imageWidth": 160
           }
         }
       ],
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow OpenBot to use your camera to scan QR codes.",
-          "microphonePermission": "Allow OpenBot to use the microphone to dictate messages.",
+          "cameraPermission": "Allow Atelier to use your camera to scan QR codes.",
+          "microphonePermission": "Allow Atelier to use the microphone to dictate messages.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
         }
@@ -65,16 +63,16 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow OpenBot to access the photos you choose to share.",
-          "cameraPermission": "Allow OpenBot to use your camera to add photos.",
-          "microphonePermission": "Allow OpenBot to use the microphone to dictate messages."
+          "photosPermission": "Allow Atelier to access the photos you choose to share.",
+          "cameraPermission": "Allow Atelier to use your camera to add photos.",
+          "microphonePermission": "Allow Atelier to use the microphone to dictate messages."
         }
       ],
       [
         "expo-media-library",
         {
-          "photosPermission": "Allow OpenBot to access the photos you choose to share.",
-          "savePhotosPermission": "Allow OpenBot to save images and videos you download from a chat to your photo library.",
+          "photosPermission": "Allow Atelier to access the photos you choose to share.",
+          "savePhotosPermission": "Allow Atelier to save images and videos you download from a chat to your photo library.",
           "granularPermissions": ["photo"]
         }
       ],
@@ -82,7 +80,7 @@
         "expo-notifications",
         {
           "icon": "./assets/icons/notification-icon.png",
-          "color": "#6960F1"
+          "color": "#B4441F"
         }
       ],
       [
@@ -101,7 +99,7 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Allow OpenBot to use Face ID to unlock the app."
+          "faceIDPermission": "Allow Atelier to use Face ID to unlock the app."
         }
       ],
       [
@@ -119,8 +117,8 @@
         {
           "ios": {
             "enabled": true,
-            "appGroupId": "group.run.openbot.mobile",
-            "extensionBundleIdentifier": "run.openbot.mobile.ShareExtension",
+            "appGroupId": "group.com.delynith.atelier",
+            "extensionBundleIdentifier": "com.delynith.atelier.ShareExtension",
             "activationRule": {
               "supportsText": true,
               "supportsWebUrlWithMaxCount": 1,
@@ -166,13 +164,36 @@
               {
                 "fontFamily": "Inter",
                 "fontDefinitions": [
-                  { "path": "./assets/fonts/inter/Inter-Regular.ttf", "weight": 400 },
-                  { "path": "./assets/fonts/inter/Inter-Italic.ttf", "weight": 400, "style": "italic" },
-                  { "path": "./assets/fonts/inter/Inter-Medium.ttf", "weight": 500 },
-                  { "path": "./assets/fonts/inter/Inter-SemiBold.ttf", "weight": 600 },
-                  { "path": "./assets/fonts/inter/Inter-Bold.ttf", "weight": 700 },
-                  { "path": "./assets/fonts/inter/Inter-BoldItalic.ttf", "weight": 700, "style": "italic" },
-                  { "path": "./assets/fonts/inter/Inter-ExtraBold.ttf", "weight": 800 }
+                  {
+                    "path": "./assets/fonts/inter/Inter-Regular.ttf",
+                    "weight": 400
+                  },
+                  {
+                    "path": "./assets/fonts/inter/Inter-Italic.ttf",
+                    "weight": 400,
+                    "style": "italic"
+                  },
+                  {
+                    "path": "./assets/fonts/inter/Inter-Medium.ttf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "./assets/fonts/inter/Inter-SemiBold.ttf",
+                    "weight": 600
+                  },
+                  {
+                    "path": "./assets/fonts/inter/Inter-Bold.ttf",
+                    "weight": 700
+                  },
+                  {
+                    "path": "./assets/fonts/inter/Inter-BoldItalic.ttf",
+                    "weight": 700,
+                    "style": "italic"
+                  },
+                  {
+                    "path": "./assets/fonts/inter/Inter-ExtraBold.ttf",
+                    "weight": 800
+                  }
                 ]
               },
               "katex/dist/fonts/KaTeX_AMS-Regular.ttf",
@@ -195,15 +216,15 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow OpenBot to use the microphone to dictate messages.",
-          "speechRecognitionPermission": "Allow OpenBot to turn your speech into message text."
+          "microphonePermission": "Allow Atelier to use the microphone to dictate messages.",
+          "speechRecognitionPermission": "Allow Atelier to turn your speech into message text."
         }
       ],
       [
         "expo-widgets",
         {
-          "bundleIdentifier": "run.openbot.mobile.ExpoWidgetsTarget",
-          "groupIdentifier": "group.run.openbot.mobile",
+          "bundleIdentifier": "com.delynith.atelier.ExpoWidgetsTarget",
+          "groupIdentifier": "group.com.delynith.atelier",
           "enablePushNotifications": true,
           "frequentUpdates": true
         }
@@ -211,9 +232,9 @@
       [
         "./plugins/with-notification-service",
         {
-          "targetName": "OpenBotNotificationService",
-          "bundleIdentifier": "run.openbot.mobile.NotificationService",
-          "groupIdentifier": "group.run.openbot.mobile"
+          "targetName": "AtelierNotificationService",
+          "bundleIdentifier": "com.delynith.atelier.NotificationService",
+          "groupIdentifier": "group.com.delynith.atelier"
         }
       ]
     ],
@@ -223,16 +244,15 @@
     },
     "extra": {
       "router": {},
-      "eas": {
-        "projectId": "eeec730f-c8f4-42c0-a750-64df8af14940"
+      "atelier": {
+        "defaultServer": "bots.delynith.com"
       }
     },
-    "owner": "openbot",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
     "updates": {
-      "url": "https://u.expo.dev/eeec730f-c8f4-42c0-a750-64df8af14940"
+      "enabled": false
     }
   }
 }

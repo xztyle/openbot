@@ -114,10 +114,37 @@ async function redeemMobileConnectSession(value: string): Promise<MobileSession>
   return session;
 }
 
+/**
+ * The account service of the one server that the person signs in to, from the server address of the
+ * first screen. Atelier connects to one server; another server means signing out and in again.
+ */
+let selectedAccountApiUrl: string | null = null;
+
+/**
+ * Picks the server for the email sign-in from what the person typed: `bots.example.com`, or a full
+ * address. Answers the account service address, or `null` when the address cannot be one.
+ */
+export function selectMobileAccountServer(address: string): string | null {
+  const trimmed = address.trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let origin: string;
+  try {
+    origin = new URL(withScheme).origin;
+  } catch {
+    return null;
+  }
+  const apiUrl = normalizeAccountApiUrl(origin);
+  if (apiUrl) selectedAccountApiUrl = apiUrl;
+  return apiUrl;
+}
+
 /** The account service for email sign-in. A development build can name a local one. */
 function mobileAccountApiUrl(): string {
   const override = process.env.EXPO_PUBLIC_OPENBOT_API_URL;
-  return (override && __DEV__ && normalizeAccountApiUrl(override)) || OPENBOT_CONTROL_PLANE_ORIGIN;
+  return (
+    (override && __DEV__ && normalizeAccountApiUrl(override)) || selectedAccountApiUrl || OPENBOT_CONTROL_PLANE_ORIGIN
+  );
 }
 
 export interface MobileEmailChallenge {

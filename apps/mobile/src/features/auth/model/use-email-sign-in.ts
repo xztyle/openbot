@@ -8,9 +8,11 @@ import {
   type MobileEmailChallenge,
   MobileEmailSignInError,
   type MobileSession,
+  selectMobileAccountServer,
   startMobileEmailSignIn,
   verifyMobileEmailCode,
 } from "@/features/auth/api/mobile-auth";
+import { defaultServerAddress } from "@/shared/lib/app-identity";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -79,6 +81,8 @@ export function useEmailSignIn({
   const { t, errorMessage } = useText();
   const [step, setStep] = useState<SignInStep>("options");
 
+  // Atelier signs in to one server: its address picks the account service that sends the code.
+  const [server, setServer] = useState(defaultServerAddress);
   const [email, setEmail] = useState("");
   const [emailIssue, setEmailIssue] = useState<SignInIssue | null>(null);
   const [challenge, setChallenge] = useState<MobileEmailChallenge | null>(null);
@@ -120,6 +124,11 @@ export function useEmailSignIn({
   async function requestCode(kind: "send" | "resend") {
     if (pending) return;
     if (kind === "send" && retryIn > 0) return;
+    if (!selectMobileAccountServer(server)) {
+      setEmailIssue({ message: t("mobile.auth.server.invalid"), code: "invalid_server" });
+      reject();
+      return;
+    }
     const address = normalizeEmailAddress(email);
     if (!address) {
       setEmailIssue({ message: t("mobile.auth.email.error.invalidEmail"), code: "invalid_email" });
@@ -235,6 +244,12 @@ export function useEmailSignIn({
     step,
     openEmail: () => go("email"),
     back: () => void back(),
+    server,
+    setServer: (value: string) => {
+      setServer(value);
+      setEmailIssue(null);
+      requestId.current = null;
+    },
     email,
     setEmail: (value: string) => {
       setEmail(value);

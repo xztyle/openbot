@@ -89,4 +89,7 @@ export const messages = defineMessages("mobile.auth", {
   "mobile.auth.error.photoConflict": "Your photo changed on another device. Try again.",
   "mobile.auth.error.profileSaveFailed": "Could not save your profile. Check your connection and try again.",
   "mobile.auth.error.signOutUnconfirmed": "Could not confirm sign-out. Check your connection and try again.",
+  "mobile.auth.server.label": "Server address",
+  "mobile.auth.server.placeholder": "bots.example.com",
+  "mobile.auth.server.invalid": "Enter the address of your Atelier server, like bots.example.com.",
 });

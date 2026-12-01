@@ -28,7 +28,7 @@ import { ChatLinkPressable } from "@/features/agents/components/chat-link-pressa
 import { ChatZoomSource } from "@/features/agents/components/chat-zoom-source";
 import { useWaitingChannel } from "@/features/channels/components/use-waiting-channel";
 import { useAgentWaitReason } from "@/features/workspace/components/use-agent-activity";
-import { useAgentUnread } from "@/features/workspace/components/use-live-workspace";
+import { useAgentFailedTurn, useAgentUnread } from "@/features/workspace/components/use-live-workspace";
 import { type MobileAgent, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { canToggleAgentPin } from "@/features/workspace/model/agent-pins";
 import { isAndroid } from "@/shared/lib/platform";
@@ -117,6 +117,7 @@ export const AgentListRow = memo(function AgentListRow({ agent, leftInset = 20, 
     : lastMessage;
   const isUnread = useAgentUnread(agent.id);
   const waitReason = useAgentWaitReason(agent.id);
+  const hasFailedTurn = Boolean(useAgentFailedTurn(agent.serverId, agent.id));
   const isUnpinTarget = transition?.chatId === agent.id && transition.target === "row";
   const bloub = (
     <BloubAvatar
@@ -183,6 +184,10 @@ export const AgentListRow = memo(function AgentListRow({ agent, leftInset = 20, 
                 </Typography.Paragraph>
                 {waitReason ? (
                   <AgentWaitChip reason={waitReason} />
+                ) : hasFailedTurn ? (
+                  <Typography.Paragraph className="text-danger-text" style={typeScale.caption}>
+                    {t("mobile.workspace.status.failedTurn")}
+                  </Typography.Paragraph>
                 ) : (
                   <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                     {agent.updatedLabel}

@@ -102,6 +102,7 @@ import type { RemoteConnectionFailure, RemoteRecoveryStatus, RemoteTeamDirectory
 import type { PlanLimits } from "@openbot/team-client/plan-limits";
 import type { RemoteFileUpload } from "@openbot/team-client/remote-peer";
 import type { MessagingConnectorPage } from "@openbot/team-client/team-admin-requests";
+import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
 import type { MobileBrowserTab } from "@/features/browser/model/browser-tabs";
 import type { BrowserViewBridgeEvent, RemoteBrowserViewSession } from "@/features/browser/model/browser-view-bridge";
 import type { MobileChannelStore } from "@/features/channels/model/channel-store";
@@ -621,6 +622,18 @@ export interface MobileWorkspaceContextValue {
   /** Marks every unread chat of the active server read. It rejects when a chat stays unread. */
   markAllRead: () => Promise<void>;
   toggleAgentPin: (agentId: string) => ToggleAgentPinResult;
+  /** Bound Team API requester for a server (defaults to the active server). */
+  teamApi: (serverId?: string) => TeamApiRequest;
+  /** Whether a server advertised `capability`. */
+  hasServerCapability: (serverId: string, capability: string) => boolean;
+  /** Whether a server advertised `fork-host-v1`. */
+  isForkHost: (serverId?: string) => boolean;
+  /** Acknowledges an unacknowledged failed turn on the host and clears its local badge. */
+  acknowledgeAgentFailure: (agentId: string, turnId: string, serverId?: string) => Promise<void>;
+  /** Clears a conversation error banner for an agent chat. */
+  dismissConversationError: (serverId: string, agentId: string) => void;
+  /** Clears a server-wide error banner. */
+  dismissServerError: (serverId: string) => void;
 }
 
 /**

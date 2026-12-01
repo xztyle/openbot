@@ -37,4 +37,9 @@ export const messages = {
   "mobile.workspace.error.connectFailed": "服务器连接失败。",
   "mobile.workspace.error.disconnectFailed": "服务器未能干净地断开连接。",
   "mobile.workspace.error.queueEditRejected": "主机未接受这次编辑。",
+  "mobile.workspace.status.updating": "正在更新服务器…",
+  "mobile.workspace.status.updatingVersion": "正在更新至 {version}…",
+  "mobile.workspace.status.waitingRestart": "已安排重启",
+  "mobile.workspace.status.providerBlocked": "服务商需要处理",
+  "mobile.workspace.status.failedTurn": "回复失败",
 } as const satisfies PartialTranslation<typeof source>;

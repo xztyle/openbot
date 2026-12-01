@@ -11,17 +11,30 @@ const zoneParts = new Map<string, Intl.DateTimeFormat>();
 function partsFormat(timeZone: string): Intl.DateTimeFormat {
   const cached = zoneParts.get(timeZone);
   if (cached) return cached;
-  const created = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    calendar: "gregory",
-    numberingSystem: "latn",
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  let created: Intl.DateTimeFormat;
+  try {
+    created = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      calendar: "gregory",
+      numberingSystem: "latn",
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    created = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour12: false,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
   zoneParts.set(timeZone, created);
   return created;
 }
@@ -43,7 +56,8 @@ function wallClock(instant: Date, timeZone: string): WallClock {
     year: values.year ?? 1970,
     month: values.month ?? 1,
     day: values.day ?? 1,
-    hour: values.hour ?? 0,
+    // `hour12: false` in some ICU builds formats midnight as 24.
+    hour: (values.hour ?? 0) % 24,
     minute: values.minute ?? 0,
   };
 }

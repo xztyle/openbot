@@ -205,4 +205,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "Jemand hat dieses Mitglied gleichzeitig geändert. Lade die Mitglieder neu und versuche es erneut.",
   "error.remote.controlNotAllowed": "Der Eigentümer dieses Computers erlaubt deiner Rolle keine Fernsteuerung.",
+  "error.remote.invalidAgent": "Der Server hat einen ungültigen Agenten zurückgegeben.",
+  "error.remote.invalidAgentList": "Der Server hat eine ungültige Agentenliste zurückgegeben.",
+  "error.remote.invalidReadStates": "Der Server hat ungültige Lesestände zurückgegeben.",
+  "error.remote.invalidReadState": "Der Server hat einen ungültigen Lesestand zurückgegeben.",
+  "error.remote.invalidSectionLayout": "Der Server hat ein ungültiges Abschnittslayout zurückgegeben.",
+  "error.remote.invalidConversation": "Der Server hat eine ungültige Unterhaltung zurückgegeben.",
+  "error.remote.invalidConversationMessage": "Der Server hat eine ungültige Nachricht zurückgegeben.",
+  "error.remote.invalidConversationPage": "Der Server hat eine ungültige Unterhaltungsseite zurückgegeben.",
+  "error.remote.invalidSearchResults": "Der Server hat ungültige Suchergebnisse zurückgegeben.",
+  "error.remote.noAgentDelivery": "Der Host hat keine Zustellung für diesen Agenten zurückgegeben.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -197,4 +197,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "Ktoś inny zmienił tego członka w tym samym czasie. Wczytaj członków ponownie i spróbuj jeszcze raz.",
   "error.remote.controlNotAllowed": "Właściciel tego komputera nie pozwala twojej roli na sterowanie nim.",
+  "error.remote.invalidAgent": "Serwer zwrócił nieprawidłowego agenta.",
+  "error.remote.invalidAgentList": "Serwer zwrócił nieprawidłową listę agentów.",
+  "error.remote.invalidReadStates": "Serwer zwrócił nieprawidłowe stany odczytu.",
+  "error.remote.invalidReadState": "Serwer zwrócił nieprawidłowy stan odczytu.",
+  "error.remote.invalidSectionLayout": "Serwer zwrócił nieprawidłowy układ sekcji.",
+  "error.remote.invalidConversation": "Serwer zwrócił nieprawidłową rozmowę.",
+  "error.remote.invalidConversationMessage": "Serwer zwrócił nieprawidłową wiadomość.",
+  "error.remote.invalidConversationPage": "Serwer zwrócił nieprawidłową stronę rozmowy.",
+  "error.remote.invalidSearchResults": "Serwer zwrócił nieprawidłowe wyniki wyszukiwania.",
+  "error.remote.noAgentDelivery": "Host nie zwrócił dostarczenia dla tego agenta.",
 } as const satisfies PartialTranslation<typeof source>;

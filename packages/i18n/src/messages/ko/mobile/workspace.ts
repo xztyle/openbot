@@ -41,4 +41,9 @@ export const messages = {
   "mobile.workspace.error.connectFailed": "서버 연결에 실패했어요.",
   "mobile.workspace.error.disconnectFailed": "서버 연결이 정상적으로 해제되지 않았어요.",
   "mobile.workspace.error.queueEditRejected": "호스트가 이 수정을 수락하지 않았어요.",
+  "mobile.workspace.status.updating": "서버 업데이트 중…",
+  "mobile.workspace.status.updatingVersion": "{version}(으)로 업데이트 중…",
+  "mobile.workspace.status.waitingRestart": "재시작 예정",
+  "mobile.workspace.status.providerBlocked": "제공자 확인 필요",
+  "mobile.workspace.status.failedTurn": "응답 실패",
 } as const satisfies PartialTranslation<typeof source>;

@@ -22,6 +22,7 @@ import {
   setNotificationPermission,
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
+import { supportLog, supportLogValue } from "@/features/support/model/support-log";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { isAndroid } from "@/shared/lib/platform";
 import { pushEnvironment } from "@/shared/lib/push-environment";
@@ -81,7 +82,9 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
       (loaded) => {
         if (current) setSecret(loaded);
       },
-      () => undefined,
+      (error: unknown) => {
+        supportLog.add("warn", "app", `Push notification secret load failed: ${supportLogValue(error)}`);
+      },
     );
     return () => {
       current = false;
@@ -89,7 +92,10 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
   }, []);
 
   useEffect(() => {
-    if (native && foreground) void loadPushNotificationPreference().catch(() => undefined);
+    if (native && foreground)
+      void loadPushNotificationPreference().catch((error: unknown) => {
+        supportLog.add("warn", "app", `Push notification preference load failed: ${supportLogValue(error)}`);
+      });
   }, [foreground]);
 
   // The phone asks once. The answer can change in the phone settings while the app is away, so it is read again.
@@ -105,7 +111,9 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
       if (permission !== "granted") return;
       const device = await native.deviceToken();
       if (current) setToken(device);
-    })().catch(() => undefined);
+    })().catch((error: unknown) => {
+      supportLog.add("warn", "app", `Push notification permission or token read failed: ${supportLogValue(error)}`);
+    });
     return () => {
       current = false;
     };
@@ -129,8 +137,9 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
           };
         }),
       );
-    } catch {
+    } catch (error: unknown) {
       // Without the file the extension shows the app name only.
+      supportLog.add("warn", "app", `Push notification key file write failed: ${supportLogValue(error)}`);
     }
   }, [secret, servers]);
 
@@ -190,7 +199,12 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
             registration ? ROUTES.register : ROUTES.remove,
             registration ? { ...registration } : {},
           );
-        } catch {
+        } catch (error: unknown) {
+          supportLog.add(
+            "warn",
+            "connection",
+            `Push ${registration ? "registration" : "removal"} failed for ${serverId}: ${supportLogValue(error)}`,
+          );
           if (registered.current.get(serverId)?.key !== key) return;
           registered.current.delete(serverId);
           retry.current ??= setTimeout(() => {

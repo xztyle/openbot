@@ -125,7 +125,12 @@ function textSize(presentation: TextPresentation): number {
 function textContainerStyle(source: string, presentation: TextPresentation): TextStyle {
   const hasMention =
     chatTagReferences(source).some(
-      (reference) => reference.kind === "agent" || reference.kind === "skill" || reference.kind === "mcp",
+      (reference) =>
+        reference.kind === "agent" ||
+        reference.kind === "skill" ||
+        reference.kind === "mcp" ||
+        reference.kind === "member" ||
+        reference.kind === "channel",
     ) || plainMentionParts(source, presentation.agents).some((part) => part.agent);
   // Inline math is moved down to the math axis in the same way.
   const hasMath = chatMathStart(source) !== undefined;
@@ -341,6 +346,30 @@ function SkillMention({ name, app, presentation }: { name: string; app: boolean;
   );
 }
 
+/** A member or channel reference chip (`@[Ana](member:...)` or `#[general](channel:...)`). */
+function TagReferenceMention({
+  prefix,
+  name,
+  presentation,
+}: {
+  prefix: "@" | "#";
+  name: string;
+  presentation: TextPresentation;
+}) {
+  const chip = mentionChip(presentation);
+  return (
+    <View
+      collapsable={false}
+      className="max-w-full flex-row items-center rounded-full bg-control/30 px-1.5"
+      style={chip.style}
+    >
+      <Typography type={presentation.type} style={chip.label} className="shrink">
+        {`${prefix}${name}`}
+      </Typography>
+    </View>
+  );
+}
+
 function openMessageLink(url: string): void {
   void haptics.impact("soft");
   void Linking.openURL(url).catch((error: unknown) => {
@@ -377,6 +406,17 @@ function inline(tokens: Token[], parentPresentation: TextPresentation): ReactNod
           key={offset}
           name={reference?.name ?? ""}
           app={reference?.kind === "mcp"}
+          presentation={presentation}
+        />
+      );
+    }
+    if (token.type === "memberMention" || token.type === "channelMention") {
+      const reference = chatTagReferences(token.raw)[0];
+      return (
+        <TagReferenceMention
+          key={offset}
+          prefix={token.type === "channelMention" ? "#" : "@"}
+          name={reference?.name ?? ""}
           presentation={presentation}
         />
       );
@@ -531,6 +571,14 @@ function selectableInline(tokens: Token[], presentation: TextPresentation, segme
       inlineView(
         <SkillMention key={offset} name={name} app={reference?.kind === "mcp"} presentation={presentation} />,
         `@${name}`,
+      );
+    } else if (token.type === "memberMention" || token.type === "channelMention") {
+      const reference = chatTagReferences(token.raw)[0];
+      const name = reference?.name ?? "";
+      const prefix = token.type === "channelMention" ? "#" : "@";
+      inlineView(
+        <TagReferenceMention key={offset} prefix={prefix} name={name} presentation={presentation} />,
+        `${prefix}${name}`,
       );
     } else if (token.type === "br") {
       text("\n");

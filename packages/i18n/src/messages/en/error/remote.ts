@@ -197,4 +197,14 @@ export const messages = defineMessages("error.remote", {
   "error.remote.membershipChanged":
     "Someone changed this member at the same time. Load the members again and try again.",
   "error.remote.controlNotAllowed": "The owner of this computer does not let your role control it.",
+  "error.remote.invalidAgent": "The server returned an invalid agent.",
+  "error.remote.invalidAgentList": "The server returned an invalid agent list.",
+  "error.remote.invalidReadStates": "The server returned invalid read states.",
+  "error.remote.invalidReadState": "The server returned an invalid read state.",
+  "error.remote.invalidSectionLayout": "The server returned an invalid section layout.",
+  "error.remote.invalidConversation": "The server returned an invalid conversation.",
+  "error.remote.invalidConversationMessage": "The server returned an invalid conversation message.",
+  "error.remote.invalidConversationPage": "The server returned an invalid conversation page.",
+  "error.remote.invalidSearchResults": "The server returned invalid search results.",
+  "error.remote.noAgentDelivery": "The host returned no delivery for this agent.",
 });

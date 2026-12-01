@@ -40,4 +40,9 @@ export const messages = {
   "mobile.workspace.error.connectFailed": "サーバーへの接続に失敗しました。",
   "mobile.workspace.error.disconnectFailed": "サーバーの切断が正常に完了しませんでした。",
   "mobile.workspace.error.queueEditRejected": "ホストはこの編集を受け付けませんでした。",
+  "mobile.workspace.status.updating": "サーバーを更新中…",
+  "mobile.workspace.status.updatingVersion": "{version} に更新中…",
+  "mobile.workspace.status.waitingRestart": "再起動予定",
+  "mobile.workspace.status.providerBlocked": "プロバイダーの確認が必要",
+  "mobile.workspace.status.failedTurn": "応答失敗",
 } as const satisfies PartialTranslation<typeof source>;

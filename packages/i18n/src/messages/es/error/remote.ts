@@ -200,4 +200,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "Otra persona cambió este miembro al mismo tiempo. Vuelve a cargar los miembros e inténtalo de nuevo.",
   "error.remote.controlNotAllowed": "El propietario de este equipo no permite que tu rol lo controle.",
+  "error.remote.invalidAgent": "El servidor devolvió un agente no válido.",
+  "error.remote.invalidAgentList": "El servidor devolvió una lista de agentes no válida.",
+  "error.remote.invalidReadStates": "El servidor devolvió estados de lectura no válidos.",
+  "error.remote.invalidReadState": "El servidor devolvió un estado de lectura no válido.",
+  "error.remote.invalidSectionLayout": "El servidor devolvió una distribución de secciones no válida.",
+  "error.remote.invalidConversation": "El servidor devolvió una conversación no válida.",
+  "error.remote.invalidConversationMessage": "El servidor devolvió un mensaje no válido.",
+  "error.remote.invalidConversationPage": "El servidor devolvió una página de conversación no válida.",
+  "error.remote.invalidSearchResults": "El servidor devolvió resultados de búsqueda no válidos.",
+  "error.remote.noAgentDelivery": "El host no devolvió ninguna entrega para este agente.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -76,4 +76,9 @@ export const messages = {
   "mobile.workspace.needsYou.ongoing.waiting": "Te necesitan: {count}",
   "mobile.workspace.needsYou.footer": "Te necesitan: {count}",
   "mobile.workspace.needsYou.ongoing.channel": "Agentes trabajando",
+  "mobile.workspace.status.updating": "Actualizando servidor…",
+  "mobile.workspace.status.updatingVersion": "Actualizando a {version}…",
+  "mobile.workspace.status.waitingRestart": "Reinicio programado",
+  "mobile.workspace.status.providerBlocked": "El proveedor requiere atención",
+  "mobile.workspace.status.failedTurn": "Error en turno",
 } as const satisfies PartialTranslation<typeof source>;

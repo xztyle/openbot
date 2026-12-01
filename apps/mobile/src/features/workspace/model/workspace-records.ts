@@ -16,6 +16,7 @@ import {
 } from "@openbot/contracts/ipc";
 import { isBoolean, isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
+import { sourceText } from "@openbot/i18n/source";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 
@@ -74,7 +75,7 @@ export function decodeAgent(value: unknown): RemoteAgent {
     !isString(value.avatarSeed) ||
     (value.avatarHue !== null && !isAvatarHue(value.avatarHue))
   ) {
-    throw new Error("The server returned an invalid agent.");
+    throw new Error(sourceText("error.remote.invalidAgent"));
   }
   return {
     id: value.id,
@@ -104,7 +105,7 @@ export function decodeAgent(value: unknown): RemoteAgent {
  * host does not keep the phone from loading the others. `onSkipped` counts the ones left out.
  */
 export function decodeAgentSummaries(value: unknown, onSkipped?: (count: number) => void): RemoteAgent[] {
-  if (!Array.isArray(value)) throw new Error("The server returned an invalid agent list.");
+  if (!Array.isArray(value)) throw new Error(sourceText("error.remote.invalidAgentList"));
   const agents = value.flatMap((item) => {
     try {
       return [decodeAgent(item)];
@@ -117,7 +118,7 @@ export function decodeAgentSummaries(value: unknown, onSkipped?: (count: number)
 }
 
 export function decodeConversationReads(value: unknown): Record<string, { unreadCount: number }> {
-  if (!isDynamicRecord(value)) throw new Error("The server returned invalid read states.");
+  if (!isDynamicRecord(value)) throw new Error(sourceText("error.remote.invalidReadStates"));
   const reads: Record<string, { unreadCount: number }> = {};
   for (const [agentId, readState] of Object.entries(value)) {
     if (
@@ -126,7 +127,7 @@ export function decodeConversationReads(value: unknown): Record<string, { unread
       !Number.isSafeInteger(readState.unreadCount) ||
       readState.unreadCount < 0
     ) {
-      throw new Error("The server returned an invalid read state.");
+      throw new Error(sourceText("error.remote.invalidReadState"));
     }
     reads[agentId] = { unreadCount: readState.unreadCount };
   }
@@ -151,6 +152,6 @@ export function updateAgentPayload(input: UpdateAgentInput): TeamProtocolV2Json 
 }
 
 export function decodeSidebarLayout(value: unknown): SidebarLayoutSnapshot {
-  if (!isSidebarLayoutSnapshot(value)) throw new Error("The server returned an invalid section layout.");
+  if (!isSidebarLayoutSnapshot(value)) throw new Error(sourceText("error.remote.invalidSectionLayout"));
   return value;
 }

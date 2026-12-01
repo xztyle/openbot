@@ -6,7 +6,11 @@ import { useChannels } from "@/features/channels/components/use-channels";
 import { PinnedCards } from "@/features/needs-you/components/pinned-cards";
 import { useAgentViewOnly } from "@/features/servers/model/use-server-roles";
 import { useAgentActivity } from "@/features/workspace/components/use-agent-activity";
-import { useApprovalRequests } from "@/features/workspace/components/use-live-workspace";
+import {
+  useAgentFailedTurn,
+  useApprovalRequests,
+  useConversationError,
+} from "@/features/workspace/components/use-live-workspace";
 import {
   type MobileAgent,
   useMobileWorkspaceReader,
@@ -17,6 +21,7 @@ import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
 import { chatRowIndex, latestReadableMessage, projectChatMessages, withFailureReasons } from "../model/chat-messages";
 import { useAgentMentionSkills } from "../model/use-agent-mention-skills";
+import { ChatErrorBanner } from "./chat-error-banner";
 import { ChatTaskRows, useOpenAgentTasks } from "./chat-task-rows";
 import { ChatView } from "./chat-view";
 import { useChatQueue } from "./use-chat-queue";
@@ -204,6 +209,16 @@ export function MobileChatView({
     respondToPrompt,
   );
   const workActivity = workChannel ? liveActivity : undefined;
+  const failedTurnId = useAgentFailedTurn(agent.serverId, agent.id);
+  const conversationError = useConversationError(agent.serverId, agent.id);
+  const dismissError = useCallback(
+    () => workspace().dismissConversationError(agent.serverId, agent.id),
+    [workspace, agent.serverId, agent.id],
+  );
+  const acknowledgeFailure = useCallback(
+    (turnId: string) => void workspace().acknowledgeAgentFailure(agent.id, turnId, agent.serverId),
+    [workspace, agent.id, agent.serverId],
+  );
   // One element while its inputs stay, so a new render of this screen does not draw the list again.
   const activityAccessory = useMemo(
     () => (
@@ -212,10 +227,28 @@ export function MobileChatView({
           <ChatChannelWorkRow channel={workChannel} activity={workActivity} serverId={agent.serverId} />
         ) : null}
         <ChatTaskRows tasks={tasks} serverId={agent.serverId} />
+        <ChatErrorBanner
+          error={conversationError}
+          failedTurnId={failedTurnId}
+          onDismissError={dismissError}
+          onAcknowledgeFailure={acknowledgeFailure}
+        />
         <PinnedCards serverId={agent.serverId} agentId={agent.id} canAnswer={showsOnline(server) && !viewOnly} />
       </>
     ),
-    [workChannel, workActivity, tasks, agent.serverId, agent.id, server, viewOnly],
+    [
+      workChannel,
+      workActivity,
+      tasks,
+      conversationError,
+      failedTurnId,
+      dismissError,
+      acknowledgeFailure,
+      agent.serverId,
+      agent.id,
+      server,
+      viewOnly,
+    ],
   );
   return (
     <ChatView

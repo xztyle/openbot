@@ -72,4 +72,9 @@ export const messages = defineMessages("mobile.workspace", {
   "mobile.workspace.needsYou.ongoing.waiting": "Need you: {count}",
   "mobile.workspace.needsYou.footer": "Needs you: {count}",
   "mobile.workspace.needsYou.ongoing.channel": "Agents working",
+  "mobile.workspace.status.updating": "Updating server…",
+  "mobile.workspace.status.updatingVersion": "Updating to {version}…",
+  "mobile.workspace.status.waitingRestart": "Restart scheduled",
+  "mobile.workspace.status.providerBlocked": "Provider needs attention",
+  "mobile.workspace.status.failedTurn": "Turn failed",
 });

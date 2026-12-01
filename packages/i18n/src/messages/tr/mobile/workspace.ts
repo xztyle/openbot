@@ -39,4 +39,9 @@ export const messages = {
   "mobile.workspace.error.connectFailed": "Sunucu bağlantısı başarısız oldu.",
   "mobile.workspace.error.disconnectFailed": "Sunucu bağlantısı temiz bir şekilde kesilemedi.",
   "mobile.workspace.error.queueEditRejected": "Ana makine bu düzenlemeyi kabul etmedi.",
+  "mobile.workspace.status.updating": "Sunucu güncelleniyor…",
+  "mobile.workspace.status.updatingVersion": "{version} sürümüne güncelleniyor…",
+  "mobile.workspace.status.waitingRestart": "Yeniden başlatma planlandı",
+  "mobile.workspace.status.providerBlocked": "Sağlayıcı kontrol gerektiriyor",
+  "mobile.workspace.status.failedTurn": "Tur başarısız",
 } as const satisfies PartialTranslation<typeof source>;

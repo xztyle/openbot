@@ -93,7 +93,9 @@ import { ChatImageViewerProvider, isViewableImage } from "./chat-image-viewer";
 import { ChatMessageActions } from "./chat-message-actions";
 import { ChatMessageGesture } from "./chat-message-gesture";
 import { ChatOutboxStatus, OutboxMessageMenu, type OutboxRowStatus } from "./chat-outbox-status";
+import { ChatPortfolioCard } from "./chat-portfolio-card";
 import { ChatSelectableText } from "./chat-selectable-text";
+import { ChatSystemMarkerRow } from "./chat-system-marker";
 import { ChatThreadReplies } from "./chat-thread-replies";
 import { HistoryShownContext } from "./use-history-shown";
 import { useReplyHaptics } from "./use-reply-haptics";
@@ -554,6 +556,8 @@ const MessageRow = memo(function MessageRow({
       <RoutineMarkerRow key={message.id} message={message} muted={muted} />
     ) : message.kind === "context-reset" ? (
       <ContextResetMarkerRow key={message.id} muted={muted} />
+    ) : message.kind === "system-marker" ? (
+      <ChatSystemMarkerRow key={message.id} marker={message.marker} muted={muted} />
     ) : message.kind === "exchange-group" ? (
       <ChatExchangeGroup key={message.id} group={message} agents={agents} agentsById={agentsById} muted={muted} />
     ) : message.kind === "exchange" || message.kind === "channel-routing" ? (
@@ -577,7 +581,11 @@ const MessageRow = memo(function MessageRow({
         className={
           message.author === "user" ? "max-w-full items-end self-end gap-2" : "max-w-full items-start self-start gap-2"
         }
-        style={[{ borderCurve: "circular" }, isFirstUser ? firstMessageStyle : undefined]}
+        style={[
+          { borderCurve: "circular" },
+          isFirstUser ? firstMessageStyle : undefined,
+          message.cancelled ? { opacity: 0.6 } : undefined,
+        ]}
       >
         {memberColor && message.sender ? (
           <Typography.Paragraph type="body-xs" className="shrink px-1" numberOfLines={1} style={{ color: memberColor }}>
@@ -687,6 +695,7 @@ const MessageRow = memo(function MessageRow({
             </View>
           </ChatBubble>
         ) : null}
+        {message.cardId ? <ChatPortfolioCard cardId={message.cardId} serverId={serverId} canSend={canSend} /> : null}
       </Animated.View>
     );
   if (message.kind !== "message") return rendered;
@@ -742,6 +751,11 @@ const MessageRow = memo(function MessageRow({
       ) : (
         rendered
       )}
+      {message.author === "user" && message.cancelled ? (
+        <Typography.Paragraph type="body-xs" className="self-end px-1 text-muted">
+          {t("mobile.chat.cancelled")}
+        </Typography.Paragraph>
+      ) : null}
       {message.author === "user" && message.status === "failed" ? <TurnFailure reason={message.failureReason} /> : null}
       {outbox ? <ChatOutboxStatus status={outbox} /> : null}
       {bubble ? (

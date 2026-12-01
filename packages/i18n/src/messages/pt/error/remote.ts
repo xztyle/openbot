@@ -207,4 +207,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "Outra pessoa alterou este membro ao mesmo tempo. Carregue os membros novamente e tente de novo.",
   "error.remote.controlNotAllowed": "O proprietário deste computador não permite que sua função o controle.",
+  "error.remote.invalidAgent": "O servidor retornou um agente inválido.",
+  "error.remote.invalidAgentList": "O servidor retornou uma lista de agentes inválida.",
+  "error.remote.invalidReadStates": "O servidor retornou estados de leitura inválidos.",
+  "error.remote.invalidReadState": "O servidor retornou um estado de leitura inválido.",
+  "error.remote.invalidSectionLayout": "O servidor retornou um layout de seções inválido.",
+  "error.remote.invalidConversation": "O servidor retornou uma conversa inválida.",
+  "error.remote.invalidConversationMessage": "O servidor retornou uma mensagem de conversa inválida.",
+  "error.remote.invalidConversationPage": "O servidor retornou uma página de conversa inválida.",
+  "error.remote.invalidSearchResults": "O servidor retornou resultados de busca inválidos.",
+  "error.remote.noAgentDelivery": "O computador anfitrião não retornou entrega para este agente.",
 } as const satisfies PartialTranslation<typeof source>;

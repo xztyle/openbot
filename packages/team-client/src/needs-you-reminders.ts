@@ -143,17 +143,28 @@ function clockMinutes(value: string): number | null {
 
 /** The minute of the day of `at` in `timeZone` (the runtime's zone when absent), or `null`. */
 function minuteOfDay(at: number, timeZone: string | undefined): number | null {
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-      ...(timeZone ? { timeZone } : {}),
-    }).formatToParts(new Date(at));
-    const hour = Number(parts.find((part) => part.type === "hour")?.value);
-    const minute = Number(parts.find((part) => part.type === "minute")?.value);
-    return Number.isFinite(hour) && Number.isFinite(minute) ? (hour % 24) * 60 + minute : null;
-  } catch {
-    return null;
+  const date = new Date(at);
+  for (const options of [
+    { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(timeZone ? { timeZone } : {}) },
+    { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) },
+  ] as const) {
+    try {
+      const formatter = new Intl.DateTimeFormat("en-GB", options);
+      if (typeof formatter.formatToParts === "function") {
+        const parts = formatter.formatToParts(date);
+        const hour = Number(parts.find((part) => part.type === "hour")?.value);
+        const minute = Number(parts.find((part) => part.type === "minute")?.value);
+        if (Number.isFinite(hour) && Number.isFinite(minute)) return (hour % 24) * 60 + minute;
+      }
+      const match = /(\d{1,2}):(\d{2})/.exec(formatter.format(date));
+      if (match) {
+        const hour = Number(match[1]);
+        const minute = Number(match[2]);
+        if (Number.isFinite(hour) && Number.isFinite(minute)) return (hour % 24) * 60 + minute;
+      }
+    } catch {
+      // Try the next Intl option shape; some Hermes ICU builds reject `hourCycle`.
+    }
   }
+  return timeZone ? null : date.getHours() * 60 + date.getMinutes();
 }

@@ -41,7 +41,9 @@
     "./agent-tasks": "./src/agent-tasks.ts",
     "./event-checks-api": "./src/event-checks-api.ts",
     "./event-check-templates-api": "./src/event-check-templates-api.ts",
-    "./event-check-schedule": "./src/event-check-schedule.ts"
+    "./event-check-schedule": "./src/event-check-schedule.ts",
+    "./chat-action-marker": "./src/chat-action-marker.ts",
+    "./portfolio-port": "./src/portfolio-port.ts"
   },
   "scripts": {
     "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"

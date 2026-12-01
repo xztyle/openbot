@@ -57,6 +57,26 @@ const markdown = new Marked({
           return { type: "skillMention", raw: source.slice(0, reference.end) };
       },
     },
+    {
+      name: "memberMention",
+      level: "inline",
+      start: (source) => source.indexOf("@["),
+      tokenizer(source) {
+        const reference = chatTagReferences(source)[0];
+        if (reference?.start === 0 && reference.kind === "member")
+          return { type: "memberMention", raw: source.slice(0, reference.end) };
+      },
+    },
+    {
+      name: "channelMention",
+      level: "inline",
+      start: (source) => source.indexOf("#["),
+      tokenizer(source) {
+        const reference = chatTagReferences(source)[0];
+        if (reference?.start === 0 && reference.kind === "channel")
+          return { type: "channelMention", raw: source.slice(0, reference.end) };
+      },
+    },
   ],
 });
 

@@ -24,6 +24,7 @@ import { EVENT_CHECK_API_CAPABILITY } from "@openbot/contracts/team-protocol/eve
 import { EVENT_CHECKS_CAPABILITY } from "@openbot/contracts/team-protocol/event-checks-v1";
 import { EVENTS_CAPABILITY } from "@openbot/contracts/team-protocol/events-v1";
 import { FOCUS_USE_CAPABILITY, FOCUS_USE_ROUTES } from "@openbot/contracts/team-protocol/focus-use-v1";
+import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host-v1";
 import { HOST_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_MEMBER_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/host-member-update-v1";
 import { HOST_RELEASE_CAPABILITY } from "@openbot/contracts/team-protocol/host-release-v1";
@@ -88,7 +89,7 @@ import { useLiveActivity } from "@/features/live-activity/use-live-activity";
 import { usePushNotifications } from "@/features/push-notifications/use-push-notifications";
 import { QuickActionsSync } from "@/features/quick-actions/quick-actions-sync";
 import { fetch } from "@/features/support/model/logged-fetch";
-import { supportLog } from "@/features/support/model/support-log";
+import { supportLog, supportLogValue } from "@/features/support/model/support-log";
 import type { RemoteTeamTransportRef } from "@/features/workspace/components/remote-team-transport";
 import {
   ServerConnection,
@@ -226,7 +227,10 @@ function startWorkspaceReads(client: RemoteTeamTransportRef, capabilities: reado
   const hidden = readHostHiddenAgents(
     (method, path, decode, body) => client.request(method, path, decode, body),
     capabilities,
-  ).catch(() => undefined);
+  ).catch((error: unknown) => {
+    supportLog.add("warn", "connection", `Hidden agents read failed: ${supportLogValue(error)}`);
+    return undefined;
+  });
   // Reads that start before the compatibility check can lose their reader when the check fails.
   sections?.catch(() => undefined);
   agents.catch(() => undefined);
@@ -413,8 +417,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       liveState.update("unreadAgentIds", (current) => current.filter((id) => !removedAgentIds.has(id)));
       liveState.update("unreadCounts", (current) => withoutKeys(current, removedAgentIds));
       liveState.update("activityByServer", (current) => withoutKeys(current, serverIds));
+      liveState.update("failedTurnsByServer", (current) => withoutKeys(current, serverIds));
       liveState.update("approvalRequests", (current) => withoutKeys(current, serverIds));
       liveState.update("attentionItems", (current) => withoutKeys(current, serverIds));
+      liveState.update("inputEscalationsByServer", (current) => withoutKeys(current, serverIds));
+      liveState.update("hostRestartByServer", (current) => withoutKeys(current, serverIds));
+      liveState.update("providerStatusByServer", (current) => withoutKeys(current, serverIds));
+      liveState.update("conversationErrorsByServer", (current) => withoutKeys(current, serverIds));
+      liveState.update("serverErrorsByServer", (current) => withoutKeys(current, serverIds));
       liveState.update("browserRequests", (current) => withoutKeys(current, serverIds));
       liveState.update("browserTabs", (current) => withoutKeys(current, serverIds));
     },
@@ -770,7 +780,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               [serverId]: { tabs, activeTabId: current[serverId]?.activeTabId ?? null },
             }));
           })
-          .catch(() => undefined);
+          .catch((error: unknown) => {
+            supportLog.add("warn", "connection", `Browser tabs read failed for ${serverId}: ${supportLogValue(error)}`);
+          });
       }
       // A host that changed its capabilities, such as after an update, gets the reads that they select.
       const reads =
@@ -843,7 +855,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               context.isCurrent,
               true,
             )
-            .catch(() => undefined);
+            .catch((error: unknown) => {
+              supportLog.add(
+                "warn",
+                "connection",
+                `Reconnect conversation reload failed for ${agent.id}: ${supportLogValue(error)}`,
+              );
+            });
         }
       })();
       context.stage = "connection";
@@ -943,13 +961,21 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         connectionWaits.settle(hostId, new Error(sourceText("error.remote.selectedServerOffline")));
       if (status.phase === "online" && hostId === activeServerIdRef.current) setHold(null);
       // The status repeats each second while it waits, so each failed attempt asks once.
-      if (status.phase === "online") wakeAttempts.current.delete(hostId);
+      if (status.phase === "online") {
+        wakeAttempts.current.delete(hostId);
+        liveState.update("hostRestartByServer", (current) =>
+          current[hostId]?.state === "restarting" ? { ...current, [hostId]: null } : current,
+        );
+        liveState.update("serverErrorsByServer", (current) =>
+          current[hostId] ? { ...current, [hostId]: null } : current,
+        );
+      }
       if (status.phase !== "waiting" && status.phase !== "cooldown") return;
       if (wakeAttempts.current.get(hostId) === status.attempt) return;
       wakeAttempts.current.set(hostId, status.attempt);
       wakeSelectedServer(hostId);
     },
-    [recoveryCountdowns, wakeSelectedServer, connectionWaits],
+    [recoveryCountdowns, wakeSelectedServer, connectionWaits, liveState.update],
   );
   // The next retry of an offline server can be two minutes away, so a server starts when it is selected.
   useEffect(() => {
@@ -1018,6 +1044,85 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       });
       applyBrowserEvent(liveState, serverId, event);
       if (event.type === "agent-attention-changed") return;
+      if (event.type === "host-restart") {
+        liveState.update("hostRestartByServer", (current) => ({
+          ...current,
+          [serverId]: event.state === "none" ? null : { state: event.state, version: event.version },
+        }));
+        return;
+      }
+      if (event.type === "status") {
+        liveState.update("providerStatusByServer", (current) => ({
+          ...current,
+          [serverId]: event.status,
+        }));
+        return;
+      }
+      if (event.type === "agent-input-escalations-changed") {
+        liveState.update("inputEscalationsByServer", (current) => ({
+          ...current,
+          [serverId]: event.escalations,
+        }));
+        return;
+      }
+      if (event.type === "error") {
+        supportLog.add(
+          "warn",
+          "connection",
+          `Host error on ${serverId}${event.agentId ? ` (${event.agentId})` : ""}: ${event.message}`,
+        );
+        if (event.agentId) {
+          const agentId = event.agentId;
+          liveState.update("conversationErrorsByServer", (current) => ({
+            ...current,
+            [serverId]: {
+              ...current[serverId],
+              [agentId]: {
+                message: event.message,
+                ...(event.provider ? { provider: event.provider } : {}),
+                ...(event.model ? { model: event.model } : {}),
+              },
+            },
+          }));
+        } else {
+          liveState.update("serverErrorsByServer", (current) => ({
+            ...current,
+            [serverId]: { message: event.message },
+          }));
+        }
+        return;
+      }
+      if (event.type === "runtime-snapshot") {
+        const failed = Object.fromEntries(event.snapshot.failedTurns.map((turn) => [turn.agentId, turn.turnId]));
+        liveState.update("failedTurnsByServer", (current) => {
+          const next = replaceEqualDeep(current[serverId], failed);
+          return next === current[serverId] ? current : { ...current, [serverId]: next };
+        });
+      } else if (event.type === "turn-started") {
+        liveState.update("failedTurnsByServer", (current) => {
+          const serverFailed = current[serverId];
+          if (!serverFailed || !(event.agentId in serverFailed)) return current;
+          const { [event.agentId]: _cleared, ...rest } = serverFailed;
+          return { ...current, [serverId]: rest };
+        });
+        liveState.update("conversationErrorsByServer", (current) => {
+          const serverErrors = current[serverId];
+          if (!serverErrors || !(event.agentId in serverErrors)) return current;
+          const { [event.agentId]: _cleared, ...rest } = serverErrors;
+          return { ...current, [serverId]: rest };
+        });
+      } else if (event.type === "turn-completed") {
+        liveState.update("failedTurnsByServer", (current) => {
+          const serverFailed = current[serverId] ?? {};
+          if (event.status === "failed") {
+            if (serverFailed[event.agentId] === event.turnId) return current;
+            return { ...current, [serverId]: { ...serverFailed, [event.agentId]: event.turnId } };
+          }
+          if (!(event.agentId in serverFailed)) return current;
+          const { [event.agentId]: _cleared, ...rest } = serverFailed;
+          return { ...current, [serverId]: rest };
+        });
+      }
       if (event.type === "sidebar-layout-changed") {
         applySidebarLayout(serverId, event.layout);
         return;
@@ -1067,10 +1172,21 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         event.type === "conversation-invalidated" ||
         event.type === "turn-completed"
       ) {
-        void refreshConversationReads(serverId).catch(() => undefined);
+        void refreshConversationReads(serverId).catch((error: unknown) => {
+          supportLog.add("warn", "connection", `Read state refresh failed for ${serverId}: ${supportLogValue(error)}`);
+        });
       }
       if (event.type === "agents-changed") {
         replaceServerAgents(serverId, event.agents.map(remoteAgentOf));
+        const validIds = new Set(event.agents.map((agent) => agent.id));
+        liveState.update("failedTurnsByServer", (current) => {
+          const serverFailed = current[serverId];
+          if (!serverFailed || Object.keys(serverFailed).every((id) => validIds.has(id))) return current;
+          return {
+            ...current,
+            [serverId]: Object.fromEntries(Object.entries(serverFailed).filter(([id]) => validIds.has(id))),
+          };
+        });
       } else if (event.type === "conversation") {
         const knownIds = serverAgentIds.current.get(serverId) ?? new Set<string>();
         knownIds.add(event.snapshot.agentId);
@@ -1081,7 +1197,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           !conversationStore.holdsRevision(agentId, revision, threadId) &&
           conversationStore.invalidate(agentId)
         )
-          void loadConversation(agentId, serverId, true).catch(() => undefined);
+          void loadConversation(agentId, serverId, true).catch((error: unknown) => {
+            supportLog.add(
+              "warn",
+              "connection",
+              `Conversation reload failed for ${agentId}: ${supportLogValue(error)}`,
+            );
+          });
       } else if (event.type === "conversation-delta") {
         conversationStore.enqueue(event);
       } else if (event.type === "conversation-page") {
@@ -1089,7 +1211,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         if (readState) {
           readRefresh.invalidate(serverId);
           applyConversationReads({ [event.page.agentId]: readState });
-        } else void refreshConversationReads(serverId).catch(() => undefined);
+        } else
+          void refreshConversationReads(serverId).catch((error: unknown) => {
+            supportLog.add(
+              "warn",
+              "connection",
+              `Read state refresh failed for ${serverId}: ${supportLogValue(error)}`,
+            );
+          });
         if (conversationStore.get(event.page.agentId)) conversationStore.applyPage(event.page);
       } else if (event.type === "conversation-invalidated") {
         // A read cursor change sends the revision that the phone already has.
@@ -1098,11 +1227,23 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           !conversationStore.holdsRevision(event.agentId, event.revision) &&
           conversationStore.invalidate(event.agentId)
         )
-          void loadConversation(event.agentId, serverId, true).catch(() => undefined);
+          void loadConversation(event.agentId, serverId, true).catch((error: unknown) => {
+            supportLog.add(
+              "warn",
+              "connection",
+              `Invalidated conversation reload failed for ${event.agentId}: ${supportLogValue(error)}`,
+            );
+          });
       } else if (event.type === "turn-completed") {
         // The host sends the conversation of the ended turn first, so this joins the read that it started.
         if (conversationStore.get(event.agentId) && conversationStore.invalidate(event.agentId))
-          void loadConversation(event.agentId, serverId).catch(() => undefined);
+          void loadConversation(event.agentId, serverId).catch((error: unknown) => {
+            supportLog.add(
+              "warn",
+              "connection",
+              `Turn-completed conversation reload failed for ${event.agentId}: ${supportLogValue(error)}`,
+            );
+          });
       } else if (event.type === "team-identity") {
         // The host uploads its logo to the account service under its own version, so that version
         // is also the directory key that loads the image.
@@ -1565,6 +1706,45 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         }))
           ? "pinned"
           : "error";
+      },
+      teamApi: (serverId) => teamApi(serverId ?? currentActiveServer().id),
+      hasServerCapability: (serverId, capability) => hasCapability(serverCapabilities.current, serverId, capability),
+      isForkHost: (serverId) =>
+        hasCapability(serverCapabilities.current, serverId ?? currentActiveServer().id, FORK_HOST_CAPABILITY),
+      acknowledgeAgentFailure: async (agentId, turnId, serverId) => {
+        const targetServerId = serverId ?? currentActiveServer().id;
+        liveState.update("failedTurnsByServer", (current) => {
+          const serverFailed = current[targetServerId];
+          if (!serverFailed || serverFailed[agentId] !== turnId) return current;
+          const { [agentId]: _cleared, ...rest } = serverFailed;
+          return { ...current, [targetServerId]: rest };
+        });
+        await request(
+          "POST",
+          TEAM_API_ROUTES.agent.failuresAcknowledge(agentId),
+          ignoreResponse,
+          { turnId },
+          targetServerId,
+        ).catch((error: unknown) => {
+          supportLog.add(
+            "warn",
+            "connection",
+            `Failed turn acknowledge failed for ${agentId}: ${supportLogValue(error)}`,
+          );
+        });
+      },
+      dismissConversationError: (serverId, agentId) => {
+        liveState.update("conversationErrorsByServer", (current) => {
+          const serverErrors = current[serverId];
+          if (!serverErrors || !(agentId in serverErrors)) return current;
+          const { [agentId]: _cleared, ...rest } = serverErrors;
+          return { ...current, [serverId]: rest };
+        });
+      },
+      dismissServerError: (serverId) => {
+        liveState.update("serverErrorsByServer", (current) =>
+          current[serverId] ? { ...current, [serverId]: null } : current,
+        );
       },
     };
     return trackWorkspaceActions(workspace, () => ({

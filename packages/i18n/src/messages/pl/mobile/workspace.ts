@@ -41,4 +41,9 @@ export const messages = {
   "mobile.workspace.error.connectFailed": "Połączenie z serwerem nie powiodło się.",
   "mobile.workspace.error.disconnectFailed": "Serwer nie rozłączył się poprawnie.",
   "mobile.workspace.error.queueEditRejected": "Host nie przyjął tej zmiany.",
+  "mobile.workspace.status.updating": "Aktualizowanie serwera…",
+  "mobile.workspace.status.updatingVersion": "Aktualizacja do {version}…",
+  "mobile.workspace.status.waitingRestart": "Zaplanowano restart",
+  "mobile.workspace.status.providerBlocked": "Dostawca wymaga uwagi",
+  "mobile.workspace.status.failedTurn": "Błąd tury",
 } as const satisfies PartialTranslation<typeof source>;

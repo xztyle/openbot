@@ -18,16 +18,23 @@ import {
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
   channelRoutingConversationEvent,
-  isContextResetMarker,
   parseConversationPlanText,
   routineConversationEvent,
   routineRunConversationEvent,
 } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
+import {
+  type ClassifiedConversationMarker,
+  classifyConversationMarker,
+  isCancelledByUser,
+} from "@openbot/team-client/chat-action-marker";
+import { chatCardOf } from "@openbot/team-client/portfolio-port";
 
 export type RoutineMarkerEvent = RoutineConversationEventAction | RoutineRunStatus;
 
 export type ChatPlanStepState = "pending" | "active" | "done";
+
+export type SystemChatMarker = Exclude<ClassifiedConversationMarker, { kind: "context-reset" }>;
 
 export type ChatMessage =
   | {
@@ -50,6 +57,8 @@ export type ChatMessage =
     }
   /** Where a new chat started: the agent does not see the messages above it. */
   | { id: string; kind: "context-reset" }
+  /** A system notice or lifecycle marker in an agent chat (model switch, mail, Motion, memory, etc.). */
+  | { id: string; kind: "system-marker"; marker: SystemChatMarker }
   /** A routine created, changed, deleted, or run by the agent. The label matches the desktop marker. */
   | { id: string; kind: "routine"; event: RoutineMarkerEvent; label: MobileTextKey; routineName: string }
   | { id: string; kind: "question"; turnId: string | undefined; prompt: ConversationQuestionPrompt }
@@ -61,6 +70,10 @@ export type ChatMessage =
       /** Another person who wrote this message in an agent chat. The reader's own messages have none. */
       sender?: ConversationMessageSender;
       superseded?: boolean;
+      /** A queued message that the user cancelled before the agent read it. */
+      cancelled?: boolean;
+      /** Interactive portfolio card attached to this message via `[card:<uuid>]`. */
+      cardId?: string;
       body: string;
       streaming: boolean;
       status?: ConversationMessage["status"];
@@ -167,6 +180,7 @@ const projectedExchanges = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedQuestions = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedRoutines = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedResets = new WeakMap<ConversationMessage, ChatMessage>();
+const projectedSystemMarkers = new WeakMap<ConversationMessage, ChatMessage>();
 
 const ROUTINE_RUN_LABELS = {
   queued: "mobile.chat.routine.invoked",
@@ -329,14 +343,29 @@ export function projectChatMessages(
     const routine = projectRoutineMarker(message, latestRuns);
     if (routine) result.push(routine);
     if (message.routine) continue;
-    // A new chat is a system message too. Like desktop, it shows as a divider, not as its text.
-    if (isContextResetMarker(message)) {
-      result.push(
-        projectedMarker(projectedResets, message, () => ({ id: `context-reset:${message.id}`, kind: "context-reset" })),
-      );
+    // System notices, context resets, model switches, memory changes, event checks, skills, etc.
+    const systemMarker = classifyConversationMarker(message);
+    if (systemMarker) {
+      if (systemMarker.kind === "context-reset") {
+        result.push(
+          projectedMarker(projectedResets, message, () => ({
+            id: `context-reset:${message.id}`,
+            kind: "context-reset",
+          })),
+        );
+      } else {
+        result.push(
+          projectedMarker(projectedSystemMarkers, message, () => ({
+            id: `system-marker:${message.id}`,
+            kind: "system-marker",
+            marker: systemMarker,
+          })),
+        );
+      }
       continue;
     }
-    if (message.delivery?.status === "queued" || message.delivery?.status === "cancelled") continue;
+    const cancelled = isCancelledByUser(message);
+    if (message.delivery?.status === "queued" || (message.delivery?.status === "cancelled" && !cancelled)) continue;
     if (message.exchange) {
       const { exchange } = message;
       result.push(
@@ -363,9 +392,12 @@ export function projectChatMessages(
       );
       continue;
     }
+    const rawBody = message.exchange ? "" : message.text;
+    const card = message.author === "assistant" ? chatCardOf(rawBody) : null;
+    const body = card ? card.text : rawBody;
     // A generation has no text or attachment until its image arrives, and it still needs its placeholder.
     if (
-      (!message.text.trim() && !message.attachments?.length && !message.imageGeneration) ||
+      (!body.trim() && !card && !message.attachments?.length && !message.imageGeneration) ||
       message.author === "system"
     )
       continue;
@@ -391,7 +423,9 @@ export function projectChatMessages(
           // Another person's message stays a person's bubble, on the right, and adds their name.
           author: message.author === "user" ? "user" : "agent",
           ...(otherMember ? { sender } : {}),
-          body: message.exchange ? "" : message.text,
+          ...(cancelled ? { cancelled: true } : {}),
+          ...(card ? { cardId: card.cardId } : {}),
+          body,
           streaming: message.status === "streaming",
           status: message.status,
           attachments: message.attachments,
@@ -441,7 +475,13 @@ export function groupExchangeMarkers<T extends ChatMessage>(messages: readonly T
  * message ID after its prefix, and a group row holds several markers. -1 when no row shows it.
  */
 export function chatRowIndex(rows: readonly (ChatMessage | ExchangeGroup)[], messageId: string): number {
-  const ids = new Set([messageId, `exchange:${messageId}`, `routine:${messageId}`, `context-reset:${messageId}`]);
+  const ids = new Set([
+    messageId,
+    `exchange:${messageId}`,
+    `routine:${messageId}`,
+    `context-reset:${messageId}`,
+    `system-marker:${messageId}`,
+  ]);
   return rows.findIndex((row) =>
     row.kind === "exchange-group" ? row.exchanges.some((marker) => ids.has(marker.id)) : ids.has(row.id),
   );
@@ -571,13 +611,15 @@ function projectChannelMessage(
       steps: [{ id: entry.id, text: entry.message.text }],
     };
   }
+  const card = entry.author.kind === "agent" ? chatCardOf(entry.message.text) : null;
   return {
     id: entry.id,
     kind: "message",
     author: self ? "user" : "agent",
     speaker: entry.author,
     superseded: entry.superseded,
-    body: entry.message.text,
+    ...(card ? { cardId: card.cardId } : {}),
+    body: card ? card.text : entry.message.text,
     streaming: entry.message.status === "streaming",
     status: entry.message.status,
     replyToMessageId: entry.message.replyToMessageId,

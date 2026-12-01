@@ -1,6 +1,7 @@
 import type { ConversationPage, ConversationSearchPage, QueuedMessageReceipt } from "@openbot/contracts/ipc";
 import { type ConversationMessage, type ConversationSnapshot, isConversationMessage } from "@openbot/contracts/ipc";
 import { isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
+import { sourceText } from "@openbot/i18n/source";
 
 function decodeConversation(value: unknown): ConversationSnapshot {
   if (
@@ -13,7 +14,7 @@ function decodeConversation(value: unknown): ConversationSnapshot {
     value.revision < 0 ||
     !Array.isArray(value.messages)
   ) {
-    throw new Error("The server returned an invalid conversation.");
+    throw new Error(sourceText("error.remote.invalidConversation"));
   }
   return {
     agentId: value.agentId,
@@ -25,7 +26,7 @@ function decodeConversation(value: unknown): ConversationSnapshot {
 }
 
 function decodeConversationMessage(value: unknown): ConversationMessage {
-  if (!isConversationMessage(value)) throw new Error("The server returned an invalid conversation message.");
+  if (!isConversationMessage(value)) throw new Error(sourceText("error.remote.invalidConversationMessage"));
   return value;
 }
 
@@ -39,7 +40,7 @@ export function decodeConversationPage(value: unknown): ConversationPage {
     (value.pageInfo.hasOlder && !value.pageInfo.olderCursor) ||
     !isDynamicRecord(value.references)
   ) {
-    throw new Error("The server returned an invalid conversation page.");
+    throw new Error(sourceText("error.remote.invalidConversationPage"));
   }
   return {
     ...snapshot,
@@ -57,12 +58,12 @@ export function decodeConversationSearchPage(value: unknown): ConversationSearch
     !isNumber(value.total) ||
     (value.nextCursor !== null && !isString(value.nextCursor))
   ) {
-    throw new Error("The server returned invalid search results.");
+    throw new Error(sourceText("error.remote.invalidSearchResults"));
   }
   return {
     results: value.results.map((result) => {
       if (!isDynamicRecord(result) || !isString(result.agentId))
-        throw new Error("The server returned invalid search results.");
+        throw new Error(sourceText("error.remote.invalidSearchResults"));
       return { agentId: result.agentId, message: decodeConversationMessage(result.message) };
     }),
     total: value.total,
@@ -73,6 +74,6 @@ export function decodeConversationSearchPage(value: unknown): ConversationSearch
 /** Conversation projections identify user bubbles by recipient delivery, not mailbox message. */
 export function conversationMessageId(receipt: QueuedMessageReceipt, agentId: string): string {
   const delivery = receipt.deliveries.find((item) => item.recipientAgentId === agentId);
-  if (!delivery) throw new Error("The host returned no delivery for this agent.");
+  if (!delivery) throw new Error(sourceText("error.remote.noAgentDelivery"));
   return delivery.id;
 }

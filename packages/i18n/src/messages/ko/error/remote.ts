@@ -196,4 +196,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "다른 사람이 동시에 이 멤버를 변경했어요. 멤버 목록을 다시 불러온 뒤 다시 시도해 주세요.",
   "error.remote.controlNotAllowed": "이 컴퓨터의 소유자가 내 역할의 원격 제어를 허용하지 않아요.",
+  "error.remote.invalidAgent": "서버가 올바르지 않은 에이전트를 반환했어요.",
+  "error.remote.invalidAgentList": "서버가 올바르지 않은 에이전트 목록을 반환했어요.",
+  "error.remote.invalidReadStates": "서버가 올바르지 않은 읽음 상태를 반환했어요.",
+  "error.remote.invalidReadState": "서버가 올바르지 않은 읽음 상태를 반환했어요.",
+  "error.remote.invalidSectionLayout": "서버가 올바르지 않은 섹션 구성을 반환했어요.",
+  "error.remote.invalidConversation": "서버가 올바르지 않은 대화를 반환했어요.",
+  "error.remote.invalidConversationMessage": "서버가 올바르지 않은 대화 메시지를 반환했어요.",
+  "error.remote.invalidConversationPage": "서버가 올바르지 않은 대화 페이지를 반환했어요.",
+  "error.remote.invalidSearchResults": "서버가 올바르지 않은 검색 결과를 반환했어요.",
+  "error.remote.noAgentDelivery": "호스트가 이 에이전트의 전달 정보를 반환하지 않았어요.",
 } as const satisfies PartialTranslation<typeof source>;

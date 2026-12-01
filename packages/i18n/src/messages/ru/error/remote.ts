@@ -198,4 +198,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "Кто-то другой изменил этого участника в то же время. Загрузите участников заново и повторите попытку.",
   "error.remote.controlNotAllowed": "Владелец этого компьютера не разрешает вашей роли управлять им.",
+  "error.remote.invalidAgent": "Сервер вернул некорректные данные агента.",
+  "error.remote.invalidAgentList": "Сервер вернул некорректный список агентов.",
+  "error.remote.invalidReadStates": "Сервер вернул некорректные статусы прочтения.",
+  "error.remote.invalidReadState": "Сервер вернул некорректный статус прочтения.",
+  "error.remote.invalidSectionLayout": "Сервер вернул некорректную разметку разделов.",
+  "error.remote.invalidConversation": "Сервер вернул некорректный диалог.",
+  "error.remote.invalidConversationMessage": "Сервер вернул некорректное сообщение.",
+  "error.remote.invalidConversationPage": "Сервер вернул некорректную страницу диалога.",
+  "error.remote.invalidSearchResults": "Сервер вернул некорректные результаты поиска.",
+  "error.remote.noAgentDelivery": "Хост не вернул доставку для этого агента.",
 } as const satisfies PartialTranslation<typeof source>;

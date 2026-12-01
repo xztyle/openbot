@@ -32,6 +32,7 @@ import {
   showsInLiveActivity,
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
+import { supportLog, supportLogValue } from "@/features/support/model/support-log";
 import type { LiveWorkspaceStore } from "@/features/workspace/model/live-workspace-store";
 import type { MobileAgent, MobileServer } from "@/features/workspace/model/workspace-types";
 import { pushEnvironment } from "@/shared/lib/push-environment";
@@ -198,8 +199,9 @@ export function useLiveActivity({
           const base = liveActivityFileName(["bloub", agent.avatarSeed, String(agent.avatarHue ?? ""), mood]);
           written = dataUrl ? live.native.saveAvatar(base, dataUrl) : null;
         }
-      } catch {
+      } catch (error: unknown) {
         // Without the picture the activity shows the mode symbol.
+        supportLog.add("warn", "app", `Live Activity avatar render failed: ${supportLogValue(error)}`);
       }
       avatars.current.set(file, written);
       return written ?? "";
@@ -308,7 +310,9 @@ export function useLiveActivity({
           else timer.current ??= setTimeout(publish, PUBLISH_DELAY_MS);
         })
         // Without the photo the activity shows the mode symbol.
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          supportLog.add("warn", "app", `Live Activity photo load failed for ${agentId}: ${supportLogValue(error)}`);
+        });
     },
     [live, keepAvatars, publish],
   );
@@ -344,7 +348,9 @@ export function useLiveActivity({
         setLiveActivityLinkKeys((serverId) => liveActivityHostKeys(phoneSecret, serverId).keys.action);
       },
       // Without the keys the activity has no buttons, and only this app updates it.
-      () => undefined,
+      (error: unknown) => {
+        supportLog.add("warn", "app", `Live Activity secret load failed: ${supportLogValue(error)}`);
+      },
     );
     return () => {
       cancelled = true;
@@ -581,8 +587,13 @@ export function useLiveActivity({
         registered.current = { serverId: pushServerId, key: "" };
         try {
           await post(pushServerId, LIVE_ACTIVITY_PUSH_ROUTES.register, { ...registration });
-        } catch {
+        } catch (error: unknown) {
           // The activity then shows its last state until the app returns, and marks it out of date.
+          supportLog.add(
+            "warn",
+            "connection",
+            `Live Activity push register failed for ${pushServerId}: ${supportLogValue(error)}`,
+          );
           return;
         }
         // A newer run of this effect sends its own registration and records it.
@@ -590,7 +601,9 @@ export function useLiveActivity({
           registered.current = { serverId: pushServerId, key };
         }
       });
-    })().catch(() => undefined);
+    })().catch((error: unknown) => {
+      supportLog.add("warn", "app", `Live Activity setup failed for ${pushServerId}: ${supportLogValue(error)}`);
+    });
     return () => {
       cancelled = true;
     };

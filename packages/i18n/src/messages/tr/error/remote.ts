@@ -198,4 +198,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "Başka biri bu üyeyi aynı anda değiştirdi. Üyeleri yeniden yükleyin ve tekrar deneyin.",
   "error.remote.controlNotAllowed": "Bu bilgisayarın sahibi, rolünüzün onu kontrol etmesine izin vermiyor.",
+  "error.remote.invalidAgent": "Sunucu geçersiz bir ajan döndürdü.",
+  "error.remote.invalidAgentList": "Sunucu geçersiz bir ajan listesi döndürdü.",
+  "error.remote.invalidReadStates": "Sunucu geçersiz okunma durumları döndürdü.",
+  "error.remote.invalidReadState": "Sunucu geçersiz bir okunma durumu döndürdü.",
+  "error.remote.invalidSectionLayout": "Sunucu geçersiz bir bölüm düzeni döndürdü.",
+  "error.remote.invalidConversation": "Sunucu geçersiz bir konuşma döndürdü.",
+  "error.remote.invalidConversationMessage": "Sunucu geçersiz bir konuşma mesajı döndürdü.",
+  "error.remote.invalidConversationPage": "Sunucu geçersiz bir konuşma sayfası döndürdü.",
+  "error.remote.invalidSearchResults": "Sunucu geçersiz arama sonuçları döndürdü.",
+  "error.remote.noAgentDelivery": "Ana makine bu ajan için teslim bilgisi döndürmedi.",
 } as const satisfies PartialTranslation<typeof source>;

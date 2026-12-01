@@ -1,15 +1,22 @@
-import type { AgentAttentionItem, BrowserTakeoverRequest } from "@openbot/contracts/ipc";
+import type {
+  AgentAttentionItem,
+  AgentInputEscalation,
+  AgentStatus,
+  BrowserTakeoverRequest,
+} from "@openbot/contracts/ipc";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { agentBrowserTab, agentBrowserTabs, type MobileBrowserTabs } from "@/features/browser/model/browser-tabs";
 import {
   type MobileWorkspaceContextValue,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import type { HostRestartBannerState, MobileConversationError } from "@/features/workspace/model/live-workspace-store";
 import type { PendingApproval } from "@/features/workspace/model/pending-approvals";
 
 const NO_REQUESTS: BrowserTakeoverRequest[] = [];
 const NO_APPROVALS: readonly PendingApproval[] = [];
 const NO_ITEMS: readonly AgentAttentionItem[] = [];
+const NO_ESCALATIONS: readonly AgentInputEscalation[] = [];
 const NO_SERVER_ITEMS: Record<string, readonly AgentAttentionItem[]> = {};
 
 /** The store does not change, so reading it does not render the component again. */
@@ -66,12 +73,14 @@ export function useAgentBrowserTabs(serverId: string, agentId: string, threadId:
   const state = useSyncExternalStore(liveState.subscribe, select);
   return useMemo(() => agentBrowserTabs(state, agentId, threadId), [state, agentId, threadId]);
 }
+
 /** Whether the host's browser tab list has arrived. Re-renders only when that changes. */
 export function useBrowserTabsLoaded(serverId: string) {
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const select = useCallback(() => liveState.get().browserTabs[serverId] !== undefined, [liveState, serverId]);
   return useSyncExternalStore(liveState.subscribe, select);
 }
+
 /** The approvals this server waits on, in the order they arrived. Re-renders only when that list changes. */
 export function useApprovalRequests(serverId: string) {
   const liveState = useMobileWorkspaceSelector(selectLiveState);
@@ -90,5 +99,65 @@ export function useAttentionItems(serverId: string) {
 export function useAllAttentionItems() {
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const select = useCallback(() => liveState.get().attentionItems ?? NO_SERVER_ITEMS, [liveState]);
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Unacknowledged failed turn id for an agent, or undefined. */
+export function useAgentFailedTurn(serverId: string, agentId: string): string | undefined {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => liveState.get().failedTurnsByServer[serverId]?.[agentId],
+    [liveState, serverId, agentId],
+  );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Host restart/update state reported for a server, or null. */
+export function useHostRestart(serverId: string | undefined): HostRestartBannerState | null {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => (serverId ? (liveState.get().hostRestartByServer[serverId] ?? null) : null),
+    [liveState, serverId],
+  );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Provider status snapshot reported for a server, or undefined. */
+export function useProviderStatus(serverId: string | undefined): AgentStatus | undefined {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => (serverId ? liveState.get().providerStatusByServer[serverId] : undefined),
+    [liveState, serverId],
+  );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Latest conversation error reported for an agent, or undefined. */
+export function useConversationError(serverId: string, agentId: string): MobileConversationError | undefined {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => liveState.get().conversationErrorsByServer[serverId]?.[agentId],
+    [liveState, serverId, agentId],
+  );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Latest server-wide error, or null. */
+export function useServerError(serverId: string | undefined): { message: string } | null {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => (serverId ? (liveState.get().serverErrorsByServer[serverId] ?? null) : null),
+    [liveState, serverId],
+  );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Escalations from teammates on this server. */
+export function useInputEscalations(serverId: string): readonly AgentInputEscalation[] {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => liveState.get().inputEscalationsByServer[serverId] ?? NO_ESCALATIONS,
+    [liveState, serverId],
+  );
   return useSyncExternalStore(liveState.subscribe, select);
 }

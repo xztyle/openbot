@@ -40,4 +40,9 @@ export const messages = {
   "mobile.workspace.error.connectFailed": "Не удалось подключиться к серверу.",
   "mobile.workspace.error.disconnectFailed": "Сервер отключился некорректно.",
   "mobile.workspace.error.queueEditRejected": "Хост не принял это изменение.",
+  "mobile.workspace.status.updating": "Обновление сервера…",
+  "mobile.workspace.status.updatingVersion": "Обновление до {version}…",
+  "mobile.workspace.status.waitingRestart": "Запланирован перезапуск",
+  "mobile.workspace.status.providerBlocked": "Требуется проверка провайдера",
+  "mobile.workspace.status.failedTurn": "Ошибка хода",
 } as const satisfies PartialTranslation<typeof source>;

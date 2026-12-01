@@ -203,4 +203,14 @@ export const messages = {
   "error.remote.membershipChanged":
     "同時に別の人がこのメンバーを変更しました。メンバーを再読み込みして、もう一度お試しください。",
   "error.remote.controlNotAllowed": "このコンピューターのオーナーは、あなたのロールによる操作を許可していません。",
+  "error.remote.invalidAgent": "サーバーが無効なエージェントを返しました。",
+  "error.remote.invalidAgentList": "サーバーが無効なエージェント一覧を返しました。",
+  "error.remote.invalidReadStates": "サーバーが無効な既読状態を返しました。",
+  "error.remote.invalidReadState": "サーバーが無効な既読状態を返しました。",
+  "error.remote.invalidSectionLayout": "サーバーが無効なセクション配置を返しました。",
+  "error.remote.invalidConversation": "サーバーが無効な会話を返しました。",
+  "error.remote.invalidConversationMessage": "サーバーが無効な会話メッセージを返しました。",
+  "error.remote.invalidConversationPage": "サーバーが無効な会話ページを返しました。",
+  "error.remote.invalidSearchResults": "サーバーが無効な検索結果を返しました。",
+  "error.remote.noAgentDelivery": "ホストはこのエージェントの配信を返しませんでした。",
 } as const satisfies PartialTranslation<typeof source>;

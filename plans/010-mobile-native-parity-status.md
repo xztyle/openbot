@@ -27,30 +27,20 @@ rule); there are no feature branches.
 | 0.10 | An unreadable agent is left out (logged to the support log), not the whole list; model ids of a newer host are kept. | 77dc465b6 | type check |
 | 0.12 (part) | `toReversed()` replaced in `composer-lists.ts`. | 77dc465b6 | — |
 | 0.1 | No change needed: every host request id is a random UUID since 0875ae916 (`app-server-client.ts`, `pending-server-requests.ts`, takeovers). Approvals cannot collide on a current host. | — | code read |
+| 0.4 | Added shared `packages/team-client/src/chat-action-marker.ts` (`classifyConversationMarker`, `isCancelledByUser`), wired `src/renderer/src/app-message-projection.ts`, projected system markers and cancelled user queue rows in `apps/mobile/src/features/chat/model/chat-messages.ts`, and rendered them in `chat-system-marker.tsx` / `chat-message-list.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, `team-client` + `renderer` + `i18n` typechecks, Biome |
+| 0.5 | Moved `portfolio-port.ts` (`chatCardOf`, `hostPortfolioCalls`) to `packages/team-client/src/portfolio-port.ts` (re-exported in renderer), stripped `[card:<uuid>]` into `cardId`, added `chat-portfolio-card.tsx` (batched `/cards` + `/cards/answer`, gated on `fork-host-v1`), and added `memberMention` / `channelMention` tokenizers and chips in `chat-markdown-parser.ts` / `chat-markdown.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, `team-client` + `renderer` + `i18n` typechecks, Biome |
+| 0.9 (rest) | Added `failedTurnsByServer` in `live-workspace-store.ts`, populated from `runtime-snapshot.failedTurns` and `turn-completed`, exposed `useAgentFailedTurn`, failed badge in `agent-list-row.tsx`, and dismissible banner in `chat-error-banner.tsx` / `agent-chat-view.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, Biome |
+| 0.11 | Added `hostRestartByServer`, `providerStatusByServer`, `conversationErrorsByServer`, `serverErrorsByServer`, and `inputEscalationsByServer` to `live-workspace-store.ts`; handled `host-restart`, `status`, `error`, and `agent-input-escalations-changed` in `mobile-workspace-context.tsx`; updated `connection-status.tsx` and `chat-error-banner.tsx`. | pending commit | `scripts/mobile-phase0-correctness-e2e.ts`, Biome |
+| 0.12 (rest) | Hardened `minuteOfDay` (`needs-you-reminders.ts`) and `partsFormat`/`wallClock` (`routine-calendar-dates.ts`) for Hermes `Intl.DateTimeFormat` fallbacks (`hourCycle: "h23"` -> `hour12: false`, normalize `24 % 24`). | pending commit | `scripts/mobile-phase0-correctness-e2e.ts` (**not yet tried on a device**) |
+| 0.13 | Logged swallowed failures to `supportLog.add("warn", ...)` in `use-push-notifications.ts`, `use-live-activity.ts`, and `mobile-workspace-context.tsx`; localized decode errors in `workspace-records.ts` and `conversation.ts` with `sourceText("error.remote.*")`. | pending commit | `i18n` check + typecheck, Biome |
 
 Release notes: `changelog.d/capability-lists.md`, `changelog.d/event-stream-skip.md`,
-`apps/mobile/changelog.d/capability-lists.md`, `apps/mobile/changelog.d/channel-threads.md`.
+`apps/mobile/changelog.d/capability-lists.md`, `apps/mobile/changelog.d/channel-threads.md`,
+`apps/mobile/changelog.d/phase0-correctness.md`.
 
 ## Left in Phase 0
 
-- **0.4 System notices in agent chats.** The phone drops every `author: "system"` row and cancelled
-  deliveries in `apps/mobile/src/features/chat/model/chat-messages.ts` (around line 365). The web
-  classifies them in `chatActionMarker` (`src/renderer/src/app-message-projection.ts:721`) and words
-  them in `packages/ui/src/features/conversation/ChatActionMarker.tsx:950`. Move the classification
-  (system notice, model switch, channel change, vault change, skill, MCP sign-in, memory changes,
-  event check) into a shared package and render a marker row on the phone.
-- **0.5 Cards and tags.** `[card:<id>]` (`CHAT_CARD_MARKER` in `packages/contracts/src/portfolio.ts`)
-  shows raw on the phone. Strip it, and fetch and answer the card through the portfolio routes
-  (`/v1/workspace/portfolio/cards`, `/cards/answer`, see `portfolio-v1.ts`). Member and channel tags
-  (`@[Ana](member:…)`, `#[general](channel:…)`) fall through to Markdown links: add tokenizers in
-  `apps/mobile/src/features/chat/model/chat-markdown-parser.ts` like the `agent` one.
-- **0.9 rest.** Show failed turns after a reconnect.
-- **0.11** The phone ignores the `error`, status, `host-restart` and escalation events
-  (`apps/mobile/src/features/workspace/model/team-events.ts`). The web shows "the server is
-  updating" on `host-restart` and provider failures in the chat.
-- **0.12 rest.** Check time-zone date formatting (quiet hours) on a device.
-- **0.13** Log the failures that are swallowed now (push sign-up, Live Activity, reloads, hidden
-  agents) to the support log; translated error texts.
+None in code. Only device checks remain (see Open checks below).
 
 ## Left after Phase 0
 

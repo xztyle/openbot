@@ -21,11 +21,13 @@ These names are used in the code, the docs and the owner's text:
 | Name | What it is | In the code |
 | --- | --- | --- |
 | **Chat card** | A decision or approval card shown as a message in the conversation | `UiDecisionBlock` (web), ask_ui question prompts, tool approval cards (`chat-approval-card.tsx` on mobile) |
-| **Pinned card** | The card pinned above an agent's chat, above the messages | `WorkspaceAgentWaits` (web, a Motion ticket strip); `PinnedCards` (mobile, new) |
+| **Pinned card** | The card pinned above an agent's chat, above the messages | `WorkspaceAgentWaits` (web, a Motion ticket strip); `PinnedCard` / `PinnedCards` (mobile, new) |
 | **Needs you items** | Both together: everything waiting for the owner | the host's attention list (`agent-attention-changed`, `AgentAttentionItem`) |
 
 The existing code had no fixed names: the web calls a pinned card a "ticket strip" or "wait", and a
-chat card a "decision card" or "approval card". New code and comments use the names above.
+chat card a "decision card" or "approval card". New code and comments use the names above. On the
+phone, an agent's pinned cards sit at the end of its chat, above the composer: a phone chat opens at
+the newest messages, so the top of the chat is old history the owner seldom sees.
 
 ## Decision: framework
 
@@ -67,7 +69,7 @@ Native code only where the OS requires it:
   remembers it with the session.
 - The app shows that one server. Changing server is **Settings › Cambiar de servidor**: it signs out
   (ends the mobile session, removes push registrations and pending reminders) and returns to the first
-  screen with the address field empty. It is not a space switch.
+  screen, where the owner types the other address. It is not a space switch.
 - QR sign-in (Mobile Connect) still works: the code names its own account service.
 
 ## Notifications
@@ -85,8 +87,8 @@ sends nothing until the APNs / FCM keys are set (see "What the owner must provid
 The quiet-DMs rule says only owner-started turns are unread. The host's phone push does not know that
 rule yet: at level "Everything" it would notify every finished turn, including agent-to-agent and
 routine wakes. So the app registers at level **"Only what needs me"** by default (approvals, questions,
-chat cards, browser steps). "Everything" stays available in Settings with a note that it includes
-agent-to-agent work. See Gap 1.
+chat cards, browser steps). "Everything" stays a choice in the server's notification settings; it
+includes agent-to-agent work. See Gap 1.
 
 ### Needs you reminders (repeat until answered)
 
@@ -98,7 +100,9 @@ agent-to-agent work. See Gap 1.
   - while the app runs or wakes (foreground, a push tap): from the full list,
     reconciling it, so an item that is gone has its reminders removed;
   - when the app is not running: the Notification Service Extension (iOS) and the messaging service
-    (Android) schedule the reminder series for an `approval`, `input` or `browser` push.
+    (Android) schedule a first series (5 min to 6 h) for an `approval`, `input` or `browser` push. The
+    iOS one reads the quiet hours that the app writes into the App Group; the Android one does not
+    yet (its reminders can ring in quiet hours until the app runs and replaces them).
 - Answered elsewhere (web, PC): the next time the app runs, it removes reminders of items that are no
   longer in the list. Until then a reminder can still fire; tapping it opens the app, which shows that
   the item is done and removes the rest. See Gap 2.
@@ -107,8 +111,8 @@ agent-to-agent work. See Gap 1.
 ### Action buttons
 
 - **Pinned card** that asks for approval (`asks: "approval"`): **Aprobar** and **Rechazar**.
-- **Escalated review**: **Aceptar** and **Devolver** (opens the app for the note).
-- **Chat card** and tool approvals: **Abrir** only. A chat card can be a money decision (owner tier),
+- **Escalated review**: **Aceptar** and **Devolver** (Devolver opens the Needs you list for the note).
+- **Chat card**, tool approvals, and the first series from the extensions: **Abrir** only. A chat card can be a money decision (owner tier),
   and the phone does not know its amount before it opens, so it never answers from the lock screen.
 - Every action button requires the device to be unlocked (iOS `authenticationRequired`, Android the
   same through `expo-notifications`) and opens the app, which sends the answer over its own
@@ -122,9 +126,10 @@ agent-to-agent work. See Gap 1.
 - While the app is away, the host keeps updating the activity by push (`live-activity-push-v1`,
   existing). Those updates show the working agents and requests from the runtime snapshot; the Needs
   you count there is the snapshot's own, not the full list. See Gap 3.
-- Android has no Live Activity. The app keeps one **ongoing (sticky) notification**, "N agentes
-  trabajando · M esperan tu respuesta", while it runs or is in the background with a live
-  connection, and removes it when nothing works and nothing waits.
+- Android has no Live Activity. The app keeps one **ongoing (sticky, silent) notification**,
+  "Agentes trabajando: N · Te necesitan: M", while it runs or is in the background with a live
+  connection, and removes it when nothing works and nothing waits. It does not update after Android
+  stops the app (Gap 5).
 
 ## Zero Trust
 
@@ -208,14 +213,22 @@ The owner asked for no server change. These are the smallest changes that would 
    (`expo-background-task`, a new native dependency) could try at the times the OS picks; it is not
    added yet. Gaps 2 and 3 are the reliable fix.
 
-## Build order
+## Status (2026-12-01)
 
-1. Plan (this file). Done.
-2. Branding and config: name Atelier, bundle id `com.delynith.atelier`, App Group, extension ids,
-   scheme `atelier` (keeps `openbot` for links the host builds), no upstream EAS project, no upstream
-   Firebase file, no upstream analytics.
-3. Server address sign-in, switch server by signing out.
-4. Needs you: store, screen, pinned cards in the chat, shared ticket answers.
-5. Reminders (JS scheduler + iOS NSE + Android service), action buttons, quiet hours.
-6. Live Activity footer; Android ongoing notification.
-7. `docs/mobile-finish.md`: build and install from the Mac, Apple and Firebase setup.
+Built on branch `mobile-apps`, merged to `main`. Typecheck and lint pass in the pre-commit hook; the
+reminder plan has `scripts/needs-you-reminders-e2e.ts`; `expo prebuild` for iOS and Android was run on
+the server to check the native projects (the generated folders are not committed). Nothing ran on a
+device or simulator: the owner builds and tests on the Mac with [mobile-finish.md](mobile-finish.md).
+
+| Part | State |
+| --- | --- |
+| Name, ids, icon, splash (Atelier, `com.delynith.atelier`) | Done |
+| Sign in to one server by address; switch = sign out | Done |
+| Needs you list, entry row, pinned cards in chat, shared ticket answers | Done |
+| Chat cards (decisions as question forms, tool approvals) | From upstream, already in the app |
+| Reminders (app plan, iOS extension, Android service), quiet hours, focus | Done (Android extension: no quiet hours) |
+| Action buttons (Aprobar / Rechazar on pinned approvals) | Done |
+| Live Activity with Needs you count | Done while the app publishes; host pushes: Gap 4 |
+| Android ongoing notification | Done while the app has its connection |
+| Push from the server | Works once the owner's APNs / FCM keys are on the Worker |
+| Access change | Written above; the owner applies it |

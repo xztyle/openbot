@@ -89,8 +89,14 @@ export function pendingSignInLinkId(): string | undefined {
   return [...requests].reverse().find(([, link]) => link.kind === "invite" || link.kind === "template")?.[0];
 }
 
+/**
+ * The bare address of the app in either of its schemes (`app.json` `scheme`). iOS opens the app with
+ * the first one, `atelier://`, on a cold start; `openbot://` stays for released links.
+ */
+const APP_ROOT = /^(?:atelier|openbot):(?:\/\/\/?)?$/u;
+
 export function redirectIncomingLink(path: string): string {
-  if (path === "openbot://" || path === "openbot:///" || path === "openbot:") return "/";
+  if (APP_ROOT.test(path)) return "/";
   // Expo Go and ordinary internal routes retain Expo Router's normal behavior.
   if (/^exps?:\/\//u.test(path)) return path;
   if (path.startsWith("/") && !path.startsWith("//")) {

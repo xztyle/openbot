@@ -8,3 +8,5 @@
 
 - The iPhone app builds on a Mac. Before, Xcode could not open the project, because the Live
   Activity and the share extension shared one settings file.
+- The iPhone app opens on its first screen. Before, each start and each `atelier://` link showed
+  "Link unavailable", because the app knew only its old `openbot://` address.

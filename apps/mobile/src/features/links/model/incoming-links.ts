@@ -351,8 +351,49 @@ export function navigateToWorkspaceTarget(
       }
       return;
     case "space":
-    case "more":
       openTab("/(app)/(tabs)/chat");
       return;
+    case "more": {
+      const params = serverId ? { serverId } : undefined;
+      switch (target.view) {
+        case "money":
+        case "insights":
+          openStack(params ? { pathname: "/(app)/business/money", params } : "/(app)/business/money");
+          return;
+        case "loops":
+          openStack(params ? { pathname: "/(app)/business/loops", params } : "/(app)/business/loops");
+          return;
+        case "fleet":
+          openStack(params ? { pathname: "/(app)/business/fleet", params } : "/(app)/business/fleet");
+          return;
+        case "org":
+          openStack(params ? { pathname: "/(app)/business/org", params } : "/(app)/business/org");
+          return;
+        case "reviews":
+          openStack(params ? { pathname: "/(app)/business/reviews", params } : "/(app)/business/reviews");
+          return;
+        case "knowledge":
+          openStack(params ? { pathname: "/(app)/business/knowledge", params } : "/(app)/business/knowledge");
+          return;
+        case "artifacts":
+          openStack(params ? { pathname: "/(app)/business/artifacts", params } : "/(app)/business/artifacts");
+          return;
+        case "agents":
+          openStack(params ? { pathname: "/(app)/business/between-agents", params } : "/(app)/business/between-agents");
+          return;
+        case "portfolio":
+          openStack(params ? { pathname: "/(app)/business/portfolio", params } : "/(app)/business/portfolio");
+          return;
+        case "trust":
+          openStack(params ? { pathname: "/(app)/business/trust", params } : "/(app)/business/trust");
+          return;
+        case "routines":
+          openStack(params ? { pathname: "/(app)/server-routines", params } : "/(app)/server-routines");
+          return;
+        default:
+          openTab("/(app)/(tabs)/more");
+          return;
+      }
+    }
   }
 }

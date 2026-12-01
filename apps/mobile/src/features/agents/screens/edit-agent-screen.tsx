@@ -553,6 +553,32 @@ function AgentForm({
               ) : null}
               {showNotifications ? <AgentNotificationsRow agent={agent} available={available} /> : null}
               {showAgentNoise ? <AgentNoiseRow agent={agent} available={available} /> : null}
+              {showAgentNoise ? (
+                <SettingsRow
+                  supportingText={t("agentSettings.group.historyDescription")}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/agent-info/[agentId]/history",
+                      params: { agentId: agent.id, serverId: agent.serverId },
+                    })
+                  }
+                >
+                  <Typography.Paragraph>{t("efficiency.history.title")}</Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
+              {showAgentNoise ? (
+                <SettingsRow
+                  supportingText={t("efficiency.learning.forgetHint")}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/agent-info/[agentId]/history",
+                      params: { agentId: agent.id, serverId: agent.serverId },
+                    })
+                  }
+                >
+                  <Typography.Paragraph>{t("efficiency.learning.forget")}</Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
               {showAdvanced ? (
                 <SettingsRow
                   onPress={() =>

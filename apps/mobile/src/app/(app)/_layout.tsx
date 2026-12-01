@@ -619,6 +619,12 @@ function AuthenticatedStack() {
             sheetGrabberVisible: true,
           }}
         />
+        <Stack.Screen
+          name="business"
+          options={{
+            headerShown: false,
+          }}
+        />
       </Stack>
     </ChatNavigationGateContext>
   );

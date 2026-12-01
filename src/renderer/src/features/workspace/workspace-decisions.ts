@@ -26,7 +26,7 @@ import { useWorkspace } from "./workspace-context";
 import { useGuardrails, useLearningQueue } from "./workspace-host-feeds";
 import { insightAlerts, pollInsightAlerts, setInsightAlerts } from "./workspace-insight-alerts";
 import { memberById } from "./workspace-model";
-import { answerTicket, ticketAnswers, ticketTitle } from "./workspace-ticket-answer";
+import { answerTicket, ticketAnswerPort, ticketAnswers, ticketTitle } from "./workspace-ticket-answer";
 
 /** The loop decision that Today opened, for the Loops view to show first and scroll to. */
 const [loopFocus, setLoopFocus] = createSignal<{ loopId: string; decisionId: string } | null>(null, {
@@ -240,7 +240,7 @@ export function useDecisionQueue() {
       const answers = ticket ? ticketAnswers(item, t) : {};
       const answerWith = (answer: string, verdict?: TicketVerdict, decision?: TicketDecision) => async () => {
         const message = t("workspace.needsYou.ticket.message", { ticket: item.summary ?? "", answer });
-        await answerTicket(ws.channels.port(), item, message, answer, verdict, decision);
+        await answerTicket(ticketAnswerPort(ws.channels.port()), item, message, answer, verdict, decision);
       };
       // A decision card: its buttons answer in place, through the prompt route the card itself uses.
       const choices = item.decision

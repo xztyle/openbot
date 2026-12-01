@@ -2,6 +2,7 @@ import type { AgentAttentionItem } from "@openbot/contracts/ipc";
 import type { OwnerAwayState } from "@openbot/contracts/team-protocol/owner-away-v1";
 import { planNeedsYouReminders } from "@openbot/team-client/needs-you-reminders";
 import { answerTicket, ticketAnswers, ticketMessage } from "@openbot/team-client/ticket-answers";
+import * as Crypto from "expo-crypto";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
@@ -173,6 +174,7 @@ function useNeedsYouActions(activeServerId: string) {
         return;
       }
       const port = {
+        messageId: () => Crypto.randomUUID(),
         sendAgentMessage: ({
           agentId,
           text,

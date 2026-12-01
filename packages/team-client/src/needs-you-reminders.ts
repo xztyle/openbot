@@ -48,7 +48,7 @@ export interface ReminderQuietHours {
   start: string;
   /** "HH:MM" */
   end: string;
-  /** An IANA zone, or `null` for the phone's own zone. */
+  /** An IANA zone, or `null` for `localTimeZone` (owner-away-v1: the server's zone). */
   timeZone: string | null;
 }
 
@@ -77,7 +77,7 @@ export interface NeedsYouReminderInput {
   quietHours?: ReminderQuietHours | null;
   /** The end of the owner's focus mode, in epoch milliseconds, or `null`. */
   focusUntil?: number | null;
-  /** The phone's own time zone, for quiet hours without a zone. */
+  /** The zone of quiet hours without one: the server's (owner-away-v1 `systemTimezone`). */
   localTimeZone?: string;
   limit?: number;
 }

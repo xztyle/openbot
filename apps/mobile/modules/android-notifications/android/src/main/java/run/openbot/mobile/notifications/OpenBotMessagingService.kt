@@ -7,6 +7,7 @@ import expo.modules.notifications.notifications.model.Notification
 import expo.modules.notifications.notifications.model.NotificationContent
 import expo.modules.notifications.notifications.model.NotificationRequest
 import expo.modules.notifications.notifications.triggers.ChannelAwareTrigger
+import expo.modules.notifications.notifications.triggers.DateTrigger
 import expo.modules.notifications.service.ExpoFirebaseMessagingService
 import expo.modules.notifications.service.NotificationsService
 import java.util.Date
@@ -37,9 +38,26 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
     val request = NotificationRequest(identifier, content(opened, sound), ChannelAwareTrigger(channelId(sound)))
     val sent = remoteMessage.sentTime
     NotificationsService.receive(this, Notification(request, if (sent > 0) Date(sent) else Date()))
+    if (opened != null && waitsForOwner(opened.kind)) scheduleReminders(opened, sound)
   }
 
-  private fun content(opened: OpenedNotification?, sound: String?): NotificationContent {
+  /**
+   * A request that waits for the owner (a question, a chat card, an approval, a browser step) gets
+   * reminders until the app runs again and plans its own from the host's list
+   * (`needs-you-reminders.ts`), which replaces these (ids that start with `native-needs-you:`). They go
+   * through the scheduler of `expo-notifications`, so the app sees and removes them.
+   */
+  private fun scheduleReminders(opened: OpenedNotification, sound: String?) {
+    val base = "$REMINDER_PREFIX${opened.serverId}:${opened.agentId}:${opened.kind}"
+    val now = System.currentTimeMillis()
+    REMINDER_OFFSETS_MINUTES.forEachIndexed { index, minutes ->
+      val content = content(opened, sound, NEEDS_YOU_CATEGORY)
+      val trigger = DateTrigger(channelId(sound), now + minutes * 60_000L)
+      NotificationsService.schedule(this, NotificationRequest("$base:$index", content, trigger))
+    }
+  }
+
+  private fun content(opened: OpenedNotification?, sound: String?, category: String? = null): NotificationContent {
     val builder = NotificationContent.Builder()
       .setTitle(opened?.title ?: APP_NAME)
       .setText(opened?.body)
@@ -48,6 +66,7 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
       .setAutoDismiss(true)
     // `expo-notifications` gives the app this object as the notification data.
     if (opened != null) builder.setBody(opened.data())
+    if (category != null) builder.setCategoryId(category)
     // Android 8 and later play the sound of the channel. Earlier versions play the sound of the content.
     when {
       sound == null -> builder.setSound(null).setVibrationPattern(null)
@@ -59,7 +78,15 @@ class OpenBotMessagingService : ExpoFirebaseMessagingService() {
 
   companion object {
     /** The title until the app opens the seal. A brand name, so it is the same in every language. */
-    private const val APP_NAME = "OpenBot"
+    private const val APP_NAME = "Atelier"
+
+    /** The reminders of a request, in minutes after the push: the app's first steps. */
+    private val REMINDER_OFFSETS_MINUTES = listOf(5L, 15L, 30L, 60L, 120L, 240L, 360L)
+    private const val REMINDER_PREFIX = "native-needs-you:"
+    /** The Open button that the app registers (`NEEDS_YOU_CATEGORIES.open`). */
+    private const val NEEDS_YOU_CATEGORY = "atelier.needs-you"
+
+    private fun waitsForOwner(kind: String): Boolean = kind == "input" || kind == "approval" || kind == "browser"
 
     /** The sounds of `NOTIFICATION_SOUND_FILES`, as `with-notification-sounds.js` names their copies. */
     private val SOUND_RESOURCES = mapOf(

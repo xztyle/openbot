@@ -12,6 +12,7 @@ import {
   needsYouReminderData,
   scheduleNeedsYouReminders,
 } from "@/features/needs-you/model/needs-you-reminders";
+import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file";
 import {
   mutedUntil,
   registeredSound,
@@ -54,7 +55,15 @@ export function NeedsYouNotifications() {
     if (away?.serverId === activeServerId && Date.now() - away.at < OWNER_AWAY_REFRESH_MS) return;
     let current = true;
     void actions.loadOwnerAway(activeServerId).then((state) => {
-      if (current) setAway({ serverId: activeServerId, state, at: Date.now() });
+      if (!current) return;
+      setAway({ serverId: activeServerId, state, at: Date.now() });
+      try {
+        const quiet = state?.settings.quietHours;
+        // A zone of null is the server's zone.
+        writeQuietHoursFile(quiet ? { ...quiet, timeZone: quiet.timeZone ?? state?.systemTimezone ?? null } : null);
+      } catch {
+        // Without the file, the extension's reminders do not wait for quiet hours; the app's do.
+      }
     });
     return () => {
       current = false;
@@ -84,7 +93,8 @@ export function NeedsYouNotifications() {
         now,
         quietHours: state?.settings.quietHours ?? null,
         focusUntil: state?.focusUntil ?? null,
-        localTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        // Quiet hours without a zone follow the server's zone.
+        localTimeZone: state?.systemTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       const agentName = (_serverId: string, agentId: string) =>
         read().agents.find((agent) => agent.id === agentId)?.name ??

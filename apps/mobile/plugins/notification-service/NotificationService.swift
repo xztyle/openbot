@@ -43,6 +43,13 @@ final class NotificationService: UNNotificationServiceExtension {
       ]
       userInfo["body"] = data
       content.userInfo = userInfo
+      // A request that waits for the owner (a question, a chat card, an approval, a browser step)
+      // gets an Open button and reminders until the app runs again and plans its own from the host's
+      // list (`needs-you-reminders.ts`), which replaces these.
+      if NeedsYouReminders.waitsForOwner(notification.kind) {
+        content.categoryIdentifier = NeedsYouReminders.category
+        NeedsYouReminders.schedule(for: notification, sound: content.sound)
+      }
     }
     contentHandler(content)
     self.contentHandler = nil
@@ -51,6 +58,92 @@ final class NotificationService: UNNotificationServiceExtension {
   override func serviceExtensionTimeWillExpire() {
     if let contentHandler, let bestAttempt { contentHandler(bestAttempt) }
     contentHandler = nil
+  }
+}
+
+/// Reminders for a Needs you item that a push announced while the app did not run. The app removes them
+/// (ids that start with `native-needs-you:`) once it has the host's list, and schedules its own.
+enum NeedsYouReminders {
+  static let category = "atelier.needs-you"
+  private static let prefix = "native-needs-you:"
+  /// The same steps as the app's first reminders, in seconds after the push.
+  private static let offsets: [TimeInterval] = [5 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 3600, 4 * 3600, 6 * 3600]
+  private static let quietFile = "needs-you-quiet.json"
+
+  static func waitsForOwner(_ kind: String) -> Bool {
+    kind == "input" || kind == "approval" || kind == "browser"
+  }
+
+  static func schedule(for notification: OpenedNotification, sound: UNNotificationSound?) {
+    let center = UNUserNotificationCenter.current()
+    let base = "\(prefix)\(notification.serverId):\(notification.agentId):\(notification.kind)"
+    let quiet = QuietHours.load(fileName: quietFile)
+    var used = Set<Int>()
+    for (index, offset) in offsets.enumerated() {
+      var fireAt = Date().addingTimeInterval(offset)
+      if let quiet { fireAt = quiet.after(fireAt) }
+      let minute = Int(fireAt.timeIntervalSince1970 / 60)
+      if used.contains(minute) { continue }
+      used.insert(minute)
+      let reminder = UNMutableNotificationContent()
+      reminder.title = notification.title
+      reminder.body = notification.body
+      reminder.sound = sound
+      reminder.categoryIdentifier = category
+      reminder.threadIdentifier = "\(notification.serverId)/\(notification.agentId)"
+      if #available(iOS 15.0, *), offset >= 3600 { reminder.interruptionLevel = .timeSensitive }
+      reminder.userInfo = [
+        "body": [
+          "serverId": notification.serverId,
+          "agentId": notification.agentId,
+          "threadId": notification.threadId as Any? ?? NSNull(),
+          "kind": notification.kind,
+        ]
+      ]
+      let interval = max(60, fireAt.timeIntervalSinceNow)
+      let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+      center.add(UNNotificationRequest(identifier: "\(base):\(index)", content: reminder, trigger: trigger))
+    }
+  }
+}
+
+/// The owner's quiet hours, as the app writes them into the App Group (`needs-you-quiet.json`).
+struct QuietHours {
+  let start: Int
+  let end: Int
+  let timeZone: TimeZone
+
+  static func load(fileName: String) -> QuietHours? {
+    guard
+      let group = Bundle.main.object(forInfoDictionaryKey: "OpenBotAppGroup") as? String,
+      let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group),
+      let data = try? Data(contentsOf: container.appendingPathComponent(fileName)),
+      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      json["enabled"] as? Bool == true,
+      let start = (json["start"] as? String).flatMap(minutes),
+      let end = (json["end"] as? String).flatMap(minutes),
+      start != end
+    else { return nil }
+    let zone = (json["timeZone"] as? String).flatMap(TimeZone.init(identifier:)) ?? TimeZone.current
+    return QuietHours(start: start, end: end, timeZone: zone)
+  }
+
+  private static func minutes(_ clock: String) -> Int? {
+    let parts = clock.split(separator: ":").compactMap { Int($0) }
+    guard parts.count == 2, parts[0] < 24, parts[1] < 60 else { return nil }
+    return parts[0] * 60 + parts[1]
+  }
+
+  /// `date`, or the end of the quiet hours that hold it.
+  func after(_ date: Date) -> Date {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let parts = calendar.dateComponents([.hour, .minute], from: date)
+    let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    let inside = start < end ? (minute >= start && minute < end) : (minute >= start || minute < end)
+    guard inside else { return date }
+    let wait = (end - minute + 24 * 60) % (24 * 60)
+    return date.addingTimeInterval(TimeInterval(wait * 60))
   }
 }
 

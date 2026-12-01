@@ -1,0 +1,16 @@
+import type { TicketAnswerPort } from "@openbot/team-client/ticket-answers";
+import { useMemo } from "react";
+import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+
+/** The phone's connection to one server, as the shared ticket answers need it. */
+export function useTicketAnswerPort(serverId: string): TicketAnswerPort {
+  const actions = useMobileWorkspaceActions();
+  return useMemo(
+    () => ({
+      sendAgentMessage: ({ agentId, text, clientMessageId }) =>
+        actions.sendMessage(agentId, text, [], null, serverId, clientMessageId),
+      agent: { respondToPrompt: (input) => actions.respondToTaskPrompt(input, serverId) },
+    }),
+    [actions, serverId],
+  );
+}

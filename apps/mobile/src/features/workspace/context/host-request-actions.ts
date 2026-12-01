@@ -67,6 +67,11 @@ import { HOST_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/host-up
 import { HOSTED_SITES_CAPABILITY } from "@openbot/contracts/team-protocol/hosted-sites-v1";
 import { MCP_SIGN_IN_CAPABILITY } from "@openbot/contracts/team-protocol/mcp-sign-in-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
+import {
+  decodeOwnerAwayState,
+  OWNER_AWAY_CAPABILITY,
+  OWNER_AWAY_ROUTES,
+} from "@openbot/contracts/team-protocol/owner-away-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import { PROVIDERS_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v1";
 import { TEAM_QUEUE_EDIT_CAPABILITY } from "@openbot/contracts/team-protocol/queue-edit-v1";
@@ -302,6 +307,7 @@ type HostRequestActions = Pick<
   | "changeQueue"
   | "setMessageReaction"
   | "downloadAttachment"
+  | "loadOwnerAway"
 >;
 
 /** A host that serves `agent-hidden-v1` owns the hidden agents of its members. */
@@ -844,6 +850,12 @@ export function createHostRequestActions({
     },
     setMessageReaction: async (agentId, serverId, messageId, emoji) => {
       await request("POST", TEAM_API_ROUTES.agent.reactions(agentId), ignoreResponse, { messageId, emoji }, serverId);
+    },
+    // The owner's quiet hours and focus (owner-away-v1). A member gets 403 and an older host 404: both
+    // answer null, and the reminders then ignore quiet hours.
+    loadOwnerAway: async (serverId) => {
+      if (!has(serverId, OWNER_AWAY_CAPABILITY)) return null;
+      return request("POST", OWNER_AWAY_ROUTES.state, decodeOwnerAwayState, {}, serverId).catch(() => null);
     },
     downloadAttachment: (serverId, attachmentId) => {
       const download = () =>

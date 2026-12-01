@@ -14,6 +14,7 @@ export { localizeSourceText, sourceText } from "./source-text";
 export type { AppMobileMessages };
 
 export type MobileTranslate = Translate<AppMobileMessages>;
+export type { SharedTranslate } from "./shared-translate";
 
 /** A mobile key whose message takes no placeholders. */
 export type MobileTextKey = {

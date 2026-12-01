@@ -255,6 +255,11 @@ export function useLiveActivity({
         // Only the host that the buttons answer can sign them too.
         actionKey: liveActivityHostKeys(phoneSecret, presentation.serverId).keys.action,
       });
+      // The Needs you count (chat cards and pinned cards) of the server the activity shows, in the
+      // footer when the view has no other line there.
+      const needsYou = liveState.get().attentionItems[presentation.serverId]?.length ?? 0;
+      if (props && !props.footer && needsYou > 0)
+        props.footer = currentText().t("mobile.workspace.needsYou.footer", { count: needsYou });
       if (avatars.current.size !== keptAvatars.current) keepAvatars();
       const mode = props?.mode ?? null;
       const wait = lastPublish.current.at + BACKGROUND_PUBLISH_INTERVAL_MS - Date.now();

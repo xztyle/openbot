@@ -14,6 +14,8 @@ import { MermaidRendererHost } from "@/features/chat/components/mermaid-renderer
 import { OutboxProvider } from "@/features/chat/context/outbox-context";
 import { QueuedMessagesProvider } from "@/features/chat/context/queued-messages-context";
 import { setLiveActivityNavigator } from "@/features/live-activity/model/live-activity-link";
+import { AgentsWorkingNotification } from "@/features/needs-you/components/agents-working-notification";
+import { NeedsYouNotifications } from "@/features/needs-you/components/needs-you-notifications";
 import type { NotificationTarget } from "@/features/push-notifications/push-notifications-native.types";
 import { useNotificationTaps } from "@/features/push-notifications/use-notification-taps";
 import type { QuickActionTarget } from "@/features/quick-actions/model/quick-action-items";
@@ -402,6 +404,17 @@ function AuthenticatedStack() {
           }}
         />
         <Stack.Screen
+          name="needs-you"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.85],
+            sheetGrabberVisible: true,
+          }}
+        />
+        <Stack.Screen
           name="hidden-chats"
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -525,6 +538,8 @@ export default function AuthenticatedLayout() {
               <AuthenticatedStack />
               <MermaidRendererHost />
               <AudioWaveformHost />
+              <NeedsYouNotifications />
+              <AgentsWorkingNotification />
             </QueuedMessagesProvider>
           </AppDrawerShell>
         </AgentPinTransitionProvider>

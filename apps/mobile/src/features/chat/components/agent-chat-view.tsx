@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChatChannelWorkRow } from "@/features/channels/components/chat-channel-work-row";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { PinnedCards } from "@/features/needs-you/components/pinned-cards";
 import { useAgentViewOnly } from "@/features/servers/model/use-server-roles";
 import { useAgentActivity } from "@/features/workspace/components/use-agent-activity";
 import { useApprovalRequests } from "@/features/workspace/components/use-live-workspace";
@@ -211,9 +212,10 @@ export function MobileChatView({
           <ChatChannelWorkRow channel={workChannel} activity={workActivity} serverId={agent.serverId} />
         ) : null}
         <ChatTaskRows tasks={tasks} serverId={agent.serverId} />
+        <PinnedCards serverId={agent.serverId} agentId={agent.id} canAnswer={showsOnline(server) && !viewOnly} />
       </>
     ),
-    [workChannel, workActivity, tasks, agent.serverId],
+    [workChannel, workActivity, tasks, agent.serverId, agent.id, server, viewOnly],
   );
   return (
     <ChatView

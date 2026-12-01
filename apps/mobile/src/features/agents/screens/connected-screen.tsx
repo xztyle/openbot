@@ -46,6 +46,7 @@ import { SidebarSectionHeader } from "@/features/agents/components/sidebar-secti
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { ChannelListRow } from "@/features/channels/components/channel-list";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { NeedsYouEntry } from "@/features/needs-you/components/needs-you-entry";
 import { OnboardingFlow } from "@/features/onboarding/components/onboarding-flow";
 import { useOnboardingGate } from "@/features/onboarding/model/use-onboarding-gate";
 import {
@@ -593,6 +594,7 @@ export function ConnectedScreen() {
                       onPress={openDrawer}
                     />
                   ) : null}
+                  {hasSelectedServer ? <NeedsYouEntry serverId={activeServer.id} /> : null}
                   {sidebar?.error ? (
                     <View className="gap-2 px-4">
                       <Typography.Paragraph className="text-danger-text">

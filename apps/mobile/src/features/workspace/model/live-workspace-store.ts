@@ -1,4 +1,4 @@
-import type { BrowserTakeoverRequest } from "@openbot/contracts/ipc";
+import type { AgentAttentionItem, BrowserTakeoverRequest } from "@openbot/contracts/ipc";
 import type { MobileBrowserTabs } from "@/features/browser/model/browser-tabs";
 import type { MobileAgentActivities } from "./agent-activity";
 import type { PendingApproval } from "./pending-approvals";
@@ -13,6 +13,11 @@ export interface LiveWorkspaceState {
   /** The host's browser tabs, by server. Absent for a host that serves no live view. */
   browserTabs: Record<string, MobileBrowserTabs>;
   approvalRequests: Record<string, readonly PendingApproval[]>;
+  /**
+   * The Needs you items of each server: every chat card and pinned card that waits for the user, as
+   * the host lists them (`agent-attention-changed`). Absent for a host that does not send the list.
+   */
+  attentionItems: Record<string, readonly AgentAttentionItem[]>;
 }
 
 /**
@@ -27,6 +32,7 @@ export class LiveWorkspaceStore {
     browserRequests: {},
     browserTabs: {},
     approvalRequests: {},
+    attentionItems: {},
   };
   readonly #listeners = new Set<() => void>();
 

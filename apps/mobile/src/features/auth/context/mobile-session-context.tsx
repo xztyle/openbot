@@ -22,6 +22,7 @@ import {
   updateMobileProfile,
   validateMobileSession,
 } from "@/features/auth/api/mobile-auth";
+import { cancelNeedsYouReminders } from "@/features/needs-you/model/needs-you-reminders";
 import { deleteAgentAvatars } from "@/features/workspace/model/agent-avatar-cache";
 import { type QueryScope, queryKeys } from "@/features/workspace/model/query-keys";
 import { queryClient } from "@/shared/lib/query-client";
@@ -138,6 +139,8 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     if (!current) return;
     await mobileAnalytics.operation("account_sign_out", {}, () => logoutMobileSession(current));
     deleteAgentAvatars();
+    // A signed-out phone has no Needs you items: their reminders go with the session.
+    void cancelNeedsYouReminders().catch(() => undefined);
     if (sessionRef.current?.sessionToken === current.sessionToken && sessionRef.current?.apiUrl === current.apiUrl) {
       setCurrentSession(null);
     }

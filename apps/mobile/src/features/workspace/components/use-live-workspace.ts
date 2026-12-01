@@ -1,4 +1,4 @@
-import type { BrowserTakeoverRequest } from "@openbot/contracts/ipc";
+import type { AgentAttentionItem, BrowserTakeoverRequest } from "@openbot/contracts/ipc";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { agentBrowserTab, agentBrowserTabs, type MobileBrowserTabs } from "@/features/browser/model/browser-tabs";
 import {
@@ -9,6 +9,8 @@ import type { PendingApproval } from "@/features/workspace/model/pending-approva
 
 const NO_REQUESTS: BrowserTakeoverRequest[] = [];
 const NO_APPROVALS: readonly PendingApproval[] = [];
+const NO_ITEMS: readonly AgentAttentionItem[] = [];
+const NO_SERVER_ITEMS: Record<string, readonly AgentAttentionItem[]> = {};
 
 /** The store does not change, so reading it does not render the component again. */
 export function selectLiveState(workspace: MobileWorkspaceContextValue) {
@@ -74,5 +76,19 @@ export function useBrowserTabsLoaded(serverId: string) {
 export function useApprovalRequests(serverId: string) {
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const select = useCallback(() => liveState.get().approvalRequests[serverId] ?? NO_APPROVALS, [liveState, serverId]);
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** The Needs you items of this server (chat cards and pinned cards). Re-renders only when that list changes. */
+export function useAttentionItems(serverId: string) {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(() => liveState.get().attentionItems[serverId] ?? NO_ITEMS, [liveState, serverId]);
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** The Needs you items of every server, by server. Re-renders only when one list changes. */
+export function useAllAttentionItems() {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(() => liveState.get().attentionItems ?? NO_SERVER_ITEMS, [liveState]);
   return useSyncExternalStore(liveState.subscribe, select);
 }

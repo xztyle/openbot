@@ -166,5 +166,6 @@ export const messages = defineMessages("mobile.settings", {
   "mobile.settings.profile.server": "Server",
   "mobile.settings.profile.switchServer": "Switch server",
   "mobile.settings.profile.switchServerTitle": "Switch server?",
-  "mobile.settings.profile.switchServerBody": "Atelier works with one server at a time. To use another one, you sign out here and sign in again with the other server's address.",
+  "mobile.settings.profile.switchServerBody":
+    "Atelier works with one server at a time. To use another one, you sign out here and sign in again with the other server's address.",
 });

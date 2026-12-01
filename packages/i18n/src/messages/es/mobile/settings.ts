@@ -172,5 +172,6 @@ export const messages = {
   "mobile.settings.profile.server": "Servidor",
   "mobile.settings.profile.switchServer": "Cambiar de servidor",
   "mobile.settings.profile.switchServerTitle": "¿Cambiar de servidor?",
-  "mobile.settings.profile.switchServerBody": "Atelier trabaja con un servidor a la vez. Para usar otro, cierras la sesión aquí y vuelves a entrar con la dirección del otro servidor.",
+  "mobile.settings.profile.switchServerBody":
+    "Atelier trabaja con un servidor a la vez. Para usar otro, cierras la sesión aquí y vuelves a entrar con la dirección del otro servidor.",
 } as const satisfies PartialTranslation<typeof source>;

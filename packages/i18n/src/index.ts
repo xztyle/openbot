@@ -22,6 +22,7 @@ export { en };
 
 /** The desktop translator: every key of the desktop catalog, including shared and source keys. */
 export type AppTranslate = Translate<AppMessages>;
+export type { SharedTranslate } from "./shared-translate";
 
 /**
  * A key whose message takes no placeholders.

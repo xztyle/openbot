@@ -14,7 +14,12 @@ export interface ServerNotificationSetting {
   mute: { until: number | null } | null;
 }
 
-const DEFAULT_SERVER_NOTIFICATIONS: ServerNotificationSetting = { level: "all", mute: null };
+/**
+ * Atelier's quiet DMs: only turns the owner started are news. The host's phone push cannot tell those
+ * from agent-to-agent and routine turns yet, so the phone asks for what needs the owner by default
+ * (questions, chat cards, approvals, browser steps). "Everything" stays a choice in Settings.
+ */
+const DEFAULT_SERVER_NOTIFICATIONS: ServerNotificationSetting = { level: "needs-me", mute: null };
 
 interface StoredPreference {
   enabled: boolean;

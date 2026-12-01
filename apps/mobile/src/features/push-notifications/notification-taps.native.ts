@@ -44,7 +44,13 @@ export function useNotificationTaps(open: (target: NotificationTarget) => void, 
   }, []);
 
   useEffect(() => {
-    if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+    // A tap, or the Open button of a Needs you reminder, opens the chat. Answer buttons are handled by
+    // `NeedsYouNotifications`.
+    if (
+      !response ||
+      (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER && response.actionIdentifier !== "open")
+    )
+      return;
     const identifier = response.notification.request.identifier;
     if (handled === identifier) return;
     handled = identifier;

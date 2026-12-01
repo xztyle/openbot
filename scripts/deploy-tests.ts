@@ -116,6 +116,8 @@ const NEEDS_SETUP: [RegExp, string][] = [
  * Scripts that are not part of a deploy. The text-fit audit of every story in English and Spanish
  * runs once a week on the server (`scripts/i18n-fit-weekly.sh`), and sends its count to the owner.
  */
+/** The seccomp profile of the live container (`/opt/openbot/compose.yaml`). */
+const HOST_SECCOMP = "/opt/openbot/seccomp.json";
 const NOT_PER_DEPLOY = new Set(["i18n-fit-e2e.ts"]);
 
 /** The newest Playwright headless Chromium, for scripts that take `--browser-executable`. */
@@ -168,6 +170,8 @@ function standaloneE2e(): Test[] {
           program: "sudo",
           args: [
             ...["-n", "docker", "run", "--rm", "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`],
+            // The live container's seccomp profile: Chrome's sandbox (the sign-in window) needs it.
+            ...(existsSync(HOST_SECCOMP) ? ["--security-opt", `seccomp=${HOST_SECCOMP}`] : []),
             ...["-e", "HOME=/tmp", "-v", `${root}:/wt`, "-v", `${dirname(bun)}:/bt`, "-w", "/wt"],
             ...["--entrypoint", "/bt/bun", image, `scripts/${file}`],
           ],

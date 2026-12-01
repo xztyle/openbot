@@ -110,7 +110,9 @@ async def signin(profile_dir, page_mode=False):
         first = await queue.get()
         url = first.get("url") if isinstance(first, dict) and first.get("type") == "open" else None
         parts = urlsplit(url) if isinstance(url, str) else None
-        if parts is None or parts.scheme != "https" or parts.hostname != "accounts.google.com":
+        google = parts is not None and parts.scheme == "https" and parts.hostname == "accounts.google.com"
+        # A page of this computer too: the check of the window itself (sign-in-window-passkey-e2e).
+        if not google and (parts is None or not loopback(url)):
             reader.cancel()
             return None
         start_url = url
@@ -119,6 +121,32 @@ async def signin(profile_dir, page_mode=False):
             **login_launch_kwargs(profile_dir, headless=False, channel="chrome")
         )
         state = {"page": context.pages[0] if context.pages else await context.new_page(), "cdp": None, "view": None}
+        passkey_sessions = []
+
+        async def no_passkey_prompt(page):
+            """Chrome's own passkey and security-key dialog is browser UI: the frames never show it, and
+            it is modal, so the owner's clicks and keys go nowhere while it is open. Each page gets
+            WebAuthn with no UI and one empty virtual authenticator, so a passkey request fails at once
+            and Google offers its other ways in ("Try another way", the password)."""
+            try:
+                cdp = await context.new_cdp_session(page)
+                await cdp.send("WebAuthn.enable", {"enableUI": False})
+                await cdp.send(
+                    "WebAuthn.addVirtualAuthenticator",
+                    {
+                        "options": {
+                            "protocol": "ctap2",
+                            "transport": "internal",
+                            "hasResidentKey": True,
+                            "hasUserVerification": True,
+                            "isUserVerified": False,
+                            "automaticPresenceSimulation": True,
+                        }
+                    },
+                )
+                passkey_sessions.append(cdp)
+            except Exception:  # noqa: BLE001 - a page that went away
+                pass
 
         async def on_frame(cdp, frame):
             try:
@@ -164,6 +192,7 @@ async def signin(profile_dir, page_mode=False):
             )
 
         def on_page(page):
+            asyncio.ensure_future(no_passkey_prompt(page))
             asyncio.ensure_future(watch(page))
 
             def back(_page=page):
@@ -175,6 +204,7 @@ async def signin(profile_dir, page_mode=False):
             page.on("close", lambda _p: back())
 
         context.on("page", on_page)
+        await no_passkey_prompt(state["page"])
         await state["page"].goto(start_url, wait_until="domcontentloaded")
 
         from gflow_cli.api.transports.migrated_composer import NEW_PROJECT_BUTTON

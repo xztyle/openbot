@@ -9,10 +9,11 @@
 // Python stands in for Chrome (`google-flow-session.py page`): it takes the page on stdin, sends a
 // frame when the live view starts, and "signs in" when the owner types into the view, by sending
 // the browser back to the loopback address, as Google does. It checks:
-// 1. the state machine: not signed in -> Connect -> the page opens in a Chrome window (never this
+// 1. the state machine: no Google sign-in yet -> Connect -> the page opens in a Chrome window (never this
 //    host's browser) -> the live view shows it and takes typing -> Google sends the grant back -> the
 //    sign-in ends with no error -> Gemini is available; the window closes and its profile is removed;
-// 2. the page reaches Chrome on stdin, never on its command line;
+// 2. the page reaches Chrome on stdin, never on its command line, and Chrome runs the session
+//    script's page mode, whose pages get no native passkey dialog (see `no_passkey_prompt`);
 // 3. a refused sign-in (the owner says no on Google's page) ends with an error and Gemini stays signed
 //    out; a cancel stops the CLI and closes the window;
 // 4. a page that is not Google's still opens in this host's browser;

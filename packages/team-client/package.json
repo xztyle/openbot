@@ -60,7 +60,14 @@
     "./owner-away": "./src/owner-away.ts",
     "./teammate-requests": "./src/teammate-requests.ts",
     "./ui-block-helpers": "./src/ui-block-helpers.ts",
-    "./today-helpers": "./src/today-helpers.ts"
+    "./today-helpers": "./src/today-helpers.ts",
+    "./workspace-channel-model": "./src/workspace-channel-model.ts",
+    "./workspace-agent-work": "./src/workspace-agent-work.ts",
+    "./workspace-search-query": "./src/workspace-search-query.ts",
+    "./workspace-frecency": "./src/workspace-frecency.ts",
+    "./workspace-location": "./src/workspace-location.ts",
+    "./workspace-drafts-store": "./src/workspace-drafts-store.ts",
+    "./workspace-mention-draft": "./src/workspace-mention-draft.ts"
   },
   "scripts": {
     "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"

@@ -9,6 +9,7 @@ import { chatMathStart } from "@openbot/contracts/chat-math";
 import { chatPreviewKind } from "@openbot/contracts/chat-preview";
 import { chatTagReferences } from "@openbot/contracts/chat-tag-references";
 import type { MobileTranslate } from "@openbot/i18n/mobile";
+import { parseWorkspaceDeepLink, type WorkspaceLocationTarget } from "@openbot/team-client/workspace-location";
 import * as Linking from "expo-linking";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -16,7 +17,7 @@ import Blocks from "lucide-react-native/icons/blocks";
 import FileText from "lucide-react-native/icons/file-text";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import type { Token, Tokens } from "marked";
-import { Fragment, memo, type ReactNode, useEffect, useId, useMemo, useRef } from "react";
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef } from "react";
 import {
   type ColorValue,
   Platform,
@@ -37,6 +38,12 @@ import {
   StreamingTailText,
   StreamRevealProvider,
 } from "@/features/chat/components/streaming-tail-text";
+import {
+  applyWorkspaceTargetContext,
+  navigateToWorkspaceTarget,
+  registerWorkspaceLinkBridge,
+} from "@/features/links/model/incoming-links";
+import { useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
 import { graphemes } from "@/shared/lib/graphemes";
 import { haptics } from "@/shared/lib/haptics";
@@ -111,6 +118,7 @@ interface TextPresentation {
   fontScale: number;
   t: MobileTranslate;
   linkFavicons: boolean;
+  openWorkspaceLink: (target: WorkspaceLocationTarget) => void;
 }
 
 /** The HeroUI font size of each text type, in points, which inline math is sized against. */
@@ -159,6 +167,18 @@ function webLink(href: string): string | null {
   } catch {
     return null;
   }
+}
+
+interface ResolvedMessageLink {
+  url: string;
+  workspaceTarget: WorkspaceLocationTarget | null;
+}
+
+function resolveMessageLink(href: string): ResolvedMessageLink | null {
+  const workspaceTarget = parseWorkspaceDeepLink(href);
+  if (workspaceTarget) return { url: href.trim(), workspaceTarget };
+  const url = webLink(href);
+  return url ? { url, workspaceTarget: null } : null;
 }
 
 // Source positions remain stable as the last token grows during streaming.
@@ -370,8 +390,13 @@ function TagReferenceMention({
   );
 }
 
-function openMessageLink(url: string): void {
+function openMessageLink(url: string, openWorkspaceLink: (target: WorkspaceLocationTarget) => void): void {
   void haptics.impact("soft");
+  const workspaceTarget = parseWorkspaceDeepLink(url);
+  if (workspaceTarget) {
+    openWorkspaceLink(workspaceTarget);
+    return;
+  }
   void Linking.openURL(url).catch((error: unknown) => {
     void haptics.notification("error");
     const { t } = currentText();
@@ -481,19 +506,25 @@ function inline(tokens: Token[], parentPresentation: TextPresentation): ReactNod
       );
     }
     if (tokenIs(token, "link") || tokenIs(token, "image")) {
-      const url = webLink(token.href);
+      const resolved = resolveMessageLink(token.href);
       const label = tokenIs(token, "image")
         ? token.text || presentation.t("mobile.chat.markdown.image")
         : inline(token.tokens, { ...presentation, agents: [] });
-      if (!url) return <Fragment key={offset}>{label}</Fragment>;
-      const open = () => openMessageLink(url);
+      if (!resolved) return <Fragment key={offset}>{label}</Fragment>;
+      const open = () => openMessageLink(resolved.url, presentation.openWorkspaceLink);
       return (
-        <Text key={offset} style={presentation.style} accessibilityRole="link" accessibilityHint={url} onPress={open}>
+        <Text
+          key={offset}
+          style={presentation.style}
+          accessibilityRole="link"
+          accessibilityHint={resolved.url}
+          onPress={open}
+        >
           {tokenIs(token, "link") ? (
             <>
               <ChatLinkIcon
-                url={url}
-                favicon={presentation.linkFavicons}
+                url={resolved.url}
+                favicon={presentation.linkFavicons && !resolved.workspaceTarget}
                 color={presentation.style.color}
                 compact={presentation.type === "body-sm"}
               />
@@ -636,16 +667,16 @@ function selectableInline(tokens: Token[], presentation: TextPresentation, segme
         </UITextView>,
       );
     } else if (tokenIs(token, "link") || tokenIs(token, "image")) {
-      const url = webLink(token.href);
+      const resolved = resolveMessageLink(token.href);
       const icon: ReactNode[] = [];
       const label: ReactNode[] = [];
-      if (url && tokenIs(token, "link")) {
+      if (resolved && tokenIs(token, "link")) {
         segments.push({ length: 1, text: "" }, { length: 1, text: NO_BREAK_SPACE });
         icon.push(
           <ChatLinkIcon
             key="icon"
-            url={url}
-            favicon={presentation.linkFavicons}
+            url={resolved.url}
+            favicon={presentation.linkFavicons && !resolved.workspaceTarget}
             color={presentation.style.color}
             compact={presentation.type === "body-sm"}
           />,
@@ -659,10 +690,10 @@ function selectableInline(tokens: Token[], presentation: TextPresentation, segme
       } else {
         label.push(...selectableInline(token.tokens, { ...presentation, agents: [] }, segments));
       }
-      if (!url) {
+      if (!resolved) {
         nodes.push(...label);
       } else {
-        const open = () => openMessageLink(url);
+        const open = () => openMessageLink(resolved.url, presentation.openWorkspaceLink);
         nodes.push(
           <UITextView key={offset} style={presentation.style} onPress={open}>
             {icon}
@@ -1008,6 +1039,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const { tokens: visibleTokens, flushed } = useReplyPlayback(reveal, playback);
   const codeColor = useThemeColor("foreground");
   const { t } = useText();
+  const workspace = useMobileWorkspaceReader();
+  useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
+  const openWorkspaceLink = useCallback(
+    (target: WorkspaceLocationTarget) => {
+      const serverId = applyWorkspaceTargetContext(target, workspace());
+      navigateToWorkspaceTarget(target, serverId, "in-app");
+    },
+    [workspace],
+  );
   // A reply turns into native text views once it has stopped streaming and its words have all
   // shown, so the reveal keeps its fading words. The views then hold the same text in place.
   const revealed =
@@ -1056,9 +1096,11 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       animateTail,
       nativeSelection: nativeSelectionTarget,
       linkFavicons,
+      openWorkspaceLink,
     }),
     [
       linkFavicons,
+      openWorkspaceLink,
       selectable,
       compact,
       color,

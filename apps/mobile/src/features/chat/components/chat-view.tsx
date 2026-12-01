@@ -24,11 +24,17 @@ import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
 import { channelRecipient } from "@/features/channels/model/channel-draft";
 import type { ApprovalDecision } from "@/features/chat/components/chat-approval-card";
-import { ChatComposer, type MentionSkill, VOICE_BUTTON_SIZE } from "@/features/chat/components/chat-composer";
+import {
+  ChatComposer,
+  type MentionChannel,
+  type MentionMember,
+  type MentionSkill,
+  VOICE_BUTTON_SIZE,
+} from "@/features/chat/components/chat-composer";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
 import { ChatHeader } from "@/features/chat/components/chat-header";
-import { ChatMessageList } from "@/features/chat/components/chat-message-list";
-import { useChatAttachments } from "@/features/chat/components/use-chat-attachments";
+import { type ChannelMessageHandlers, ChatMessageList } from "@/features/chat/components/chat-message-list";
+import { type ChatAttachment, useChatAttachments } from "@/features/chat/components/use-chat-attachments";
 import { useChatMotion } from "@/features/chat/components/use-chat-motion";
 import type { QuestionPromptController } from "@/features/chat/components/use-question-prompt";
 import { useOutbox } from "@/features/chat/context/outbox-context";
@@ -55,8 +61,8 @@ import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import { useReducedTransparency } from "@/shared/lib/use-reduced-transparency";
-import { mentionDraft } from "../model/chat-mentions";
 import type { ChatTarget } from "../model/chat-target";
+import { parseMentionDraft } from "../model/composer-mentions";
 import {
   deleteComposerFiles,
   takeComposerFocus,
@@ -83,6 +89,12 @@ export interface ChatViewProps {
   queue?: ChatQueueController;
   agents: MobileAgent[];
   mentionAgents: MobileAgent[];
+  /** Human workspace members offered after `@` in channels. */
+  mentionMembers?: readonly MentionMember[];
+  /** Channels offered after `#` in channels. */
+  mentionChannels?: readonly MentionChannel[];
+  /** Offer `@channel` and `@here` under `@`. */
+  mentionBroadcasts?: boolean;
   /** The skills of the chat's agent, for `@` and for Use skill in the plus menu. */
   mentionSkills?: readonly MentionSkill[];
   projectedMessages: ChatMessage[];
@@ -142,6 +154,20 @@ export interface ChatViewProps {
   onOpenThread?: (messageId: string) => void;
   /** Shown before the chat name in the header, such as "Thread". */
   headerKicker?: string;
+  /** Optional custom trailing header control (e.g., thread Follow toggle). */
+  headerTrailing?: ReactNode;
+  /** Channel-specific message actions (reactions, edit, delete, pin, save, mark unread, copy link, steps). */
+  channelActions?: ChannelMessageHandlers;
+  /** Initial persisted draft restored for this chat. */
+  initialDraft?: string;
+  /** Notified whenever the composer draft changes (for local persistence and outbound typing signals). */
+  onDraftChange?: (text: string) => void;
+  /** Optional custom send handler (used by thread replies with `alsoToChannel` enabled). */
+  onSendCustom?: (input: {
+    text: string;
+    replyToMessageId: string | null;
+    files: readonly ChatAttachment[];
+  }) => Promise<void>;
 }
 
 const CHAT_BACK_EDGE_WIDTH = 24;
@@ -194,6 +220,9 @@ export function ChatView({
   queue,
   agents: serverAgents,
   mentionAgents,
+  mentionMembers,
+  mentionChannels,
+  mentionBroadcasts = false,
   mentionSkills,
   projectedMessages,
   referenceMessages,
@@ -231,6 +260,11 @@ export function ChatView({
   onLeave: leaveConversation,
   onOpenThread,
   headerKicker,
+  headerTrailing,
+  channelActions,
+  initialDraft = "",
+  onDraftChange,
+  onSendCustom,
 }: ChatViewProps) {
   const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
@@ -285,7 +319,23 @@ export function ChatView({
   const [selection, setSelection] = useState<{ message: ChatBubbleMessage; selected: string } | null>(null);
   const selectionQuote = selection ? selection.selected.trim() || markdownPlainText(selection.message.body) : "";
   const [replyFocusVersion, setReplyFocusVersion] = useState(0);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftState] = useState(initialDraft);
+  const draftEditedRef = useRef(false);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  useEffect(() => {
+    if (!draftEditedRef.current && initialDraft && !draft) {
+      setDraftState(initialDraft);
+    }
+  }, [initialDraft, draft]);
+  const setDraft = useCallback((next: string | ((current: string) => string)) => {
+    draftEditedRef.current = true;
+    setDraftState((current) => {
+      const resolved = typeof next === "function" ? next(current) : next;
+      if (resolved !== current) onDraftChangeRef.current?.(resolved);
+      return resolved;
+    });
+  }, []);
   const [sendError, setSendError] = useState<{
     agentId: string;
     message: string;
@@ -465,7 +515,7 @@ export function ChatView({
     void composerAttachments
       .addShared(request.text, files, (text) => setDraft((current) => (current ? `${current}\n${text}` : text)))
       .finally(() => deleteComposerFiles(files));
-  }, [isFocused, composerRequest, target.kind, target.serverId, target.id, composerAttachments.addShared]);
+  }, [isFocused, composerRequest, target.kind, target.serverId, target.id, composerAttachments.addShared, setDraft]);
   const composerFocus = useComposerRequest((state) => state.focus);
   const [handoffFocusVersion, setHandoffFocusVersion] = useState(0);
   useEffect(() => {
@@ -673,8 +723,8 @@ export function ChatView({
       void haptics.impact();
       setDraft("");
       // A multi-select answer keeps the ticked options before the typed one, as on the desktop.
-      if (questionForm.question?.multiSelect) questionForm.sendPicks(mentionDraft(body).text);
-      else questionForm.answer([mentionDraft(body).text]);
+      if (questionForm.question?.multiSelect) questionForm.sendPicks(parseMentionDraft(body).text);
+      else questionForm.answer([parseMentionDraft(body).text]);
       for (const id of takeEditedMessages()) void outbox.cancel(id);
       return;
     }
@@ -721,6 +771,18 @@ export function ChatView({
     Keyboard.dismiss();
     void haptics.impact();
     setShowStarter(false);
+    if (onSendCustom) {
+      void onSendCustom({ text, replyToMessageId, files }).catch((error: unknown) => {
+        void haptics.notification("error");
+        setSendError({
+          cause: classifyFailure(error),
+          context: failureContext,
+          agentId: target.id,
+          message: errorMessage(error, t("mobile.chat.outbox.failed")),
+        });
+      });
+      return;
+    }
     // The outbox keeps the message on this phone and sends it while the server is online.
     outbox.add(
       target.kind === "agent"
@@ -912,6 +974,7 @@ export function ChatView({
               topInset={insets.top}
               onBack={leaveConversation}
               kicker={headerKicker}
+              trailing={headerTrailing}
               // The voice overlay covers the chat. It blocks touches, and this
               // keeps screen readers on the transcript and the voice controls.
               accessibilityHidden={voiceOpen}
@@ -989,13 +1052,16 @@ export function ChatView({
               onFocusPlaced={onFocusPlaced}
               upload={listUpload}
               outboxStatuses={outboxStatuses}
+              channelActions={channelActions}
             />
             {voiceOpen ? (
               <VoiceOverlay
                 voice={voice}
                 palette={palette}
                 hint={voice.phase === "listening" ? t("mobile.chat.voice.listening") : ""}
-                reply={replyTarget ? mentionDraft(replyTarget.body).text || t("mobile.chat.reply.attachment") : null}
+                reply={
+                  replyTarget ? parseMentionDraft(replyTarget.body).text || t("mobile.chat.reply.attachment") : null
+                }
                 muted={muted}
                 topInset={insets.top}
                 controlsHeight={Math.max(insets.bottom, 10) + VOICE_BUTTON_SIZE + 48}
@@ -1123,6 +1189,9 @@ export function ChatView({
                   handoffFocusVersion={handoffFocusVersion}
                   onCancelReply={cancelReply}
                   mentionAgents={mentionAgents}
+                  mentionMembers={mentionMembers}
+                  mentionChannels={mentionChannels}
+                  mentionBroadcasts={mentionBroadcasts}
                   mentionSkills={mentionSkills}
                   skillPickerVersion={skillPickerVersion}
                   onSuggestionsVisibleChange={setSuggestionsOpen}

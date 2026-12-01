@@ -1,13 +1,10 @@
-import { rankAgentMentions } from "@openbot/contracts/agent-mention-rank";
 import { GlassView } from "expo-glass-effect";
 import { useIsFocused } from "expo-router";
 import { Button, Spinner, Typography } from "heroui-native";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
-import Blocks from "lucide-react-native/icons/blocks";
 import Mic from "lucide-react-native/icons/mic";
 import Plus from "lucide-react-native/icons/plus";
 import Reply from "lucide-react-native/icons/reply";
-import Sparkles from "lucide-react-native/icons/sparkles";
 import Square from "lucide-react-native/icons/square";
 import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -39,7 +36,6 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import type { ChatBubbleMessage } from "@/features/chat/model/chat-messages";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
@@ -48,18 +44,30 @@ import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid } from "@/shared/lib/platform";
 import { selectionColorProps } from "@/shared/lib/selection-color";
 import { useText } from "@/shared/lib/text";
-import { editMentionDraft, insertMention, mentionDraft, mentionQuery } from "../model/chat-mentions";
 import { applyMarkdownListEdit, markdownListReturn } from "../model/composer-lists";
+import {
+  activeMentionTrigger,
+  composerMentionItems,
+  editMentionDraft,
+  insertComposerMention,
+  type MentionChannel,
+  type MentionMember,
+  type MentionSkill,
+  parseMentionDraft,
+} from "../model/composer-mentions";
 import { largePastedText } from "../model/composer-paste";
 import { deleteComposerFiles } from "../model/composer-requests";
 import { createComposerSendGate } from "../model/composer-send";
 import { composerAction } from "../model/voice-dictation";
 import { attachmentTypeLabel, shareLocalAttachment } from "./attachment-preview";
 import { AttachmentPreviewSheet } from "./attachment-preview-sheet";
+import { ChatMentionPicker } from "./chat-mention-picker";
 import { ComposerAttachmentTile, localPreviewUri } from "./composer-attachment-tile";
 import { ComposerPasteTarget, type PastedFiles } from "./composer-paste-target";
 import type { ChatAttachments } from "./use-chat-attachments";
 import type { VoiceMode } from "./use-voice-mode";
+
+export type { MentionChannel, MentionMember, MentionSkill };
 
 // The field grows to this many lines, then keeps its height and scrolls.
 const MAX_INPUT_LINES = 5;
@@ -132,6 +140,12 @@ interface ChatComposerProps {
   /** Replaces "Ask {name}", such as while the composer answers a question. */
   placeholder?: string;
   mentionAgents: MobileAgent[];
+  /** Human workspace members offered after `@` in channels. */
+  mentionMembers?: readonly MentionMember[];
+  /** Channels offered after `#` in channels. */
+  mentionChannels?: readonly MentionChannel[];
+  /** Offer `@channel` and `@here` under `@`. */
+  mentionBroadcasts?: boolean;
   /** The skills of the chat's agent and the apps of its server. `@` offers them after the agents. */
   mentionSkills?: readonly MentionSkill[];
   /** A new value writes `@` in the field and offers the skills and apps alone, for the plus menu. */
@@ -175,17 +189,8 @@ interface ChatComposerProps {
 
 const NO_FILES: ChatAttachments["items"] = [];
 const NO_SKILLS: readonly MentionSkill[] = [];
-
-/**
- * A skill or a connected app that the composer can name, as `@[name](skill:id)` or `@[name](mcp:id)`,
- * the references the desktop composer writes.
- */
-export interface MentionSkill {
-  kind: "skill" | "mcp";
-  id: string;
-  name: string;
-  description: string;
-}
+const NO_MEMBERS: readonly MentionMember[] = [];
+const NO_CHANNELS: readonly MentionChannel[] = [];
 
 /** Bars that follow the microphone level, drawn in the listening voice button. */
 function VoiceLevelBars({ level, color }: { level: SharedValue<number>; color: string }) {
@@ -217,6 +222,9 @@ export const ChatComposer = memo(function ChatComposer({
   agentName,
   placeholder,
   mentionAgents,
+  mentionMembers = NO_MEMBERS,
+  mentionChannels = NO_CHANNELS,
+  mentionBroadcasts = false,
   mentionSkills = NO_SKILLS,
   skillPickerVersion = 0,
   onSuggestionsVisibleChange,
@@ -253,26 +261,31 @@ export const ChatComposer = memo(function ChatComposer({
   const voiceSplit = voice?.split ?? still;
   const files = attachments?.items ?? NO_FILES;
   const preparing = attachments?.preparing ?? false;
-  const display = mentionDraft(draft);
+  const display = parseMentionDraft(draft);
   const displayText = display.text;
   const [cursor, setCursor] = useState(0);
   // The file whose preview is open. An ID, not a copy: a removed file closes its own preview.
   const [previewId, setPreviewId] = useState<string | null>(null);
   const previewItem = files.find((item) => item.id === previewId) ?? null;
-  const query = mentionQuery(draft, cursor);
+  const query = activeMentionTrigger(draft, cursor);
   // Set by Use skill in the plus menu: the list under that `@` shows the skills alone.
   const [skillsOnly, setSkillsOnly] = useState(false);
   const hasQuery = query !== null;
   useEffect(() => {
     if (!hasQuery) setSkillsOnly(false);
   }, [hasQuery]);
-  const skillSuggestions = query
-    ? mentionSkills
-        .filter((skill) => `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(query.query.trim()))
-        .slice(0, 8)
-    : [];
-  // The limit comes after the rank, so it never cuts an agent whose name matches.
-  const suggestions = query && !skillsOnly ? rankAgentMentions(mentionAgents, query.query).slice(0, 8) : [];
+  const mentionItems = useMemo(
+    () =>
+      composerMentionItems(query, {
+        agents: mentionAgents,
+        members: mentionMembers,
+        channels: mentionChannels,
+        skills: mentionSkills,
+        broadcasts: mentionBroadcasts,
+        skillsOnly,
+      }),
+    [query, mentionAgents, mentionMembers, mentionChannels, mentionSkills, mentionBroadcasts, skillsOnly],
+  );
   // What the bar has to stay open for. A send takes the text and the files out of
   // the composer at once, so a draft is always a new one.
   const hasDraft = Boolean(draft.trim()) || files.length > 0;
@@ -349,7 +362,7 @@ export const ChatComposer = memo(function ChatComposer({
     const next = source && !/\s$/u.test(source) ? `${source} @` : `${source}@`;
     latestTextRef.current = next;
     onChangeDraft(next);
-    const position = mentionDraft(next).text.length;
+    const position = parseMentionDraft(next).text.length;
     setCursor(position);
     pendingCursor.current = position;
     setSkillsOnly(true);
@@ -625,7 +638,7 @@ export const ChatComposer = memo(function ChatComposer({
     }
   }, [disabled, sendGate]);
 
-  const suggestionCount = suggestions.length + skillSuggestions.length;
+  const suggestionCount = mentionItems.length;
   // Android takes the focus from the field when its keyboard hides, which a drag in this list does, and
   // when the plus menu that asks for the skills closes. There the list stays while an `@` query is in
   // the text, and closes with a choice or the end of the query. iOS keeps the field focused for both.
@@ -732,98 +745,21 @@ export const ChatComposer = memo(function ChatComposer({
   return (
     <View>
       {suggestionsVisible && query ? (
-        <GlassView
-          glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
-          style={{
-            marginHorizontal: 16,
-            flexGrow: 0,
-            maxHeight: 240,
-            borderRadius: 24,
-            borderCurve: "continuous",
-            overflow: "hidden",
-            backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
+        <ChatMentionPicker
+          items={mentionItems}
+          liquidGlassAvailable={liquidGlassAvailable}
+          fallbackBackground={fallbackBackground}
+          foreground={foreground}
+          onSelect={(item) => {
+            const { value, displayCursor } = insertComposerMention(latestTextRef.current, query, item);
+            latestTextRef.current = value;
+            onChangeDraft(value);
+            setCursor(displayCursor);
+            pendingCursor.current = displayCursor;
+            setSkillsOnly(false);
+            inputRef.current?.focus();
           }}
-        >
-          <ScrollView keyboardShouldPersistTaps="always" style={{ flexGrow: 0 }}>
-            {suggestions.map((agent) => (
-              <Button
-                key={agent.id}
-                variant="ghost"
-                className="min-h-12 flex-row justify-start gap-3 rounded-none px-4"
-                accessibilityLabel={t("mobile.chat.composer.mention", { name: agent.name })}
-                onPress={() => {
-                  void haptics.selection();
-                  const next = insertMention(latestTextRef.current, query, agent);
-                  latestTextRef.current = next;
-                  onChangeDraft(next);
-                  const position = query.start + agent.name.length + 2;
-                  setCursor(position);
-                  pendingCursor.current = position;
-                  inputRef.current?.focus();
-                }}
-              >
-                <BloubAvatar
-                  agentId={agent.id}
-                  serverId={agent.serverId}
-                  hue={agent.avatarHue}
-                  seed={agent.avatarSeed}
-                  size={28}
-                />
-                <Typography.Paragraph numberOfLines={1} className="flex-1">
-                  {agent.name}
-                </Typography.Paragraph>
-              </Button>
-            ))}
-            {(["skill", "mcp"] as const).map((kind) => {
-              const group = skillSuggestions.filter((tool) => tool.kind === kind);
-              if (group.length === 0) return null;
-              // A heading when the list shows another group above this one.
-              const titled = suggestions.length > 0 || (kind === "mcp" && group.length < skillSuggestions.length);
-              return (
-                <View key={kind}>
-                  {titled ? (
-                    <Typography type="body-xs" className="px-4 pt-2 pb-1 text-muted">
-                      {t(kind === "skill" ? "mobile.chat.composer.skills" : "mobile.chat.composer.apps")}
-                    </Typography>
-                  ) : null}
-                  {group.map((tool) => (
-                    <Button
-                      key={tool.id}
-                      variant="ghost"
-                      className="min-h-12 flex-row justify-start gap-3 rounded-none px-4"
-                      accessibilityLabel={t(
-                        kind === "skill" ? "mobile.chat.composer.useSkill" : "mobile.chat.composer.useApp",
-                        { name: tool.name },
-                      )}
-                      onPress={() => {
-                        void haptics.selection();
-                        const next = insertMention(latestTextRef.current, query, tool, kind);
-                        latestTextRef.current = next;
-                        onChangeDraft(next);
-                        const position = query.start + tool.name.length + 2;
-                        setCursor(position);
-                        pendingCursor.current = position;
-                        setSkillsOnly(false);
-                        inputRef.current?.focus();
-                      }}
-                    >
-                      <View className="size-7 items-center justify-center rounded-lg bg-control">
-                        {kind === "skill" ? (
-                          <Sparkles color={String(foreground)} size={16} strokeWidth={1.9} />
-                        ) : (
-                          <Blocks color={String(foreground)} size={16} strokeWidth={1.9} />
-                        )}
-                      </View>
-                      <Typography.Paragraph numberOfLines={1} className="flex-1">
-                        {tool.name}
-                      </Typography.Paragraph>
-                    </Button>
-                  ))}
-                </View>
-              );
-            })}
-          </ScrollView>
-        </GlassView>
+        />
       ) : null}
       <View
         pointerEvents="box-none"
@@ -988,7 +924,7 @@ export const ChatComposer = memo(function ChatComposer({
               <View className="flex-row items-center gap-2 pt-2 pl-4 pr-2">
                 <Reply color={String(muted)} size={16} />
                 <Typography.Paragraph numberOfLines={1} type="body-sm" className="flex-1 text-text-secondary">
-                  {mentionDraft(replyTarget.body).text || t("mobile.chat.reply.attachment")}
+                  {parseMentionDraft(replyTarget.body).text || t("mobile.chat.reply.attachment")}
                 </Typography.Paragraph>
                 <Button
                   isIconOnly
@@ -1119,7 +1055,7 @@ export const ChatComposer = memo(function ChatComposer({
                           return;
                         }
                         const source = latestTextRef.current;
-                        const previous = mentionDraft(source).text;
+                        const previous = parseMentionDraft(source).text;
                         const listEdit = markdownListReturn(previous, text, cursor);
                         if (listEdit) pendingCursor.current = listEdit.caret;
                         const next = listEdit

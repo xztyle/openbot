@@ -5,6 +5,7 @@ import { usePreventRemove } from "expo-router/react-navigation";
 import { openBrowserAsync } from "expo-web-browser";
 import { Button, Typography } from "heroui-native";
 import Bot from "lucide-react-native/icons/bot";
+import MessageSquare from "lucide-react-native/icons/message-square";
 import UserPlus from "lucide-react-native/icons/user-plus";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
@@ -14,7 +15,15 @@ import { useMobileSession } from "@/features/auth/context/mobile-session-context
 import { SignInScreen } from "@/features/auth/screens/sign-in-screen";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
-import { forgetIncomingLink, pendingSignInLinkId, readIncomingLink } from "../model/incoming-links";
+import {
+  applyWorkspaceTargetContext,
+  fallbackWorkspaceServerId,
+  forgetIncomingLink,
+  navigateToWorkspaceTarget,
+  pendingSignInLinkId,
+  readIncomingLink,
+  readWorkspaceLinkBridge,
+} from "../model/incoming-links";
 
 export function IncomingLinkScreen() {
   const { request } = useLocalSearchParams<{ request?: string }>();
@@ -47,6 +56,16 @@ function IncomingLinkContent({ request }: { request?: string }) {
     router.dismissTo("/connected");
     router.push({ pathname: "/install-agent", params: { request } });
   }, [link.kind, signedIn, request]);
+  useEffect(() => {
+    if (link.kind !== "workspace" || !signedIn || opened.current) return;
+    opened.current = true;
+    forgetIncomingLink(request);
+    const workspace = readWorkspaceLinkBridge();
+    const serverId = workspace
+      ? applyWorkspaceTargetContext(link.target, workspace)
+      : fallbackWorkspaceServerId(link.target, session);
+    navigateToWorkspaceTarget(link.target, serverId, "incoming");
+  }, [link, request, session, signedIn]);
   const locked = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -110,6 +129,21 @@ function IncomingLinkContent({ request }: { request?: string }) {
           icon: Bot,
           title: t("mobile.link.template.signInTitle"),
           description: t("mobile.link.template.signInDescription"),
+          cancelLabel: t("common.cancel"),
+          onCancel: close,
+        }}
+      />
+    );
+  }
+
+  if (link.kind === "workspace") {
+    if (session) return null;
+    return (
+      <SignInScreen
+        notice={{
+          icon: MessageSquare,
+          title: t("mobile.auth.signIn.title"),
+          description: t("mobile.auth.signIn.subtitle"),
           cancelLabel: t("common.cancel"),
           onCancel: close,
         }}

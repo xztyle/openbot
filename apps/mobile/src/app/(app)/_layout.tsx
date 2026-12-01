@@ -573,6 +573,52 @@ function AuthenticatedStack() {
             sheetGrabberVisible: true,
           }}
         />
+        <Stack.Screen
+          name="browse-channels"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.85],
+            sheetGrabberVisible: true,
+          }}
+        />
+        <Stack.Screen
+          name="new-message"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.85],
+            sheetGrabberVisible: true,
+          }}
+        />
+        <Stack.Screen
+          name="workspace-search"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: isAndroid ? [0.85] : [1],
+            sheetInitialDetentIndex: "last",
+            sheetGrabberVisible: true,
+          }}
+        />
+        <Stack.Screen
+          name="jump-to"
+          options={{
+            contentStyle: { backgroundColor: sheetBackground },
+            headerShown: false,
+            scrollEdgeEffects: { top: "hidden", bottom: "soft" },
+            presentation: "formSheet",
+            sheetAllowedDetents: isAndroid ? [0.85] : [1],
+            sheetInitialDetentIndex: "last",
+            sheetGrabberVisible: true,
+          }}
+        />
       </Stack>
     </ChatNavigationGateContext>
   );

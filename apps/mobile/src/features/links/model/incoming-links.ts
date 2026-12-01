@@ -6,13 +6,30 @@ import {
 import { parseInviteUrl, selfHostedApiOrigin } from "@openbot/contracts/invite-links";
 import { parseMobileConnectUrl } from "@openbot/contracts/mobile-connect";
 import { createPluginShareUrl, parsePluginUrl } from "@openbot/contracts/plugin-links";
+import { parseWorkspaceDeepLink, type WorkspaceLocationTarget } from "@openbot/team-client/workspace-location";
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
+import { router } from "expo-router";
+import {
+  decodeDefaultServer,
+  decodeServerOrder,
+  defaultServerKey,
+  serverOrderKey,
+} from "@/features/workspace/model/server-order";
+import type { MobileWorkspaceContextValue } from "@/features/workspace/model/workspace-types";
+import * as LockedKeychain from "@/shared/lib/locked-keychain";
+import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 
 export type IncomingLink =
   | { kind: "invite"; url: string }
   | { kind: "pairing"; url: string }
   | { kind: "plugin"; url: string }
   | { kind: "template"; url: string; templateId: string }
+  | { kind: "workspace"; target: WorkspaceLocationTarget; rawUrl: string }
   | { kind: "invalid" };
+
+export function isWorkspaceIncomingLink(value: string): boolean {
+  return parseWorkspaceDeepLink(value) !== null;
+}
 
 function parseIncomingLink(value: string): IncomingLink {
   // The other link kinds have separate parsers and cannot weaken invitation validation.
@@ -31,8 +48,11 @@ function parseIncomingLink(value: string): IncomingLink {
     }
     return { kind: "plugin", url: createPluginShareUrl(parsePluginUrl(value)) };
   } catch {
-    return { kind: "invalid" };
+    // Not a pairing or plugin URL; try workspace deep links next.
   }
+  const workspaceTarget = parseWorkspaceDeepLink(value);
+  if (workspaceTarget) return { kind: "workspace", target: workspaceTarget, rawUrl: value };
+  return { kind: "invalid" };
 }
 
 /**
@@ -61,10 +81,15 @@ function isInviteLink(value: string): boolean {
 // The bounded memory store also keeps an invitation through the QR sign-in flow.
 const requests = new Map<string, IncomingLink>();
 let sequence = 0;
+function incomingLinkKey(link: Exclude<IncomingLink, { kind: "invalid" }>): string {
+  return link.kind === "workspace" ? link.rawUrl : link.url;
+}
+
 export function rememberIncomingLink(link: IncomingLink): string {
   if (link.kind !== "invalid") {
+    const key = incomingLinkKey(link);
     for (const [id, pending] of requests) {
-      if (pending.kind === link.kind && pending.url === link.url) return id;
+      if (pending.kind === link.kind && incomingLinkKey(pending) === key) return id;
     }
   }
   const id = String(++sequence);
@@ -84,9 +109,11 @@ export function forgetIncomingLink(id: string | undefined): void {
   if (id) requests.delete(id);
 }
 
-/** The newest invitation or agent link, which the screen opens again after sign-in. */
+/** The newest invitation, agent, or workspace link, which the screen opens again after sign-in. */
 export function pendingSignInLinkId(): string | undefined {
-  return [...requests].reverse().find(([, link]) => link.kind === "invite" || link.kind === "template")?.[0];
+  return [...requests]
+    .reverse()
+    .find(([, link]) => link.kind === "invite" || link.kind === "template" || link.kind === "workspace")?.[0];
 }
 
 /**
@@ -99,15 +126,233 @@ export function redirectIncomingLink(path: string): string {
   if (APP_ROOT.test(path)) return "/";
   // Expo Go and ordinary internal routes retain Expo Router's normal behavior.
   if (/^exps?:\/\//u.test(path)) return path;
+  if (path.startsWith("#ws=")) {
+    return `/incoming-link?request=${rememberIncomingLink(parseIncomingLink(path))}`;
+  }
   if (path.startsWith("/") && !path.startsWith("//")) {
+    const isWorkspace = isWorkspaceIncomingLink(path);
     const url = new URL(path, "https://openbot.run");
     if (
+      !isWorkspace &&
       url.pathname !== "/join" &&
       !url.pathname.startsWith("/plugins/") &&
       !url.pathname.startsWith(OPENBOT_AGENT_TEMPLATE_PATH_PREFIX)
     )
       return path;
-    path = url.toString();
+    if (!isWorkspace) path = url.toString();
   }
   return `/incoming-link?request=${rememberIncomingLink(parseIncomingLink(path))}`;
+}
+
+/**
+ * Live workspace reader registered by mounted `(app)` screens so root-level `/incoming-link`
+ * can switch servers and spaces before navigating into the authenticated stack.
+ */
+let workspaceLinkBridge: (() => MobileWorkspaceContextValue) | null = null;
+
+export function registerWorkspaceLinkBridge(reader: () => MobileWorkspaceContextValue): () => void {
+  workspaceLinkBridge = reader;
+  return () => {
+    if (workspaceLinkBridge === reader) workspaceLinkBridge = null;
+  };
+}
+
+export function readWorkspaceLinkBridge(): MobileWorkspaceContextValue | null {
+  return workspaceLinkBridge ? workspaceLinkBridge() : null;
+}
+
+/** Selects the target server and space in `workspace`, returning the resolved `serverId`. */
+export function applyWorkspaceTargetContext(
+  target: WorkspaceLocationTarget,
+  workspace: MobileWorkspaceContextValue,
+): string {
+  const serverId =
+    target.hostId && workspace.servers.some((server) => server.id === target.hostId)
+      ? target.hostId
+      : workspace.activeServer.id;
+  if (target.hostId && serverId === target.hostId && serverId !== workspace.activeServer.id) {
+    workspace.selectServer(serverId);
+  }
+  const spacesController = workspace.spacesStore.controller(serverId);
+  let followed = false;
+  if ((target.kind === "channel" || target.kind === "thread") && spacesController.knowsChannel(target.channelId)) {
+    workspace.spacesStore.followConversation(serverId, { channelId: target.channelId });
+    followed = true;
+  } else if (target.kind === "agent" && spacesController.knowsAgent(target.agentId)) {
+    workspace.spacesStore.followConversation(serverId, { agentId: target.agentId });
+    followed = true;
+  } else if (target.kind === "dm") {
+    if (target.channelId && spacesController.knowsChannel(target.channelId)) {
+      workspace.spacesStore.followConversation(serverId, { channelId: target.channelId });
+      followed = true;
+    } else if (target.agentId && spacesController.knowsAgent(target.agentId)) {
+      workspace.spacesStore.followConversation(serverId, { agentId: target.agentId });
+      followed = true;
+    }
+  }
+  if (!followed && target.space) {
+    const matched = spacesController.find(target.space);
+    if (matched) workspace.spacesStore.selectSpace(serverId, matched.id);
+  }
+  if (target.kind === "agent") {
+    workspace.sidebarStore.reopenDm(serverId, agentDmConversationId(target.agentId));
+  } else if (target.kind === "dm") {
+    if (target.channelId) workspace.sidebarStore.reopenDm(serverId, target.channelId);
+    else if (target.agentId) workspace.sidebarStore.reopenDm(serverId, agentDmConversationId(target.agentId));
+  }
+  return serverId;
+}
+
+/** Resolves a best-effort `serverId` on cold start before `MobileWorkspaceProvider` has mounted. */
+export function fallbackWorkspaceServerId(
+  target: WorkspaceLocationTarget,
+  session: { apiUrl: string; user: { id: string }; host?: { hostId: string } | null } | null,
+): string | undefined {
+  if (target.hostId) return target.hostId;
+  if (!session) return undefined;
+  try {
+    const savedDefault = decodeDefaultServer(
+      LockedKeychain.getItem(defaultServerKey(session.apiUrl, session.user.id)),
+      session.host?.hostId,
+    );
+    if (savedDefault) return savedDefault;
+  } catch {
+    // Fall through to saved server order.
+  }
+  try {
+    const order = decodeServerOrder(LockedKeychain.getItem(serverOrderKey(session.apiUrl, session.user.id)));
+    if (order[0]) return order[0];
+  } catch {
+    // Fall through to paired host.
+  }
+  return session.host?.hostId ?? undefined;
+}
+
+function recordTargetFrecency(target: WorkspaceLocationTarget): void {
+  if (target.kind === "channel" || target.kind === "thread") {
+    mobileWorkspaceFrecencyStore.record(target.channelId);
+  } else if (target.kind === "agent") {
+    mobileWorkspaceFrecencyStore.record(agentDmConversationId(target.agentId));
+  } else if (target.kind === "dm") {
+    if (target.channelId) mobileWorkspaceFrecencyStore.record(target.channelId);
+    else if (target.agentId) mobileWorkspaceFrecencyStore.record(agentDmConversationId(target.agentId));
+  }
+}
+
+/**
+ * Navigates to the native screen for a parsed `WorkspaceLocationTarget`.
+ * - `"incoming"`: called from root `/incoming-link`; dismisses to `(app)` first so a second workspace never mounts.
+ * - `"in-app"`: called from inside `(app)` (e.g. markdown links); pushes stack screens so Back returns to the chat.
+ */
+export function navigateToWorkspaceTarget(
+  target: WorkspaceLocationTarget,
+  serverId: string | undefined,
+  mode: "incoming" | "in-app",
+): void {
+  recordTargetFrecency(target);
+
+  const openTab = (href: Parameters<typeof router.navigate>[0]) => {
+    if (mode === "incoming") router.dismissTo(href);
+    else router.navigate(href);
+  };
+
+  const openStack = (href: Parameters<typeof router.push>[0]) => {
+    if (mode === "incoming") router.dismissTo("/(app)/(tabs)/chat");
+    router.push(href);
+  };
+
+  switch (target.kind) {
+    case "channel":
+      if (target.threadRootId) {
+        openStack({
+          pathname: "/(app)/channel-thread/[channelId]",
+          params: {
+            channelId: target.channelId,
+            rootId: target.threadRootId,
+            ...(serverId ? { serverId } : {}),
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          },
+        });
+      } else {
+        openStack({
+          pathname: "/(app)/channel/[channelId]",
+          params: {
+            channelId: target.channelId,
+            ...(serverId ? { serverId } : {}),
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          },
+        });
+      }
+      return;
+    case "thread":
+      openStack({
+        pathname: "/(app)/channel-thread/[channelId]",
+        params: {
+          channelId: target.channelId,
+          rootId: target.threadRootId,
+          ...(serverId ? { serverId } : {}),
+          ...(target.messageId ? { messageId: target.messageId } : {}),
+        },
+      });
+      return;
+    case "agent":
+      openStack({
+        pathname: "/(app)/chat/[agentId]",
+        params: {
+          agentId: target.agentId,
+          ...(target.messageId ? { messageId: target.messageId } : {}),
+        },
+      });
+      return;
+    case "dm":
+      if (target.channelId) {
+        openStack({
+          pathname: "/(app)/channel/[channelId]",
+          params: {
+            channelId: target.channelId,
+            ...(serverId ? { serverId } : {}),
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          },
+        });
+      } else if (target.agentId) {
+        openStack({
+          pathname: "/(app)/chat/[agentId]",
+          params: {
+            agentId: target.agentId,
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          },
+        });
+      } else {
+        openTab({ pathname: "/(app)/(tabs)/inbox", params: { section: "dms" } });
+      }
+      return;
+    case "today":
+      openTab("/(app)/(tabs)/today");
+      return;
+    case "inbox":
+      openTab(
+        target.view ? { pathname: "/(app)/(tabs)/inbox", params: { section: target.view } } : "/(app)/(tabs)/inbox",
+      );
+      return;
+    case "search":
+      openStack({
+        pathname: "/(app)/workspace-search",
+        params: {
+          ...(serverId ? { serverId } : {}),
+          ...(target.query ? { q: target.query } : {}),
+        },
+      });
+      return;
+    case "settings":
+      if (target.scope === "server") {
+        openStack(serverId ? { pathname: "/(app)/server-settings", params: { serverId } } : "/(app)/server-settings");
+      } else {
+        openStack("/(app)/settings");
+      }
+      return;
+    case "space":
+    case "more":
+      openTab("/(app)/(tabs)/chat");
+      return;
+  }
 }

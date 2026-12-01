@@ -1,26 +1,72 @@
-import type { RespondToPromptInput } from "@openbot/contracts/ipc";
+import {
+  CHANNEL_TYPING_INTERVAL_MS,
+  channelKind,
+  channelMembersAnswer,
+  type RespondToPromptInput,
+} from "@openbot/contracts/ipc";
+import { type ChannelDirectory, workspacePersonName } from "@openbot/team-client/workspace-channel-model";
+import { createWorkspaceLinkUrl } from "@openbot/team-client/workspace-location";
+import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
+import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { router, useLocalSearchParams } from "expo-router";
+import { Button, Typography } from "heroui-native";
+import { useThemeColor } from "heroui-native/hooks";
+import Bell from "lucide-react-native/icons/bell";
+import BellOff from "lucide-react-native/icons/bell-off";
+import Check from "lucide-react-native/icons/check";
+import Square from "lucide-react-native/icons/square";
+import SquareCheck from "lucide-react-native/icons/square-check";
+import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Pressable, TextInput, View } from "react-native";
+import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { useMobileSession } from "@/features/auth/context/mobile-session-context";
+import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
+import type { ChannelMessageHandlers } from "@/features/chat/components/chat-message-list";
 import { ChatView } from "@/features/chat/components/chat-view";
+import type { ChatAttachment } from "@/features/chat/components/use-chat-attachments";
 import { useLeaveChat } from "@/features/chat/components/use-leave-chat";
 import { useQuestionPrompt } from "@/features/chat/components/use-question-prompt";
-import { projectChannelMessages } from "@/features/chat/model/chat-messages";
-import { useApprovalRequests, useBrowserRequests } from "@/features/workspace/components/use-live-workspace";
-import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import { type ChatBubbleMessage, projectChannelMessages } from "@/features/chat/model/chat-messages";
+import type { MentionChannel, MentionMember } from "@/features/chat/model/composer-mentions";
+import { useServerMembers } from "@/features/servers/model/use-server-members";
+import {
+  useApprovalRequests,
+  useBrowserRequests,
+  useChannelTyping,
+  useWorkspaceReadRevision,
+  useWorkspaceSavedRevision,
+} from "@/features/workspace/components/use-live-workspace";
+import {
+  useMobileWorkspaceActions,
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgentActivity, MobileAgentWaitReason } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { haptics } from "@/shared/lib/haptics";
+import { selectionColorProps } from "@/shared/lib/selection-color";
 import { useText } from "@/shared/lib/text";
+import { useReducedTransparency } from "@/shared/lib/use-reduced-transparency";
+import {
+  hydrateWorkspaceLocalStores,
+  mobileWorkspaceDraftsStore,
+  mobileWorkspaceFrecencyStore,
+} from "@/shared/lib/workspace-local-stores";
+import { ChannelTypingBar } from "../components/channel-typing-bar";
 import { useChannels } from "../components/use-channels";
+import { channelRecipient } from "../model/channel-draft";
 import { threadKey } from "../model/channel-store";
 import { channelTaskActivities, channelTasksNeedingAction } from "../model/channel-task-actions";
 
 /** A channel, or with `rootId` one thread of it: the root message and its replies. */
 export function ChannelChatScreen() {
-  const { channelId, serverId, rootId } = useLocalSearchParams<{
+  const { channelId, serverId, rootId, messageId } = useLocalSearchParams<{
     channelId: string;
     serverId: string;
     rootId?: string;
+    messageId?: string;
   }>();
   return (
     <ChannelChat
@@ -28,15 +74,40 @@ export function ChannelChatScreen() {
       channelId={channelId}
       serverId={serverId}
       rootId={rootId || null}
+      focusMessageId={messageId || null}
     />
   );
 }
 
-function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serverId: string; rootId: string | null }) {
+function ChannelChat({
+  channelId,
+  serverId,
+  rootId,
+  focusMessageId,
+}: {
+  channelId: string;
+  serverId: string;
+  rootId: string | null;
+  focusMessageId: string | null;
+}) {
   const { t } = useText();
+  const { session } = useMobileSession();
   const leaveChat = useLeaveChat();
+  const readWorkspace = useMobileWorkspaceReader();
+  const { channelsApi } = useMobileWorkspaceActions();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === serverId));
+  const { activeMembers } = useServerMembers(serverId);
+  const [foreground, muted, fieldBackground, accent, accentForeground] = useThemeColor([
+    "foreground",
+    "muted",
+    "default",
+    "accent",
+    "accent-foreground",
+  ]);
+  const reducedTransparency = useReducedTransparency();
+  const liquidGlassAvailable = isLiquidGlassAvailable() && !reducedTransparency;
+
   // A sheet removes focus, but the chat remains mounted behind it. Release history
   // only when this route unmounts; the workspace pauses network reads in the background.
   const state = useChannels(serverId, channelId);
@@ -45,20 +116,320 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
     () => (rootId ? store.observeThread(serverId, channelId, rootId) : undefined),
     [store, serverId, channelId, rootId],
   );
-  const page = rootId ? state.threads.get(threadKey(channelId, rootId)) : state.pages.get(channelId);
+
+  // Record channel visit for frecency sorting and hydrate local drafts store.
+  const draftKey = useMemo(
+    () =>
+      mobileWorkspaceDraftsStore.draftKey({
+        serverId,
+        kind: rootId ? "thread" : "channel",
+        targetId: channelId,
+        threadRootId: rootId ?? undefined,
+      }),
+    [serverId, channelId, rootId],
+  );
+  const [initialDraft, setInitialDraft] = useState(() => mobileWorkspaceDraftsStore.get(draftKey)?.text ?? "");
+  useEffect(() => {
+    void hydrateWorkspaceLocalStores().then(() => {
+      mobileWorkspaceFrecencyStore.record(channelId);
+      const saved = mobileWorkspaceDraftsStore.get(draftKey)?.text ?? "";
+      if (saved) setInitialDraft((current) => current || saved);
+    });
+  }, [channelId, draftKey]);
+
+  const channelPage = state.pages.get(channelId);
+  const page = rootId ? state.threads.get(threadKey(channelId, rootId)) : channelPage;
   const summary = state.channels.find((item) => item.id === channelId);
   const channel = summary ?? page?.channel;
   const online = server?.state === "online";
   const archived = Boolean(channel?.archived);
+  const forkHost = readWorkspace().isForkHost(serverId);
+
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
+  const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
   const members = useMemo(
     () => serverAgents.filter((agent) => channel?.members.some((member) => member.agentId === agent.id)),
     [serverAgents, channel?.members],
   );
-  const messages = useMemo(
-    () => projectChannelMessages(page?.messages ?? [], server?.membershipId ?? null),
-    [page?.messages, server?.membershipId],
+
+  const localUserId = session?.user.id ? `local-user:${session.user.id}` : null;
+  const readerId = server?.membershipId || localUserId || "";
+  const directory = useMemo<ChannelDirectory>(() => {
+    const people = (activeMembers ?? []).map((member) => ({
+      id: member.membershipId,
+      name: workspacePersonName({ name: member.name, email: member.email }),
+      avatarUrl: member.avatarUrl ?? null,
+      role: member.role,
+    }));
+    return {
+      agents: serverAgents.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        avatarUrl: agent.avatarUrl ?? null,
+        avatarSeed: agent.avatarSeed,
+        avatarHue: agent.avatarHue,
+        sleepingSince: agent.sleepingSince ?? null,
+      })),
+      people,
+      reader: {
+        id: readerId || null,
+        name: session?.user.name ?? "",
+      },
+      isReader: (id) => Boolean(id && (id === server?.membershipId || (localUserId !== null && id === localUserId))),
+    };
+  }, [activeMembers, serverAgents, readerId, session?.user.name, server?.membershipId, localUserId]);
+
+  const mentionMembers = useMemo<MentionMember[]>(
+    () =>
+      (activeMembers ?? [])
+        .filter((member) => !directory.isReader(member.membershipId))
+        .map((member) => ({
+          id: member.membershipId,
+          name: workspacePersonName({ name: member.name, email: member.email }),
+          avatarUrl: member.avatarUrl ?? null,
+        })),
+    [activeMembers, directory],
   );
+
+  const mentionChannels = useMemo<MentionChannel[]>(
+    () =>
+      state.channels
+        .filter((item) => !item.archived && channelKind(item) === "channel")
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          private: item.visibility === "private",
+        })),
+    [state.channels],
+  );
+
+  const membersAnswer = channel ? channelMembersAnswer(channel) : true;
+  const messages = useMemo(
+    () =>
+      projectChannelMessages(page?.messages ?? [], server?.membershipId ?? null, {
+        directory,
+        tasks: page?.tasks,
+        membersAnswer,
+        keepId: focusMessageId ?? undefined,
+      }),
+    [page?.messages, page?.tasks, server?.membershipId, directory, membersAnswer, focusMessageId],
+  );
+
+  // Saved items state for this channel (refreshes when `workspace-saved-changed` arrives).
+  const savedRevision = useWorkspaceSavedRevision(serverId);
+  const [savedIds, setSavedIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    void savedRevision;
+    if (!online || !forkHost) return;
+    let active = true;
+    void channelsApi(serverId)
+      .workspaceSaved({ channelId, state: "saved" })
+      .then((result) => {
+        if (!active) return;
+        setSavedIds(new Set(result.items.map((item) => item.messageId)));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [online, forkHost, serverId, channelId, savedRevision, channelsApi]);
+
+  // Thread follow state (when viewing a thread).
+  const readRevision = useWorkspaceReadRevision(serverId);
+  const [threadFollowed, setThreadFollowed] = useState<boolean | null>(null);
+  const [followPending, setFollowPending] = useState(false);
+  useEffect(() => {
+    void readRevision;
+    if (!rootId || !online || !forkHost) return;
+    let active = true;
+    void channelsApi(serverId)
+      .workspaceThreadStates({ channelId, rootIds: [rootId] })
+      .then((result) => {
+        if (!active) return;
+        const found = result.threads.find((item) => item.rootId === rootId);
+        setThreadFollowed(found ? found.followed : false);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [rootId, online, forkHost, serverId, channelId, readRevision, channelsApi]);
+
+  const toggleFollowThread = useCallback(() => {
+    if (!rootId || !online || !forkHost || followPending) return;
+    const nextFollowed = !(threadFollowed ?? false);
+    setThreadFollowed(nextFollowed);
+    setFollowPending(true);
+    void haptics.selection();
+    void channelsApi(serverId)
+      .workspaceFollowThread({
+        operationId: Crypto.randomUUID(),
+        channelId,
+        threadRootId: rootId,
+        followed: nextFollowed,
+      })
+      .then((updated) => {
+        setThreadFollowed(updated.followed);
+      })
+      .catch((error: unknown) => {
+        setThreadFollowed(!nextFollowed);
+        void haptics.notification("error");
+        showFailureAlert(error, "turn", t("workspace.message.actionFailed"), t("mobile.chat.tryAgain"));
+      })
+      .finally(() => setFollowPending(false));
+  }, [rootId, online, forkHost, followPending, threadFollowed, channelsApi, serverId, channelId, t]);
+
+  // Outbound throttled typing signal (~every 3s while typing).
+  const lastTypingSentAt = useRef(0);
+  const typingActiveRef = useRef(false);
+  const sendTypingSignal = useCallback(
+    (typing: boolean) => {
+      if (!online || archived || !forkHost) return;
+      const now = Date.now();
+      if (typing) {
+        if (typingActiveRef.current && now - lastTypingSentAt.current < CHANNEL_TYPING_INTERVAL_MS) return;
+        lastTypingSentAt.current = now;
+        typingActiveRef.current = true;
+      } else {
+        if (!typingActiveRef.current) return;
+        typingActiveRef.current = false;
+        lastTypingSentAt.current = 0;
+      }
+      void channelsApi(serverId)
+        .channelTyping({
+          channelId,
+          ...(rootId ? { threadRootId: rootId } : {}),
+          typing,
+        })
+        .catch(() => undefined);
+    },
+    [online, archived, forkHost, channelsApi, serverId, channelId, rootId],
+  );
+  useEffect(() => () => sendTypingSignal(false), [sendTypingSignal]);
+
+  const handleDraftChange = useCallback(
+    (text: string) => {
+      mobileWorkspaceDraftsStore.set({
+        key: draftKey,
+        serverId,
+        kind: rootId ? "thread" : "channel",
+        targetId: channelId,
+        threadRootId: rootId ?? undefined,
+        text,
+      });
+      sendTypingSignal(text.trim().length > 0);
+    },
+    [draftKey, serverId, rootId, channelId, sendTypingSignal],
+  );
+
+  // Thread "Also send to #channel" checkbox state.
+  const [alsoToChannel, setAlsoToChannel] = useState(false);
+  const handleSendAlsoToChannel = useCallback(
+    async ({
+      text,
+      replyToMessageId,
+      files,
+    }: {
+      text: string;
+      replyToMessageId: string | null;
+      files: readonly ChatAttachment[];
+    }) => {
+      if (!rootId) return;
+      sendTypingSignal(false);
+      const attachmentDraftIds: string[] = [];
+      for (const file of files) {
+        const uploaded = await store.upload(serverId, file);
+        attachmentDraftIds.push(uploaded.id);
+      }
+      await channelsApi(serverId).channelCommand({
+        type: "send",
+        operationId: Crypto.randomUUID(),
+        channelId,
+        text,
+        recipientAgentId: channelRecipient(
+          text,
+          members.map((member) => ({ agentId: member.id })),
+        ),
+        replyToMessageId,
+        attachmentDraftIds,
+        threadRootId: rootId,
+        alsoToChannel: true,
+      });
+      setAlsoToChannel(false);
+      void store.refresh(serverId, channelId);
+    },
+    [rootId, sendTypingSignal, store, serverId, channelsApi, channelId, members],
+  );
+
+  // Inline message editor state for "Edit message".
+  const [editingMessage, setEditingMessage] = useState<{ id: string; text: string } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const handleSaveEdit = useCallback(() => {
+    if (!editingMessage || savingEdit) return;
+    const trimmed = editingMessage.text.trim();
+    if (!trimmed) return;
+    setSavingEdit(true);
+    void haptics.selection();
+    const messageId = editingMessage.id;
+    const revert = store.applyOptimisticEdit(serverId, channelId, messageId, trimmed, new Date().toISOString(), rootId);
+    void channelsApi(serverId)
+      .channelCommand({
+        type: "edit",
+        operationId: Crypto.randomUUID(),
+        channelId,
+        messageId,
+        text: trimmed,
+      })
+      .then(() => {
+        setEditingMessage(null);
+      })
+      .catch((error: unknown) => {
+        revert?.();
+        void haptics.notification("error");
+        showFailureAlert(error, "turn", t("workspace.app.error.edit"), t("mobile.chat.tryAgain"));
+      })
+      .finally(() => setSavingEdit(false));
+  }, [editingMessage, savingEdit, store, serverId, channelId, rootId, channelsApi, t]);
+
+  // Stop running agent tasks from the live typing bar.
+  const [stoppingAgentIds, setStoppingAgentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const handleStopAgent = useCallback(
+    (agentId: string, taskIds: string[]) => {
+      if (taskIds.length === 0) return;
+      setStoppingAgentIds((current) => new Set([...current, agentId]));
+      const agentName = agentsById.get(agentId)?.name ?? t("mobile.workspace.needsYou.unknownAgent");
+      void Promise.all(
+        taskIds.map((taskId) =>
+          channelsApi(serverId).channelCommand({
+            type: "stop",
+            operationId: Crypto.randomUUID(),
+            channelId,
+            taskId,
+            recipientAgentId: null,
+          }),
+        ),
+      )
+        .catch((error: unknown) => {
+          void haptics.notification("error");
+          showFailureAlert(
+            error,
+            "turn",
+            t("workspace.typing.stopFailed", { name: agentName }),
+            t("mobile.chat.tryAgain"),
+          );
+        })
+        .finally(() => {
+          setStoppingAgentIds((current) => {
+            if (!current.has(agentId)) return current;
+            const next = new Set(current);
+            next.delete(agentId);
+            return next;
+          });
+        });
+    },
+    [agentsById, channelsApi, serverId, channelId, t],
+  );
+
   // A host with channel-attention-v1 names the thread of each member in this channel. A request on
   // one of them belongs here, and not in the agent's own chat.
   const threadIds = useMemo(
@@ -76,9 +447,12 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
     return serverApprovals.filter((approval) => workers.has(approval.agentId));
   }, [serverApprovals, archived, threadIds, page?.tasks]);
   const serverBrowserRequests = useBrowserRequests(serverId);
+  const typingEntries = useChannelTyping(serverId, channelId);
+
   // A member that asks in this channel waits for the person, and its row says what for.
+  // Fork hosts render live thinking/working/routing/waiting in `ChannelTypingBar` instead of duplicate rows.
   const activities = useMemo(() => {
-    if (!online || archived) return [];
+    if (!online || archived || forkHost) return [];
     const working = channelTaskActivities(page?.tasks ?? [], page?.messages ?? [], channel?.leadAgentId ?? null);
     const waits = new Map<string, MobileAgentWaitReason>();
     for (const approval of approvals) waits.set(approval.agentId, "approval");
@@ -110,6 +484,7 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
   }, [
     online,
     archived,
+    forkHost,
     channel?.leadAgentId,
     page?.tasks,
     page?.messages,
@@ -117,20 +492,38 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
     serverBrowserRequests,
     threadIds,
   ]);
+
   const [olderLoading, setOlderLoading] = useState(false);
   const [olderError, setOlderError] = useState(false);
   const readThrough = useRef(0);
-  // A thread keeps its own read position on the host (workspace-read-state-v1); the phone does not read it yet.
-  const throughSequence = rootId ? 0 : (page?.throughSequence ?? 0);
+  const markedUnreadRef = useRef(false);
+  const throughSequence = page?.throughSequence ?? 0;
+
   const markRead = useCallback(() => {
+    if (markedUnreadRef.current) return;
     if (throughSequence <= readThrough.current) return;
     readThrough.current = throughSequence;
+    if (rootId) {
+      if (!forkHost) return;
+      void channelsApi(serverId)
+        .workspaceReadThread({
+          operationId: Crypto.randomUUID(),
+          channelId,
+          threadRootId: rootId,
+          throughSequence,
+        })
+        .catch(() => {
+          readThrough.current = 0;
+        });
+      return;
+    }
     void store
       .command(serverId, { type: "read", operationId: Crypto.randomUUID(), channelId, throughSequence })
       .catch(() => {
         readThrough.current = 0;
       });
-  }, [store, serverId, channelId, throughSequence]);
+  }, [store, serverId, channelId, rootId, forkHost, throughSequence, channelsApi]);
+
   const fetchHistory = useCallback(() => {
     void store.refresh(serverId);
   }, [store, serverId]);
@@ -147,6 +540,178 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
       router.push({ pathname: "/channel-thread/[channelId]", params: { channelId, serverId, rootId: messageId } }),
     [channelId, serverId],
   );
+
+  // Channel message actions (4.1 reactions + 4.4 edit, delete, mark unread, pin, save, copy link).
+  const channelActions = useMemo<ChannelMessageHandlers>(() => {
+    const canMutate = forkHost && online && !archived;
+    return {
+      savedMessageIds: savedIds,
+      isDirectConversation: channel ? channelKind(channel) !== "channel" : false,
+      showSteps: forkHost && online,
+      onOpenThreadRoot: rootId ? undefined : openThread,
+      onCopyLink: (message: ChatBubbleMessage) => {
+        const url = createWorkspaceLinkUrl(
+          "openbot://workspace",
+          rootId
+            ? { kind: "thread", hostId: serverId, channelId, threadRootId: rootId, messageId: message.id }
+            : { kind: "channel", hostId: serverId, channelId, messageId: message.id },
+        );
+        void Clipboard.setStringAsync(url)
+          .then(() => haptics.notification("success"))
+          .catch((error: unknown) => {
+            void haptics.notification("error");
+            showFailureAlert(error, "turn", t("mobile.chat.message.copyFailed"), t("mobile.chat.copyFailedMessage"));
+          });
+      },
+      onToggleReaction: canMutate
+        ? (message: ChatBubbleMessage, emoji: string) => {
+            const optimistic = store.applyOptimisticReaction(
+              serverId,
+              channelId,
+              message.id,
+              emoji,
+              readerId,
+              directory.isReader,
+              rootId,
+            );
+            const action = optimistic?.action ?? "add";
+            void channelsApi(serverId)
+              .channelCommand({
+                type: "react",
+                operationId: Crypto.randomUUID(),
+                channelId,
+                messageId: message.id,
+                emoji,
+                action,
+              })
+              .catch((error: unknown) => {
+                optimistic?.revert();
+                void haptics.notification("error");
+                showFailureAlert(error, "turn", t("workspace.app.error.react"), t("mobile.chat.tryAgain"));
+              });
+          }
+        : undefined,
+      onEditMessage: canMutate
+        ? (message: ChatBubbleMessage) => {
+            setEditingMessage({ id: message.id, text: message.body });
+          }
+        : undefined,
+      onDeleteMessage: canMutate
+        ? (message: ChatBubbleMessage) => {
+            Alert.alert(t("workspace.app.message.deleteTitle"), t("workspace.app.message.deleteDescription"), [
+              { text: t("common.cancel"), style: "cancel" },
+              {
+                text: t("common.delete"),
+                style: "destructive",
+                onPress: () => {
+                  const revert = store.applyOptimisticDelete(
+                    serverId,
+                    channelId,
+                    message.id,
+                    new Date().toISOString(),
+                    rootId,
+                  );
+                  void channelsApi(serverId)
+                    .channelCommand({
+                      type: "delete",
+                      operationId: Crypto.randomUUID(),
+                      channelId,
+                      messageId: message.id,
+                    })
+                    .catch((error: unknown) => {
+                      revert?.();
+                      void haptics.notification("error");
+                      showFailureAlert(error, "turn", t("workspace.app.error.delete"), t("mobile.chat.tryAgain"));
+                    });
+                },
+              },
+            ]);
+          }
+        : undefined,
+      onMarkUnread:
+        forkHost && online
+          ? (message: ChatBubbleMessage) => {
+              markedUnreadRef.current = true;
+              readThrough.current = 0;
+              void channelsApi(serverId)
+                .workspaceMarkUnread({
+                  operationId: Crypto.randomUUID(),
+                  channelId,
+                  messageId: message.id,
+                  ...(rootId ? { threadRootId: rootId } : {}),
+                })
+                .then(() => haptics.notification("success"))
+                .catch((error: unknown) => {
+                  markedUnreadRef.current = false;
+                  void haptics.notification("error");
+                  showFailureAlert(error, "turn", t("workspace.message.actionFailed"), t("mobile.chat.tryAgain"));
+                });
+            }
+          : undefined,
+      onTogglePin: canMutate
+        ? (message: ChatBubbleMessage) => {
+            void channelsApi(serverId)
+              .workspaceSetPinned({
+                operationId: Crypto.randomUUID(),
+                channelId,
+                messageId: message.id,
+                pinned: !message.pinned,
+              })
+              .then(() => haptics.notification("success"))
+              .catch((error: unknown) => {
+                void haptics.notification("error");
+                showFailureAlert(error, "turn", t("workspace.message.actionFailed"), t("mobile.chat.tryAgain"));
+              });
+          }
+        : undefined,
+      onToggleSave:
+        forkHost && online
+          ? (message: ChatBubbleMessage) => {
+              const wasSaved = savedIds.has(message.id);
+              setSavedIds((current) => {
+                const next = new Set(current);
+                if (wasSaved) next.delete(message.id);
+                else next.add(message.id);
+                return next;
+              });
+              void channelsApi(serverId)
+                .workspaceSetSaved({
+                  operationId: Crypto.randomUUID(),
+                  channelId,
+                  messageId: message.id,
+                  state: wasSaved ? null : "saved",
+                })
+                .then(() => haptics.notification("success"))
+                .catch((error: unknown) => {
+                  setSavedIds((current) => {
+                    const next = new Set(current);
+                    if (wasSaved) next.add(message.id);
+                    else next.delete(message.id);
+                    return next;
+                  });
+                  void haptics.notification("error");
+                  showFailureAlert(error, "turn", t("workspace.message.actionFailed"), t("mobile.chat.tryAgain"));
+                });
+            }
+          : undefined,
+    };
+  }, [
+    forkHost,
+    online,
+    archived,
+    savedIds,
+    channel,
+    rootId,
+    openThread,
+    serverId,
+    channelId,
+    store,
+    readerId,
+    directory.isReader,
+    channelsApi,
+    t,
+  ]);
+
   // The phone keeps a message while the server is offline and sends it when it is back.
   const canSend = Boolean(channel) && !archived;
   const [selectedPromptId, selectPrompt] = useState<string | null>(null);
@@ -175,11 +740,171 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
     }),
     [channelId, serverId, name, members, rootId],
   );
+
+  // Thread header trailing button: Follow / Following toggle.
+  const headerTrailing = useMemo(() => {
+    if (!rootId || !forkHost || !online) return undefined;
+    const followed = threadFollowed === true;
+    return (
+      <ChatGlassIconButton
+        accessibilityLabel={t(followed ? "workspace.thread.unfollow" : "workspace.thread.follow")}
+        fallbackBackground={fieldBackground}
+        liquidGlassAvailable={liquidGlassAvailable}
+        onPress={toggleFollowThread}
+      >
+        {followed ? (
+          <Bell color={String(accent)} size={21} strokeWidth={2} />
+        ) : (
+          <BellOff color={String(muted)} size={21} strokeWidth={2} />
+        )}
+      </ChatGlassIconButton>
+    );
+  }, [
+    rootId,
+    forkHost,
+    online,
+    threadFollowed,
+    t,
+    fieldBackground,
+    liquidGlassAvailable,
+    toggleFollowThread,
+    accent,
+    muted,
+  ]);
+
+  const composerAccessory = useMemo(() => {
+    const showTyping = forkHost && online && !archived;
+    const showAlsoSend = Boolean(rootId) && forkHost && !archived;
+    if (!showTyping && !showAlsoSend && !editingMessage) return null;
+    return (
+      <View className="gap-1.5">
+        {showTyping ? (
+          <ChannelTypingBar
+            typingEntries={typingEntries}
+            threadRootId={rootId}
+            messages={page?.messages ?? []}
+            allMessages={rootId ? [channelPage?.messages, page?.messages] : [page?.messages]}
+            tasks={page?.tasks ?? []}
+            leadAgentId={channel?.leadAgentId ?? null}
+            directory={directory}
+            agentsById={agentsById}
+            stoppingAgentIds={stoppingAgentIds}
+            onStopAgent={handleStopAgent}
+          />
+        ) : null}
+        {editingMessage ? (
+          <View
+            className="mx-4 gap-2 rounded-2xl border border-border p-3"
+            style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
+          >
+            <View className="flex-row items-center justify-between">
+              <Typography.Paragraph type="body-xs" className="font-semibold text-foreground">
+                {t("workspace.app.edit.label")}
+              </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.app.composer.cancelEdit")}
+                hitSlop={8}
+                onPress={() => {
+                  void haptics.selection();
+                  setEditingMessage(null);
+                }}
+              >
+                <X size={16} color={String(muted)} />
+              </Pressable>
+            </View>
+            <TextInput
+              autoFocus
+              multiline
+              value={editingMessage.text}
+              onChangeText={(text) => setEditingMessage((current) => (current ? { ...current, text } : null))}
+              className="min-h-10 max-h-28 font-sans text-foreground"
+              {...selectionColorProps(foreground)}
+              style={{ fontSize: 15, lineHeight: 20, textAlignVertical: "top" }}
+            />
+            <View className="flex-row justify-end gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                isDisabled={savingEdit}
+                onPress={() => {
+                  void haptics.selection();
+                  setEditingMessage(null);
+                }}
+              >
+                <Button.Label>{t("common.cancel")}</Button.Label>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                isDisabled={savingEdit || !editingMessage.text.trim()}
+                onPress={handleSaveEdit}
+              >
+                <Check size={14} color={String(accentForeground)} />
+                <Button.Label>{t("common.save")}</Button.Label>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+        {showAlsoSend ? (
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: alsoToChannel }}
+            accessibilityLabel={t("workspace.composer.alsoSend", { channel: name })}
+            onPress={() => {
+              void haptics.selection();
+              setAlsoToChannel((value) => !value);
+            }}
+            className="flex-row items-center gap-2 self-start px-5 py-1"
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          >
+            {alsoToChannel ? (
+              <SquareCheck size={16} color={String(accent)} />
+            ) : (
+              <Square size={16} color={String(muted)} />
+            )}
+            <Typography.Paragraph type="body-xs" className="text-muted">
+              {t("workspace.composer.alsoSend", { channel: name })}
+            </Typography.Paragraph>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }, [
+    forkHost,
+    online,
+    archived,
+    rootId,
+    editingMessage,
+    typingEntries,
+    page?.messages,
+    page?.tasks,
+    channelPage?.messages,
+    channel?.leadAgentId,
+    directory,
+    agentsById,
+    stoppingAgentIds,
+    handleStopAgent,
+    fieldBackground,
+    t,
+    muted,
+    foreground,
+    savingEdit,
+    handleSaveEdit,
+    alsoToChannel,
+    name,
+    accent,
+    accentForeground,
+  ]);
+
   return (
     <ChatView
       target={target}
       agents={serverAgents}
       mentionAgents={members}
+      mentionMembers={forkHost ? mentionMembers : undefined}
+      mentionChannels={forkHost ? mentionChannels : undefined}
+      mentionBroadcasts={forkHost}
       projectedMessages={messages}
       referenceMessages={messages}
       ready={Boolean(page)}
@@ -202,11 +927,18 @@ function ChannelChat({ channelId, serverId, rootId }: { channelId: string; serve
       olderLoading={olderLoading}
       olderError={olderError}
       loadOlder={loadOlder}
+      focusMessageId={focusMessageId}
       needsAction={channelTasksNeedingAction(page?.tasks ?? []).length > 0}
       channelLeadAgentId={channel?.leadAgentId ?? null}
       onLeave={leaveChat}
       onOpenThread={rootId || !state.threadsSupported ? undefined : openThread}
       headerKicker={rootId ? t("mobile.channel.thread.kicker") : undefined}
+      headerTrailing={headerTrailing}
+      composerAccessory={composerAccessory}
+      channelActions={channelActions}
+      initialDraft={initialDraft}
+      onDraftChange={handleDraftChange}
+      onSendCustom={rootId && alsoToChannel && forkHost ? handleSendAlsoToChannel : undefined}
     />
   );
 }

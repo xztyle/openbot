@@ -3,20 +3,33 @@ import {
   type WorkspaceActivity,
   type WorkspaceActivityItem,
   type WorkspaceSavedItem,
+  type WorkspaceSavedState,
+  type WorkspaceSearchHit,
   type WorkspaceThreadActivity,
 } from "@openbot/contracts/ipc";
-import { router } from "expo-router";
+import { activityGroupKey } from "@openbot/team-client/workspace-channel-model";
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
+import * as Crypto from "expo-crypto";
+import { router, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bookmark from "lucide-react-native/icons/bookmark";
+import CheckCheck from "lucide-react-native/icons/check-check";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
+import FilePenLine from "lucide-react-native/icons/file-pen-line";
 import Hash from "lucide-react-native/icons/hash";
 import Inbox from "lucide-react-native/icons/inbox";
 import MessageSquare from "lucide-react-native/icons/message-square";
+import Send from "lucide-react-native/icons/send";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import Trash2 from "lucide-react-native/icons/trash-2";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { registerWorkspaceLinkBridge } from "@/features/links/model/incoming-links";
 import { AgentDecisionsSection } from "@/features/needs-you/components/agent-decisions-section";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
@@ -27,35 +40,69 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
-import { useText } from "@/shared/lib/text";
+import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+import {
+  mobileWorkspaceDraftsStore,
+  mobileWorkspaceFrecencyStore,
+  useWorkspaceDrafts,
+} from "@/shared/lib/workspace-local-stores";
 
-type InboxSection = "activity" | "unreads" | "threads" | "later" | "dms";
+type InboxSection = "activity" | "unreads" | "threads" | "later" | "drafts" | "dms";
+type ActivityFilter = "all" | "mention" | "reply" | "dm" | "reaction";
+type DraftsFilter = "drafts" | "sent";
 
-const INBOX_SECTIONS: readonly InboxSection[] = ["activity", "unreads", "threads", "later", "dms"];
+const INBOX_SECTIONS: readonly InboxSection[] = ["activity", "unreads", "threads", "later", "drafts", "dms"];
+const ACTIVITY_FILTERS: readonly ActivityFilter[] = ["all", "mention", "reply", "dm", "reaction"];
+const LATER_FILTERS: readonly WorkspaceSavedState[] = ["saved", "done"];
+const DRAFTS_FILTERS: readonly DraftsFilter[] = ["drafts", "sent"];
+
+function isInboxSection(value: string | undefined): value is InboxSection {
+  return (
+    value === "activity" ||
+    value === "unreads" ||
+    value === "threads" ||
+    value === "later" ||
+    value === "drafts" ||
+    value === "dms"
+  );
+}
 
 interface InboxListEntry {
   id: string;
   title: string;
   subtitle?: string;
+  badge?: string;
   preview: string;
   timeLabel: string;
   unread: boolean;
   onPress: () => void;
-  agentAvatar?: { id: string; serverId: string; seed: string; hue: Parameters<typeof BloubAvatarThumbnail>[0]["hue"] };
-  kind: "activity" | "thread" | "saved" | "channel" | "agent";
+  agentAvatar?: {
+    id: string;
+    serverId: string;
+    seed: string;
+    hue: Parameters<typeof BloubAvatarThumbnail>[0]["hue"];
+  };
+  kind: "activity" | "thread" | "saved" | "draft" | "sent" | "channel" | "agent";
+  menuActions?: MenuAction[];
+  onMenuAction?: (eventId: string) => void;
+  onDelete?: () => void;
+  deleteLabel?: string;
 }
 
 /**
- * Inbox tab: unified entry screen for Activity, Unreads, Threads, Later, and DMs backed by `channelsApi`.
- * Ready for Phase 4 full interactive expansion.
+ * Full Inbox tab: unified screen for Activity, Unreads, Threads, Later, Drafts & sent, and DMs
+ * backed by `channelsApi`, local drafts store, and live unread state.
  */
 export function InboxTabScreen() {
   const { t, format, errorMessage } = useText();
   const insets = useSafeAreaInsets();
   const muted = String(useThemeColor("muted"));
+  const accent = String(useThemeColor("accent"));
+  const params = useLocalSearchParams<{ section?: string }>();
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
@@ -66,18 +113,36 @@ export function InboxTabScreen() {
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
   const forkHost = workspace().isForkHost(serverId);
+  const drafts = useWorkspaceDrafts(serverId);
 
-  const [section, setSection] = useState<InboxSection>("activity");
+  const requestedSection = Array.isArray(params.section) ? params.section[0] : params.section;
+  const [section, setSection] = useState<InboxSection>(() =>
+    isInboxSection(requestedSection) ? requestedSection : "activity",
+  );
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>("all");
+  const [laterFilter, setLaterFilter] = useState<WorkspaceSavedState>("saved");
+  const [draftsFilter, setDraftsFilter] = useState<DraftsFilter>("drafts");
+
   const [activity, setActivity] = useState<WorkspaceActivity | null>(null);
   const [savedItems, setSavedItems] = useState<WorkspaceSavedItem[]>([]);
+  const [sentHits, setSentHits] = useState<WorkspaceSearchHit[]>([]);
+  const [followedOverrides, setFollowedOverrides] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+
+  useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
+
+  useEffect(() => {
+    if (isInboxSection(requestedSection)) setSection(requestedSection);
+  }, [requestedSection]);
 
   const channelsById = useMemo(
     () => new Map(channelsState.channels.map((channel) => [channel.id, channel])),
     [channelsState.channels],
   );
+  const agentsById = useMemo(() => new Map(activeAgents.map((agent) => [agent.id, agent])), [activeAgents]);
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const unreadAgentSet = useMemo(() => new Set(unreadAgentIds), [unreadAgentIds]);
 
@@ -87,23 +152,266 @@ export function InboxTabScreen() {
     setError(null);
     try {
       const api = workspace().channelsApi(serverId);
-      const [activityResult, savedResult] = await Promise.allSettled([
-        api.workspaceActivity({ limit: 50 }),
-        api.workspaceSaved({ state: "saved", limit: 50 }),
+      const authorIds = activeServer.membershipId ? [activeServer.membershipId] : [];
+      const spaceId = spaces.available ? spaces.currentSpaceId : undefined;
+      const shouldLoadSent = section === "drafts" && draftsFilter === "sent" && authorIds.length > 0;
+
+      const [activityResult, savedResult, sentResult] = await Promise.allSettled([
+        api.workspaceActivity({ limit: 80 }),
+        api.workspaceSaved({ state: laterFilter, limit: 50 }),
+        shouldLoadSent
+          ? api.workspaceSearch({
+              query: "",
+              authorIds,
+              ...(spaceId ? { spaceId } : {}),
+              sort: "recent",
+              limit: 30,
+            })
+          : Promise.resolve(null),
       ]);
-      if (activityResult.status === "fulfilled") setActivity(activityResult.value);
+
+      if (activityResult.status === "fulfilled") {
+        setActivity(activityResult.value);
+        setFollowedOverrides({});
+      }
       if (savedResult.status === "fulfilled") setSavedItems(savedResult.value.items);
-      if (activityResult.status === "rejected" && section === "activity") {
+      if (sentResult.status === "fulfilled" && sentResult.value !== null) {
+        setSentHits(sentResult.value.hits);
+      }
+
+      if (activityResult.status === "rejected" && (section === "activity" || section === "threads")) {
         setError(errorMessage(activityResult.reason, t("workspace.activity.loadFailed")));
+      } else if (savedResult.status === "rejected" && section === "later") {
+        setError(errorMessage(savedResult.reason, t("workspace.later.loadFailed")));
+      } else if (sentResult.status === "rejected" && section === "drafts" && draftsFilter === "sent") {
+        setError(errorMessage(sentResult.reason, t("workspace.drafts.sentFailed")));
       }
     } finally {
       setLoading(false);
     }
-  }, [errorMessage, forkHost, online, section, serverId, t, workspace]);
+  }, [
+    activeServer.membershipId,
+    draftsFilter,
+    errorMessage,
+    forkHost,
+    laterFilter,
+    online,
+    section,
+    serverId,
+    spaces.available,
+    spaces.currentSpaceId,
+    t,
+    workspace,
+  ]);
 
   useEffect(() => {
     void loadRemote();
   }, [loadRemote]);
+
+  const markChannelRead = useCallback(
+    async (channelId: string) => {
+      const ws = workspace();
+      const page = await ws.channelsApi(serverId).readChannel({ channelId });
+      await ws.channelStore.command(serverId, {
+        type: "read",
+        operationId: Crypto.randomUUID(),
+        channelId,
+        throughSequence: page.throughSequence,
+      });
+    },
+    [serverId, workspace],
+  );
+
+  const markThreadRead = useCallback(
+    async (channelId: string, threadRootId: string) => {
+      const api = workspace().channelsApi(serverId);
+      const page = await api.readChannel({ channelId, threadRootId });
+      await api.workspaceReadThread({
+        operationId: Crypto.randomUUID(),
+        channelId,
+        threadRootId,
+        throughSequence: page.throughSequence,
+      });
+    },
+    [serverId, workspace],
+  );
+
+  const markActivityItemReadOptimistic = useCallback(
+    (item: WorkspaceActivityItem) => {
+      if (!item.unread) return;
+      setActivity((current) =>
+        current
+          ? {
+              ...current,
+              items: current.items.map((candidate) =>
+                candidate.channelId === item.channelId &&
+                (item.threadRootId ? candidate.threadRootId === item.threadRootId : true)
+                  ? { ...candidate, unread: false }
+                  : candidate,
+              ),
+              threads: item.threadRootId
+                ? current.threads.map((thread) =>
+                    thread.channelId === item.channelId && thread.rootId === item.threadRootId
+                      ? { ...thread, unreadCount: 0 }
+                      : thread,
+                  )
+                : current.threads,
+            }
+          : current,
+      );
+      if (item.threadRootId) {
+        void markThreadRead(item.channelId, item.threadRootId).catch(() => undefined);
+      } else {
+        void markChannelRead(item.channelId)
+          .then(() => workspace().channelStore.refresh(serverId))
+          .catch(() => undefined);
+      }
+    },
+    [markChannelRead, markThreadRead, serverId, workspace],
+  );
+
+  const handleToggleFollowThread = useCallback(
+    (thread: WorkspaceThreadActivity, nextFollowed: boolean) => {
+      const key = `${thread.channelId}:${thread.rootId}`;
+      const previous = followedOverrides[key] ?? true;
+      setFollowedOverrides((current) => ({ ...current, [key]: nextFollowed }));
+      void haptics.selection();
+      void workspace()
+        .channelsApi(serverId)
+        .workspaceFollowThread({
+          operationId: Crypto.randomUUID(),
+          channelId: thread.channelId,
+          threadRootId: thread.rootId,
+          followed: nextFollowed,
+        })
+        .then(() => {
+          void loadRemote();
+        })
+        .catch((cause: unknown) => {
+          setFollowedOverrides((current) => ({ ...current, [key]: previous }));
+          void haptics.notification("error");
+          const text = currentText();
+          showFailureAlert(
+            cause,
+            "settings",
+            text.t("workspace.message.actionFailed"),
+            text.errorMessage(cause, text.t("workspace.message.actionFailed")),
+          );
+        });
+    },
+    [followedOverrides, loadRemote, serverId, workspace],
+  );
+
+  const handleSetSavedState = useCallback(
+    (item: WorkspaceSavedItem, nextState: WorkspaceSavedState | null) => {
+      void haptics.impact("soft");
+      const previous = savedItems;
+      setSavedItems((current) =>
+        current.filter(
+          (candidate) => !(candidate.channelId === item.channelId && candidate.messageId === item.messageId),
+        ),
+      );
+      void workspace()
+        .channelsApi(serverId)
+        .workspaceSetSaved({
+          operationId: Crypto.randomUUID(),
+          channelId: item.channelId,
+          messageId: item.messageId,
+          state: nextState,
+        })
+        .then(() => {
+          void haptics.notification("success");
+        })
+        .catch((cause: unknown) => {
+          setSavedItems(previous);
+          void haptics.notification("error");
+          const text = currentText();
+          showFailureAlert(
+            cause,
+            "settings",
+            text.t("workspace.later.failed"),
+            text.errorMessage(cause, text.t("workspace.later.failed")),
+          );
+        });
+    },
+    [savedItems, serverId, workspace],
+  );
+
+  const unreadChannelsInSpace = useMemo(
+    () =>
+      channelsState.channels.filter(
+        (channel) => !channel.archived && channel.unreadCount > 0 && membership.channelInCurrent(channel.id),
+      ),
+    [channelsState.channels, membership],
+  );
+
+  const unreadAgentsInSpace = useMemo(
+    () => activeAgents.filter((agent) => unreadAgentSet.has(agent.id) && membership.agentInCurrent(agent.id)),
+    [activeAgents, membership, unreadAgentSet],
+  );
+
+  const unreadThreadsInSpace = useMemo(
+    () =>
+      (activity?.threads ?? []).filter(
+        (thread) => thread.unreadCount > 0 && membership.channelInCurrent(thread.channelId),
+      ),
+    [activity?.threads, membership],
+  );
+
+  const handleMarkAllUnreadsRead = useCallback(async () => {
+    if (markingAllRead || !online) return;
+    const hasWork =
+      unreadAgentsInSpace.length > 0 || unreadChannelsInSpace.length > 0 || unreadThreadsInSpace.length > 0;
+    if (!hasWork) return;
+    void haptics.impact("soft");
+    setMarkingAllRead(true);
+    try {
+      const ws = workspace();
+      for (const agent of unreadAgentsInSpace) {
+        ws.markAgentRead(agent.id, undefined, serverId);
+      }
+      const results = await Promise.allSettled([
+        ...unreadChannelsInSpace.map((channel) => markChannelRead(channel.id)),
+        ...unreadThreadsInSpace.map((thread) => markThreadRead(thread.channelId, thread.rootId)),
+      ]);
+      await ws.channelStore.refresh(serverId);
+      await loadRemote();
+      if (results.some((result) => result.status === "rejected")) {
+        void haptics.notification("error");
+        const text = currentText();
+        showFailureAlert(
+          results.find((result) => result.status === "rejected")?.reason,
+          "settings",
+          text.t("workspace.unreads.markFailed"),
+          text.t("workspace.unreads.markFailed"),
+        );
+      } else {
+        void haptics.notification("success");
+      }
+    } catch (cause: unknown) {
+      void haptics.notification("error");
+      const text = currentText();
+      showFailureAlert(
+        cause,
+        "settings",
+        text.t("workspace.unreads.markFailed"),
+        text.errorMessage(cause, text.t("workspace.unreads.markFailed")),
+      );
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }, [
+    loadRemote,
+    markChannelRead,
+    markThreadRead,
+    markingAllRead,
+    online,
+    serverId,
+    unreadAgentsInSpace,
+    unreadChannelsInSpace,
+    unreadThreadsInSpace,
+    workspace,
+  ]);
 
   const sectionLabel = (key: InboxSection): string => {
     switch (key) {
@@ -115,126 +423,112 @@ export function InboxTabScreen() {
         return t("workspace.view.threads");
       case "later":
         return t("workspace.view.later");
+      case "drafts":
+        return t("workspace.view.drafts");
       case "dms":
         return t("workspace.view.dms");
     }
   };
 
+  const activityFilterLabel = (key: ActivityFilter): string => {
+    switch (key) {
+      case "all":
+        return t("workspace.activity.all");
+      case "mention":
+        return t("workspace.activity.mentions");
+      case "reply":
+        return t("workspace.activity.threads");
+      case "dm":
+        return t("workspace.activity.dms");
+      case "reaction":
+        return t("workspace.composer.emoji");
+    }
+  };
+
   const activityTitle = useCallback(
-    (item: WorkspaceActivityItem): string => {
+    (item: WorkspaceActivityItem, count: number): string => {
       if (item.kind === "mention") return t("workspace.activity.mention", { name: item.actor.name });
-      if (item.kind === "reply") return t("workspace.activity.reply", { name: item.actor.name });
-      if (item.kind === "reaction")
+      if (item.kind === "reply") {
+        return count > 1
+          ? t("workspace.activity.replies", { name: item.actor.name, count })
+          : t("workspace.activity.reply", { name: item.actor.name });
+      }
+      if (item.kind === "reaction") {
         return t("workspace.activity.reaction", { name: item.actor.name, emoji: item.emoji ?? "" });
+      }
       return t("workspace.activity.dm", { name: item.actor.name });
     },
     [t],
   );
 
+  const channelDisplayName = useCallback(
+    (channelId: string): string | undefined => {
+      const channel = channelsById.get(channelId);
+      if (!channel) return undefined;
+      return channelKind(channel) === "channel" ? `#${channel.name}` : channel.name;
+    },
+    [channelsById],
+  );
+
   const entries = useMemo<InboxListEntry[]>(() => {
     if (section === "activity") {
-      return (activity?.items ?? [])
-        .filter((item) => membership.channelInCurrent(item.channelId))
-        .map((item) => {
-          const channel = channelsById.get(item.channelId);
-          return {
-            id: item.id,
-            title: activityTitle(item),
-            subtitle: channel
-              ? channelKind(channel) === "channel"
-                ? t("workspace.activity.in", { channel: channel.name })
-                : t("workspace.activity.directMessage")
-              : undefined,
-            preview: item.preview,
-            timeLabel: formatUpdatedAt(item.at, format),
-            unread: item.unread,
-            kind: "activity",
-            onPress: () => {
-              void haptics.impact("soft");
-              if (item.threadRootId) {
-                router.push({
-                  pathname: "/channel-thread/[channelId]",
-                  params: { channelId: item.channelId, rootId: item.threadRootId, serverId },
-                });
-              } else {
-                router.push({ pathname: "/channel/[channelId]", params: { channelId: item.channelId, serverId } });
-              }
-            },
-          };
-        });
-    }
-
-    if (section === "threads") {
-      return (activity?.threads ?? [])
-        .filter((thread: WorkspaceThreadActivity) => membership.channelInCurrent(thread.channelId))
-        .map((thread) => {
-          const channel = channelsById.get(thread.channelId);
-          return {
-            id: `${thread.channelId}:${thread.rootId}`,
-            title: channel ? `#${channel.name}` : thread.rootAuthor.name,
-            subtitle: t("workspace.thread.replies", { count: thread.replyCount }),
-            preview: thread.rootText,
-            timeLabel: formatUpdatedAt(thread.lastReplyAt, format),
-            unread: thread.unreadCount > 0,
-            kind: "thread",
-            onPress: () => {
-              void haptics.impact("soft");
+      const byKey = new Map<string, { item: WorkspaceActivityItem; count: number; unread: boolean }>();
+      for (const item of activity?.items ?? []) {
+        if (!membership.channelInCurrent(item.channelId)) continue;
+        if (activityFilter !== "all" && item.kind !== activityFilter) continue;
+        const key = activityGroupKey(item);
+        const existing = byKey.get(key);
+        if (!existing) {
+          byKey.set(key, { item, count: 1, unread: item.unread });
+        } else {
+          existing.count += 1;
+          existing.unread ||= item.unread;
+          if (Date.parse(item.at) > Date.parse(existing.item.at)) existing.item = item;
+        }
+      }
+      return [...byKey.values()].map(({ item, count, unread }) => {
+        const channel = channelsById.get(item.channelId);
+        return {
+          id: item.id,
+          title: activityTitle(item, count),
+          subtitle: channel
+            ? channelKind(channel) === "channel"
+              ? t("workspace.activity.in", { channel: channel.name })
+              : t("workspace.activity.directMessage")
+            : undefined,
+          preview: item.preview,
+          timeLabel: formatUpdatedAt(item.at, format),
+          unread,
+          kind: "activity",
+          onPress: () => {
+            void haptics.impact("soft");
+            markActivityItemReadOptimistic(item);
+            mobileWorkspaceFrecencyStore.record(item.channelId);
+            if (item.threadRootId) {
               router.push({
                 pathname: "/channel-thread/[channelId]",
-                params: { channelId: thread.channelId, rootId: thread.rootId, serverId },
+                params: {
+                  channelId: item.channelId,
+                  rootId: item.threadRootId,
+                  serverId,
+                  messageId: item.messageId,
+                },
               });
-            },
-          };
-        });
-    }
-
-    if (section === "later") {
-      return savedItems
-        .filter((item) => membership.channelInCurrent(item.channelId))
-        .map((item) => {
-          const channel = channelsById.get(item.channelId);
-          return {
-            id: `${item.channelId}:${item.messageId}`,
-            title: item.author.name,
-            subtitle: channel ? `#${channel.name}` : undefined,
-            preview: item.deleted ? t("workspace.message.deleted") : item.preview,
-            timeLabel: formatUpdatedAt(item.savedAt, format),
-            unread: false,
-            kind: "saved",
-            onPress: () => {
-              void haptics.impact("soft");
-              if (item.threadRootId) {
-                router.push({
-                  pathname: "/channel-thread/[channelId]",
-                  params: { channelId: item.channelId, rootId: item.threadRootId, serverId },
-                });
-              } else {
-                router.push({ pathname: "/channel/[channelId]", params: { channelId: item.channelId, serverId } });
-              }
-            },
-          };
-        });
+            } else {
+              router.push({
+                pathname: "/channel/[channelId]",
+                params: { channelId: item.channelId, serverId, messageId: item.messageId },
+              });
+            }
+          },
+        };
+      });
     }
 
     if (section === "unreads") {
-      const unreadChannels: InboxListEntry[] = channelsState.channels
-        .filter((channel) => !channel.archived && channel.unreadCount > 0 && membership.channelInCurrent(channel.id))
-        .map((channel) => ({
-          id: `ch:${channel.id}`,
-          title: channelKind(channel) === "channel" ? `#${channel.name}` : channel.name,
-          subtitle: t("workspace.unreads.count", { count: channel.unreadCount }),
-          preview: channel.lastMessage?.text ?? t("mobile.channel.list.noMessages"),
-          timeLabel: formatUpdatedAt(channel.lastMessage?.at ?? channel.createdAt, format),
-          unread: true,
-          kind: "channel",
-          onPress: () => {
-            void haptics.impact("soft");
-            router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
-          },
-        }));
-      const unreadAgents: InboxListEntry[] = activeAgents
-        .filter((agent) => unreadAgentSet.has(agent.id) && membership.agentInCurrent(agent.id))
-        .map((agent) => ({
+      const unreadAgents: InboxListEntry[] = unreadAgentsInSpace.map((agent) => {
+        const actions: MenuAction[] = [{ id: "mark-read", title: t("workspace.unreads.markRead") }];
+        return {
           id: `ag:${agent.id}`,
           title: agent.name,
           preview: agent.preview,
@@ -242,12 +536,302 @@ export function InboxTabScreen() {
           unread: true,
           kind: "agent",
           agentAvatar: { id: agent.id, serverId: agent.serverId, seed: agent.avatarSeed, hue: agent.avatarHue },
+          menuActions: actions,
+          onMenuAction: (eventId) => {
+            if (eventId === "mark-read") {
+              void haptics.selection();
+              workspace().markAgentRead(agent.id, undefined, serverId);
+            }
+          },
           onPress: () => {
             void haptics.impact("soft");
+            mobileWorkspaceFrecencyStore.record(agentDmConversationId(agent.id));
             router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
           },
-        }));
-      return [...unreadAgents, ...unreadChannels];
+        };
+      });
+
+      const unreadChannels: InboxListEntry[] = unreadChannelsInSpace.map((channel) => {
+        const actions: MenuAction[] = [{ id: "mark-read", title: t("workspace.unreads.markRead") }];
+        return {
+          id: `ch:${channel.id}`,
+          title: channelKind(channel) === "channel" ? `#${channel.name}` : channel.name,
+          badge: t("workspace.unreads.count", { count: channel.unreadCount }),
+          preview: channel.lastMessage?.text ?? t("mobile.channel.list.noMessages"),
+          timeLabel: formatUpdatedAt(channel.lastMessage?.at ?? channel.createdAt, format),
+          unread: true,
+          kind: "channel",
+          menuActions: actions,
+          onMenuAction: (eventId) => {
+            if (eventId !== "mark-read") return;
+            void haptics.selection();
+            void markChannelRead(channel.id)
+              .then(() => workspace().channelStore.refresh(serverId))
+              .catch((cause: unknown) => {
+                const text = currentText();
+                showFailureAlert(
+                  cause,
+                  "settings",
+                  text.t("workspace.unreads.markFailed"),
+                  text.errorMessage(cause, text.t("workspace.unreads.markFailed")),
+                );
+              });
+          },
+          onPress: () => {
+            void haptics.impact("soft");
+            mobileWorkspaceFrecencyStore.record(channel.id);
+            router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+          },
+        };
+      });
+
+      const unreadThreads: InboxListEntry[] = unreadThreadsInSpace.map((thread) => {
+        const place = channelDisplayName(thread.channelId);
+        const actions: MenuAction[] = [{ id: "mark-read", title: t("workspace.unreads.markRead") }];
+        return {
+          id: `th:${thread.channelId}:${thread.rootId}`,
+          title: place ? t("workspace.drafts.inThread", { name: place }) : thread.rootAuthor.name,
+          subtitle: t("workspace.thread.replies", { count: thread.replyCount }),
+          badge: t("workspace.threads.new", { count: thread.unreadCount }),
+          preview: thread.rootText,
+          timeLabel: formatUpdatedAt(thread.lastReplyAt, format),
+          unread: true,
+          kind: "thread",
+          menuActions: actions,
+          onMenuAction: (eventId) => {
+            if (eventId !== "mark-read") return;
+            void haptics.selection();
+            void markThreadRead(thread.channelId, thread.rootId)
+              .then(() => loadRemote())
+              .catch((cause: unknown) => {
+                const text = currentText();
+                showFailureAlert(
+                  cause,
+                  "settings",
+                  text.t("workspace.threads.markFailed"),
+                  text.errorMessage(cause, text.t("workspace.threads.markFailed")),
+                );
+              });
+          },
+          onPress: () => {
+            void haptics.impact("soft");
+            void markThreadRead(thread.channelId, thread.rootId).catch(() => undefined);
+            mobileWorkspaceFrecencyStore.record(thread.channelId);
+            router.push({
+              pathname: "/channel-thread/[channelId]",
+              params: { channelId: thread.channelId, rootId: thread.rootId, serverId },
+            });
+          },
+        };
+      });
+
+      return [...unreadAgents, ...unreadChannels, ...unreadThreads];
+    }
+
+    if (section === "threads") {
+      const sortedThreads = [...(activity?.threads ?? [])]
+        .filter((thread) => membership.channelInCurrent(thread.channelId))
+        .sort(
+          (left, right) =>
+            Number(right.unreadCount > 0) - Number(left.unreadCount > 0) ||
+            Date.parse(right.lastReplyAt) - Date.parse(left.lastReplyAt),
+        );
+
+      return sortedThreads.map((thread) => {
+        const key = `${thread.channelId}:${thread.rootId}`;
+        const followed = followedOverrides[key] ?? true;
+        const place = channelDisplayName(thread.channelId);
+        const actions: MenuAction[] = [];
+        actions.push({
+          id: followed ? "unfollow" : "follow",
+          title: followed ? t("workspace.thread.unfollow") : t("workspace.thread.follow"),
+        });
+        if (thread.unreadCount > 0) {
+          actions.push({ id: "mark-read", title: t("workspace.unreads.markRead") });
+        }
+
+        return {
+          id: key,
+          title: place ?? thread.rootAuthor.name,
+          subtitle: t("workspace.thread.replies", { count: thread.replyCount }),
+          badge: thread.unreadCount > 0 ? t("workspace.threads.new", { count: thread.unreadCount }) : undefined,
+          preview: thread.rootText,
+          timeLabel: formatUpdatedAt(thread.lastReplyAt, format),
+          unread: thread.unreadCount > 0,
+          kind: "thread",
+          menuActions: actions,
+          onMenuAction: (eventId) => {
+            if (eventId === "follow") handleToggleFollowThread(thread, true);
+            else if (eventId === "unfollow") handleToggleFollowThread(thread, false);
+            else if (eventId === "mark-read") {
+              void haptics.selection();
+              void markThreadRead(thread.channelId, thread.rootId)
+                .then(() => loadRemote())
+                .catch(() => undefined);
+            }
+          },
+          onPress: () => {
+            void haptics.impact("soft");
+            if (thread.unreadCount > 0) {
+              void markThreadRead(thread.channelId, thread.rootId).catch(() => undefined);
+            }
+            mobileWorkspaceFrecencyStore.record(thread.channelId);
+            router.push({
+              pathname: "/channel-thread/[channelId]",
+              params: { channelId: thread.channelId, rootId: thread.rootId, serverId },
+            });
+          },
+        };
+      });
+    }
+
+    if (section === "later") {
+      return savedItems
+        .filter((item) => membership.channelInCurrent(item.channelId))
+        .map((item) => {
+          const place = channelDisplayName(item.channelId);
+          const subtitle = place
+            ? item.threadRootId
+              ? t("workspace.later.inThread", { where: place })
+              : place
+            : undefined;
+          const actions: MenuAction[] = [];
+          if (laterFilter === "saved") {
+            actions.push({ id: "complete", title: t("workspace.later.complete") });
+          } else {
+            actions.push({ id: "reopen", title: t("workspace.later.reopen") });
+          }
+          actions.push({
+            id: "remove",
+            title: t("workspace.later.remove"),
+            attributes: { destructive: true },
+          });
+
+          return {
+            id: `${item.channelId}:${item.messageId}`,
+            title: item.author.name,
+            subtitle,
+            preview: item.deleted ? t("workspace.later.deleted") : item.preview,
+            timeLabel: formatUpdatedAt(item.savedAt, format),
+            unread: false,
+            kind: "saved",
+            menuActions: actions,
+            onMenuAction: (eventId) => {
+              if (eventId === "complete") handleSetSavedState(item, "done");
+              else if (eventId === "reopen") handleSetSavedState(item, "saved");
+              else if (eventId === "remove") handleSetSavedState(item, null);
+            },
+            onPress: () => {
+              void haptics.impact("soft");
+              mobileWorkspaceFrecencyStore.record(item.channelId);
+              if (item.threadRootId) {
+                router.push({
+                  pathname: "/channel-thread/[channelId]",
+                  params: {
+                    channelId: item.channelId,
+                    rootId: item.threadRootId,
+                    serverId,
+                    messageId: item.messageId,
+                  },
+                });
+              } else {
+                router.push({
+                  pathname: "/channel/[channelId]",
+                  params: { channelId: item.channelId, serverId, messageId: item.messageId },
+                });
+              }
+            },
+          };
+        });
+    }
+
+    if (section === "drafts") {
+      if (draftsFilter === "drafts") {
+        return drafts
+          .filter((draft) =>
+            draft.kind === "agent"
+              ? membership.agentInCurrent(draft.targetId)
+              : membership.channelInCurrent(draft.targetId),
+          )
+          .map((draft) => {
+            const agent = draft.kind === "agent" ? agentsById.get(draft.targetId) : undefined;
+            const channelLabel = draft.kind !== "agent" ? channelDisplayName(draft.targetId) : undefined;
+            const title =
+              draft.kind === "agent"
+                ? (agent?.name ?? t("workspace.drafts.unknown"))
+                : draft.kind === "thread"
+                  ? t("workspace.drafts.inThread", { name: channelLabel ?? t("workspace.drafts.unknown") })
+                  : (channelLabel ?? t("workspace.drafts.unknown"));
+
+            return {
+              id: `draft:${draft.key}`,
+              title,
+              subtitle: t("workspace.sidebar.hasDraft"),
+              preview: draft.text.replace(/\s+/gu, " ").trim(),
+              timeLabel: formatUpdatedAt(new Date(draft.updatedAt).toISOString(), format),
+              unread: false,
+              kind: "draft",
+              agentAvatar: agent
+                ? { id: agent.id, serverId: agent.serverId, seed: agent.avatarSeed, hue: agent.avatarHue }
+                : undefined,
+              deleteLabel: t("workspace.drafts.delete"),
+              onDelete: () => {
+                void haptics.impact("soft");
+                mobileWorkspaceDraftsStore.remove(draft.key);
+              },
+              onPress: () => {
+                void haptics.impact("soft");
+                if (draft.kind === "agent") {
+                  mobileWorkspaceFrecencyStore.record(agentDmConversationId(draft.targetId));
+                  router.push({ pathname: "/chat/[agentId]", params: { agentId: draft.targetId } });
+                } else if (draft.kind === "thread" && draft.threadRootId) {
+                  mobileWorkspaceFrecencyStore.record(draft.targetId);
+                  router.push({
+                    pathname: "/channel-thread/[channelId]",
+                    params: { channelId: draft.targetId, rootId: draft.threadRootId, serverId },
+                  });
+                } else {
+                  mobileWorkspaceFrecencyStore.record(draft.targetId);
+                  router.push({ pathname: "/channel/[channelId]", params: { channelId: draft.targetId, serverId } });
+                }
+              },
+            };
+          });
+      }
+
+      return sentHits
+        .filter((hit) => membership.channelInCurrent(hit.channelId))
+        .map((hit) => {
+          const place = channelDisplayName(hit.channelId) ?? t("workspace.drafts.unknown");
+          return {
+            id: `sent:${hit.channelId}:${hit.messageId}`,
+            title: hit.threadRootId ? t("workspace.drafts.inThread", { name: place }) : place,
+            preview: hit.snippet.replace(/\s+/gu, " ").trim(),
+            timeLabel: formatUpdatedAt(hit.at, format),
+            unread: false,
+            kind: "sent",
+            onPress: () => {
+              void haptics.impact("soft");
+              mobileWorkspaceFrecencyStore.record(hit.channelId);
+              if (hit.threadRootId) {
+                router.push({
+                  pathname: "/channel-thread/[channelId]",
+                  params: {
+                    channelId: hit.channelId,
+                    rootId: hit.threadRootId,
+                    serverId,
+                    messageId: hit.messageId,
+                  },
+                });
+              } else {
+                router.push({
+                  pathname: "/channel/[channelId]",
+                  params: { channelId: hit.channelId, serverId, messageId: hit.messageId },
+                });
+              }
+            },
+          };
+        });
     }
 
     // DMs
@@ -255,18 +839,31 @@ export function InboxTabScreen() {
       .filter(
         (channel) => !channel.archived && channelKind(channel) !== "channel" && membership.channelInCurrent(channel.id),
       )
-      .map((channel) => ({
-        id: `dm:${channel.id}`,
-        title: channel.name,
-        preview: channel.lastMessage?.text ?? t("mobile.channel.list.noMessages"),
-        timeLabel: formatUpdatedAt(channel.lastMessage?.at ?? channel.createdAt, format),
-        unread: channel.unreadCount > 0,
-        kind: "channel",
-        onPress: () => {
-          void haptics.impact("soft");
-          router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
-        },
-      }));
+      .map((channel) => {
+        const last = channel.lastMessage;
+        const preview = last
+          ? last.author?.id === activeServer.membershipId
+            ? t("workspace.dms.fromYou", { text: last.text })
+            : last.authorName
+              ? t("workspace.dms.fromName", { name: last.authorName, text: last.text })
+              : last.text
+          : t("mobile.channel.list.noMessages");
+        return {
+          id: `dm:${channel.id}`,
+          title: channel.name,
+          badge: channel.unreadCount > 0 ? t("workspace.unreads.count", { count: channel.unreadCount }) : undefined,
+          preview,
+          timeLabel: formatUpdatedAt(last?.at ?? channel.createdAt, format),
+          unread: channel.unreadCount > 0,
+          kind: "channel",
+          onPress: () => {
+            void haptics.impact("soft");
+            mobileWorkspaceFrecencyStore.record(channel.id);
+            router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+          },
+        };
+      });
+
     const agentDms: InboxListEntry[] = activeAgents
       .filter((agent) => membership.agentInCurrent(agent.id))
       .map((agent) => ({
@@ -279,30 +876,192 @@ export function InboxTabScreen() {
         agentAvatar: { id: agent.id, serverId: agent.serverId, seed: agent.avatarSeed, hue: agent.avatarHue },
         onPress: () => {
           void haptics.impact("soft");
+          mobileWorkspaceFrecencyStore.record(agentDmConversationId(agent.id));
           router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
         },
       }));
+
     return [...agentDms, ...dmChannels];
   }, [
     activeAgents,
+    activeServer.membershipId,
     activity?.items,
     activity?.threads,
+    activityFilter,
     activityTitle,
+    agentsById,
+    channelDisplayName,
     channelsById,
     channelsState.channels,
+    drafts,
+    draftsFilter,
+    followedOverrides,
     format,
+    handleSetSavedState,
+    handleToggleFollowThread,
+    laterFilter,
+    loadRemote,
+    markActivityItemReadOptimistic,
+    markChannelRead,
+    markThreadRead,
     membership,
     savedItems,
     section,
+    sentHits,
     serverId,
     t,
     unreadAgentSet,
+    unreadAgentsInSpace,
+    unreadChannelsInSpace,
+    unreadThreadsInSpace,
+    workspace,
   ]);
 
   const emptyCopy = (): { title: string; body: string } => {
     if (section === "unreads") return { title: t("workspace.unreads.emptyTitle"), body: t("workspace.unreads.empty") };
     if (section === "threads") return { title: t("workspace.threads.emptyTitle"), body: t("workspace.threads.empty") };
+    if (section === "later") {
+      return laterFilter === "saved"
+        ? { title: t("workspace.later.emptyTitle"), body: t("workspace.later.empty") }
+        : { title: t("workspace.later.emptyDoneTitle"), body: t("workspace.later.emptyDone") };
+    }
+    if (section === "drafts") {
+      return draftsFilter === "drafts"
+        ? { title: t("workspace.drafts.empty"), body: t("workspace.drafts.emptyHint") }
+        : { title: t("workspace.drafts.sentEmpty"), body: t("workspace.drafts.sentEmptyHint") };
+    }
+    if (section === "dms") return { title: t("workspace.dms.emptyTitle"), body: t("workspace.dms.empty") };
     return { title: t("workspace.activity.empty"), body: t("workspace.activity.emptyHint") };
+  };
+
+  const renderSectionToolbar = () => {
+    if (section === "activity") {
+      return (
+        <View className="border-b border-grouped-border/30 py-2">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="flex-row items-center gap-2 px-4"
+          >
+            {ACTIVITY_FILTERS.map((filter) => {
+              const active = activityFilter === filter;
+              return (
+                <Pressable
+                  key={filter}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    void haptics.selection();
+                    setActivityFilter(filter);
+                  }}
+                  className={
+                    active ? "rounded-full bg-foreground/15 px-3 py-1" : "rounded-full bg-control/70 px-3 py-1"
+                  }
+                >
+                  <Typography.Paragraph weight={active ? "semibold" : "medium"} style={typeScale.caption}>
+                    {activityFilterLabel(filter)}
+                  </Typography.Paragraph>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      );
+    }
+
+    if (section === "unreads" && entries.length > 0 && online) {
+      return (
+        <View className="flex-row items-center justify-end border-b border-grouped-border/30 px-4 py-2">
+          <Pressable
+            accessibilityRole="button"
+            disabled={markingAllRead}
+            onPress={() => void handleMarkAllUnreadsRead()}
+            className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+            style={({ pressed }) => ({ opacity: markingAllRead || pressed ? 0.55 : 1 })}
+          >
+            <CheckCheck size={14} color={accent} strokeWidth={2} />
+            <Typography.Paragraph weight="medium" style={{ ...typeScale.caption, color: accent }}>
+              {t("workspace.unreads.markAllRead")}
+            </Typography.Paragraph>
+          </Pressable>
+        </View>
+      );
+    }
+
+    if (section === "later") {
+      return (
+        <View className="flex-row items-center gap-2 border-b border-grouped-border/30 px-4 py-2">
+          {LATER_FILTERS.map((filter) => {
+            const active = laterFilter === filter;
+            return (
+              <Pressable
+                key={filter}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  void haptics.selection();
+                  setLaterFilter(filter);
+                }}
+                className={active ? "rounded-full bg-foreground/15 px-3 py-1" : "rounded-full bg-control/70 px-3 py-1"}
+              >
+                <Typography.Paragraph weight={active ? "semibold" : "medium"} style={typeScale.caption}>
+                  {filter === "saved" ? t("workspace.later.inProgress") : t("workspace.later.completed")}
+                </Typography.Paragraph>
+              </Pressable>
+            );
+          })}
+        </View>
+      );
+    }
+
+    if (section === "drafts") {
+      return (
+        <View className="flex-row items-center gap-2 border-b border-grouped-border/30 px-4 py-2">
+          {DRAFTS_FILTERS.map((filter) => {
+            const active = draftsFilter === filter;
+            return (
+              <Pressable
+                key={filter}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  void haptics.selection();
+                  setDraftsFilter(filter);
+                }}
+                className={active ? "rounded-full bg-foreground/15 px-3 py-1" : "rounded-full bg-control/70 px-3 py-1"}
+              >
+                <Typography.Paragraph weight={active ? "semibold" : "medium"} style={typeScale.caption}>
+                  {filter === "drafts" ? t("workspace.drafts.tab.drafts") : t("workspace.drafts.tab.sent")}
+                </Typography.Paragraph>
+              </Pressable>
+            );
+          })}
+        </View>
+      );
+    }
+
+    if (section === "dms") {
+      return (
+        <View className="flex-row items-center justify-end border-b border-grouped-border/30 px-4 py-2">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              void haptics.impact("soft");
+              router.push({ pathname: "/new-message", params: { serverId } });
+            }}
+            className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            <SquarePen size={14} color={accent} strokeWidth={2} />
+            <Typography.Paragraph weight="medium" style={{ ...typeScale.caption, color: accent }}>
+              {t("workspace.sidebar.newMessage")}
+            </Typography.Paragraph>
+          </Pressable>
+        </View>
+      );
+    }
+
+    return null;
   };
 
   return (
@@ -340,6 +1099,8 @@ export function InboxTabScreen() {
         </ScrollView>
       </View>
 
+      {renderSectionToolbar()}
+
       <FlatList
         data={entries}
         keyExtractor={(entry) => entry.id}
@@ -362,56 +1123,93 @@ export function InboxTabScreen() {
           ...(entries.length === 0 ? { flexGrow: 1 } : undefined),
         }}
         renderItem={({ item }) => (
-          <Pressable
-            accessibilityRole="button"
-            onPress={item.onPress}
-            className="flex-row items-center gap-3 px-4 py-3"
-            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-          >
-            {item.agentAvatar ? (
-              <BloubAvatarThumbnail
-                agentId={item.agentAvatar.id}
-                serverId={item.agentAvatar.serverId}
-                seed={item.agentAvatar.seed}
-                hue={item.agentAvatar.hue}
-                size={38}
-              />
-            ) : (
-              <View className="size-10 items-center justify-center rounded-xl bg-control">
-                {item.kind === "saved" ? (
-                  <Bookmark size={18} color={muted} strokeWidth={2} />
-                ) : item.kind === "thread" ? (
-                  <MessageSquare size={18} color={muted} strokeWidth={2} />
-                ) : (
-                  <Hash size={18} color={muted} strokeWidth={2} />
-                )}
+          <View className="flex-row items-center gap-2 px-4 py-3">
+            <Pressable
+              accessibilityRole="button"
+              onPress={item.onPress}
+              className="min-w-0 flex-1 flex-row items-center gap-3"
+              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+            >
+              {item.agentAvatar ? (
+                <BloubAvatarThumbnail
+                  agentId={item.agentAvatar.id}
+                  serverId={item.agentAvatar.serverId}
+                  seed={item.agentAvatar.seed}
+                  hue={item.agentAvatar.hue}
+                  size={38}
+                />
+              ) : (
+                <View className="size-10 items-center justify-center rounded-xl bg-control">
+                  {item.kind === "saved" ? (
+                    <Bookmark size={18} color={muted} strokeWidth={2} />
+                  ) : item.kind === "thread" ? (
+                    <MessageSquare size={18} color={muted} strokeWidth={2} />
+                  ) : item.kind === "draft" ? (
+                    <FilePenLine size={18} color={muted} strokeWidth={2} />
+                  ) : item.kind === "sent" ? (
+                    <Send size={18} color={muted} strokeWidth={2} />
+                  ) : (
+                    <Hash size={18} color={muted} strokeWidth={2} />
+                  )}
+                </View>
+              )}
+              <View className="min-w-0 flex-1 gap-0.5">
+                <View className="flex-row items-center gap-1.5">
+                  {item.unread ? <View className="size-2 rounded-full bg-accent" /> : null}
+                  <Typography.Paragraph
+                    className="min-w-0 flex-1"
+                    weight={item.unread ? "semibold" : "medium"}
+                    numberOfLines={1}
+                    style={typeScale.body}
+                  >
+                    {item.title}
+                  </Typography.Paragraph>
+                  {item.badge ? (
+                    <View className="rounded-full bg-accent/15 px-2 py-0.5">
+                      <Typography.Paragraph weight="semibold" style={{ ...typeScale.caption, color: accent }}>
+                        {item.badge}
+                      </Typography.Paragraph>
+                    </View>
+                  ) : null}
+                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                    {item.timeLabel}
+                  </Typography.Paragraph>
+                </View>
+                {item.subtitle ? (
+                  <Typography.Paragraph className="text-muted" numberOfLines={1} style={typeScale.small}>
+                    {item.subtitle}
+                  </Typography.Paragraph>
+                ) : null}
+                <Typography.Paragraph className="text-text-secondary" numberOfLines={2} style={typeScale.preview}>
+                  {item.preview}
+                </Typography.Paragraph>
               </View>
-            )}
-            <View className="min-w-0 flex-1 gap-0.5">
-              <View className="flex-row items-center gap-1.5">
-                {item.unread ? <View className="size-2 rounded-full bg-accent" /> : null}
-                <Typography.Paragraph
-                  className="min-w-0 flex-1"
-                  weight={item.unread ? "semibold" : "medium"}
-                  numberOfLines={1}
-                  style={typeScale.body}
-                >
-                  {item.title}
-                </Typography.Paragraph>
-                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                  {item.timeLabel}
-                </Typography.Paragraph>
-              </View>
-              {item.subtitle ? (
-                <Typography.Paragraph className="text-muted" numberOfLines={1} style={typeScale.small}>
-                  {item.subtitle}
-                </Typography.Paragraph>
-              ) : null}
-              <Typography.Paragraph className="text-text-secondary" numberOfLines={2} style={typeScale.preview}>
-                {item.preview}
-              </Typography.Paragraph>
-            </View>
-          </Pressable>
+            </Pressable>
+
+            {item.onDelete ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={item.deleteLabel}
+                hitSlop={8}
+                onPress={item.onDelete}
+                className="size-9 items-center justify-center rounded-full"
+                style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}
+              >
+                <Trash2 size={16} color={muted} strokeWidth={2} />
+              </Pressable>
+            ) : null}
+
+            {item.menuActions && item.menuActions.length > 0 && item.onMenuAction ? (
+              <MenuView
+                actions={item.menuActions}
+                onPressAction={({ nativeEvent }) => item.onMenuAction?.(nativeEvent.event)}
+              >
+                <View className="size-9 items-center justify-center rounded-full">
+                  <Ellipsis size={18} color={muted} strokeWidth={2} />
+                </View>
+              </MenuView>
+            ) : null}
+          </View>
         )}
         ListEmptyComponent={
           <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
@@ -435,6 +1233,19 @@ export function InboxTabScreen() {
                 <Typography.Paragraph align="center" className="text-text-secondary">
                   {emptyCopy().body}
                 </Typography.Paragraph>
+                {section === "dms" ? (
+                  <View className="pt-2">
+                    <Button
+                      variant="secondary"
+                      onPress={() => {
+                        void haptics.impact("soft");
+                        router.push({ pathname: "/new-message", params: { serverId } });
+                      }}
+                    >
+                      <Button.Label>{t("workspace.sidebar.newMessage")}</Button.Label>
+                    </Button>
+                  </View>
+                ) : null}
               </View>
             )}
           </View>

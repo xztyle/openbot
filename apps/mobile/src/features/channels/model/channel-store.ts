@@ -12,6 +12,7 @@ import {
   decodeChannelRoutines,
   decodeChannelSummaries,
   isAttachmentSummary,
+  isChannelThreadReply,
   isWorkspaceChannelCommand,
   type RespondToPromptInput,
   type UpdateChannelRoutineInput,
@@ -22,8 +23,16 @@ import { decodeTeamProtocolV2Json, type TeamProtocolV2Json } from "@openbot/cont
 import { WORKSPACE_CAPABILITY, WORKSPACE_ROUTES } from "@openbot/contracts/team-protocol/workspace-v1";
 import { sourceText } from "@openbot/i18n/source";
 import type { RemoteFileUpload } from "@openbot/team-client/remote-peer";
+import {
+  applyChannelMessageEvent,
+  removeChannelMessageEvent,
+  toggleReactionOptimistic,
+} from "@openbot/team-client/workspace-channel-model";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { answeredPromptResolution } from "../../chat/model/question-prompt";
+
+/** Debounce interval for list-only metadata refreshes triggered by live in-place message events. */
+const SUMMARY_REFRESH_DEBOUNCE_MS = 1_200;
 
 export type ChannelRequest = <T>(
   method: string,
@@ -76,6 +85,11 @@ interface Entry {
   valid: boolean;
   writes: number;
   historyWaiters: Map<string, Set<(success: boolean) => void>>;
+  /** Highest revision applied in place from `channel-message` / `channel-message-removed` per channel. */
+  appliedRevisions: Map<string, number>;
+  /** Debounced list-only summary refresh timer after live message events. */
+  summaryTimer: ReturnType<typeof setTimeout> | null;
+  summaryPending: Promise<void> | null;
 }
 
 export class ChannelHistoryRefreshError extends Error {}
@@ -114,6 +128,9 @@ export class MobileChannelStore {
         valid: true,
         writes: 0,
         historyWaiters: new Map(),
+        appliedRevisions: new Map(),
+        summaryTimer: null,
+        summaryPending: null,
       };
       this.entries.set(serverId, entry);
     }
@@ -182,6 +199,10 @@ export class MobileChannelStore {
   remove(serverId: string) {
     const entry = this.entries.get(serverId);
     if (!entry) return;
+    if (entry.summaryTimer) {
+      clearTimeout(entry.summaryTimer);
+      entry.summaryTimer = null;
+    }
     this.publish(entry, EMPTY);
     entry.valid = false;
     for (const id of entry.historyWaiters.keys()) this.finishHistory(entry, id, false);
@@ -228,6 +249,263 @@ export class MobileChannelStore {
       }
     };
   }
+  /**
+   * Handles a `channels-changed` invalidation. When an in-place `channel-message` or
+   * `channel-message-removed` event already advanced the channel to `revision`, only schedules a
+   * debounced list-only summary refresh instead of re-reading the whole channel page.
+   */
+  handleChannelsChanged(serverId: string, channelId: string, revision: number) {
+    const entry = this.entry(serverId);
+    const applied = entry.appliedRevisions.get(channelId);
+    if (applied !== undefined && revision <= applied) {
+      this.scheduleSummaryRefresh(serverId);
+      return;
+    }
+    void this.refresh(serverId, channelId);
+  }
+
+  /** Updates loaded channel pages and open threads in place for a live `channel-message` event. */
+  applyMessageEvent(
+    serverId: string,
+    channelId: string,
+    message: ChannelMessage,
+    revision?: number,
+    threadRootId?: string,
+  ) {
+    const entry = this.entry(serverId);
+    if (!entry.valid) return;
+    if (revision !== undefined) {
+      const previousRevision = entry.appliedRevisions.get(channelId) ?? 0;
+      if (revision > previousRevision) entry.appliedRevisions.set(channelId, revision);
+    }
+    let pages = entry.state.pages;
+    const currentPage = pages.get(channelId);
+    if (currentPage && !isChannelThreadReply(message)) {
+      const nextMessages = applyChannelMessageEvent(currentPage.messages, message, {
+        skipThreadReplies: true,
+        hasOlder: currentPage.olderCursor !== null,
+      });
+      const nextThrough = Math.max(currentPage.throughSequence, message.sequence);
+      const nextChannel =
+        revision !== undefined && revision > currentPage.channel.revision
+          ? { ...currentPage.channel, revision }
+          : currentPage.channel;
+      const nextPages = new Map(pages);
+      nextPages.set(channelId, {
+        ...currentPage,
+        channel: nextChannel,
+        messages: nextMessages,
+        throughSequence: nextThrough,
+      });
+      pages = nextPages;
+    }
+    let threads = entry.state.threads;
+    const targetRootId = threadRootId ?? message.threadRootId ?? message.id;
+    const key = threadKey(channelId, targetRootId);
+    const currentThread = threads.get(key);
+    if (currentThread) {
+      const nextMessages = applyChannelMessageEvent(currentThread.messages, message, {
+        keepRootFirst: true,
+        hasOlder: currentThread.olderCursor !== null,
+      });
+      const nextThrough = Math.max(currentThread.throughSequence, message.sequence);
+      const nextChannel =
+        revision !== undefined && revision > currentThread.channel.revision
+          ? { ...currentThread.channel, revision }
+          : currentThread.channel;
+      const nextThreads = new Map(threads);
+      nextThreads.set(key, {
+        ...currentThread,
+        channel: nextChannel,
+        messages: nextMessages,
+        throughSequence: nextThrough,
+      });
+      threads = nextThreads;
+    }
+    if (pages !== entry.state.pages || threads !== entry.state.threads) {
+      this.publish(entry, { pages, threads });
+    }
+    this.scheduleSummaryRefresh(serverId);
+  }
+
+  /** Updates loaded channel pages and open threads in place for a live `channel-message-removed` event. */
+  removeMessageEvent(serverId: string, channelId: string, messageId: string, revision?: number, threadRootId?: string) {
+    const entry = this.entry(serverId);
+    if (!entry.valid) return;
+    if (revision !== undefined) {
+      const previousRevision = entry.appliedRevisions.get(channelId) ?? 0;
+      if (revision > previousRevision) entry.appliedRevisions.set(channelId, revision);
+    }
+    let pages = entry.state.pages;
+    const currentPage = pages.get(channelId);
+    if (currentPage) {
+      const nextMessages = removeChannelMessageEvent(currentPage.messages, messageId);
+      const nextChannel =
+        revision !== undefined && revision > currentPage.channel.revision
+          ? { ...currentPage.channel, revision }
+          : currentPage.channel;
+      const nextPages = new Map(pages);
+      nextPages.set(channelId, { ...currentPage, channel: nextChannel, messages: nextMessages });
+      pages = nextPages;
+    }
+    let mutableThreads: Map<string, ChannelPage> | null = null;
+    for (const [key, thread] of entry.state.threads) {
+      if (threadChannel(key) !== channelId) continue;
+      if (threadRootId && threadRoot(key) !== threadRootId) continue;
+      if (!thread.messages.some((item) => item.id === messageId)) continue;
+      if (!mutableThreads) mutableThreads = new Map(entry.state.threads);
+      mutableThreads.set(key, { ...thread, messages: removeChannelMessageEvent(thread.messages, messageId) });
+    }
+    const threads = mutableThreads ?? entry.state.threads;
+    if (pages !== entry.state.pages || threads !== entry.state.threads) {
+      this.publish(entry, { pages, threads });
+    }
+    this.scheduleSummaryRefresh(serverId);
+  }
+
+  /** Optimistically toggles the reader's reaction on a channel message and returns the action and revert callback. */
+  applyOptimisticReaction(
+    serverId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    readerId: string,
+    isReader: (id: string) => boolean,
+    threadRootId?: string | null,
+  ): { action: "add" | "remove"; revert: () => void } | null {
+    const entry = this.entry(serverId);
+    if (!entry.valid) return null;
+    const targetKey = threadRootId ? threadKey(channelId, threadRootId) : null;
+    const sourceMessage =
+      (targetKey ? entry.state.threads.get(targetKey)?.messages.find((item) => item.id === messageId) : undefined) ??
+      entry.state.pages.get(channelId)?.messages.find((item) => item.id === messageId);
+    if (!sourceMessage) return null;
+    const toggled = toggleReactionOptimistic(sourceMessage, emoji, readerId, isReader);
+    const revert = this.replaceMessageInPlace(entry, channelId, messageId, toggled.message);
+    return { action: toggled.action, revert };
+  }
+
+  /** Optimistically updates a message's body and `editedAt` in place, returning a revert callback. */
+  applyOptimisticEdit(
+    serverId: string,
+    channelId: string,
+    messageId: string,
+    text: string,
+    editedAt: string,
+    threadRootId?: string | null,
+  ): (() => void) | null {
+    const entry = this.entry(serverId);
+    if (!entry.valid) return null;
+    const targetKey = threadRootId ? threadKey(channelId, threadRootId) : null;
+    const sourceMessage =
+      (targetKey ? entry.state.threads.get(targetKey)?.messages.find((item) => item.id === messageId) : undefined) ??
+      entry.state.pages.get(channelId)?.messages.find((item) => item.id === messageId);
+    if (!sourceMessage) return null;
+    const updated: ChannelMessage = {
+      ...sourceMessage,
+      editedAt,
+      message: { ...sourceMessage.message, text },
+    };
+    return this.replaceMessageInPlace(entry, channelId, messageId, updated);
+  }
+
+  /** Optimistically marks a message deleted (or removes it when it has no replies), returning a revert callback. */
+  applyOptimisticDelete(
+    serverId: string,
+    channelId: string,
+    messageId: string,
+    deletedAt: string,
+    threadRootId?: string | null,
+  ): (() => void) | null {
+    const entry = this.entry(serverId);
+    if (!entry.valid) return null;
+    const targetKey = threadRootId ? threadKey(channelId, threadRootId) : null;
+    const sourceMessage =
+      (targetKey ? entry.state.threads.get(targetKey)?.messages.find((item) => item.id === messageId) : undefined) ??
+      entry.state.pages.get(channelId)?.messages.find((item) => item.id === messageId);
+    if (!sourceMessage) return null;
+    const keepPlaceholder = (sourceMessage.threadSummary?.replyCount ?? 0) > 0;
+    if (keepPlaceholder) {
+      return this.replaceMessageInPlace(entry, channelId, messageId, { ...sourceMessage, deletedAt });
+    }
+    const previousPages = entry.state.pages;
+    const previousThreads = entry.state.threads;
+    this.removeMessageEvent(serverId, channelId, messageId, undefined, threadRootId ?? undefined);
+    return () => {
+      if (!entry.valid) return;
+      this.publish(entry, { pages: previousPages, threads: previousThreads });
+    };
+  }
+
+  private replaceMessageInPlace(
+    entry: Entry,
+    channelId: string,
+    messageId: string,
+    replacement: ChannelMessage,
+  ): () => void {
+    const previousPages = entry.state.pages;
+    const previousThreads = entry.state.threads;
+    let pages = previousPages;
+    const page = previousPages.get(channelId);
+    if (page?.messages.some((item) => item.id === messageId)) {
+      const nextPages = new Map(previousPages);
+      nextPages.set(channelId, {
+        ...page,
+        messages: page.messages.map((item) => (item.id === messageId ? replacement : item)),
+      });
+      pages = nextPages;
+    }
+    let mutableThreads: Map<string, ChannelPage> | null = null;
+    for (const [key, thread] of previousThreads) {
+      if (threadChannel(key) !== channelId) continue;
+      if (!thread.messages.some((item) => item.id === messageId)) continue;
+      if (!mutableThreads) mutableThreads = new Map(previousThreads);
+      mutableThreads.set(key, {
+        ...thread,
+        messages: thread.messages.map((item) => (item.id === messageId ? replacement : item)),
+      });
+    }
+    const threads = mutableThreads ?? previousThreads;
+    if (pages !== previousPages || threads !== previousThreads) {
+      this.publish(entry, { pages, threads });
+    }
+    return () => {
+      if (!entry.valid) return;
+      this.publish(entry, { pages: previousPages, threads: previousThreads });
+    };
+  }
+
+  private scheduleSummaryRefresh(serverId: string) {
+    const entry = this.entry(serverId);
+    if (!entry.valid || !this.active || !entry.state.supported) return;
+    if (entry.summaryTimer) return;
+    entry.summaryTimer = setTimeout(() => {
+      entry.summaryTimer = null;
+      void this.refreshSummaryList(serverId);
+    }, SUMMARY_REFRESH_DEBOUNCE_MS);
+  }
+
+  private async refreshSummaryList(serverId: string): Promise<void> {
+    const entry = this.entry(serverId);
+    if (!entry.valid || !this.active || !entry.state.supported || entry.pending || entry.summaryPending) return;
+    const run = async () => {
+      try {
+        const writes = entry.writes;
+        const channels = await this.request("GET", CHANNEL_ROUTES.list, decodeChannelSummaries, undefined, serverId);
+        if (!entry.valid || !this.active || writes !== entry.writes) return;
+        const stableChannels = replaceEqualDeep(entry.state.channels, channels);
+        this.onList?.(serverId, stableChannels);
+        this.publish(entry, { channels: stableChannels, listed: true });
+      } catch {
+        // Summary list refresh is best-effort; full refresh will retry on reconnect.
+      }
+    };
+    entry.summaryPending = run().finally(() => {
+      entry.summaryPending = null;
+    });
+    return entry.summaryPending;
+  }
+
   refresh(serverId: string, channelId?: string): Promise<void> {
     const entry = this.entry(serverId);
     if (!this.active || !entry.state.supported) return Promise.resolve();

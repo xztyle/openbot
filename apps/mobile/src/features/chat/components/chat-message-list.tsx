@@ -8,6 +8,7 @@ import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import type { LucideIcon } from "lucide-react-native";
+import Bookmark from "lucide-react-native/icons/bookmark";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import CalendarPlus from "lucide-react-native/icons/calendar-plus";
 import CalendarX2 from "lucide-react-native/icons/calendar-x-2";
@@ -16,7 +17,10 @@ import CirclePause from "lucide-react-native/icons/circle-pause";
 import CircleX from "lucide-react-native/icons/circle-x";
 import Clock3 from "lucide-react-native/icons/clock-3";
 import CornerUpRight from "lucide-react-native/icons/corner-up-right";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
 import LoaderCircle from "lucide-react-native/icons/loader-circle";
+import MessagesSquare from "lucide-react-native/icons/messages-square";
+import Pin from "lucide-react-native/icons/pin";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import X from "lucide-react-native/icons/x";
 import {
@@ -50,9 +54,11 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { useCSSVariable } from "uniwind";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
+import { ChannelReactionsRow } from "@/features/channels/components/channel-reactions-row";
+import { ChannelStepTrail } from "@/features/channels/components/channel-step-trail";
 import { ChatActivityRow, type ChatActivitySpec } from "@/features/chat/components/chat-activity-row";
 import { type ApprovalDecision, approvalTitle, ChatApprovalCard } from "@/features/chat/components/chat-approval-card";
 import { ChatExchangeGroup, ChatExchangeMarker } from "@/features/chat/components/chat-exchange-marker";
@@ -77,16 +83,18 @@ import { useConnectionAppearance } from "@/features/workspace/components/use-con
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import { agentActivityMood, type MobileAgentActivity } from "@/features/workspace/model/agent-activity";
 import type { PendingApproval } from "@/features/workspace/model/pending-approvals";
+import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
 import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
-import { mentionDraft } from "../model/chat-mentions";
 import type { ChatTarget } from "../model/chat-target";
+import { parseMentionDraft } from "../model/composer-mentions";
 import { nativeTextSelection } from "../model/native-text-selection";
 import { isStreamingReply } from "../model/reply-reveal";
 import { uploadProgressAt } from "../model/upload-progress";
 import { type AttachmentTint, ChatAttachmentView } from "./chat-attachment";
+import { ChatAgentNoteRow, ChatCondensedNote } from "./chat-condensed-note";
 import { ChatImageGallery } from "./chat-image-gallery";
 import { ChatImageGeneration, imageGenerationStatus } from "./chat-image-generation";
 import { ChatImageViewerProvider, isViewableImage } from "./chat-image-viewer";
@@ -94,13 +102,29 @@ import { ChatMessageActions } from "./chat-message-actions";
 import { ChatMessageGesture } from "./chat-message-gesture";
 import { ChatOutboxStatus, OutboxMessageMenu, type OutboxRowStatus } from "./chat-outbox-status";
 import { ChatPortfolioCard } from "./chat-portfolio-card";
+import { ChatProgressFold } from "./chat-progress-fold";
 import { ChatSelectableText } from "./chat-selectable-text";
+import { ChatSubagentsCard } from "./chat-subagents-card";
 import { ChatSystemMarkerRow } from "./chat-system-marker";
 import { ChatThreadReplies } from "./chat-thread-replies";
 import { McpSignInChatCard } from "./mcp-sign-in-chat-card";
 import { UiBlockPrompt } from "./ui-blocks/ui-block-prompt";
 import { HistoryShownContext } from "./use-history-shown";
 import { useReplyHaptics } from "./use-reply-haptics";
+
+export interface ChannelMessageHandlers {
+  onToggleReaction?: (message: ChatBubbleMessage, emoji: string) => void;
+  onEditMessage?: (message: ChatBubbleMessage) => void;
+  onDeleteMessage?: (message: ChatBubbleMessage) => void;
+  onMarkUnread?: (message: ChatBubbleMessage) => void;
+  onTogglePin?: (message: ChatBubbleMessage) => void;
+  onToggleSave?: (message: ChatBubbleMessage) => void;
+  onCopyLink?: (message: ChatBubbleMessage) => void;
+  onOpenThreadRoot?: (threadRootId: string) => void;
+  savedMessageIds?: ReadonlySet<string>;
+  isDirectConversation?: boolean;
+  showSteps?: boolean;
+}
 
 /** The most movement and time of a touch that ends the selection: more is a scroll or a hold. */
 const TAP_SLOP = 10;
@@ -307,6 +331,8 @@ interface ChatMessageListProps {
   /** A message from search. The chat opens at its row. */
   focusMessageId?: string | null;
   onFocusPlaced?: () => void;
+  /** Channel-specific message actions (reactions, edit, delete, pin, save, mark unread, copy link, steps). */
+  channelActions?: ChannelMessageHandlers;
 }
 
 type ChatUpload = NonNullable<ChatMessageListProps["upload"]>;
@@ -319,6 +345,10 @@ interface MessageRowShared {
   agents: MobileAgent[];
   agentsById: ReadonlyMap<string, MobileAgent>;
   serverId: string;
+  channelId: string | undefined;
+  isThread: boolean;
+  isDirectConversation: boolean;
+  showChannelSteps: boolean;
   agentId: string | undefined;
   askerName: string | undefined;
   isChannel: boolean;
@@ -344,6 +374,14 @@ interface MessageRowShared {
   canReply: boolean;
   canOpenThread: boolean;
   canReact: boolean;
+  canChannelReact: boolean;
+  canEditMessage: boolean;
+  canDeleteMessage: boolean;
+  canMarkUnread: boolean;
+  canTogglePin: boolean;
+  canToggleSave: boolean;
+  canCopyLink: boolean;
+  canOpenThreadRoot: boolean;
   canSelectText: boolean;
   canSelectQuestion: boolean;
   canSendMessage: boolean;
@@ -355,6 +393,14 @@ interface MessageRowShared {
     selectQuestion: (messageId: string) => void;
     sendMessage: (text: string) => void;
     react: (message: ChatBubbleMessage, emoji: string | null) => Promise<void>;
+    channelReact: (message: ChatBubbleMessage, emoji: string) => void;
+    editMessage: (message: ChatBubbleMessage) => void;
+    deleteMessage: (message: ChatBubbleMessage) => void;
+    markUnread: (message: ChatBubbleMessage) => void;
+    togglePin: (message: ChatBubbleMessage) => void;
+    toggleSave: (message: ChatBubbleMessage) => void;
+    copyLink: (message: ChatBubbleMessage) => void;
+    openThreadRoot: (threadRootId: string) => void;
     selectText: (message: ChatBubbleMessage) => void;
     selectionChange: (selected: string) => void;
     nativeSelection: (message: ChatBubbleMessage, selected: string) => void;
@@ -449,10 +495,126 @@ function awaitingFirstWord(message: VisibleMessage, shared: MessageRowShared, ar
   );
 }
 
+function speakerInitials(name: string): string {
+  const parts = name.trim().split(/\s+/u).filter(Boolean);
+  if (parts.length === 0) return "?";
+  const first = parts[0]?.[0] ?? "";
+  const second = parts.length > 1 ? (parts[1]?.[0] ?? "") : "";
+  return `${first}${second}`.toUpperCase();
+}
+
+function ChannelMessageMoreMenu({
+  message,
+  saved,
+  shared,
+}: {
+  message: ChatBubbleMessage;
+  saved: boolean;
+  shared: MessageRowShared;
+}) {
+  const { t } = useText();
+  const { theme } = useUniwind();
+
+  const menuActions = useMemo<MenuAction[]>(() => {
+    const items: MenuAction[] = [];
+    if (shared.canCopyLink) {
+      items.push({ id: "copy-link", title: t("workspace.app.message.copyLink"), image: "link" });
+    }
+    if (shared.canMarkUnread) {
+      items.push({ id: "mark-unread", title: t("workspace.message.markUnread"), image: "envelope.badge" });
+    }
+    if (shared.canTogglePin) {
+      const pinned = Boolean(message.pinned);
+      const pinKey = shared.isDirectConversation
+        ? pinned
+          ? "workspace.message.unpinConversation"
+          : "workspace.message.pinConversation"
+        : pinned
+          ? "workspace.message.unpinChannel"
+          : "workspace.message.pinChannel";
+      items.push({ id: "toggle-pin", title: t(pinKey), image: pinned ? "pin.slash" : "pin" });
+    }
+    if (shared.canToggleSave) {
+      items.push({
+        id: "toggle-save",
+        title: t(saved ? "workspace.message.unsave" : "workspace.message.save"),
+        image: saved ? "bookmark.slash" : "bookmark",
+      });
+    }
+    if (shared.canEditMessage && message.isOwn) {
+      items.push({ id: "edit", title: t("workspace.app.message.edit"), image: "pencil" });
+    }
+    if (shared.canDeleteMessage && message.isOwn) {
+      items.push({
+        id: "delete",
+        title: t("workspace.app.message.delete"),
+        image: "trash",
+        attributes: { destructive: true },
+      });
+    }
+    return items;
+  }, [
+    message.isOwn,
+    message.pinned,
+    saved,
+    shared.canCopyLink,
+    shared.canDeleteMessage,
+    shared.canEditMessage,
+    shared.canMarkUnread,
+    shared.canTogglePin,
+    shared.canToggleSave,
+    shared.isDirectConversation,
+    t,
+  ]);
+
+  if (menuActions.length === 0) return null;
+
+  return (
+    <MenuView
+      colorScheme={theme === "dark" ? "dark" : "light"}
+      actions={menuActions}
+      onPressAction={({ nativeEvent }) => {
+        void haptics.selection();
+        switch (nativeEvent.event) {
+          case "copy-link":
+            shared.actions.copyLink(message);
+            break;
+          case "mark-unread":
+            shared.actions.markUnread(message);
+            break;
+          case "toggle-pin":
+            shared.actions.togglePin(message);
+            break;
+          case "toggle-save":
+            shared.actions.toggleSave(message);
+            break;
+          case "edit":
+            shared.actions.editMessage(message);
+            break;
+          case "delete":
+            shared.actions.deleteMessage(message);
+            break;
+        }
+      }}
+    >
+      <View
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={t("workspace.message.more")}
+        className="size-10 items-center justify-center rounded-full"
+      >
+        <Ellipsis size={18} color={String(shared.muted)} />
+      </View>
+    </MenuView>
+  );
+}
+
 const MessageRow = memo(function MessageRow({
   message,
   isFirstUser,
   source,
+  threadRoot,
+  saved = false,
   questionForm,
   upload,
   outbox,
@@ -468,6 +630,10 @@ const MessageRow = memo(function MessageRow({
   revealed: boolean;
   /** The message this one replies to. */
   source?: ChatMessage;
+  /** The thread root when this channel message is a broadcast thread reply. */
+  threadRoot?: ChatMessage;
+  /** True when the reader saved this channel message for later. */
+  saved?: boolean;
   /** Set only on the row of the question it controls. */
   questionForm?: QuestionPromptController;
   /** Set only on the row whose files are uploading. */
@@ -480,6 +646,7 @@ const MessageRow = memo(function MessageRow({
 }) {
   const { t } = useText();
   const [selectionHeight, setSelectionHeight] = useState(0);
+  const [showOriginal, setShowOriginal] = useState(false);
   // Native text views keep a selection until they draw again. When the chat ends the selection
   // from outside, such as with a tap elsewhere, the next generation draws them without it.
   const [selectionGeneration, setSelectionGeneration] = useState(0);
@@ -491,7 +658,8 @@ const MessageRow = memo(function MessageRow({
   const waiting = awaitingFirstWord(message, shared, arriving, revealed);
   // A message that the host does not have yet, or that still streams, has no host ID to act on:
   // it has no actions and no native selection.
-  const bubble = message.kind === "message" && !outbox && !message.streaming && !waiting ? message : null;
+  const bubble =
+    message.kind === "message" && !outbox && !message.streaming && !waiting && !message.deletedAt ? message : null;
   const nativeSelect = shared.actions.nativeSelection;
   const nativeSelection = useMemo(
     () =>
@@ -560,6 +728,66 @@ const MessageRow = memo(function MessageRow({
   // Two or more images in an agent's reply show together, as on desktop.
   const gallery =
     message.kind === "message" && message.author === "agent" && !upload ? files.filter(isViewableImage) : [];
+  const shownBody =
+    message.kind === "message"
+      ? showOriginal && message.condensedOriginal
+        ? message.condensedOriginal
+        : message.body
+      : "";
+  const renderedBodyBubble =
+    message.kind === "message" && withoutAttachmentReferences(shownBody).trim() ? (
+      <ChatBubble
+        agent={message.author === "agent"}
+        collapsed={waiting}
+        animateSize={shared.textReveal}
+        className={
+          message.author === "user"
+            ? `self-end rounded-[30px] px-4 py-3 ${userBubbleStyle || memberColor ? "" : "bg-control/60"} ${message.attachments?.length ? "max-w-[88%]" : "max-w-full"}`
+            : `max-w-full self-start rounded-[30px] ${waiting ? "" : "px-4 py-3"}`
+        }
+        style={[
+          { borderCurve: "circular", overflow: "hidden" },
+          message.author === "user"
+            ? memberColor
+              ? { backgroundColor: `${memberColor}38` }
+              : userBubbleStyle
+            : undefined,
+        ]}
+      >
+        {/* The message text stays mounted while the reader selects, so it does not change size or
+            play its reveal again. Without native text views, the selectable text covers it at
+            the same place. */}
+        <View style={overlaySelecting ? { minHeight: selectionHeight } : undefined}>
+          <View
+            style={overlaySelecting ? { opacity: 0 } : undefined}
+            accessibilityElementsHidden={overlaySelecting}
+            importantForAccessibility={overlaySelecting ? "no-hide-descendants" : "auto"}
+          >
+            <ChatMarkdown
+              agents={agents}
+              body={withoutAttachmentReferences(shownBody)}
+              finished={!isStreamingReply(message)}
+              selectable={message.author === "user"}
+              color={textColor}
+              playback={playback}
+              animationEnabled={shared.animationActive && arriving}
+              nativeSelection={nativeSelection}
+            />
+          </View>
+          {overlaySelecting ? (
+            <ChatSelectableText
+              text={markdownPlainText(shownBody)}
+              color={textColor}
+              onHeight={setSelectionHeight}
+              onSelectionChange={actions.selectionChange}
+            />
+          ) : null}
+        </View>
+        {message.condensedOriginal ? (
+          <ChatCondensedNote showingOriginal={showOriginal} onToggle={() => setShowOriginal((value) => !value)} />
+        ) : null}
+      </ChatBubble>
+    ) : null;
   const rendered =
     message.kind === "routine" ? (
       <RoutineMarkerRow key={message.id} message={message} muted={muted} />
@@ -581,6 +809,15 @@ const MessageRow = memo(function MessageRow({
       <ChatExchangeMarker key={message.id} message={message} agents={agents} agentsById={agentsById} muted={muted} />
     ) : message.kind === "plan" ? (
       <ChatPlan key={message.id} message={message} />
+    ) : message.kind === "subagents" ? (
+      <ChatSubagentsCard key={message.id} subagents={message.subagents} fallbackText={message.fallbackText} />
+    ) : message.kind === "progress-fold" ? (
+      <ChatProgressFold
+        key={message.id}
+        head={message.head}
+        entries={message.entries}
+        speakerAgent={message.head.speaker ? agentsById.get(message.head.speaker.id) : undefined}
+      />
     ) : message.kind === "question" ? (
       message.uiBlock ? (
         <UiBlockPrompt
@@ -604,6 +841,15 @@ const MessageRow = memo(function MessageRow({
           onActivate={shared.canSelectQuestion ? () => actions.selectQuestion(message.id) : undefined}
         />
       )
+    ) : message.deletedAt ? (
+      <View
+        className="max-w-full self-start rounded-[22px] bg-control/35 px-4 py-2.5"
+        style={{ borderCurve: "continuous" }}
+      >
+        <Typography.Paragraph type="body-sm" className="italic text-muted">
+          {t("workspace.message.deleted")}
+        </Typography.Paragraph>
+      </View>
     ) : (
       <Animated.View
         key={message.id}
@@ -624,8 +870,8 @@ const MessageRow = memo(function MessageRow({
             {message.sender.name.trim() || t("mobile.chat.speaker.memberFallback")}
           </Typography.Paragraph>
         ) : null}
-        {message.speaker && message.author !== "user" ? (
-          <View className="flex-row items-center gap-1 px-1">
+        {message.speaker && message.author !== "user" && !message.agentNote ? (
+          <View className="flex-row items-center gap-1.5 px-1">
             {message.speaker.kind === "agent" ? (
               <BloubAvatarThumbnail
                 agentId={speaker?.id}
@@ -634,12 +880,57 @@ const MessageRow = memo(function MessageRow({
                 hue={speaker?.avatarHue ?? null}
                 size={20}
               />
-            ) : null}
+            ) : (
+              <View
+                className="size-5 items-center justify-center rounded-full"
+                style={{ backgroundColor: `${getBloubAvatarColor(message.speaker.id, null)}38` }}
+              >
+                <Typography
+                  type="body-xs"
+                  className="font-semibold"
+                  style={{ color: getBloubAvatarColor(message.speaker.id, null), fontSize: 10 }}
+                >
+                  {speakerInitials(message.speaker.name)}
+                </Typography>
+              </View>
+            )}
             <Typography.Paragraph type="body-xs" className="shrink text-muted" numberOfLines={1}>
               {message.superseded
                 ? t("mobile.chat.speaker.superseded", { name: message.speaker.name })
                 : message.speaker.name}
             </Typography.Paragraph>
+            {message.externalAuthor ? (
+              <View className="rounded-full bg-control px-1.5 py-0.5">
+                <Typography type="body-xs" className="text-muted" style={{ fontSize: 10 }}>
+                  {t("workspace.member.external")}
+                </Typography>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {message.pinned || saved ? (
+          <View className="flex-row flex-wrap items-center gap-2 px-1">
+            {message.pinned ? (
+              <View className="flex-row items-center gap-1">
+                <Pin size={12} color={themeMuted} />
+                <Typography.Paragraph type="body-xs" className="text-muted">
+                  {t("workspace.message.pinnedBy", {
+                    name:
+                      message.pinnedByName ??
+                      agentsById.get(message.pinned.by.id)?.name ??
+                      t("mobile.chat.speaker.memberFallback"),
+                  })}
+                </Typography.Paragraph>
+              </View>
+            ) : null}
+            {saved ? (
+              <View className="flex-row items-center gap-1">
+                <Bookmark size={12} color={themeMuted} />
+                <Typography.Paragraph type="body-xs" className="text-muted">
+                  {t("workspace.message.savedMark")}
+                </Typography.Paragraph>
+              </View>
+            ) : null}
           </View>
         ) : null}
         {message.imageGeneration ? (
@@ -648,6 +939,14 @@ const MessageRow = memo(function MessageRow({
             status={imageGenerationStatus(message.streaming, message.status)}
             attachment={message.attachments?.[0]}
             serverId={serverId}
+          />
+        ) : null}
+        {message.voiceRecording ? (
+          <ChatAttachmentView
+            attachment={message.voiceRecording}
+            serverId={serverId}
+            alignment={message.author === "user" ? "right" : "left"}
+            tint={shared.attachmentTint}
           />
         ) : null}
         {gallery.length > 1 ? <ChatImageGallery attachments={gallery} serverId={serverId} /> : null}
@@ -677,67 +976,36 @@ const MessageRow = memo(function MessageRow({
           </Button>
         ) : null}
         {/* A file shows under the text, never in it. */}
-        {withoutAttachmentReferences(message.body).trim() ? (
-          <ChatBubble
-            agent={message.author === "agent"}
-            collapsed={waiting}
-            animateSize={shared.textReveal}
-            className={
-              message.author === "user"
-                ? `self-end rounded-[30px] px-4 py-3 ${userBubbleStyle || memberColor ? "" : "bg-control/60"} ${message.attachments?.length ? "max-w-[88%]" : "max-w-full"}`
-                : `max-w-full self-start rounded-[30px] ${waiting ? "" : "px-4 py-3"}`
-            }
-            style={[
-              { borderCurve: "circular", overflow: "hidden" },
-              message.author === "user"
-                ? memberColor
-                  ? { backgroundColor: `${memberColor}38` }
-                  : userBubbleStyle
-                : undefined,
-            ]}
+        {message.agentNote ? (
+          <ChatAgentNoteRow
+            from={message.agentNote.from}
+            to={message.agentNote.to}
+            summary={message.agentNote.summary}
+            expandable={message.agentNote.expandable}
           >
-            {/* The message text stays mounted while the reader selects, so it does not change size or
-                play its reveal again. Without native text views, the selectable text covers it at
-                the same place. */}
-            <View style={overlaySelecting ? { minHeight: selectionHeight } : undefined}>
-              <View
-                style={overlaySelecting ? { opacity: 0 } : undefined}
-                accessibilityElementsHidden={overlaySelecting}
-                importantForAccessibility={overlaySelecting ? "no-hide-descendants" : "auto"}
-              >
-                <ChatMarkdown
-                  agents={agents}
-                  body={withoutAttachmentReferences(message.body)}
-                  finished={!isStreamingReply(message)}
-                  selectable={message.author === "user"}
-                  color={textColor}
-                  playback={playback}
-                  animationEnabled={shared.animationActive && arriving}
-                  nativeSelection={nativeSelection}
-                />
-              </View>
-              {overlaySelecting ? (
-                <ChatSelectableText
-                  text={markdownPlainText(message.body)}
-                  color={textColor}
-                  onHeight={setSelectionHeight}
-                  onSelectionChange={actions.selectionChange}
-                />
-              ) : null}
-            </View>
-          </ChatBubble>
-        ) : null}
+            {renderedBodyBubble}
+          </ChatAgentNoteRow>
+        ) : (
+          renderedBodyBubble
+        )}
         {message.cardId ? <ChatPortfolioCard cardId={message.cardId} serverId={serverId} canSend={canSend} /> : null}
       </Animated.View>
     );
   if (message.kind !== "message") return rendered;
   // The fallback selection starts from Select text or a touch and hold. Native text views select
   // the word under the finger on their own, so they need neither.
-  const selectable = shared.canSelectText && !nativeTextSelection && Boolean(message.body.trim());
+  const selectable = shared.canSelectText && !nativeTextSelection && Boolean(message.body.trim()) && !message.deletedAt;
   const replyPreview =
     source?.kind === "message"
-      ? mentionDraft(source.body).text || t("mobile.chat.reply.attachment")
+      ? parseMentionDraft(source.body).text || t("mobile.chat.reply.attachment")
       : t("mobile.chat.reply.unavailable");
+  const broadcastRootId =
+    shared.isChannel && !shared.isThread && message.alsoInChannel && message.threadRootId ? message.threadRootId : null;
+  const broadcastRootText = threadRoot?.kind === "message" ? parseMentionDraft(threadRoot.body).text.trim() : "";
+  const broadcastLabel = broadcastRootText
+    ? t("workspace.message.repliedTo", { text: broadcastRootText })
+    : t("workspace.message.repliedToThread");
+
   return (
     <View
       key={message.id}
@@ -752,6 +1020,24 @@ const MessageRow = memo(function MessageRow({
             : "max-w-[88%] self-end gap-1"
       }
     >
+      {broadcastRootId ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={broadcastLabel}
+          disabled={!shared.canOpenThreadRoot}
+          onPress={() => {
+            void haptics.selection();
+            actions.openThreadRoot(broadcastRootId);
+          }}
+          className={`flex-row items-center gap-1 px-1 ${message.author === "user" ? "self-end" : "self-start"}`}
+          style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+        >
+          <MessagesSquare size={13} color={themeMuted} />
+          <Typography.Paragraph type="body-xs" numberOfLines={1} className="shrink text-muted">
+            {broadcastLabel}
+          </Typography.Paragraph>
+        </Pressable>
+      ) : null}
       {message.replyToMessageId ? (
         <View className={`flex-row items-center gap-1 ${message.author === "user" ? "self-end" : "self-start"}`}>
           <CornerUpRight size={14} color={themeMuted} />
@@ -765,7 +1051,7 @@ const MessageRow = memo(function MessageRow({
           </Typography.Paragraph>
         </View>
       ) : null}
-      {message.author === "agent" ? (
+      {message.author === "agent" && !message.deletedAt ? (
         <ChatMessageGesture
           selecting={selecting}
           onReply={shared.canReply ? () => actions.reply(message) : undefined}
@@ -790,20 +1076,52 @@ const MessageRow = memo(function MessageRow({
       ) : null}
       {message.author === "user" && message.status === "failed" ? <TurnFailure reason={message.failureReason} /> : null}
       {outbox ? <ChatOutboxStatus status={outbox} /> : null}
-      {bubble ? (
-        <ChatMessageActions
-          align={message.author === "user" ? "end" : "start"}
-          copyText={messageCopyText(message)}
-          createdAt={message.createdAt}
-          reactions={message.reactions}
-          agentsById={agentsById}
-          onReact={shared.canReact ? (emoji) => actions.react(message, emoji) : undefined}
-          onReply={shared.canReply ? () => actions.reply(message) : undefined}
-          onSelectText={selectable ? () => actions.selectText(message) : undefined}
-          selecting={selecting}
+      {shared.isChannel && shared.showChannelSteps && shared.channelId && message.hasStepsCandidate && !outbox ? (
+        <ChannelStepTrail
+          serverId={serverId}
+          channelId={shared.channelId}
+          messageId={message.id}
+          streaming={message.streaming}
+          enabled={canSend}
         />
       ) : null}
-      {bubble && message.thread && shared.canOpenThread ? (
+      {shared.isChannel && bubble && (message.channelReactions?.length || shared.canChannelReact) ? (
+        <ChannelReactionsRow
+          reactions={message.channelReactions ?? []}
+          align={message.author === "user" ? "end" : "start"}
+          disabled={!canSend}
+          showAddButton={shared.canChannelReact && canSend}
+          onToggleReaction={(emoji) => actions.channelReact(message, emoji)}
+        />
+      ) : null}
+      {bubble ? (
+        <View
+          className={`flex-row items-center ${message.author === "user" ? "justify-end self-end" : "justify-start self-start"}`}
+        >
+          <ChatMessageActions
+            align={message.author === "user" ? "end" : "start"}
+            copyText={messageCopyText(message)}
+            createdAt={message.createdAt}
+            reactions={message.reactions}
+            agentsById={agentsById}
+            onReact={shared.canReact ? (emoji) => actions.react(message, emoji) : undefined}
+            onReply={shared.canReply ? () => actions.reply(message) : undefined}
+            onSelectText={selectable ? () => actions.selectText(message) : undefined}
+            selecting={selecting}
+          />
+          {message.editedAt ? (
+            <Typography.Paragraph type="body-xs" className="pb-2 pr-1 text-muted">
+              {t("workspace.message.edited")}
+            </Typography.Paragraph>
+          ) : null}
+          {shared.isChannel ? (
+            <View className="pb-2">
+              <ChannelMessageMoreMenu message={message} saved={saved} shared={shared} />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      {!outbox && !message.streaming && message.thread && shared.canOpenThread ? (
         <ChatThreadReplies
           align={message.author === "user" ? "end" : "start"}
           thread={message.thread}
@@ -828,6 +1146,7 @@ interface RowContextValue {
   responseStyle: ComponentProps<typeof Animated.View>["style"];
   firstUserId: string | null;
   messagesById: ReadonlyMap<string, ChatMessage>;
+  savedMessageIds: ReadonlySet<string> | undefined;
   promptController: QuestionPromptController | undefined;
   upload: ChatUpload | null | undefined;
   outboxStatuses: ReadonlyMap<string, OutboxRowStatus> | undefined;
@@ -854,6 +1173,10 @@ function ChatRow({ message }: { message: VisibleMessage }) {
             ? row.messagesById.get(message.replyToMessageId)
             : undefined
         }
+        threadRoot={
+          message.kind === "message" && message.threadRootId ? row.messagesById.get(message.threadRootId) : undefined
+        }
+        saved={row.savedMessageIds?.has(message.id) ?? false}
         questionForm={message.id === row.promptController?.messageId ? row.promptController : undefined}
         upload={row.upload?.messageId === message.id ? row.upload : undefined}
         outbox={row.outboxStatuses?.get(message.id)}
@@ -999,6 +1322,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onDismissSelection,
   focusMessageId = null,
   onFocusPlaced,
+  channelActions,
 }: ChatMessageListProps) {
   const { t, sourceText } = useText();
   const isFocused = useIsFocused();
@@ -1154,6 +1478,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     onNativeSelection,
     onSelectQuestion,
     onSendMessage,
+    channelActions,
   });
   actionHandlers.current = {
     onReply,
@@ -1164,6 +1489,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     onNativeSelection,
     onSelectQuestion,
     onSendMessage,
+    channelActions,
   };
   const actions = useMemo<MessageRowShared["actions"]>(
     () => ({
@@ -1172,6 +1498,14 @@ export const ChatMessageList = memo(function ChatMessageList({
       selectQuestion: (messageId) => actionHandlers.current.onSelectQuestion?.(messageId),
       sendMessage: (text) => actionHandlers.current.onSendMessage?.(text),
       react: async (message, emoji) => actionHandlers.current.onReact?.(message, emoji),
+      channelReact: (message, emoji) => actionHandlers.current.channelActions?.onToggleReaction?.(message, emoji),
+      editMessage: (message) => actionHandlers.current.channelActions?.onEditMessage?.(message),
+      deleteMessage: (message) => actionHandlers.current.channelActions?.onDeleteMessage?.(message),
+      markUnread: (message) => actionHandlers.current.channelActions?.onMarkUnread?.(message),
+      togglePin: (message) => actionHandlers.current.channelActions?.onTogglePin?.(message),
+      toggleSave: (message) => actionHandlers.current.channelActions?.onToggleSave?.(message),
+      copyLink: (message) => actionHandlers.current.channelActions?.onCopyLink?.(message),
+      openThreadRoot: (threadRootId) => actionHandlers.current.channelActions?.onOpenThreadRoot?.(threadRootId),
       selectText: (message) => actionHandlers.current.onSelectText?.(message),
       selectionChange: (selected) => actionHandlers.current.onSelectionChange?.(selected),
       nativeSelection: (message, selected) => actionHandlers.current.onNativeSelection?.(message, selected),
@@ -1213,15 +1547,31 @@ export const ChatMessageList = memo(function ChatMessageList({
   const canReply = Boolean(onReply);
   const canOpenThread = Boolean(onOpenThread);
   const canReact = Boolean(onReact);
+  const canChannelReact = Boolean(channelActions?.onToggleReaction);
+  const canEditMessage = Boolean(channelActions?.onEditMessage);
+  const canDeleteMessage = Boolean(channelActions?.onDeleteMessage);
+  const canMarkUnread = Boolean(channelActions?.onMarkUnread);
+  const canTogglePin = Boolean(channelActions?.onTogglePin);
+  const canToggleSave = Boolean(channelActions?.onToggleSave);
+  const canCopyLink = Boolean(channelActions?.onCopyLink);
+  const canOpenThreadRoot = Boolean(channelActions?.onOpenThreadRoot);
+  const isDirectConversation = Boolean(channelActions?.isDirectConversation);
+  const showChannelSteps = Boolean(channelActions?.showSteps);
+  const savedMessageIds = channelActions?.savedMessageIds;
   const canSelectText = Boolean(onSelectText);
   const canSelectQuestion = Boolean(onSelectQuestion);
   const canSendMessage = Boolean(onSendMessage);
   const listWidth = screen.width - LIST_PADDING * 2;
+  const isThread = target.kind === "channel" && Boolean(target.threadRootId);
   const shared = useMemo<MessageRowShared>(
     () => ({
       agents,
       agentsById,
       serverId: target.serverId,
+      channelId: target.kind === "channel" ? target.id : undefined,
+      isThread,
+      isDirectConversation,
+      showChannelSteps,
       agentId: target.kind === "agent" ? target.id : undefined,
       askerName: target.kind === "agent" ? target.name : undefined,
       isChannel: target.kind === "channel",
@@ -1246,6 +1596,14 @@ export const ChatMessageList = memo(function ChatMessageList({
       canReply,
       canOpenThread,
       canReact,
+      canChannelReact,
+      canEditMessage,
+      canDeleteMessage,
+      canMarkUnread,
+      canTogglePin,
+      canToggleSave,
+      canCopyLink,
+      canOpenThreadRoot,
       canSelectText,
       canSelectQuestion,
       canSendMessage,
@@ -1259,6 +1617,9 @@ export const ChatMessageList = memo(function ChatMessageList({
       target.id,
       target.name,
       target.serverId,
+      isThread,
+      isDirectConversation,
+      showChannelSteps,
       canSend,
       muted,
       themeMuted,
@@ -1277,6 +1638,14 @@ export const ChatMessageList = memo(function ChatMessageList({
       canReply,
       canOpenThread,
       canReact,
+      canChannelReact,
+      canEditMessage,
+      canDeleteMessage,
+      canMarkUnread,
+      canTogglePin,
+      canToggleSave,
+      canCopyLink,
+      canOpenThreadRoot,
       canSelectText,
       canSelectQuestion,
       canSendMessage,
@@ -1304,6 +1673,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       responseStyle,
       firstUserId,
       messagesById,
+      savedMessageIds,
       promptController,
       upload,
       outboxStatuses,
@@ -1318,6 +1688,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       responseStyle,
       firstUserId,
       messagesById,
+      savedMessageIds,
       promptController,
       upload,
       outboxStatuses,

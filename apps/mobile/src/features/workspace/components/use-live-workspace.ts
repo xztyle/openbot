@@ -3,6 +3,7 @@ import type {
   AgentInputEscalation,
   AgentStatus,
   BrowserTakeoverRequest,
+  ChannelTypingEntry,
 } from "@openbot/contracts/ipc";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { agentBrowserTab, agentBrowserTabs, type MobileBrowserTabs } from "@/features/browser/model/browser-tabs";
@@ -159,5 +160,32 @@ export function useInputEscalations(serverId: string): readonly AgentInputEscala
     () => liveState.get().inputEscalationsByServer[serverId] ?? NO_ESCALATIONS,
     [liveState, serverId],
   );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/**
+ * Live `channel-typing` entries for one channel, or `undefined` when the host has not sent one yet.
+ * Preserving `undefined` allows `resolveChannelAgentStates` to fall back to tasks and streaming replies.
+ */
+export function useChannelTyping(serverId: string, channelId: string): readonly ChannelTypingEntry[] | undefined {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(
+    () => liveState.get().typingByChannel[serverId]?.[channelId]?.entries,
+    [liveState, serverId, channelId],
+  );
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Monotonic revision counter bumped whenever `workspace-read-state-changed` arrives for this server. */
+export function useWorkspaceReadRevision(serverId: string): number {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(() => liveState.get().workspaceReadRevision[serverId] ?? 0, [liveState, serverId]);
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+/** Monotonic revision counter bumped whenever `workspace-saved-changed` arrives for this server. */
+export function useWorkspaceSavedRevision(serverId: string): number {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(() => liveState.get().workspaceSavedRevision[serverId] ?? 0, [liveState, serverId]);
   return useSyncExternalStore(liveState.subscribe, select);
 }

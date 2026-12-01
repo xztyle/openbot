@@ -327,6 +327,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   );
   useEffect(() => () => conversationStore.dispose(), [conversationStore]);
   const [liveState] = useState(() => new LiveWorkspaceStore());
+  useEffect(() => () => liveState.dispose(), [liveState]);
   const preferenceStore = useMemo(
     () =>
       createWorkspacePreferences(session.apiUrl, session.user.id, {
@@ -433,6 +434,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       liveState.update("serverErrorsByServer", (current) => withoutKeys(current, serverIds));
       liveState.update("browserRequests", (current) => withoutKeys(current, serverIds));
       liveState.update("browserTabs", (current) => withoutKeys(current, serverIds));
+      for (const serverId of serverIds) liveState.clearServerTyping(serverId);
+      liveState.update("workspaceReadRevision", (current) => withoutKeys(current, serverIds));
+      liveState.update("workspaceSavedRevision", (current) => withoutKeys(current, serverIds));
     },
     [connectionWaits, readRefresh, queryClient, queryScope, conversationStore, liveState],
   );
@@ -1039,13 +1043,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         liveState.update("serverErrorsByServer", (current) =>
           current[hostId] ? { ...current, [hostId]: null } : current,
         );
+      } else if (status.phase !== "connecting") {
+        liveState.clearServerTyping(hostId);
       }
       if (status.phase !== "waiting" && status.phase !== "cooldown") return;
       if (wakeAttempts.current.get(hostId) === status.attempt) return;
       wakeAttempts.current.set(hostId, status.attempt);
       wakeSelectedServer(hostId);
     },
-    [recoveryCountdowns, wakeSelectedServer, connectionWaits, liveState.update],
+    [recoveryCountdowns, wakeSelectedServer, connectionWaits, liveState],
   );
   // The next retry of an offline server can be two minutes away, so a server starts when it is selected.
   useEffect(() => {
@@ -1214,7 +1220,34 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         return;
       }
       syncEventQueries(queryClient, queryScope, serverId, event);
-      if (event.type === "channels-changed") void channelStore.refresh(serverId, event.channelId);
+      if (event.type === "channel-message") {
+        channelStore.applyMessageEvent(serverId, event.channelId, event.message, event.revision);
+        return;
+      }
+      if (event.type === "channel-message-removed") {
+        channelStore.removeMessageEvent(serverId, event.channelId, event.messageId, event.revision);
+        return;
+      }
+      if (event.type === "channel-typing") {
+        liveState.setChannelTyping(serverId, event.channelId, event.typing);
+        return;
+      }
+      if (event.type === "workspace-read-state-changed") {
+        liveState.update("workspaceReadRevision", (current) => ({
+          ...current,
+          [serverId]: (current[serverId] ?? 0) + 1,
+        }));
+        return;
+      }
+      if (event.type === "workspace-saved-changed") {
+        liveState.update("workspaceSavedRevision", (current) => ({
+          ...current,
+          [serverId]: (current[serverId] ?? 0) + 1,
+        }));
+        return;
+      }
+      if (event.type === "channels-changed")
+        channelStore.handleChannelsChanged(serverId, event.channelId, event.revision);
       if (
         event.type === "channels-changed" ||
         event.type === "channel-memories-changed" ||

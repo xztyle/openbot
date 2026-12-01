@@ -3,12 +3,16 @@ import { sortConversationMessages } from "@openbot/contracts/conversation-order"
 import type {
   AgentExchangeSummary,
   AttachmentSummary,
+  ChannelExternalAuthor,
   ChannelMessage,
+  ChannelPin,
   ChannelRoutingConversationEvent,
+  ChannelTask,
   ConversationMessage,
   ConversationMessageSender,
   ConversationQuestionPrompt,
   ConversationReaction,
+  ConversationSubagent,
   ImageGenerationInfo,
   QueueDelivery,
   RoutineConversationEventAction,
@@ -17,8 +21,8 @@ import type {
 import {
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
-  channelRoutingConversationEvent,
   mcpSignInEvent,
+  parseChannelRoutingConversationEventItemType,
   parseConversationPlanText,
   routineConversationEvent,
   routineRunConversationEvent,
@@ -30,6 +34,22 @@ import {
   isCancelledByUser,
 } from "@openbot/team-client/chat-action-marker";
 import { chatCardOf } from "@openbot/team-client/portfolio-port";
+import {
+  agentNoteOf,
+  type ChannelAgentNoteView,
+  type ChannelDirectory,
+  type ChannelFoldableRow,
+  type ChannelReactionView,
+  condensedOriginalText,
+  foldProgressRows,
+  isStepEntry,
+  memberById,
+  messageAuthor,
+  peopleNames,
+  reactionViews,
+  visibleEntry,
+  withoutRestatedResults,
+} from "@openbot/team-client/workspace-channel-model";
 
 export type RoutineMarkerEvent = RoutineConversationEventAction | RoutineRunStatus;
 
@@ -90,6 +110,8 @@ export type ChatMessage =
       status?: ConversationMessage["status"];
       replyToMessageId?: string | null;
       attachments?: AttachmentSummary[];
+      /** Inline voice recording captured when this message was sent by voice. */
+      voiceRecording?: AttachmentSummary;
       /** A visual reply: its one attachment is an HTML page that the chat shows, at this height. */
       visual?: { height?: number };
       /** An image the agent is generating or generated. Its first attachment is the image. */
@@ -100,8 +122,46 @@ export type ChatMessage =
       createdAt?: string;
       /** The reactions on the message: the reader's own and the agents'. */
       reactions?: readonly ConversationReaction[];
+      /** Channel reactions resolved with counts and actor names. */
+      channelReactions?: readonly ChannelReactionView[];
       /** The replies in the thread of a channel message. */
       thread?: { replyCount: number; lastReplyAt: string };
+      /** Full original text when the host condensed a long agent reply. */
+      condensedOriginal?: string;
+      /** Collapsible one-line inter-agent note summary. */
+      agentNote?: { from: string; to: readonly string[]; summary: string; expandable: boolean };
+      /** ISO timestamp when a channel message was edited. */
+      editedAt?: string;
+      /** ISO timestamp when a channel message was deleted in place. */
+      deletedAt?: string;
+      /** Pin metadata when pinned in a channel. */
+      pinned?: ChannelPin;
+      /** Resolved display name of who pinned the message. */
+      pinnedByName?: string;
+      /** Thread reply also posted to the main channel transcript. */
+      alsoInChannel?: boolean;
+      /** Thread root id for replies (including broadcast replies in the main channel). */
+      threadRootId?: string;
+      /** Bridged external platform author (e.g. Discord). */
+      externalAuthor?: ChannelExternalAuthor;
+      /** True when the signed-in reader authored this channel message. */
+      isOwn?: boolean;
+      /** True when this channel agent message can have live host step trails (`workspaceSteps`). */
+      hasStepsCandidate?: boolean;
+    }
+  /** The subagents started by an agent during a turn (`CONVERSATION_SUBAGENTS_ITEM_TYPE`). */
+  | {
+      id: string;
+      kind: "subagents";
+      subagents: readonly ConversationSubagent[];
+      fallbackText: string;
+    }
+  /** A folded run of consecutive short agent progress updates (`foldProgressRows`). */
+  | {
+      id: string;
+      kind: "progress-fold";
+      head: ChatBubbleMessage;
+      entries: readonly { id: string; text: string; createdAt?: string }[];
     }
   /** The task list of an agent plan. The header is `heading` when set, else a catalog title. */
   | {
@@ -193,6 +253,7 @@ const projectedRoutines = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedResets = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedMcpSignIns = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedSystemMarkers = new WeakMap<ConversationMessage, ChatMessage>();
+const projectedSubagents = new WeakMap<ConversationMessage, ChatMessage>();
 
 const ROUTINE_RUN_LABELS = {
   queued: "mobile.chat.routine.invoked",
@@ -418,12 +479,23 @@ export function projectChatMessages(
       );
       continue;
     }
+    if (message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE) {
+      result.push(
+        projectedMarker(projectedSubagents, message, () => ({
+          id: message.id,
+          kind: "subagents",
+          subagents: message.subagents ?? [],
+          fallbackText: message.text,
+        })),
+      );
+      continue;
+    }
     const rawBody = message.exchange ? "" : message.text;
     const card = message.author === "assistant" ? chatCardOf(rawBody) : null;
     const body = card ? card.text : rawBody;
-    // A generation has no text or attachment until its image arrives, and it still needs its placeholder.
+    // A generation or voice recording may carry no text and still needs its row.
     if (
-      (!body.trim() && !card && !message.attachments?.length && !message.imageGeneration) ||
+      (!body.trim() && !card && !message.attachments?.length && !message.voiceRecording && !message.imageGeneration) ||
       message.author === "system"
     )
       continue;
@@ -443,6 +515,7 @@ export function projectChatMessages(
         const sender = message.author === "user" ? message.senderMember : undefined;
         const otherMember =
           sender !== undefined && reader !== null && sender.id !== reader && sender.id !== readerAccount;
+        const condensedOriginal = message.condensed?.original?.trim() || undefined;
         bubble = projectPlan(message) ?? {
           id: message.id,
           kind: "message",
@@ -455,6 +528,8 @@ export function projectChatMessages(
           streaming: message.status === "streaming",
           status: message.status,
           attachments: message.attachments,
+          ...(message.voiceRecording ? { voiceRecording: message.voiceRecording } : {}),
+          ...(condensedOriginal ? { condensedOriginal } : {}),
           ...visualReply(message),
           imageGeneration: message.imageGeneration,
           replyToMessageId: message.replyToMessageId,
@@ -510,7 +585,11 @@ export function chatRowIndex(rows: readonly (ChatMessage | ExchangeGroup)[], mes
     `system-marker:${messageId}`,
   ]);
   return rows.findIndex((row) =>
-    row.kind === "exchange-group" ? row.exchanges.some((marker) => ids.has(marker.id)) : ids.has(row.id),
+    row.kind === "exchange-group"
+      ? row.exchanges.some((marker) => ids.has(marker.id))
+      : row.kind === "progress-fold"
+        ? ids.has(row.head.id) || row.entries.some((entry) => ids.has(entry.id))
+        : ids.has(row.id),
   );
 }
 
@@ -575,15 +654,27 @@ export function latestReadableMessage(messages: ConversationMessage[]) {
   );
 }
 
-const projectedChannelMessages = new WeakMap<
-  ChannelMessage,
-  { self: boolean; latest: boolean; message: ChatMessage | null }
->();
+const PROGRESS_GROUP_WINDOW_MS = 5 * 60_000;
+
+export interface ProjectChannelMessagesOptions {
+  directory?: ChannelDirectory;
+  tasks?: readonly ChannelTask[];
+  /** Whether the channel uses per-member answer modes (for `withoutRestatedResults`). Defaults to true. */
+  membersAnswer?: boolean;
+  /** Keep this message id unfolded (e.g. a focused message from search). */
+  keepId?: string;
+}
+
+interface ChannelProjectionRow extends ChannelFoldableRow {
+  note: ChannelAgentNoteView | null;
+}
 
 function projectChannelMessage(
   entry: ChannelMessage,
   self: boolean,
   latestRuns: ReadonlySet<string>,
+  directory: ChannelDirectory | undefined,
+  note: ChannelAgentNoteView | null,
 ): ChatMessage | null {
   const routine = routineMarker(entry.message);
   if (routine) {
@@ -613,77 +704,163 @@ function projectChannelMessage(
       ...(entry.author.name ? { speakerName: entry.author.name } : {}),
     };
   }
-  const routing = channelRoutingConversationEvent(entry.message);
-  if (routing) return { id: entry.id, kind: "channel-routing", event: routing };
-  // Older hosts stored only the receipt text. Never reinterpret a typed event as legacy text.
-  if (
-    !entry.message.itemType &&
-    entry.author.kind === "agent" &&
-    entry.message.author === "system" &&
-    entry.message.status === "completed" &&
-    entry.taskId
-  ) {
-    const assigned = /^Assigned to (.+)\.$/.exec(entry.message.text);
-    const continued = /^Continuing existing work with (.+)\.$/.exec(entry.message.text);
-    const name = assigned?.[1] ?? continued?.[1];
-    if (name)
-      return {
-        id: entry.id,
-        kind: "channel-routing",
-        event: { action: assigned ? "assigned" : "continued", agentId: null, agentName: name },
-      };
+  if (entry.message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE) {
+    return {
+      id: entry.id,
+      kind: "subagents",
+      subagents: entry.message.subagents ?? [],
+      fallbackText: entry.message.text,
+    };
   }
   // A plan card of channel work shows as in an agent chat.
   const plan = entry.author.kind === "agent" ? projectPlan(entry.message) : null;
   if (plan) return { ...plan, id: entry.id };
-  if (entry.author.kind === "agent" && entry.message.itemType === "commentary" && !entry.superseded) {
-    return {
-      id: entry.id,
-      kind: "thinking",
-      turnId: entry.message.turnId,
-      steps: [{ id: entry.id, text: entry.message.text }],
-    };
-  }
-  const card = entry.author.kind === "agent" ? chatCardOf(entry.message.text) : null;
+
+  const resolvedAuthor = directory ? messageAuthor(directory, entry) : null;
+  const speaker: ChannelMessage["author"] = {
+    kind: entry.author.kind,
+    id: entry.author.id,
+    name: resolvedAuthor?.name || entry.author.name,
+  };
+  const card = entry.author.kind === "agent" && !entry.deletedAt ? chatCardOf(entry.message.text) : null;
+  const condensedOriginal = entry.deletedAt ? undefined : (condensedOriginalText(entry) ?? undefined);
+  const channelReactions = directory
+    ? reactionViews(directory, entry.reactions)
+    : (entry.reactions ?? []).map((reaction) => ({
+        emoji: reaction.emoji,
+        count: reaction.actors.length,
+        reacted: false,
+        actors: reaction.actors.map((actor) => actor.id),
+      }));
+  const agentNote = note
+    ? {
+        from: speaker.name,
+        to: note.to.map((id) => (directory ? memberById(directory, id).name : id)),
+        summary: note.summary,
+        expandable: note.expandable,
+      }
+    : undefined;
+
   return {
     id: entry.id,
     kind: "message",
     author: self ? "user" : "agent",
-    speaker: entry.author,
+    speaker,
     superseded: entry.superseded,
     ...(card ? { cardId: card.cardId } : {}),
-    body: card ? card.text : entry.message.text,
+    body: entry.deletedAt ? "" : card ? card.text : entry.message.text,
     streaming: entry.message.status === "streaming",
     status: entry.message.status,
     replyToMessageId: entry.message.replyToMessageId,
-    attachments: entry.message.attachments,
+    attachments: entry.deletedAt ? undefined : entry.message.attachments,
+    ...(entry.message.voiceRecording && !entry.deletedAt ? { voiceRecording: entry.message.voiceRecording } : {}),
     ...visualReply(entry.message),
-    imageGeneration: entry.message.imageGeneration,
+    imageGeneration: entry.deletedAt ? undefined : entry.message.imageGeneration,
     createdAt: entry.message.createdAt,
+    ...(channelReactions.length > 0 ? { channelReactions } : {}),
     ...(entry.threadSummary?.replyCount
       ? { thread: { replyCount: entry.threadSummary.replyCount, lastReplyAt: entry.threadSummary.lastReplyAt } }
       : {}),
+    ...(condensedOriginal ? { condensedOriginal } : {}),
+    ...(agentNote ? { agentNote } : {}),
+    ...(entry.editedAt ? { editedAt: entry.editedAt } : {}),
+    ...(entry.deletedAt ? { deletedAt: entry.deletedAt } : {}),
+    ...(entry.pinned
+      ? {
+          pinned: entry.pinned,
+          ...(directory ? { pinnedByName: memberById(directory, entry.pinned.by.id).name } : {}),
+        }
+      : {}),
+    ...(entry.alsoInChannel ? { alsoInChannel: true } : {}),
+    ...(entry.threadRootId ? { threadRootId: entry.threadRootId } : {}),
+    ...(entry.externalAuthor ? { externalAuthor: entry.externalAuthor } : {}),
+    isOwn: self,
+    hasStepsCandidate: entry.author.kind === "agent" && !entry.deletedAt && !note,
   };
 }
 
+function sameProgressGroup(previous: ChannelMessage | undefined, current: ChannelMessage): boolean {
+  if (!previous) return false;
+  if (previous.author.kind !== current.author.kind || previous.author.id !== current.author.id) return false;
+  if (previous.deletedAt || current.deletedAt) return false;
+  const previousTime = Date.parse(previous.message.createdAt);
+  const currentTime = Date.parse(current.message.createdAt);
+  if (!Number.isFinite(previousTime) || !Number.isFinite(currentTime)) return true;
+  return Math.abs(currentTime - previousTime) <= PROGRESS_GROUP_WINDOW_MS;
+}
+
 /** Keep channel authors explicit: another human member is not the current user. */
-export function projectChannelMessages(messages: ChannelMessage[], memberId: string | null): ChatMessage[] {
-  const latestRuns = latestRoutineRunMessages(messages.map((entry) => entry.message));
-  return messages
-    .filter(
-      (entry) =>
-        entry.message.questionPrompt ||
-        entry.message.imageGeneration ||
-        entry.message.text.trim() ||
-        entry.message.attachments?.length,
-    )
-    .flatMap((entry) => {
-      const self = entry.author.kind === "member" && entry.author.id === memberId;
-      const cached = projectedChannelMessages.get(entry);
-      const latest = latestRuns.has(entry.message.id);
-      if (cached && cached.self === self && cached.latest === latest) return cached.message ?? [];
-      const message = projectChannelMessage(entry, self, latestRuns);
-      projectedChannelMessages.set(entry, { self, latest, message });
-      return message ?? [];
-    });
+export function projectChannelMessages(
+  messages: ChannelMessage[],
+  memberId: string | null,
+  options?: ProjectChannelMessagesOptions,
+): ChatMessage[] {
+  const directory = options?.directory;
+  const deduped = withoutRestatedResults(messages, options?.membersAnswer ?? true);
+  const latestRuns = latestRoutineRunMessages(deduped.map((entry) => entry.message));
+  const visible = deduped.filter((entry) => {
+    if (isStepEntry(entry)) return false;
+    if (parseChannelRoutingConversationEventItemType(entry.message.itemType)) return false;
+    // Skip legacy routing receipt system messages.
+    if (
+      !entry.message.itemType &&
+      entry.author.kind === "agent" &&
+      entry.message.author === "system" &&
+      entry.message.status === "completed" &&
+      entry.taskId &&
+      /^(?:Assigned to|Continuing existing work with) .+\.$/.exec(entry.message.text) !== null
+    ) {
+      return false;
+    }
+    return (
+      visibleEntry(entry) ||
+      Boolean(entry.message.imageGeneration) ||
+      Boolean(entry.message.voiceRecording) ||
+      Boolean(routineMarker(entry.message)) ||
+      entry.message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE
+    );
+  });
+
+  const tasksById = new Map((options?.tasks ?? []).map((task) => [task.id, task]));
+  const agents = directory?.agents ?? [];
+  const people = directory ? peopleNames(directory) : [];
+
+  const rows: ChannelProjectionRow[] = visible.map((entry, index) => {
+    const note = agentNoteOf(entry, agents, tasksById, people);
+    const broadcast = entry.alsoInChannel && entry.threadRootId ? { rootId: entry.threadRootId, rootText: null } : null;
+    return {
+      key: entry.id,
+      entry,
+      grouped: sameProgressGroup(visible[index - 1], entry),
+      note,
+      broadcast,
+    };
+  });
+
+  const folded = foldProgressRows(rows, { keepId: options?.keepId });
+
+  return folded.flatMap((row): ChatMessage[] => {
+    const entry = row.entry;
+    const self =
+      entry.author.kind === "member" &&
+      !entry.externalAuthor &&
+      (directory ? directory.isReader(entry.author.id) : entry.author.id === memberId);
+    const projected = projectChannelMessage(entry, self, latestRuns, directory, row.note);
+    if (!projected) return [];
+    if (row.progress?.length && projected.kind === "message") {
+      return [
+        {
+          id: row.key,
+          kind: "progress-fold",
+          head: projected,
+          entries: row.progress.map((item) => ({
+            id: item.id,
+            text: item.message.text,
+            createdAt: item.message.createdAt,
+          })),
+        },
+      ];
+    }
+    return [projected];
+  });
 }

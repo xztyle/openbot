@@ -1,12 +1,19 @@
-import type {
-  AgentAttentionItem,
-  AgentInputEscalation,
-  AgentStatus,
-  BrowserTakeoverRequest,
+import {
+  type AgentAttentionItem,
+  type AgentInputEscalation,
+  type AgentStatus,
+  type BrowserTakeoverRequest,
+  CHANNEL_TYPING_TIMEOUT_MS,
+  type ChannelTypingEntry,
 } from "@openbot/contracts/ipc";
 import type { MobileBrowserTabs } from "../../browser/model/browser-tabs";
 import type { MobileAgentActivities } from "./agent-activity";
 import type { PendingApproval } from "./pending-approvals";
+
+export interface ChannelTypingRecord {
+  entries: readonly ChannelTypingEntry[];
+  updatedAt: number;
+}
 
 export interface HostRestartBannerState {
   state: "waiting" | "restarting";
@@ -46,6 +53,12 @@ export interface LiveWorkspaceState {
   conversationErrorsByServer: Record<string, Record<string, MobileConversationError>>;
   /** Latest server-wide error (without an agentId), cleared on dismiss or reconnect. */
   serverErrorsByServer: Record<string, { message: string } | null>;
+  /** Live `channel-typing` snapshots per server and channel, with automatic expiry for human typing. */
+  typingByChannel: Record<string, Record<string, ChannelTypingRecord>>;
+  /** Monotonic revision counter bumped on `workspace-read-state-changed` per server. */
+  workspaceReadRevision: Record<string, number>;
+  /** Monotonic revision counter bumped on `workspace-saved-changed` per server. */
+  workspaceSavedRevision: Record<string, number>;
 }
 
 /**
@@ -67,8 +80,12 @@ export class LiveWorkspaceStore {
     providerStatusByServer: {},
     conversationErrorsByServer: {},
     serverErrorsByServer: {},
+    typingByChannel: {},
+    workspaceReadRevision: {},
+    workspaceSavedRevision: {},
   };
   readonly #listeners = new Set<() => void>();
+  readonly #typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   get = () => this.#state;
 
@@ -89,5 +106,63 @@ export class LiveWorkspaceStore {
     if (next === current) return;
     this.#state = { ...this.#state, [key]: next };
     for (const listener of this.#listeners) listener();
+  }
+
+  /** Replaces the live typing list for one channel and schedules expiry for human typing entries. */
+  setChannelTyping(serverId: string, channelId: string, entries: readonly ChannelTypingEntry[]) {
+    const timerKey = `${serverId}\n${channelId}`;
+    const existingTimer = this.#typingTimers.get(timerKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.#typingTimers.delete(timerKey);
+    }
+    const updatedAt = Date.now();
+    this.update("typingByChannel", (current) => ({
+      ...current,
+      [serverId]: {
+        ...current[serverId],
+        [channelId]: { entries, updatedAt },
+      },
+    }));
+    const hasHumanTyping = entries.some((entry) => entry.kind === "member");
+    if (hasHumanTyping) {
+      const timer = setTimeout(() => {
+        this.#typingTimers.delete(timerKey);
+        this.update("typingByChannel", (current) => {
+          const serverMap = current[serverId];
+          const record = serverMap?.[channelId];
+          if (!record || record.updatedAt !== updatedAt) return current;
+          const remaining = record.entries.filter((entry) => entry.kind !== "member");
+          return {
+            ...current,
+            [serverId]: {
+              ...serverMap,
+              [channelId]: { entries: remaining, updatedAt: Date.now() },
+            },
+          };
+        });
+      }, CHANNEL_TYPING_TIMEOUT_MS + 250);
+      this.#typingTimers.set(timerKey, timer);
+    }
+  }
+
+  /** Clears typing state and timers for one server, such as on disconnect or server removal. */
+  clearServerTyping(serverId: string) {
+    const prefix = `${serverId}\n`;
+    for (const [key, timer] of this.#typingTimers) {
+      if (!key.startsWith(prefix)) continue;
+      clearTimeout(timer);
+      this.#typingTimers.delete(key);
+    }
+    this.update("typingByChannel", (current) => {
+      if (!(serverId in current)) return current;
+      const { [serverId]: _removed, ...rest } = current;
+      return rest;
+    });
+  }
+
+  dispose() {
+    for (const timer of this.#typingTimers.values()) clearTimeout(timer);
+    this.#typingTimers.clear();
   }
 }

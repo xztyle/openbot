@@ -1,0 +1,786 @@
+import {
+  channelKind,
+  channelVisibility,
+  type WorkspaceSearchHighlight,
+  type WorkspaceSearchHit,
+  type WorkspaceSearchSort,
+} from "@openbot/contracts/ipc";
+import {
+  type ChannelDirectory,
+  conversationName,
+  readerJoined,
+  workspacePersonName,
+} from "@openbot/team-client/workspace-channel-model";
+import {
+  parseSearchQuery,
+  resolveSearchInput,
+  searchDateRange,
+  searchInValue,
+  withSearchModifier,
+} from "@openbot/team-client/workspace-search-query";
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
+import * as Crypto from "expo-crypto";
+import { router, useLocalSearchParams } from "expo-router";
+import { Button, Spinner, Typography } from "heroui-native";
+import { useThemeColor } from "heroui-native/hooks";
+import Hash from "lucide-react-native/icons/hash";
+import Lock from "lucide-react-native/icons/lock";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import User from "lucide-react-native/icons/user";
+import X from "lucide-react-native/icons/x";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+import { useUniwind } from "uniwind";
+import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { useMobileSession } from "@/features/auth/context/mobile-session-context";
+import { useChannels } from "@/features/channels/components/use-channels";
+import { useServerMembers } from "@/features/servers/model/use-server-members";
+import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { createSpaceMembership } from "@/features/spaces/model/space-filter";
+import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
+import {
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
+import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
+import { haptics } from "@/shared/lib/haptics";
+import { useText } from "@/shared/lib/text";
+import { typeScale } from "@/shared/lib/type-scale";
+import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
+
+type SearchTab = "messages" | "channels" | "people";
+
+const DATE_PRESETS = [
+  { id: "today", labelKey: "workspace.search.today" },
+  { id: "yesterday", labelKey: "workspace.search.yesterday" },
+  { id: "week", labelKey: "workspace.search.thisWeek" },
+  { id: "month", labelKey: "workspace.search.thisMonth" },
+  { id: "year", labelKey: "workspace.search.thisYear" },
+] as const;
+
+function highlightSegments(
+  snippet: string,
+  highlights: readonly WorkspaceSearchHighlight[],
+): { offset: number; text: string; matched: boolean }[] {
+  if (!highlights.length) return [{ offset: 0, text: snippet, matched: false }];
+  const sorted = [...highlights].sort((left, right) => left.start - right.start);
+  const parts: { offset: number; text: string; matched: boolean }[] = [];
+  let cursor = 0;
+  for (const range of sorted) {
+    const start = Math.max(cursor, Math.min(range.start, snippet.length));
+    const end = Math.max(start, Math.min(range.start + range.length, snippet.length));
+    if (start > cursor) parts.push({ offset: cursor, text: snippet.slice(cursor, start), matched: false });
+    if (end > start) parts.push({ offset: start, text: snippet.slice(start, end), matched: true });
+    cursor = end;
+  }
+  if (cursor < snippet.length) parts.push({ offset: cursor, text: snippet.slice(cursor), matched: false });
+  return parts;
+}
+
+export function WorkspaceSearchScreen() {
+  const { t, format, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const params = useLocalSearchParams<{ serverId?: string; query?: string }>();
+  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const iconColor = String(foreground);
+  const mutedColor = String(muted);
+
+  const workspace = useMobileWorkspaceReader();
+  const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
+  const agents = useMobileWorkspaceSelector((current) => current.agents);
+  const servers = useMobileWorkspaceSelector((current) => current.servers);
+  const { session } = useMobileSession();
+
+  const serverId = params.serverId ?? activeServer.id;
+  const server = servers.find((item) => item.id === serverId);
+  const online = server?.state === "online";
+  const forkHost = workspace().isForkHost(serverId);
+  const spaces = useServerSpaces(serverId);
+  const channelsState = useChannels(serverId);
+  const { activeMembers } = useServerMembers(serverId);
+
+  const [query, setQuery] = useState(params.query ?? "");
+  const [tab, setTab] = useState<SearchTab>("messages");
+  const [everywhere, setEverywhere] = useState(false);
+  const [sort, setSort] = useState<WorkspaceSearchSort>("relevance");
+  const [hits, setHits] = useState<WorkspaceSearchHit[]>([]);
+  const [totalHits, setTotalHits] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [openingPersonId, setOpeningPersonId] = useState<string | null>(null);
+  const requestSeq = useRef(0);
+
+  const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
+  const readerId = server?.membershipId ?? null;
+  const directory = useMemo<ChannelDirectory>(() => {
+    const people = (activeMembers ?? []).map((member) => ({
+      id: member.membershipId,
+      name: workspacePersonName({ name: member.name, email: member.email }),
+      avatarUrl: member.avatarUrl ?? null,
+      role: member.role,
+    }));
+    const readerName =
+      workspacePersonName({ name: session?.user.name, email: session?.user.email }) ||
+      people.find((person) => person.id === readerId)?.name ||
+      "";
+    return {
+      agents: serverAgents.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        avatarUrl: agent.avatarUrl ?? null,
+        avatarSeed: agent.avatarSeed,
+        avatarHue: agent.avatarHue,
+        sleepingSince: agent.sleepingSince ?? null,
+      })),
+      people,
+      isReader: (id) => Boolean(readerId && id === readerId),
+      reader: { id: readerId, name: readerName, avatarUrl: session?.user.avatarUrl ?? null },
+    };
+  }, [activeMembers, readerId, serverAgents, session?.user.avatarUrl, session?.user.email, session?.user.name]);
+
+  const openChannels = useMemo(
+    () => channelsState.channels.filter((channel) => !channel.archived),
+    [channelsState.channels],
+  );
+  const channelsById = useMemo(() => new Map(openChannels.map((channel) => [channel.id, channel])), [openChannels]);
+  const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
+
+  const parsed = useMemo(() => parseSearchQuery(query), [query]);
+  const dateRange = useMemo(() => searchDateRange(parsed), [parsed]);
+  const resolved = useMemo(
+    () =>
+      resolveSearchInput(parsed, {
+        directory,
+        channels: openChannels,
+        spaceId: spaces.available ? spaces.currentSpaceId : undefined,
+        everywhere,
+        sort,
+      }),
+    [directory, everywhere, openChannels, parsed, sort, spaces.available, spaces.currentSpaceId],
+  );
+
+  // Execute workspace message search with a brief debounce.
+  useEffect(() => {
+    const seq = ++requestSeq.current;
+    if (!query.trim() || !resolved.input || resolved.noTerms || !forkHost || !online) {
+      setHits([]);
+      setTotalHits(0);
+      setNextCursor(null);
+      setLoading(false);
+      setSearchError(null);
+      return;
+    }
+    const input = resolved.input;
+    setLoading(true);
+    setSearchError(null);
+    const timer = setTimeout(() => {
+      void workspace()
+        .channelsApi(serverId)
+        .workspaceSearch(input)
+        .then((page) => {
+          if (seq !== requestSeq.current) return;
+          setHits(page.hits);
+          setTotalHits(page.total);
+          setNextCursor(page.nextCursor);
+        })
+        .catch((cause: unknown) => {
+          if (seq !== requestSeq.current) return;
+          setHits([]);
+          setTotalHits(0);
+          setNextCursor(null);
+          setSearchError(errorMessage(cause, t("workspace.search.failed")));
+        })
+        .finally(() => {
+          if (seq === requestSeq.current) setLoading(false);
+        });
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [errorMessage, forkHost, online, query, resolved.input, resolved.noTerms, serverId, t, workspace]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!nextCursor || !resolved.input || loadingMore || !online) return;
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    try {
+      const page = await workspace()
+        .channelsApi(serverId)
+        .workspaceSearch({ ...resolved.input, cursor: nextCursor });
+      if (seq !== requestSeq.current) return;
+      setHits((prev) => [...prev, ...page.hits]);
+      setTotalHits(page.total);
+      setNextCursor(page.nextCursor);
+    } catch (cause) {
+      if (seq === requestSeq.current) setSearchError(errorMessage(cause, t("workspace.search.failed")));
+    } finally {
+      if (seq === requestSeq.current) setLoadingMore(false);
+    }
+  }, [errorMessage, loadingMore, nextCursor, online, resolved.input, serverId, t, workspace]);
+
+  // Local channel matches for Channels tab.
+  const matchedChannels = useMemo(() => {
+    const term = parsed.text.trim().toLocaleLowerCase();
+    return openChannels
+      .filter((channel) => {
+        if (channelKind(channel) !== "channel") return false;
+        if (spaces.available && !everywhere && !membership.channelInCurrent(channel.id)) return false;
+        const visibility = channelVisibility(channel);
+        if (visibility === "private" && !readerJoined(directory, channel)) return false;
+        if (!term) return Boolean(query.trim());
+        return (
+          channel.name.toLocaleLowerCase().includes(term) ||
+          (channel.topic ?? "").toLocaleLowerCase().includes(term) ||
+          (channel.description ?? "").toLocaleLowerCase().includes(term)
+        );
+      })
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }, [directory, everywhere, membership, openChannels, parsed.text, query, spaces.available]);
+
+  // Local people & agents matches for People tab.
+  const matchedPeople = useMemo(() => {
+    const term = parsed.text.trim().toLocaleLowerCase();
+    const list: (
+      | { kind: "person"; id: string; name: string; role?: "owner" | "admin" | "member" }
+      | {
+          kind: "agent";
+          id: string;
+          name: string;
+          serverId: string;
+          avatarSeed: string;
+          avatarHue: (typeof serverAgents)[number]["avatarHue"];
+        }
+    )[] = [];
+    for (const person of directory.people) {
+      if (!term && !query.trim()) continue;
+      if (!term || person.name.toLocaleLowerCase().includes(term)) {
+        list.push({ kind: "person", id: person.id, name: person.name, role: person.role });
+      }
+    }
+    for (const agent of serverAgents) {
+      if (!term && !query.trim()) continue;
+      if (spaces.available && !everywhere && !membership.agentInCurrent(agent.id)) continue;
+      if (!term || agent.name.toLocaleLowerCase().includes(term)) {
+        list.push({
+          kind: "agent",
+          id: agent.id,
+          name: agent.name,
+          serverId: agent.serverId,
+          avatarSeed: agent.avatarSeed,
+          avatarHue: agent.avatarHue,
+        });
+      }
+    }
+    return list.sort((left, right) => left.name.localeCompare(right.name));
+  }, [directory.people, everywhere, membership, parsed.text, query, serverAgents, spaces.available]);
+
+  const inActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [
+      {
+        id: "in:__any__",
+        title: t("workspace.search.anyConversation"),
+        state: parsed.in.length === 0 ? "on" : "off",
+      },
+    ];
+    for (const channel of openChannels.slice(0, 25)) {
+      const value = searchInValue(directory, channel);
+      actions.push({
+        id: `in:${value}`,
+        title: channelKind(channel) === "channel" ? `#${channel.name}` : conversationName(directory, channel),
+        state: parsed.in.includes(value) ? "on" : "off",
+      });
+    }
+    return actions;
+  }, [directory, openChannels, parsed.in, t]);
+
+  const fromActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [
+      {
+        id: "from:__any__",
+        title: t("workspace.search.anyone"),
+        state: parsed.from.length === 0 ? "on" : "off",
+      },
+      {
+        id: "from:me",
+        title: t("workspace.search.me"),
+        state: parsed.from.includes("me") ? "on" : "off",
+      },
+    ];
+    for (const person of directory.people.slice(0, 15)) {
+      if (directory.isReader(person.id)) continue;
+      actions.push({
+        id: `from:${person.name}`,
+        title: person.name,
+        state: parsed.from.includes(person.name) ? "on" : "off",
+      });
+    }
+    for (const agent of serverAgents.slice(0, 15)) {
+      actions.push({
+        id: `from:${agent.name}`,
+        title: agent.name,
+        state: parsed.from.includes(agent.name) ? "on" : "off",
+      });
+    }
+    return actions;
+  }, [directory, parsed.from, serverAgents, t]);
+
+  const dateActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [
+      {
+        id: "during:__any__",
+        title: t("workspace.search.anyTime"),
+        state: !parsed.during && !parsed.on && !parsed.before && !parsed.after ? "on" : "off",
+      },
+    ];
+    for (const preset of DATE_PRESETS) {
+      actions.push({
+        id: `during:${preset.id}`,
+        title: t(preset.labelKey),
+        state: parsed.during === preset.id ? "on" : "off",
+      });
+    }
+    return actions;
+  }, [parsed.after, parsed.before, parsed.during, parsed.on, t]);
+
+  const handleOpenPerson = useCallback(
+    async (personId: string) => {
+      if (openingPersonId || !online || !forkHost) return;
+      if (directory.isReader(personId)) return;
+      setOpeningPersonId(personId);
+      try {
+        const ws = workspace();
+        const channelId = `channel-${Crypto.randomUUID()}`;
+        const opened = await channelsState.store.command(serverId, {
+          type: "open-dm",
+          operationId: Crypto.randomUUID(),
+          channelId,
+          memberIds: [personId],
+          agentIds: [],
+        });
+        mobileWorkspaceFrecencyStore.record(opened.id);
+        ws.spacesStore.followConversation(serverId, { channelId: opened.id });
+        ws.sidebarStore.reopenDm(serverId, opened.id);
+        router.replace({ pathname: "/channel/[channelId]", params: { channelId: opened.id, serverId } });
+      } catch (cause) {
+        setSearchError(errorMessage(cause, t("workspace.app.error.openDm")));
+      } finally {
+        setOpeningPersonId(null);
+      }
+    },
+    [channelsState.store, directory, errorMessage, forkHost, online, openingPersonId, serverId, t, workspace],
+  );
+
+  const hasQuery = query.trim().length > 0;
+  const activeDatePreset = DATE_PRESETS.find((preset) => preset.id === parsed.during);
+  const dateChipLabel = activeDatePreset
+    ? `${t("workspace.search.date")}: ${t(activeDatePreset.labelKey)}`
+    : dateRange.after || dateRange.before
+      ? `${t("workspace.search.date")}: ${parsed.during ?? parsed.on ?? parsed.after ?? parsed.before ?? ""}`
+      : t("workspace.search.date");
+
+  return (
+    <SheetScrollView
+      className="bg-sheet"
+      contentContainerClassName="gap-4 px-4 pt-3 pb-safe-offset-5"
+      keyboardDismissMode="interactive"
+      keyboardShouldPersistTaps="handled"
+    >
+      <SheetFormField
+        label={t("workspace.search.placeholder")}
+        hideLabel
+        placeholder={t("workspace.search.placeholder")}
+        appearance="soft"
+        value={query}
+        onChangeText={setQuery}
+        autoFocus
+        autoCapitalize="none"
+        autoCorrect={false}
+        trailing={
+          hasQuery ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("mobile.search.clear")}
+              hitSlop={8}
+              onPress={() => setQuery("")}
+              className="pr-3"
+            >
+              <X size={16} color={mutedColor} strokeWidth={2.2} />
+            </Pressable>
+          ) : undefined
+        }
+      />
+
+      {/* Modifier chips: in:, from:, is:thread, date presets, space scope, sort */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerClassName="flex-row items-center gap-2"
+      >
+        <MenuView
+          colorScheme={theme === "dark" ? "dark" : "light"}
+          actions={inActions}
+          onPressAction={({ nativeEvent }) => {
+            void haptics.selection();
+            const val = nativeEvent.event.slice(3);
+            setQuery((prev) => withSearchModifier(prev, "in", val === "__any__" ? null : val));
+          }}
+        >
+          <View
+            accessible
+            accessibilityRole="button"
+            className={
+              parsed.in.length > 0 ? "rounded-full bg-accent px-3 py-1.5" : "rounded-full bg-control px-3 py-1.5"
+            }
+          >
+            <Typography.Paragraph
+              weight="medium"
+              style={{ ...typeScale.caption, ...(parsed.in.length > 0 ? { color: "#ffffff" } : undefined) }}
+            >
+              {parsed.in.length > 0 ? `${t("workspace.search.in")}: ${parsed.in[0]}` : `${t("workspace.search.in")}:`}
+            </Typography.Paragraph>
+          </View>
+        </MenuView>
+
+        <MenuView
+          colorScheme={theme === "dark" ? "dark" : "light"}
+          actions={fromActions}
+          onPressAction={({ nativeEvent }) => {
+            void haptics.selection();
+            const val = nativeEvent.event.slice(5);
+            setQuery((prev) => withSearchModifier(prev, "from", val === "__any__" ? null : val));
+          }}
+        >
+          <View
+            accessible
+            accessibilityRole="button"
+            className={
+              parsed.from.length > 0 ? "rounded-full bg-accent px-3 py-1.5" : "rounded-full bg-control px-3 py-1.5"
+            }
+          >
+            <Typography.Paragraph
+              weight="medium"
+              style={{ ...typeScale.caption, ...(parsed.from.length > 0 ? { color: "#ffffff" } : undefined) }}
+            >
+              {parsed.from.length > 0
+                ? `${t("workspace.search.from")}: ${parsed.from[0]}`
+                : `${t("workspace.search.from")}:`}
+            </Typography.Paragraph>
+          </View>
+        </MenuView>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: parsed.threads }}
+          onPress={() => {
+            void haptics.selection();
+            setQuery((prev) => withSearchModifier(prev, "is", parsed.threads ? null : "thread"));
+          }}
+          className={parsed.threads ? "rounded-full bg-accent px-3 py-1.5" : "rounded-full bg-control px-3 py-1.5"}
+        >
+          <Typography.Paragraph
+            weight="medium"
+            style={{ ...typeScale.caption, ...(parsed.threads ? { color: "#ffffff" } : undefined) }}
+          >
+            {t("workspace.search.threadsOnly")}
+          </Typography.Paragraph>
+        </Pressable>
+
+        <MenuView
+          colorScheme={theme === "dark" ? "dark" : "light"}
+          actions={dateActions}
+          onPressAction={({ nativeEvent }) => {
+            void haptics.selection();
+            const val = nativeEvent.event.slice(7);
+            setQuery((prev) => withSearchModifier(prev, "during", val === "__any__" ? null : val));
+          }}
+        >
+          <View
+            accessible
+            accessibilityRole="button"
+            className={
+              dateRange.after || dateRange.before
+                ? "rounded-full bg-accent px-3 py-1.5"
+                : "rounded-full bg-control px-3 py-1.5"
+            }
+          >
+            <Typography.Paragraph
+              weight="medium"
+              style={{
+                ...typeScale.caption,
+                ...(dateRange.after || dateRange.before ? { color: "#ffffff" } : undefined),
+              }}
+            >
+              {dateChipLabel}
+            </Typography.Paragraph>
+          </View>
+        </MenuView>
+
+        {spaces.available && spaces.data.spaces.length > 1 ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              void haptics.selection();
+              setEverywhere((prev) => !prev);
+            }}
+            className={everywhere ? "rounded-full bg-accent px-3 py-1.5" : "rounded-full bg-control px-3 py-1.5"}
+          >
+            <Typography.Paragraph
+              weight="medium"
+              style={{ ...typeScale.caption, ...(everywhere ? { color: "#ffffff" } : undefined) }}
+            >
+              {t(everywhere ? "workspace.search.allSpaces" : "workspace.search.thisSpace")}
+            </Typography.Paragraph>
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            void haptics.selection();
+            setSort((prev) => (prev === "relevance" ? "recent" : "relevance"));
+          }}
+          className="rounded-full bg-control px-3 py-1.5"
+        >
+          <Typography.Paragraph weight="medium" style={typeScale.caption}>
+            {t(sort === "relevance" ? "workspace.search.relevance" : "workspace.search.newest")}
+          </Typography.Paragraph>
+        </Pressable>
+      </ScrollView>
+
+      {/* Result type tabs */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerClassName="flex-row items-center gap-2"
+      >
+        {(
+          [
+            { id: "messages", label: t("workspace.search.messages", { count: totalHits }) },
+            { id: "channels", label: t("workspace.search.channels", { count: matchedChannels.length }) },
+            { id: "people", label: t("workspace.search.people", { count: matchedPeople.length }) },
+          ] as const
+        ).map((item) => {
+          const active = tab === item.id;
+          return (
+            <Pressable
+              key={item.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              onPress={() => {
+                void haptics.selection();
+                setTab(item.id);
+              }}
+              className={active ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-control px-3.5 py-1.5"}
+            >
+              <Typography.Paragraph
+                weight={active ? "semibold" : "medium"}
+                style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+              >
+                {item.label}
+              </Typography.Paragraph>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {searchError ? (
+        <Typography.Paragraph accessibilityRole="alert" className="px-2 text-danger-text">
+          {searchError}
+        </Typography.Paragraph>
+      ) : null}
+
+      {!hasQuery ? (
+        <View className="gap-1.5 px-2 pt-2">
+          <Typography.Paragraph weight="semibold">{t("workspace.search.startTitle")}</Typography.Paragraph>
+          <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+            {t("workspace.search.startHint")}
+          </Typography.Paragraph>
+          <Typography.Paragraph type="body-xs" className="text-muted">
+            {t("workspace.search.tips")}
+          </Typography.Paragraph>
+        </View>
+      ) : tab === "messages" ? (
+        resolved.unknown.length > 0 || resolved.invalid.length > 0 ? (
+          <View className="gap-1 px-2">
+            <Typography.Paragraph weight="semibold">{t("workspace.search.unknownTitle")}</Typography.Paragraph>
+            <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+              {t("workspace.search.unknown", { names: [...resolved.unknown, ...resolved.invalid].join(", ") })}
+            </Typography.Paragraph>
+          </View>
+        ) : resolved.noTerms ? (
+          <View className="gap-1 px-2">
+            <Typography.Paragraph weight="semibold">{t("workspace.search.noTermsTitle")}</Typography.Paragraph>
+            <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+              {t("workspace.search.noTerms")}
+            </Typography.Paragraph>
+          </View>
+        ) : loading ? (
+          <View className="flex-row items-center gap-2 px-4 py-4">
+            <Spinner size="sm" />
+            <Typography.Paragraph className="text-grouped-secondary">{t("mobile.search.loading")}</Typography.Paragraph>
+          </View>
+        ) : hits.length === 0 ? (
+          <View className="gap-1 px-2">
+            <Typography.Paragraph weight="semibold">{t("workspace.search.noResultsTitle")}</Typography.Paragraph>
+            <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+              {t("workspace.search.noResults", { query })}
+            </Typography.Paragraph>
+          </View>
+        ) : (
+          <View className="gap-3">
+            <SettingsSection>
+              {hits.map((hit) => {
+                const channel = channelsById.get(hit.channelId);
+                const channelTitle = channel
+                  ? channelKind(channel) === "channel"
+                    ? `#${channel.name}`
+                    : conversationName(directory, channel)
+                  : "";
+                const whereLabel = hit.threadRootId
+                  ? t("workspace.search.inThread", { where: channelTitle || hit.channelId })
+                  : channelTitle;
+                const segments = highlightSegments(hit.snippet, hit.highlights);
+                return (
+                  <SettingsRow
+                    key={`${hit.channelId}:${hit.messageId}`}
+                    leading={<MessageSquare size={16} color={mutedColor} strokeWidth={2} />}
+                    supportingText={[whereLabel, formatUpdatedAt(hit.at, format)].filter(Boolean).join(" · ")}
+                    onPress={() => {
+                      mobileWorkspaceFrecencyStore.record(hit.channelId);
+                      if (hit.spaceId) workspace().spacesStore.selectSpace(serverId, hit.spaceId);
+                      else workspace().spacesStore.followConversation(serverId, { channelId: hit.channelId });
+                      if (hit.threadRootId) {
+                        router.replace({
+                          pathname: "/channel-thread/[channelId]",
+                          params: { channelId: hit.channelId, rootId: hit.threadRootId, serverId },
+                        });
+                      } else {
+                        router.replace({
+                          pathname: "/channel/[channelId]",
+                          params: { channelId: hit.channelId, serverId },
+                        });
+                      }
+                    }}
+                  >
+                    <Typography.Paragraph weight="semibold" numberOfLines={1}>
+                      {hit.author.name}
+                    </Typography.Paragraph>
+                    <Typography.Paragraph type="body-xs" className="text-text-secondary" numberOfLines={3}>
+                      {segments.map((segment) => (
+                        <Typography.Paragraph
+                          key={`${segment.offset}:${segment.matched ? "m" : "p"}`}
+                          type="body-xs"
+                          weight={segment.matched ? "semibold" : undefined}
+                          className={segment.matched ? "text-foreground" : "text-text-secondary"}
+                        >
+                          {segment.text}
+                        </Typography.Paragraph>
+                      ))}
+                    </Typography.Paragraph>
+                  </SettingsRow>
+                );
+              })}
+            </SettingsSection>
+            {nextCursor ? (
+              <Button variant="secondary" isDisabled={loadingMore} onPress={() => void handleLoadMore()}>
+                <Button.Label>{t(loadingMore ? "mobile.search.loading" : "workspace.view.showMore")}</Button.Label>
+              </Button>
+            ) : null}
+          </View>
+        )
+      ) : tab === "channels" ? (
+        matchedChannels.length === 0 ? (
+          <SettingsNote>{t("workspace.search.noChannels")}</SettingsNote>
+        ) : (
+          <SettingsSection>
+            {matchedChannels.map((channel) => {
+              const isPrivate = channelVisibility(channel) === "private";
+              return (
+                <SettingsRow
+                  key={channel.id}
+                  leading={
+                    <View className="size-9 items-center justify-center rounded-xl bg-control">
+                      {isPrivate ? (
+                        <Lock size={16} color={mutedColor} strokeWidth={2} />
+                      ) : (
+                        <Hash size={17} color={iconColor} strokeWidth={2} />
+                      )}
+                    </View>
+                  }
+                  supportingText={channel.topic || channel.description || undefined}
+                  onPress={() => {
+                    mobileWorkspaceFrecencyStore.record(channel.id);
+                    workspace().spacesStore.followConversation(serverId, { channelId: channel.id });
+                    router.replace({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+                  }}
+                >
+                  <Typography.Paragraph weight="medium" numberOfLines={1}>
+                    {channel.name}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              );
+            })}
+          </SettingsSection>
+        )
+      ) : matchedPeople.length === 0 ? (
+        <SettingsNote>{t("workspace.search.noPeople")}</SettingsNote>
+      ) : (
+        <SettingsSection>
+          {matchedPeople.map((entry) =>
+            entry.kind === "agent" ? (
+              <SettingsRow
+                key={`agent:${entry.id}`}
+                leading={
+                  <BloubAvatarThumbnail
+                    agentId={entry.id}
+                    serverId={entry.serverId}
+                    seed={entry.avatarSeed}
+                    hue={entry.avatarHue}
+                    size={32}
+                  />
+                }
+                supportingText={t("workspace.search.agent")}
+                onPress={() => {
+                  const convId = agentDmConversationId(entry.id);
+                  mobileWorkspaceFrecencyStore.record(convId);
+                  workspace().spacesStore.followConversation(serverId, { agentId: entry.id });
+                  workspace().sidebarStore.reopenDm(serverId, convId);
+                  router.replace({ pathname: "/chat/[agentId]", params: { agentId: entry.id } });
+                }}
+              >
+                <Typography.Paragraph weight="medium" numberOfLines={1}>
+                  {entry.name}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : (
+              <SettingsRow
+                key={`person:${entry.id}`}
+                disabled={openingPersonId === entry.id || directory.isReader(entry.id)}
+                leading={
+                  <View className="size-8 items-center justify-center rounded-full bg-control">
+                    <User size={16} color={mutedColor} strokeWidth={2} />
+                  </View>
+                }
+                supportingText={
+                  entry.role === "owner" || entry.role === "admin"
+                    ? t("workspace.search.admin")
+                    : t("workspace.search.person")
+                }
+                onPress={directory.isReader(entry.id) ? undefined : () => void handleOpenPerson(entry.id)}
+              >
+                <Typography.Paragraph weight="medium" numberOfLines={1}>
+                  {entry.name}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ),
+          )}
+        </SettingsSection>
+      )}
+    </SheetScrollView>
+  );
+}

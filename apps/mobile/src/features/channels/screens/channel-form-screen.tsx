@@ -1,5 +1,14 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
-import { type AvatarHue, type ChannelDraft, type ChannelSummary, isChannelDraft } from "@openbot/contracts/ipc";
+import {
+  type AvatarHue,
+  CHANNEL_DESCRIPTION_LIMIT,
+  type ChannelDraft,
+  type ChannelSummary,
+  channelKind,
+  isChannelDraft,
+  slugChannelName,
+} from "@openbot/contracts/ipc";
+import { workspacePersonName } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
@@ -8,10 +17,14 @@ import Check from "lucide-react-native/icons/check";
 import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable } from "react-native";
-import { useCSSVariable } from "uniwind";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { ChannelDetailsScreen } from "@/features/channels/screens/channel-details-screen";
+import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
@@ -23,6 +36,7 @@ import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
+import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 import { toggleChannelMember } from "../model/channel-draft";
 import type { MobileChannelStore } from "../model/channel-store";
 
@@ -70,10 +84,11 @@ const MemberChoice = memo(function MemberChoice({
 
 export function ChannelFormScreen({ create = false }: { create?: boolean }) {
   const { t } = useText();
-  const params = useLocalSearchParams<{ serverId?: string; channelId?: string }>();
+  const params = useLocalSearchParams<{ serverId?: string; channelId?: string; initialName?: string }>();
   const workspace = useMobileWorkspaceReader();
   const [serverId] = useState(params.serverId ?? workspace().activeServer.id);
   const [channelId] = useState(() => (create ? `channel-${Crypto.randomUUID()}` : (params.channelId ?? "")));
+  const forkHost = workspace().isForkHost(serverId);
   const state = useChannels(serverId);
   const current = state.channels.find((channel) => channel.id === channelId);
   const last = useRef(current);
@@ -81,7 +96,23 @@ export function ChannelFormScreen({ create = false }: { create?: boolean }) {
   const online = useMobileWorkspaceSelector((current) =>
     current.servers.some((server) => server.id === serverId && server.state === "online"),
   );
+  if (!create && forkHost) {
+    return <ChannelDetailsScreen serverId={serverId} channelId={channelId} />;
+  }
   const available = state.supported && online && (create || Boolean(current));
+  if (create && forkHost) {
+    return (
+      <WorkspaceChannelCreateForm
+        key={`${serverId}:${channelId}`}
+        serverId={serverId}
+        channelId={channelId}
+        initialName={params.initialName ?? ""}
+        available={available}
+        channels={state.channels}
+        store={state.store}
+      />
+    );
+  }
   if (!create && !last.current)
     return (
       <SheetScrollView>
@@ -100,6 +131,325 @@ export function ChannelFormScreen({ create = false }: { create?: boolean }) {
       available={available}
       store={state.store}
     />
+  );
+}
+
+function WorkspaceChannelCreateForm({
+  serverId,
+  channelId,
+  initialName,
+  available,
+  channels,
+  store,
+}: {
+  serverId: string;
+  channelId: string;
+  initialName: string;
+  available: boolean;
+  channels: readonly ChannelSummary[];
+  store: MobileChannelStore;
+}) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const accent = String(useCSSVariable("--openbot-accent"));
+  const workspace = useMobileWorkspaceReader();
+  const agents = useMobileWorkspaceSelector((current) => current.agents);
+  const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === serverId));
+  const spaces = useServerSpaces(serverId);
+  const { activeMembers } = useServerMembers(serverId);
+
+  const [name, setName] = useState(initialName);
+  const [description, setDescription] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [spaceId, setSpaceId] = useState(() => spaces.currentSpaceId);
+  const [selectedPeopleIds, setSelectedPeopleIds] = useState<string[]>([]);
+  const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const lock = useRef(false);
+  const operation = useRef<{ signature: string; id: string } | null>(null);
+
+  const effectiveSpaceId = spaces.data.spaces.some((space) => space.id === spaceId) ? spaceId : spaces.currentSpaceId;
+
+  const slug = slugChannelName(name);
+  const nameTaken = useMemo(() => {
+    if (!slug) return false;
+    return channels.some(
+      (channel) => !channel.archived && channelKind(channel) === "channel" && channel.name.toLowerCase() === slug,
+    );
+  }, [channels, slug]);
+
+  const readerId = server?.membershipId ?? null;
+  const people = useMemo(
+    () =>
+      (activeMembers ?? [])
+        .filter((member) => member.membershipId !== readerId)
+        .map((member) => ({
+          id: member.membershipId,
+          name: workspacePersonName({ name: member.name, email: member.email }),
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name)),
+    [activeMembers, readerId],
+  );
+
+  const serverAgents = useMemo(() => {
+    const controller = workspace().spacesStore.controller(serverId);
+    return agents
+      .filter((agent) => agent.serverId === serverId)
+      .filter((agent) => !spaces.available || controller.agentSpace(agent.id) === effectiveSpaceId)
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }, [agents, effectiveSpaceId, serverId, spaces.available, workspace]);
+
+  // Drop selected agents that do not belong to the newly chosen space.
+  useEffect(() => {
+    if (!spaces.available) return;
+    const allowed = new Set(serverAgents.map((agent) => agent.id));
+    setSelectedAgentIds((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [serverAgents, spaces.available]);
+
+  const dirty =
+    name.trim().length > 0 ||
+    description.trim().length > 0 ||
+    isPrivate ||
+    selectedPeopleIds.length > 0 ||
+    selectedAgentIds.length > 0;
+  const valid = slug.length > 0 && !nameTaken;
+  const disabled = saving || !available || finished;
+
+  const [discarding, setDiscarding] = useState(false);
+  usePreventRemove(!discarding && !finished && (dirty || saving), ({ repeat }) => {
+    if (lock.current) return;
+    void haptics.notification("warning");
+    const text = currentText();
+    Alert.alert(text.t("mobile.channel.discard.title"), text.t("mobile.channel.discard.body"), [
+      { text: text.t("mobile.channel.discard.keepEditing"), style: "cancel" },
+      {
+        text: text.t("mobile.channel.discard.discard"),
+        style: "destructive",
+        onPress: () => {
+          setDiscarding(true);
+          repeat();
+        },
+      },
+    ]);
+  });
+
+  useEffect(() => {
+    if (!finished) return;
+    router.replace({ pathname: "/channel/[channelId]", params: { channelId, serverId } });
+  }, [finished, channelId, serverId]);
+
+  const togglePerson = useCallback((id: string) => {
+    setSelectedPeopleIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  }, []);
+
+  const toggleAgent = useCallback((id: string) => {
+    setSelectedAgentIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  }, []);
+
+  function submit() {
+    if (lock.current || disabled || !valid) return;
+    const signature = JSON.stringify({
+      slug,
+      description: description.trim(),
+      isPrivate,
+      effectiveSpaceId,
+      selectedPeopleIds,
+      selectedAgentIds,
+    });
+    if (operation.current?.signature !== signature) operation.current = { signature, id: Crypto.randomUUID() };
+    const operationId = operation.current.id;
+    lock.current = true;
+    setSaving(true);
+    setError(null);
+    void (async () => {
+      try {
+        const ws = workspace();
+        if (spaces.available) {
+          ws.spacesStore.notePlacedChannel(serverId, channelId, effectiveSpaceId);
+          await ws.spacesStore.act(serverId, { kind: "place-channel", spaceId: effectiveSpaceId, channelId });
+        }
+        await store.command(serverId, {
+          type: "create",
+          operationId,
+          channelId,
+          kind: "channel",
+          visibility: isPrivate ? "private" : "public",
+          name: slug,
+          ...(description.trim() ? { description: description.trim() } : {}),
+          humanMemberIds: selectedPeopleIds,
+          members: selectedAgentIds.map((agentId) => ({ agentId })),
+          leadAgentId: selectedAgentIds[0] ?? null,
+        });
+        if (spaces.available && effectiveSpaceId !== spaces.currentSpaceId) {
+          ws.spacesStore.selectSpace(serverId, effectiveSpaceId);
+        }
+        mobileWorkspaceFrecencyStore.record(channelId);
+        void haptics.notification("success");
+        operation.current = null;
+        setFinished(true);
+      } catch (cause) {
+        void haptics.notification("error");
+        setError(errorMessage(cause, t("workspace.create.failed")));
+      } finally {
+        lock.current = false;
+        setSaving(false);
+      }
+    })();
+  }
+
+  return (
+    <SheetScrollView
+      className="bg-sheet"
+      contentContainerClassName="gap-5 px-5 pt-5 pb-safe-offset-5"
+      keyboardDismissMode="interactive"
+      keyboardShouldPersistTaps="handled"
+    >
+      {isAndroid ? (
+        <AndroidHeaderButton
+          placement="left"
+          icon={X}
+          accessibilityLabel={t("common.close")}
+          disabled={saving}
+          onPress={() => {
+            void haptics.impact("soft");
+            router.back();
+          }}
+        />
+      ) : (
+        <Stack.Toolbar placement="left">
+          <Stack.Toolbar.Button
+            icon="xmark"
+            accessibilityLabel={t("common.close")}
+            disabled={saving}
+            onPress={() => {
+              void haptics.impact("soft");
+              router.back();
+            }}
+          >
+            {t("common.close")}
+          </Stack.Toolbar.Button>
+        </Stack.Toolbar>
+      )}
+      <SheetSaveAction
+        dirty={dirty}
+        canSave={valid && !disabled}
+        pending={saving}
+        label={t("workspace.create.create")}
+        onSave={submit}
+      />
+
+      <SheetFormField
+        label={t("workspace.create.name")}
+        placeholder={t("workspace.create.namePlaceholder")}
+        hint={nameTaken ? t("workspace.create.nameTaken", { name: slug }) : t("workspace.create.nameHint")}
+        appearance="soft"
+        value={name}
+        onChangeText={(value) => {
+          setName(value);
+          setError(null);
+        }}
+        editable={!disabled}
+        autoCapitalize="none"
+        autoCorrect={false}
+        maxLength={INPUT_LIMITS.agentName}
+      />
+
+      <SheetFormField
+        label={t("workspace.create.descriptionLabel")}
+        placeholder={t("workspace.create.descriptionPlaceholder")}
+        appearance="soft"
+        multiline
+        value={description}
+        onChangeText={setDescription}
+        editable={!disabled}
+        maxLength={CHANNEL_DESCRIPTION_LIMIT}
+      />
+
+      <SettingsSection footer={t("workspace.create.privateHint")}>
+        <SettingsRow disclosure={false}>
+          <SettingsSwitch
+            value={isPrivate}
+            disabled={disabled}
+            dark={theme === "dark"}
+            label={t("workspace.create.private")}
+            onValueChange={setIsPrivate}
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      {spaces.available && spaces.data.spaces.length > 1 ? (
+        <SettingsSection title={t("workspace.spaces.space")} footer={t("workspace.spaces.spaceHint")}>
+          <SettingsRow
+            disclosure={false}
+            trailing={
+              <SettingsPicker
+                value={effectiveSpaceId}
+                options={spaces.data.spaces.map((space) => ({ value: space.id, label: space.name }))}
+                enabled={!disabled}
+                dark={theme === "dark"}
+                label={t("workspace.spaces.space")}
+                onChange={setSpaceId}
+              />
+            }
+          >
+            <Typography.Paragraph>{t("workspace.spaces.space")}</Typography.Paragraph>
+          </SettingsRow>
+        </SettingsSection>
+      ) : null}
+
+      {people.length > 0 ? (
+        <SettingsSection title={t("workspace.picker.people")}>
+          {people.map((person) => {
+            const selected = selectedPeopleIds.includes(person.id);
+            return (
+              <SettingsRow
+                key={person.id}
+                disclosure={false}
+                checked={selected}
+                disabled={disabled}
+                trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+                onPress={() => togglePerson(person.id)}
+              >
+                <Typography.Paragraph>{person.name}</Typography.Paragraph>
+              </SettingsRow>
+            );
+          })}
+        </SettingsSection>
+      ) : null}
+
+      <SettingsSection title={t("workspace.picker.agents")}>
+        {serverAgents.map((agent) => (
+          <MemberChoice
+            key={agent.id}
+            id={agent.id}
+            name={agent.name}
+            serverId={agent.serverId}
+            avatarSeed={agent.avatarSeed}
+            avatarHue={agent.avatarHue}
+            selected={selectedAgentIds.includes(agent.id)}
+            disabled={disabled}
+            onToggle={toggleAgent}
+          />
+        ))}
+        {serverAgents.length === 0 ? (
+          <SettingsRow disclosure={false}>
+            <Typography.Paragraph>{t("mobile.channel.form.noAgents")}</Typography.Paragraph>
+          </SettingsRow>
+        ) : null}
+      </SettingsSection>
+
+      {!available ? <Typography.Paragraph>{t("mobile.channel.form.unavailable")}</Typography.Paragraph> : null}
+      {error ? (
+        <Typography.Paragraph accessibilityRole="alert" className="text-danger-text">
+          {error}
+        </Typography.Paragraph>
+      ) : null}
+    </SheetScrollView>
   );
 }
 

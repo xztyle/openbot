@@ -1,5 +1,5 @@
 import { acceptDevelopmentConnectLink } from "@/features/auth/model/development-connect-link";
-import { redirectIncomingLink } from "@/features/links/model/incoming-links";
+import { isWorkspaceIncomingLink, redirectIncomingLink } from "@/features/links/model/incoming-links";
 import { isLiveActivityLink, liveActivityRoute } from "@/features/live-activity/model/live-activity-link";
 import { isMessagingInstallReturn } from "@/features/servers/model/connectors";
 import { isIncomingShareLink } from "@/features/share/model/share-link";
@@ -13,6 +13,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
   try {
     if (isLiveActivityLink(path)) return liveActivityRoute(path, initial);
     if (isIncomingShareLink(path)) return "/incoming-share";
+    if (isWorkspaceIncomingLink(path)) return redirectIncomingLink(path);
     return redirectIncomingLink(path);
   } catch {
     return "/incoming-link";

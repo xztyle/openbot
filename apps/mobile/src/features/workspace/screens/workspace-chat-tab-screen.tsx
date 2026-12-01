@@ -29,13 +29,15 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import BellOff from "lucide-react-native/icons/bell-off";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Compass from "lucide-react-native/icons/compass";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Hash from "lucide-react-native/icons/hash";
 import Lock from "lucide-react-native/icons/lock";
 import Moon from "lucide-react-native/icons/moon";
+import SquarePen from "lucide-react-native/icons/square-pen";
 import Star from "lucide-react-native/icons/star";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, FlatList, Pressable, View, type ViewInstance } from "react-native";
+import { Alert, FlatList, Pressable, ScrollView, View, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
@@ -71,6 +73,7 @@ import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 
 const EMPTY_DRAFTS: ReadonlySet<string> = new Set();
 
@@ -479,6 +482,7 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
   };
 
   const handleOpen = () => {
+    mobileWorkspaceFrecencyStore.record(conversationId);
     if (agent) {
       workspace().sidebarStore.reopenDm(serverId, conversationId);
       router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
@@ -609,6 +613,10 @@ export function WorkspaceChatTabScreen() {
 
   const hasSelectedServer = servers.some((server) => server.id === serverId);
   const online = showsOnline(activeServer);
+  const forkHost = workspace().isForkHost(serverId);
+  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const iconColor = String(foreground);
+  const mutedColor = String(muted);
   const showLoader =
     (serverDirectoryState === "loading" && servers.length === 0) ||
     (hasSelectedServer && activeServer.initialConnectionPending);
@@ -847,8 +855,34 @@ export function WorkspaceChatTabScreen() {
     [serverId, workspace],
   );
 
-  const overflowActions = useMemo<MenuAction[]>(
-    () => [
+  const overflowActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [
+      {
+        id: "jump-to",
+        title: t("workspace.app.switcher.title"),
+        image: "arrow.uturn.forward",
+      },
+      {
+        id: "new-message",
+        title: t("workspace.sidebar.newMessage"),
+        image: "square.and.pencil",
+      },
+    ];
+    if (channelsState.supported) {
+      actions.push({
+        id: "browse-channels",
+        title: t("workspace.app.menu.browseChannels"),
+        image: "list.bullet",
+      });
+    }
+    if (forkHost) {
+      actions.push({
+        id: "workspace-search",
+        title: t("workspace.app.menu.search"),
+        image: "magnifyingglass",
+      });
+    }
+    actions.push(
       {
         id: "mark-all-read",
         title: t("workspace.app.menu.markAllRead"),
@@ -860,9 +894,9 @@ export function WorkspaceChatTabScreen() {
         title: t("workspace.sidebar.section.new"),
         image: "folder.badge.plus",
       },
-    ],
-    [hasUnreadInSpace, markingAllRead, online, t],
-  );
+    );
+    return actions;
+  }, [channelsState.supported, forkHost, hasUnreadInSpace, markingAllRead, online, t]);
 
   const customSections = sidebar.prefs.sections ?? [];
   const hasAnyConversations = channelRows.length > 0 || directRows.length > 0;
@@ -920,14 +954,102 @@ export function WorkspaceChatTabScreen() {
   return (
     <View className="flex-1 bg-background">
       <SpaceHeaderBar
-        onSearch={search.openSearch}
+        onSearch={() => {
+          if (forkHost) {
+            router.push({ pathname: "/workspace-search", params: { serverId } });
+          } else {
+            search.openSearch();
+          }
+        }}
+        trailing={
+          hasSelectedServer ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.sidebar.newMessage")}
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/new-message", params: { serverId } });
+              }}
+              hitSlop={6}
+              className="size-10 items-center justify-center rounded-full bg-control/80"
+              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+            >
+              <SquarePen size={17} color={iconColor} strokeWidth={2} />
+            </Pressable>
+          ) : undefined
+        }
         overflowActions={overflowActions}
         onOverflowAction={(actionId) => {
-          if (actionId === "mark-all-read") void handleMarkSpaceAllRead();
+          if (actionId === "jump-to") router.push({ pathname: "/jump-to", params: { serverId } });
+          else if (actionId === "new-message") router.push({ pathname: "/new-message", params: { serverId } });
+          else if (actionId === "browse-channels") router.push({ pathname: "/browse-channels", params: { serverId } });
+          else if (actionId === "workspace-search")
+            router.push({ pathname: "/workspace-search", params: { serverId } });
+          else if (actionId === "mark-all-read") void handleMarkSpaceAllRead();
           else if (actionId === "new-section")
             router.push({ pathname: "/section-form", params: { serverId, mode: "workspace" } });
         }}
       />
+
+      {listReady && hasSelectedServer ? (
+        <View className="border-b border-grouped-border/40 py-2">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="flex-row items-center gap-2 px-4"
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.app.switcher.jump")}
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/jump-to", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <Compass size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.app.switcher.jump")}
+              </Typography.Paragraph>
+            </Pressable>
+
+            {channelsState.supported ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.app.menu.browseChannels")}
+                onPress={() => {
+                  void haptics.impact("soft");
+                  router.push({ pathname: "/browse-channels", params: { serverId } });
+                }}
+                className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Hash size={14} color={mutedColor} strokeWidth={2} />
+                <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                  {t("workspace.app.menu.browseChannels")}
+                </Typography.Paragraph>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.sidebar.newMessage")}
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/new-message", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <SquarePen size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.sidebar.newMessage")}
+              </Typography.Paragraph>
+            </Pressable>
+          </ScrollView>
+        </View>
+      ) : null}
 
       <HomeSearchList search={search} barHeight={0}>
         {!listReady ? null : !hasAnyConversations && online ? (

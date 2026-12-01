@@ -64,6 +64,7 @@ import { useAgentFailedTurn, useUnreadAgentIds } from "@/features/workspace/comp
 import { useServerSidebar, useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -614,7 +615,7 @@ export function WorkspaceChatTabScreen() {
 
   const hasSelectedServer = servers.some((server) => server.id === serverId);
   const online = showsOnline(activeServer);
-  const forkHost = workspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
   const iconColor = String(foreground);
   const mutedColor = String(muted);

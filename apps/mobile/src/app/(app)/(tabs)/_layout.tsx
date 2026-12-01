@@ -15,7 +15,7 @@ export default function WorkspaceTabsLayout() {
   const decisionQueue = useDecisionQueue(activeServer.id, { poll: false });
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
 
-  const needsYouCount = decisionQueue.here.length;
+  const needsYouCount = decisionQueue.all.length;
 
   const currentUnread = unreadSummary.bySpace[spaces.currentSpaceId];
   const chatBadge =

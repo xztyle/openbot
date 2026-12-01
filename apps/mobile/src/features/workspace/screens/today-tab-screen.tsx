@@ -39,8 +39,8 @@ import { selectLiveState } from "@/features/workspace/components/use-live-worksp
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -91,7 +91,6 @@ export function TodayTabScreen() {
   const { t, format } = useText();
   const insets = useSafeAreaInsets();
   const { session } = useMobileSession();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const agents = useMobileWorkspaceSelector((current) => current.agents);
@@ -105,7 +104,7 @@ export function TodayTabScreen() {
 
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
 
   // Clock ticks every minute so greeting and date stay current across days.

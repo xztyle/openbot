@@ -22,7 +22,7 @@ import Inbox from "lucide-react-native/icons/inbox";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Send from "lucide-react-native/icons/send";
 import SquarePen from "lucide-react-native/icons/square-pen";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -36,6 +36,7 @@ import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useUnreadAgentIds } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -112,7 +113,7 @@ export function InboxTabScreen() {
 
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
-  const forkHost = workspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const drafts = useWorkspaceDrafts(serverId);
 
   const requestedSection = Array.isArray(params.section) ? params.section[0] : params.section;

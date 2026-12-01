@@ -35,7 +35,7 @@ import Lock from "lucide-react-native/icons/lock";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Plus from "lucide-react-native/icons/plus";
 import Sparkles from "lucide-react-native/icons/sparkles";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";

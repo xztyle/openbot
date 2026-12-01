@@ -29,8 +29,8 @@ import {
 } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -127,7 +127,6 @@ export interface DecisionQueueHandle {
 export function useDecisionQueue(serverId: string, options: UseDecisionQueueOptions = {}): DecisionQueueHandle {
   const { poll = true, requireFocus = true } = options;
   const { t, format, sourceText: localizeSourceText } = useText();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const server = useMobileWorkspaceSelector((workspace) =>
@@ -154,7 +153,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   const hiddenKeys = useSyncExternalStore(dismissSet.subscribe, selectHiddenKeys);
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const isOwner = server?.role === "owner";
 

@@ -1,10 +1,9 @@
 import { hostWorkspaceSettingsCalls } from "@openbot/team-client/host-feature-clients";
 import { useEffect } from "react";
 import { type AtelierThemeId, setWorkspaceTheme } from "@/features/settings/model/appearance";
-import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -28,14 +27,11 @@ export function notifyWorkspaceThemeChanged(serverId: string, theme: AtelierThem
  * Classic (non-fork) hosts keep the default OpenBot light/dark theme.
  */
 export function WorkspaceThemeSync() {
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((workspace) => workspace.activeServer);
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
-  // Subscribe to spaces state so `isForkHost` re-evaluates as soon as server capabilities load.
-  useServerSpaces(serverId);
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
 
   useEffect(() => {
     activeSyncedServerId = serverId;

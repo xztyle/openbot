@@ -30,10 +30,7 @@ import { ServerAvatar } from "@/features/servers/components/server-avatar";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
-import {
-  useMobileWorkspaceReader,
-  useMobileWorkspaceSelector,
-} from "@/features/workspace/context/mobile-workspace-context";
+import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { serverStatusLabel } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
 
@@ -46,14 +43,13 @@ export function MoreTabScreen() {
   const { t } = useText();
   const insets = useSafeAreaInsets();
   const { openDrawer } = useAppDrawer();
-  const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const canUseTasks = useMobileWorkspaceSelector((current) => current.canUseTasks);
   const spaces = useServerSpaces(activeServer.id);
   const muted = String(useThemeColor("muted"));
 
   const serverId = activeServer.id;
-  const forkHost = workspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const tasksSupported = canUseTasks(serverId);
   const statusText = serverStatusLabel(activeServer, t);
   const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];

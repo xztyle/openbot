@@ -652,6 +652,8 @@ export interface MobileWorkspaceContextValue {
   spacesStore: MobileSpacesStore;
   /** Per-server synced workspace sidebar store (`workspace-sidebar-v1`). */
   sidebarStore: MobileSidebarStore;
+  /** Reactive capability lists per server so hooks update when a host finishes negotiating. */
+  capabilitiesByServer: ReadonlyMap<string, readonly string[]>;
   /** Whether a server advertised `capability`. */
   hasServerCapability: (serverId: string, capability: string) => boolean;
   /** Whether a server advertised `fork-host-v1`. */
@@ -732,7 +734,8 @@ type MobileWorkspaceStateKey =
   | "canManageAgentHostSettings"
   | "canManageProviderAccounts"
   | "canManageSharedTables"
-  | "canPublishAgent";
+  | "canPublishAgent"
+  | "capabilitiesByServer";
 
 /**
  * The workspace data, and the checks that a component calls while it renders. A change renders

@@ -32,7 +32,7 @@ import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import Send from "lucide-react-native/icons/send";
 import Sunrise from "lucide-react-native/icons/sunrise";
 import Target from "lucide-react-native/icons/target";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, useRef, useState } from "react";

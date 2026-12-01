@@ -38,7 +38,7 @@ import Check from "lucide-react-native/icons/check";
 import Pin from "lucide-react-native/icons/pin";
 import Plug from "lucide-react-native/icons/plug";
 import Plus from "lucide-react-native/icons/plus";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import UserMinus from "lucide-react-native/icons/user-minus";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";

@@ -17,10 +17,7 @@ import { useAppDrawer } from "@/features/servers/components/app-drawer-shell";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
-import {
-  useMobileWorkspaceReader,
-  useMobileWorkspaceSelector,
-} from "@/features/workspace/context/mobile-workspace-context";
+import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
@@ -59,7 +56,6 @@ export function SpaceHeaderBar({
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
   const { openDrawer } = useAppDrawer();
-  const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const spaces = useServerSpaces(activeServer.id);
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
@@ -69,7 +65,7 @@ export function SpaceHeaderBar({
   const mutedColor = String(muted);
 
   const online = showsOnline(activeServer);
-  const forkHost = workspace().isForkHost(activeServer.id);
+  const forkHost = useIsForkHost(activeServer.id);
   const isAdmin = canAdministerServer(activeServer.role);
   const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];
   const spaceLabel = spaces.available && currentSpace ? currentSpace.name : activeServer.name;

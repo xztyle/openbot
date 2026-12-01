@@ -114,7 +114,7 @@ import {
 } from "@/features/workspace/context/server-recovery-countdown";
 import { useConversationReads } from "@/features/workspace/context/use-conversation-reads";
 import { useServerOrder } from "@/features/workspace/context/use-server-order";
-import { WorkspaceContexts } from "@/features/workspace/context/workspace-store";
+import { useMobileWorkspaceSelector, WorkspaceContexts } from "@/features/workspace/context/workspace-store";
 import { reduceAgentActivity } from "@/features/workspace/model/agent-activity";
 import {
   agentAvatarDataUrl,
@@ -254,12 +254,25 @@ function withoutKeys<T>(record: Record<string, T>, keys: ReadonlySet<string>): R
     : record;
 }
 
+export function useIsForkHost(serverId?: string): boolean {
+  return useMobileWorkspaceSelector((current) => {
+    const targetId = serverId ?? current.activeServer.id;
+    return (
+      Boolean(current.capabilitiesByServer.get(targetId)?.includes(FORK_HOST_CAPABILITY)) ||
+      current.isForkHost(targetId)
+    );
+  });
+}
+
 export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const { session, sessionScope } = useMobileSession();
   const queryClient = useQueryClient();
   useEffect(() => () => queryClient.removeQueries({ queryKey: queryKeys.chatQueue() }), [queryClient]);
   const presenceSignatures = useRef(new Map<string, string>());
   const [memberCountByServer, setMemberCountByServer] = useState<Readonly<Record<string, number>>>({});
+  const [capabilitiesByServer, setCapabilitiesByServer] = useState<ReadonlyMap<string, readonly string[]>>(
+    () => new Map(),
+  );
   if (!session) throw new Error("MobileWorkspaceProvider requires a signed-in mobile session.");
   const queryScope = useMemo<QueryScope>(
     () => [session.apiUrl, session.user.id, sessionScope],
@@ -829,6 +842,11 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         throw new Error(sourceText("error.remote.mobileUpdateRequired"));
       }
       serverCapabilities.current.set(serverId, compatibility.capabilities);
+      setCapabilitiesByServer((current) => {
+        const next = new Map(current);
+        next.set(serverId, compatibility.capabilities);
+        return next;
+      });
       channelStore.configure(serverId, compatibility.capabilities);
       void channelStore.refresh(serverId);
       if (hasCapability(serverCapabilities.current, serverId, FORK_HOST_CAPABILITY)) {
@@ -2030,6 +2048,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       canManageAgentHostSettings: (serverId) => administers(serverId, AGENT_HOST_SETTINGS_CAPABILITY),
       canPublishAgent: (serverId) => administers(serverId, AGENT_PUBLISH_CAPABILITY),
       canManageProviderAccounts: (serverId) => administers(serverId, PROVIDER_ACCOUNTS_CAPABILITY),
+      capabilitiesByServer,
     };
   }, [
     hostRequests,
@@ -2049,8 +2068,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     hiddenChannelIds,
     hostHiddenIds,
     supportsPushNotifications,
+    capabilitiesByServer,
   ]);
-  const value = useMemo<MobileWorkspaceContextValue>(() => ({ ...state, ...actions }), [state, actions]);
+  const value = useMemo<MobileWorkspaceContextValue>(() => ({ ...actions, ...state }), [state, actions]);
 
   return (
     <WorkspaceContexts value={value} actions={actions}>

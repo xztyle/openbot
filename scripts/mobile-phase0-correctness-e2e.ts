@@ -79,13 +79,15 @@ try {
     ];
 
     const projected = projectChatMessages(messages);
-    const markers = projected.filter((row) => row.kind === "system-marker");
+    // Background markers fold into a "background-fold" row since the chat folds (mobile Wave 4).
+    const rows = projected.flatMap((row) => (row.kind === "background-fold" ? [row, ...row.items] : [row]));
+    const markers = rows.filter((row) => row.kind === "system-marker");
     assert.equal(markers.length, 3, `Expected 3 system markers, got ${markers.length}.`);
     assert.deepEqual(
       markers.map((row) => row.marker.kind),
       ["system-notice", "event-check", "memory-changes"],
     );
-    const cancelled = projected.find((row) => row.kind === "message" && row.id === "m-cancelled");
+    const cancelled = rows.find((row) => row.kind === "message" && row.id === "m-cancelled");
     assert.ok(cancelled && cancelled.kind === "message" && cancelled.cancelled, "Cancelled user message not marked.");
     return { markers: markers.length, cancelled: true };
   });
@@ -108,7 +110,8 @@ try {
         text: `See card below [card:${cardId}]`,
       }),
     };
-    const projectedChannel = projectChannelMessages([channelEntry], "owner-1");
+    // Since the chat dividers (mobile Wave 4) a day divider row comes before the message.
+    const projectedChannel = projectChannelMessages([channelEntry], "owner-1").filter((row) => row.kind === "message");
     assert.equal(projectedChannel.length, 1);
     const first = projectedChannel[0];
     assert.ok(first && first.kind === "message");

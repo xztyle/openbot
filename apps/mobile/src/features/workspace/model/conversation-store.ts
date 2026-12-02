@@ -41,6 +41,39 @@ export class MobileConversationStore {
     return Boolean(this.#listeners.get(agentId)?.size);
   }
 
+  /** The chats that a screen shows now. */
+  observedIds(): string[] {
+    return [...this.#listeners.keys()];
+  }
+
+  /** The chats that the phone keeps: the ones that a screen shows, then the last closed ones. */
+  keptIds(): string[] {
+    return [...new Set([...this.#listeners.keys(), ...[...this.#closedOrder].reverse()])].filter((id) =>
+      this.#entries.has(id),
+    );
+  }
+
+  /**
+   * Shows the messages of the local copy for a chat that the phone does not have yet. The chat is
+   * not up to date, so it reads its latest page when it opens or when the server connects. Revision
+   * 0 lets every host page and event replace the copy. No older page loads from the copy.
+   */
+  seed(page: ConversationPage) {
+    if (this.#entries.has(page.agentId)) return;
+    this.#publish(page.agentId, {
+      agentId: page.agentId,
+      threadId: page.threadId,
+      activeTurnId: null,
+      revision: 0,
+      messages: page.messages,
+      references: page.references,
+      pageInfo: { hasOlder: false, olderCursor: null },
+      olderLoading: false,
+      olderError: false,
+      detached: false,
+    });
+  }
+
   /** True when the chat holds the latest messages and the connection has not stopped since they loaded. */
   isUpToDate(agentId: string) {
     return this.#upToDate.has(agentId) && this.get(agentId)?.detached === false;

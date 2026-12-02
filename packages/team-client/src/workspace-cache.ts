@@ -9,7 +9,7 @@
  * (`localStorage` on the web), passed in, so this module needs no DOM.
  */
 
-import { type DynamicRecord, isDynamicRecord, isNumber } from "@openbot/contracts/runtime-values";
+import { type DynamicRecord, isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 
 /** The storage the copy lives in. Every call may throw (storage blocked or full): the copy is optional. */
 export interface WorkspaceCacheStorage {
@@ -37,11 +37,14 @@ interface StoredCopy<T> {
 
 const key = (accountId: string) => `${PREFIX}${accountId}`;
 
-/** The copy of this account for `hostId`, or null. A copy for another server, or an old one, is removed. */
+/**
+ * The copy of this account for `hostId`, or null. An old copy is removed. A null `hostId` takes the
+ * copy of any server: the caller checks the server that the data names.
+ */
 export function readWorkspaceCache<T>(
   storage: WorkspaceCacheStorage,
   accountId: string,
-  hostId: string,
+  hostId: string | null,
   /** Checks the stored data and gives the copy; it throws when the data is not a `T`. */
   decode: (data: DynamicRecord) => T,
   now = Date.now(),
@@ -60,7 +63,7 @@ export function readWorkspaceCache<T>(
       storage.removeItem(key(accountId));
       return null;
     }
-    if (value.hostId !== hostId) return null;
+    if (!isString(value.hostId) || (hostId !== null && value.hostId !== hostId)) return null;
     // The copy is this module's own writing of a `T`, read back from the device's storage. The
     // caller checks the fields it draws before it shows them.
     return { data: decode(value.data), savedAt: value.savedAt };

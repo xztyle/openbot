@@ -211,6 +211,20 @@ export class MobileChannelStore {
   dispose() {
     for (const id of this.entries.keys()) this.remove(id);
   }
+  /** True while a screen shows a channel or a thread of this server. */
+  isObserving(serverId: string) {
+    const entry = this.entries.get(serverId);
+    return Boolean(entry && (entry.observed.size > 0 || entry.observedThreads.size > 0));
+  }
+  /**
+   * Shows the channel list of the local copy until the host list answers. It does nothing when the
+   * phone already has a list. The list stays not `listed`, so a wait for the host list still waits.
+   */
+  seed(serverId: string, channels: ChannelSummary[]) {
+    const entry = this.entry(serverId);
+    if (entry.state.listed || entry.state.channels.length > 0) return;
+    this.publish(entry, { channels });
+  }
   observe(serverId: string, channelId: string) {
     const entry = this.entry(serverId);
     entry.observed.set(channelId, (entry.observed.get(channelId) ?? 0) + 1);

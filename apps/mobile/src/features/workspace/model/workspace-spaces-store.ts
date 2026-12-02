@@ -1,4 +1,4 @@
-import type { WorkspaceSpaceAction, WorkspaceSpaceActionResult } from "@openbot/contracts/ipc";
+import type { WorkspaceSpaceAction, WorkspaceSpaceActionResult, WorkspaceSpaces } from "@openbot/contracts/ipc";
 import type { TeamChannelsApi } from "@openbot/team-client/team-api-requests";
 import {
   createWorkspaceSpacesController,
@@ -121,6 +121,11 @@ export class MobileSpacesStore {
 
   load(serverId: string): Promise<void> {
     return this.controller(serverId).load();
+  }
+
+  /** Shows the spaces of the local copy until the host answers. */
+  seed(serverId: string, data: WorkspaceSpaces): void {
+    this.controller(serverId).seed(data);
   }
 
   applyHostEvent(serverId: string): Promise<void> {

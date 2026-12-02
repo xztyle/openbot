@@ -278,6 +278,7 @@ export function ConnectedScreen() {
   const serverDirectoryError = useMobileWorkspaceSelector((current) => current.serverDirectoryError);
   const serverDirectoryState = useMobileWorkspaceSelector((current) => current.serverDirectoryState);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
+  const showingCopy = useMobileWorkspaceSelector((current) => current.showingCopy);
   const [collapsedByServer, setCollapsedByServer] = useState<Record<string, ReadonlySet<string>>>({});
   const collapsedSectionIds = collapsedByServer[activeServer.id];
   const channels = useChannels(activeServer.id);
@@ -296,7 +297,7 @@ export function ConnectedScreen() {
   const showsPlanLimits = hasSelectedServer && planLimits.rows.length > 0;
   const showLoader =
     (serverDirectoryState === "loading" && servers.length === 0) ||
-    (hasSelectedServer && activeServer.initialConnectionPending);
+    (hasSelectedServer && activeServer.initialConnectionPending && !showingCopy);
   // The list comes in as the loader starts to roll up, so the two overlap instead of waiting in turn.
   const listReady = !showLoader && !isLoaderPresent;
   // A new account gets the first-run flow in place of the empty home. The flow shows its own

@@ -82,6 +82,11 @@ export interface WorkspaceSpacesController {
   noteKnownIds(agentIds: readonly string[], channelIds: readonly string[]): void;
   /** Serialized host read; coalesces concurrent calls into one trailing re-run. */
   load(): Promise<void>;
+  /**
+   * Shows the spaces of the device's local copy before the host answers. It does nothing after a
+   * host answer. The next `load` replaces the copy.
+   */
+  seed(data: WorkspaceSpaces): void;
   /** Sends a space mutation, applies the answer, and follows with a serialized refresh. */
   act(action: WorkspaceSpaceAction): Promise<WorkspaceSpaceActionResult>;
   /** Clears host state back to the initial unsettled synthetic General snapshot. */
@@ -231,6 +236,14 @@ export function createWorkspaceSpacesController(options: WorkspaceSpacesControll
     }
   }
 
+  function seed(data: WorkspaceSpaces): void {
+    if (hostData || settled) return;
+    hostData = data;
+    available = data.spaces.length > 0;
+    rebuildMaps();
+    publish();
+  }
+
   async function act(action: WorkspaceSpaceAction): Promise<WorkspaceSpaceActionResult> {
     const send = options.act;
     if (!send) throw new Error(sourceText("error.team.workspaceUnsupported"));
@@ -365,6 +378,7 @@ export function createWorkspaceSpacesController(options: WorkspaceSpacesControll
     notePlacedChannel,
     noteKnownIds,
     load,
+    seed,
     act,
     reset,
     subscribe: (listener) => {

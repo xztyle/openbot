@@ -41,6 +41,28 @@ interface RemoteTeamBridgeProps extends RemoteTeamPeerActions {
  */
 const KNOWN_COMMAND_LIMIT = 1_000;
 
+/**
+ * The Signal address of the last ticket, in the storage of this page. The first connect after a
+ * start of the app opens its Signal socket while the account service makes the ticket.
+ */
+const SIGNAL_URL_KEY = "openbot.mobile.signal-url";
+const signalUrlStore = {
+  read(): string | null {
+    try {
+      return window.localStorage.getItem(SIGNAL_URL_KEY);
+    } catch {
+      return null;
+    }
+  },
+  write(url: string): void {
+    try {
+      window.localStorage.setItem(SIGNAL_URL_KEY, url);
+    } catch {
+      // The address helps only the next start.
+    }
+  },
+};
+
 export default function RemoteTeamBridge({
   ref,
   active,
@@ -62,7 +84,7 @@ export default function RemoteTeamBridge({
     },
   };
   const runtime = useRef<ReturnType<typeof createRemoteTeamPeer> | null>(null);
-  if (!runtime.current) runtime.current = createRemoteTeamPeer(actions);
+  if (!runtime.current) runtime.current = createRemoteTeamPeer(actions, { signalUrlStore });
   const peer = runtime.current;
   if (!browserView.current)
     browserView.current = createBrowserViewBridge(
@@ -123,8 +145,21 @@ export default function RemoteTeamBridge({
   }, [onReady]);
 
   useEffect(() => {
+    // The phone can stop this page before the change to inactive arrives, and then send both
+    // changes at the return. A heartbeat check that is far past its time shows that stop: the peer
+    // fails now, so the native side connects again at once and does not wait on a dead path.
+    peer.pageResumed();
     peer.setActive(active);
   }, [active, peer]);
+
+  // The page shows again after the phone stopped it, such as after a lock of the screen.
+  useEffect(() => {
+    const resumed = () => {
+      if (!document.hidden) peer.pageResumed();
+    };
+    document.addEventListener("visibilitychange", resumed);
+    return () => document.removeEventListener("visibilitychange", resumed);
+  }, [peer]);
 
   // The WebView has no network details, but it sends `online` when the phone gets a network again.
   useEffect(() => {

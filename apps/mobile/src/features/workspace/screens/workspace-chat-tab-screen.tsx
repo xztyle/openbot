@@ -852,6 +852,7 @@ export function WorkspaceChatTabScreen() {
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
   const serverDirectoryState = useMobileWorkspaceSelector((current) => current.serverDirectoryState);
+  const showingCopy = useMobileWorkspaceSelector((current) => current.showingCopy);
 
   const serverId = activeServer.id;
   const spaces = useServerSpaces(serverId);
@@ -880,7 +881,7 @@ export function WorkspaceChatTabScreen() {
   const mutedColor = String(useThemeColor("muted"));
   const showLoader =
     (serverDirectoryState === "loading" && servers.length === 0) ||
-    (hasSelectedServer && activeServer.initialConnectionPending);
+    (hasSelectedServer && activeServer.initialConnectionPending && !showingCopy);
   const listReady = !showLoader && !isLoaderPresent;
 
   useScreenLoadingLabel(

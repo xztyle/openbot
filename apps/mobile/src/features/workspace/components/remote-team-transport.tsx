@@ -30,6 +30,7 @@ import { supportLog, supportLogUrl } from "@/features/support/model/support-log"
 import { InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { referencedError } from "@/features/workspace/model/referenced-error";
 import {
+  BACKGROUND_READS_HOLD_MS,
   BACKGROUND_READS_IN_FLIGHT,
   createRequestLimiter,
   isBackgroundRead,
@@ -51,6 +52,11 @@ export interface RemoteTeamTransportRef {
     /** Hears the fraction of the uploaded file sent so far, from 0 to 1. */
     onUploadProgress?: (fraction: number) => void,
   ): Promise<T>;
+  /**
+   * The background reads (`request-lanes.ts`) wait until `until` ends, at most
+   * `BACKGROUND_READS_HOLD_MS`, so the reads of the open chat go first on the ordered channel.
+   */
+  holdBackgroundReads(until: Promise<unknown>): void;
   /** Null until the peer page is ready for views. Events of a closed view are dropped. */
   openBrowserView(
     options: Omit<BrowserViewBridgeOpen, "viewId">,
@@ -124,6 +130,8 @@ export const RemoteTeamTransport = memo(
     const backgroundReads = useRef<ReturnType<typeof createRequestLimiter> | null>(null);
     backgroundReads.current ??= createRequestLimiter(BACKGROUND_READS_IN_FLIGHT);
     const backgroundLane = backgroundReads.current;
+    /** The background reads go when this ends. See `holdBackgroundReads`. */
+    const backgroundHold = useRef<Promise<void>>(Promise.resolve());
 
     const viewListeners = useRef(new Map<string, (event: BrowserViewBridgeEvent) => void>());
     const sendViewCommand = useCallback((command: BrowserViewBridgeCommand) => {
@@ -196,7 +204,9 @@ export const RemoteTeamTransport = memo(
           const started = Date.now();
           const timeoutMs = remoteWorkspaceReadTimeout(method, path);
           const send = () => enqueue({ type: "request", method, path, body, upload, timeoutMs }, onUploadProgress);
-          const result = await (isBackgroundRead(method, path) ? backgroundLane(send) : send());
+          const background = isBackgroundRead(method, path);
+          if (background) await backgroundHold.current;
+          const result = await (background ? backgroundLane(send) : send());
           // Method, path, status and time only. Never the body or the upload.
           const request = `${hostIdRef.current ?? "unknown server"} ${method} ${supportLogUrl(path)}`;
           const time = `(${Date.now() - started} ms)`;
@@ -224,6 +234,19 @@ export const RemoteTeamTransport = memo(
               referenceFrom("http", result.status),
             );
           return decode(result.body);
+        },
+        holdBackgroundReads: (until) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const limit = new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, BACKGROUND_READS_HOLD_MS);
+          });
+          backgroundHold.current = Promise.race([
+            until.then(
+              () => undefined,
+              () => undefined,
+            ),
+            limit,
+          ]).finally(() => clearTimeout(timer));
         },
         openBrowserView: (options, listener) => {
           const viewId = Crypto.randomUUID();

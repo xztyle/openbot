@@ -27,6 +27,7 @@ import {
 import { cancelNeedsYouReminders } from "@/features/needs-you/model/needs-you-reminders";
 import { deleteAgentAvatars } from "@/features/workspace/model/agent-avatar-cache";
 import { type QueryScope, queryKeys } from "@/features/workspace/model/query-keys";
+import { clearMobileWorkspaceCopy } from "@/features/workspace/model/workspace-copy";
 import { queryClient } from "@/shared/lib/query-client";
 import { untilForeground } from "@/shared/lib/until-foreground";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
@@ -65,6 +66,8 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
       queryClient.removeQueries({ queryKey: queryKeys.hostedServerPlans() });
     }
     mobileAnalytics.setUser(session?.user ?? null);
+    // A signed-out phone shows no workspace of the last account at the next start.
+    if (session === null && sessionRef.current !== null) clearMobileWorkspaceCopy(null);
     sessionRef.current = session;
     setSessionState(session);
   }, []);

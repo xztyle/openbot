@@ -12,6 +12,12 @@ const BACKGROUND_READS: readonly { method: string; route: RegExp }[] = [
   { method: "GET", route: /^\/v1\/agents\/[^/]+\/(avatar|routines|routines\/[^/]+\/runs)$/ },
 ];
 
+/**
+ * The longest time that the background reads of a connection wait for the open chat's page. A chat
+ * that takes longer does not hold the rest of the screen.
+ */
+export const BACKGROUND_READS_HOLD_MS = 2_500;
+
 /** The background reads that one server has sent and that have no answer yet. */
 export const BACKGROUND_READS_IN_FLIGHT = 2;
 

@@ -273,6 +273,11 @@ export interface MobileWorkspaceContextValue {
   teamDirectory: RemoteTeamDirectoryClient;
   serverDirectoryState: MobileServerDirectoryState;
   serverDirectoryError: string | null;
+  /**
+   * The selected server shows the local copy of the last start (`workspace-copy.ts`) while it
+   * connects. False after its first load, and on any other server.
+   */
+  showingCopy: boolean;
   agents: MobileAgent[];
   activeServer: MobileServer;
   activeAgents: MobileAgent[];
@@ -699,6 +704,7 @@ type MobileWorkspaceStateKey =
   | "memberCountByServer"
   | "serverDirectoryState"
   | "serverDirectoryError"
+  | "showingCopy"
   | "agents"
   | "activeServer"
   | "activeAgents"

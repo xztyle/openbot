@@ -210,6 +210,10 @@ export function useVoiceDictation({
   useEffect(() => {
     onDraftRef.current = onDraft;
   });
+  const enabledRef = useRef(enabled);
+  useEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
 
   const update = useCallback((next: DictationPhase) => {
     phaseRef.current = next;
@@ -292,7 +296,7 @@ export function useVoiceDictation({
   const start = useCallback(
     (base: string): boolean => {
       const module = speechRecognition;
-      if (!module || !available || owner || phaseRef.current !== "idle") return false;
+      if (!enabled || !module || !available || owner || phaseRef.current !== "idle") return false;
       owner = id;
       const current: DictationSession = {
         base,
@@ -307,9 +311,10 @@ export function useVoiceDictation({
       };
       session.current = current;
       update("starting");
-      // A cancel, or a cancel and a new press, can happen during either wait.
-      // Only this session may continue.
-      const stillCurrent = () => owner === id && session.current === current && phaseRef.current === "starting";
+      // A cancel, an offline drop, or a new press can happen during either wait.
+      // Only an active, enabled session may continue.
+      const stillCurrent = () =>
+        enabledRef.current && owner === id && session.current === current && phaseRef.current === "starting";
       void (async () => {
         try {
           const permission = await module.requestPermissionsAsync();
@@ -342,7 +347,7 @@ export function useVoiceDictation({
       })();
       return true;
     },
-    [available, id, settle, update],
+    [available, enabled, id, settle, update],
   );
 
   const finish = useCallback((): Promise<void> => {

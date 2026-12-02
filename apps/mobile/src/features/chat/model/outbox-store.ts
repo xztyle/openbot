@@ -86,6 +86,9 @@ interface OutboxStoreOptions {
   randomId: () => string;
 }
 
+const UPLOAD_PROGRESS_THROTTLE_MS = 250;
+const UPLOAD_PROGRESS_MIN_DELTA = 0.05;
+
 /**
  * The messages that the person sent and the host has not drawn yet, for every chat of one account.
  * The phone keeps them over a restart. Each chat sends its messages one at a time, in order, while
@@ -106,6 +109,7 @@ export class OutboxStore {
   /** The bytes of files added in this run. Sent messages use them to fill the preview cache. */
   private readonly memoryFiles = new Map<string, ChatAttachment[]>();
   private readonly uploads = new Map<string, OutboxUpload>();
+  private readonly lastProgressPublish = new Map<string, { at: number; current: number }>();
   /** Replaced on each change only, so a progress update does not draw the chat's rows again. */
   private storing: ReadonlySet<string> = new Set();
   private readonly cancelRequests = new Set<string>();
@@ -529,16 +533,37 @@ export class OutboxStore {
 
   private setUpload(clientMessageId: string, upload: OutboxUpload): void {
     this.uploads.set(clientMessageId, upload);
+    this.lastProgressPublish.set(clientMessageId, { at: this.now(), current: upload.current });
     this.publish();
   }
 
   private patchUpload(clientMessageId: string, patch: Partial<OutboxUpload>): void {
     const upload = this.uploads.get(clientMessageId);
-    if (upload) this.setUpload(clientMessageId, { ...upload, ...patch });
+    if (!upload) return;
+    const next = { ...upload, ...patch };
+    const isFileProgressOnly =
+      patch.current !== undefined && patch.completed === undefined && patch.cancelling === undefined;
+    if (isFileProgressOnly && next.current > 0 && next.current < 1) {
+      const last = this.lastProgressPublish.get(clientMessageId);
+      const now = this.now();
+      this.uploads.set(clientMessageId, next);
+      if (
+        last &&
+        now - last.at < UPLOAD_PROGRESS_THROTTLE_MS &&
+        Math.abs(next.current - last.current) < UPLOAD_PROGRESS_MIN_DELTA
+      ) {
+        return;
+      }
+      this.lastProgressPublish.set(clientMessageId, { at: now, current: next.current });
+      this.publish();
+      return;
+    }
+    this.setUpload(clientMessageId, next);
   }
 
   private finishUpload(clientMessageId: string): void {
     const uploading = this.uploads.delete(clientMessageId);
+    this.lastProgressPublish.delete(clientMessageId);
     const storing = this.storing.has(clientMessageId);
     if (storing) this.storing = new Set([...this.storing].filter((id) => id !== clientMessageId));
     if (storing || uploading) this.publish();

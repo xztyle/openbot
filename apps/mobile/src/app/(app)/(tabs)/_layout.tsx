@@ -1,6 +1,7 @@
 import { NativeTabs } from "expo-router/native-tabs";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
+import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useWorkspaceReadRevision } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
@@ -11,6 +12,10 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
+
+/** Coalesces rapid `workspace-read-state-changed` bursts into one `workspaceActivity` read. */
+const ACTIVITY_DEBOUNCE_MS = 400;
 
 export const unstable_settings = {
   initialRouteName: "chat",
@@ -19,42 +24,55 @@ export const unstable_settings = {
 export default function WorkspaceTabsLayout() {
   const { t } = useText();
   const workspace = useMobileWorkspaceReader();
+  const foreground = useAppForeground();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const spaces = useServerSpaces(activeServer.id);
-  const decisionQueue = useDecisionQueue(activeServer.id, { poll: false });
+  // Own the single shared foreground pollers for the active server so badges, NeedsYouEntry, and
+  // owner-away active heartbeats stay live across all tabs without duplicating pollers on Today.
+  useOwnerAway(activeServer.id);
+  const decisionQueue = useDecisionQueue(activeServer.id, { poll: true, requireFocus: false });
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
   const forkHost = useIsForkHost(activeServer.id);
   const online = showsOnline(activeServer);
   const readRevision = useWorkspaceReadRevision(activeServer.id);
 
   const [activityUnreadChannelIds, setActivityUnreadChannelIds] = useState<readonly string[]>([]);
+  const lastActivityServerRef = useRef(activeServer.id);
 
   useEffect(() => {
+    if (lastActivityServerRef.current !== activeServer.id) {
+      lastActivityServerRef.current = activeServer.id;
+      setActivityUnreadChannelIds([]);
+    }
     if (!forkHost || !online) {
       setActivityUnreadChannelIds([]);
       return;
     }
+    if (!foreground) return;
     void readRevision;
     let cancelled = false;
-    void workspace()
-      .channelsApi(activeServer.id)
-      .workspaceActivity({ limit: 30 })
-      .then((activity) => {
-        if (cancelled) return;
-        const channelIds = new Set<string>();
-        for (const item of activity.items) {
-          if (item.unread) channelIds.add(item.channelId);
-        }
-        for (const thread of activity.threads) {
-          if (thread.unreadCount > 0) channelIds.add(thread.channelId);
-        }
-        setActivityUnreadChannelIds([...channelIds]);
-      })
-      .catch(() => undefined);
+    const timer = setTimeout(() => {
+      void workspace()
+        .channelsApi(activeServer.id)
+        .workspaceActivity({ limit: 30 })
+        .then((activity) => {
+          if (cancelled) return;
+          const channelIds = new Set<string>();
+          for (const item of activity.items) {
+            if (item.unread) channelIds.add(item.channelId);
+          }
+          for (const thread of activity.threads) {
+            if (thread.unreadCount > 0) channelIds.add(thread.channelId);
+          }
+          setActivityUnreadChannelIds([...channelIds]);
+        })
+        .catch(() => undefined);
+    }, ACTIVITY_DEBOUNCE_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [activeServer.id, forkHost, online, readRevision, workspace]);
+  }, [activeServer.id, foreground, forkHost, online, readRevision, workspace]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const hasUnreadActivity = useMemo(

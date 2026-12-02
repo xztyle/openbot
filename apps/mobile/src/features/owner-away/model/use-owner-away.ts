@@ -4,7 +4,6 @@ import { hostOwnerAwayCalls } from "@openbot/team-client/host-feature-clients";
 import {
   createOwnerAwayController,
   nextClockTime,
-  OWNER_AWAY_ACTIVE_INTERVAL_MS,
   OWNER_AWAY_READ_INTERVAL_MS,
   type OwnerAwayController,
   type OwnerAwayHeldAnswerInput,
@@ -12,21 +11,25 @@ import {
   ownerAwayQuietNow,
   ownerAwayWelcomeParts,
 } from "@openbot/team-client/owner-away";
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file";
 import { supportLog } from "@/features/support/model/support-log";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
 
+type OwnerAwayCalls = ReturnType<typeof hostOwnerAwayCalls>;
+
 interface SharedOwnerAwayEntry {
   controller: OwnerAwayController;
-  getCalls: () => ReturnType<typeof hostOwnerAwayCalls> | undefined;
+  providers: Map<symbol, OwnerAwayCalls>;
+  pollers: Set<symbol>;
+  timer: ReturnType<typeof setInterval> | null;
   welcome: NonNullable<OwnerAwayState["welcome"]> | null;
   welcomeListeners: Set<() => void>;
 }
@@ -47,12 +50,15 @@ function getEntry(serverId: string): SharedOwnerAwayEntry {
   if (existing) return existing;
 
   const welcomeListeners = new Set<() => void>();
+  const providers = new Map<symbol, OwnerAwayCalls>();
   const entry: SharedOwnerAwayEntry = {
-    getCalls: () => undefined,
+    providers,
+    pollers: new Set<symbol>(),
+    timer: null,
     welcome: null,
     welcomeListeners,
     controller: createOwnerAwayController({
-      calls: () => entry.getCalls(),
+      calls: () => providers.values().next().value,
       onWelcome: (welcome) => {
         if (welcome.held === 0 && welcome.suppressed === 0) return;
         entry.welcome = welcome;
@@ -62,6 +68,58 @@ function getEntry(serverId: string): SharedOwnerAwayEntry {
   };
   entriesByServer.set(serverId, entry);
   return entry;
+}
+
+/**
+ * Runs one foreground tick for `entry`: notifies the host with `active` when due (every 4 min)
+ * and otherwise reads `state`, so `active` and `state` never overlap on the same tick.
+ */
+function tickOwnerAway(entry: SharedOwnerAwayEntry): void {
+  if (entry.pollers.size === 0 || entry.controller.unsupported || entry.providers.size === 0) return;
+  void entry.controller
+    .pingActive()
+    .then((pinged) => {
+      if (pinged !== null || entry.pollers.size === 0 || entry.controller.unsupported || entry.providers.size === 0) {
+        return;
+      }
+      return entry.controller.refresh().catch((error: unknown) => {
+        supportLog.add(
+          "warn",
+          "connection",
+          `owner-away.state failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    })
+    .catch((error: unknown) => {
+      if (entry.controller.unsupported && entry.timer !== null) {
+        clearInterval(entry.timer);
+        entry.timer = null;
+      }
+      supportLog.add(
+        "warn",
+        "connection",
+        `owner-away.active failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+}
+
+function startPolling(entry: SharedOwnerAwayEntry, token: symbol): void {
+  const wasEmpty = entry.pollers.size === 0;
+  entry.pollers.add(token);
+  if (wasEmpty && entry.timer === null) {
+    tickOwnerAway(entry);
+    entry.timer = setInterval(() => {
+      tickOwnerAway(entry);
+    }, OWNER_AWAY_READ_INTERVAL_MS);
+  }
+}
+
+function stopPolling(entry: SharedOwnerAwayEntry, token: symbol): void {
+  entry.pollers.delete(token);
+  if (entry.pollers.size === 0 && entry.timer !== null) {
+    clearInterval(entry.timer);
+    entry.timer = null;
+  }
 }
 
 export interface UseOwnerAwayOptions {
@@ -87,29 +145,40 @@ export interface OwnerAwayHandle {
 
 /**
  * Shared hook wrapping `createOwnerAwayController` (`owner-away-v1`) for one server:
- * pings active every 4 minutes and polls every 60 seconds while foregrounded, writes native
- * quiet-hours state when loaded or saved, and surfaces the one-shot welcome-back summary.
+ * runs a single ref-counted 60-second foreground timer per server (sending `active` every
+ * 4 minutes and `state` on the intervening ticks), writes native quiet-hours state when loaded
+ * or saved, and surfaces the one-shot welcome-back summary.
  */
 export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}): OwnerAwayHandle {
   const { poll = true } = options;
   const { t } = useText();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const foreground = useAppForeground();
   const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
   const server = useMobileWorkspaceSelector((workspace) =>
     workspace.servers.find((candidate) => candidate.id === serverId),
   );
+  const forkHost = useIsForkHost(serverId);
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const enabled = online && forkHost && isAdmin;
 
   const entry = getEntry(serverId);
-  const callsRef = useRef<ReturnType<typeof hostOwnerAwayCalls> | undefined>(undefined);
-  callsRef.current = enabled ? hostOwnerAwayCalls(() => actions.teamApi(serverId)) : undefined;
-  entry.getCalls = () => callsRef.current;
+  const token = useMemo(() => Symbol("owner-away-consumer"), []);
+  const calls = useMemo(
+    () => (enabled ? hostOwnerAwayCalls(() => actions.teamApi(serverId)) : undefined),
+    [actions, enabled, serverId],
+  );
+
+  // Register calls only for enabled consumers so disabled consumers never clear an active server's calls.
+  useEffect(() => {
+    if (!calls) return;
+    entry.providers.set(token, calls);
+    return () => {
+      entry.providers.delete(token);
+    };
+  }, [calls, entry, token]);
 
   const selectSnapshot = useCallback((): OwnerAwaySnapshot => entry.controller.snapshot(), [entry]);
   const snapshot = useSyncExternalStore(entry.controller.subscribe, selectSnapshot);
@@ -132,42 +201,14 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
     syncQuietHoursFile(snapshot.state);
   }, [activeServerId, serverId, snapshot.state]);
 
-  // Ping active every 4 minutes and poll state every 60 seconds while foregrounded.
+  // Run one ref-counted 60-second foreground timer per server across all hook callers.
   useEffect(() => {
     if (!poll || !enabled || !foreground || snapshot.unsupported) return;
-    let active = true;
-
-    const ping = () => {
-      void entry.controller.pingActive().catch((error: unknown) => {
-        if (!active) return;
-        supportLog.add(
-          "warn",
-          "connection",
-          `owner-away.active failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
-    };
-
-    const readState = () => {
-      void entry.controller.refresh().catch((error: unknown) => {
-        if (!active) return;
-        supportLog.add(
-          "warn",
-          "connection",
-          `owner-away.state failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
-    };
-
-    ping();
-    const readHandle = setInterval(readState, OWNER_AWAY_READ_INTERVAL_MS);
-    const activeHandle = setInterval(ping, OWNER_AWAY_ACTIVE_INTERVAL_MS);
+    startPolling(entry, token);
     return () => {
-      active = false;
-      clearInterval(readHandle);
-      clearInterval(activeHandle);
+      stopPolling(entry, token);
     };
-  }, [enabled, entry, foreground, poll, snapshot.unsupported]);
+  }, [enabled, entry, foreground, poll, snapshot.unsupported, token]);
 
   const dismissWelcome = useCallback(() => {
     if (entry.welcome === null) return;
@@ -228,19 +269,39 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
     return parts ? t("workspace.away.welcome", { what: parts }) : null;
   }, [t, welcome]);
 
-  return {
-    state: snapshot.state,
-    supported: snapshot.supported,
-    unsupported: snapshot.unsupported,
-    quietNow: ownerAwayQuietNow(snapshot.state),
-    welcome,
-    welcomeText,
-    dismissWelcome,
-    refresh,
-    focusForMinutes,
-    focusUntilTomorrow,
-    endFocus,
-    saveSettings,
-    answerHeld,
-  };
+  const supported = enabled && !snapshot.unsupported && snapshot.state !== null;
+  const quietNow = ownerAwayQuietNow(snapshot.state);
+
+  return useMemo(
+    () => ({
+      state: snapshot.state,
+      supported,
+      unsupported: snapshot.unsupported,
+      quietNow,
+      welcome,
+      welcomeText,
+      dismissWelcome,
+      refresh,
+      focusForMinutes,
+      focusUntilTomorrow,
+      endFocus,
+      saveSettings,
+      answerHeld,
+    }),
+    [
+      answerHeld,
+      dismissWelcome,
+      endFocus,
+      focusForMinutes,
+      focusUntilTomorrow,
+      quietNow,
+      refresh,
+      saveSettings,
+      snapshot.state,
+      snapshot.unsupported,
+      supported,
+      welcome,
+      welcomeText,
+    ],
+  );
 }

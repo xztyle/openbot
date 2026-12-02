@@ -12,6 +12,7 @@ import {
   createOptimisticDismissSet,
   type DecisionItem,
   type DecisionSpacePartition,
+  type HeldPrompt,
   needsYouItems,
   partitionDecisionsBySpace,
 } from "@openbot/team-client/decision-queue";
@@ -77,7 +78,81 @@ function subscribeSources(listener: () => void): () => void {
   };
 }
 
-/** Shared optimistic-dismiss store per server so answering a decision hides it everywhere immediately. */
+interface PollerRegistration {
+  token: symbol;
+  /** True for `requireFocus: false` pollers (such as `(tabs)/_layout.tsx`), which take priority over screen-scoped pollers. */
+  alwaysActive: boolean;
+}
+
+/** Shared leader registry so only one `poll: true` consumer drives polling per server. */
+const pollerLeadersByServer = new Map<string, Map<symbol, PollerRegistration>>();
+const pollerLeaderListeners = new Set<() => void>();
+const refreshHandlersByServer = new Map<string, Map<symbol, () => Promise<void>>>();
+
+function notifyPollerLeaders(): void {
+  for (const listener of pollerLeaderListeners) listener();
+}
+
+function subscribePollerLeaders(listener: () => void): () => void {
+  pollerLeaderListeners.add(listener);
+  return () => {
+    pollerLeaderListeners.delete(listener);
+  };
+}
+
+function isPollerLeader(serverId: string, token: symbol): boolean {
+  const registrations = pollerLeadersByServer.get(serverId);
+  if (!registrations || registrations.size === 0) return false;
+  let leaderToken: symbol | null = null;
+  for (const registration of registrations.values()) {
+    if (registration.alwaysActive) {
+      leaderToken = registration.token;
+      break;
+    }
+    leaderToken ??= registration.token;
+  }
+  return leaderToken === token;
+}
+
+function registerPoller(serverId: string, token: symbol, alwaysActive: boolean): () => void {
+  let registrations = pollerLeadersByServer.get(serverId);
+  if (!registrations) {
+    registrations = new Map();
+    pollerLeadersByServer.set(serverId, registrations);
+  }
+  registrations.set(token, { token, alwaysActive });
+  notifyPollerLeaders();
+  return () => {
+    const current = pollerLeadersByServer.get(serverId);
+    if (!current) return;
+    current.delete(token);
+    if (current.size === 0) pollerLeadersByServer.delete(serverId);
+    notifyPollerLeaders();
+  };
+}
+
+function registerRefreshHandler(serverId: string, token: symbol, run: () => Promise<void>): () => void {
+  let map = refreshHandlersByServer.get(serverId);
+  if (!map) {
+    map = new Map();
+    refreshHandlersByServer.set(serverId, map);
+  }
+  map.set(token, run);
+  return () => {
+    const current = refreshHandlersByServer.get(serverId);
+    if (!current) return;
+    current.delete(token);
+    if (current.size === 0) refreshHandlersByServer.delete(serverId);
+  };
+}
+
+/** Refreshes the shared decision queue for `serverId` (for screens that resolve items outside Today). */
+export function refreshDecisionQueue(serverId: string): Promise<void> {
+  const handler = refreshHandlersByServer.get(serverId)?.values().next().value;
+  return handler ? handler() : Promise.resolve();
+}
+
+/** Shared post-resolution dismiss store per server so answered decisions stay hidden until the next poll. */
 const dismissSetsByServer = new Map<string, ReturnType<typeof createOptimisticDismissSet>>();
 
 function dismissSetFor(serverId: string) {
@@ -87,6 +162,87 @@ function dismissSetFor(serverId: string) {
     dismissSetsByServer.set(serverId, set);
   }
   return set;
+}
+
+interface DecisionActionSnapshot {
+  readonly busyKeys: ReadonlySet<string>;
+  readonly errorByKey: Readonly<Record<string, string>>;
+}
+
+interface DecisionActionStore {
+  snapshot(): DecisionActionSnapshot;
+  subscribe(listener: () => void): () => void;
+  isBusy(key: string): boolean;
+  setBusy(key: string, busy: boolean): void;
+  setError(key: string, message: string | null): void;
+  reconcile(presentKeys: Iterable<string>): void;
+}
+
+function createDecisionActionStore(): DecisionActionStore {
+  let busyKeys = new Set<string>();
+  let errorByKey: Record<string, string> = {};
+  let current: DecisionActionSnapshot = { busyKeys, errorByKey };
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    current = { busyKeys, errorByKey };
+    for (const listener of listeners) listener();
+  };
+
+  return {
+    snapshot: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    isBusy: (key) => busyKeys.has(key),
+    setBusy: (key, busy) => {
+      if (busy === busyKeys.has(key)) return;
+      const next = new Set(busyKeys);
+      if (busy) next.add(key);
+      else next.delete(key);
+      busyKeys = next;
+      emit();
+    },
+    setError: (key, message) => {
+      if (message === null) {
+        if (!(key in errorByKey)) return;
+        const { [key]: _removed, ...rest } = errorByKey;
+        errorByKey = rest;
+        emit();
+        return;
+      }
+      if (errorByKey[key] === message) return;
+      errorByKey = { ...errorByKey, [key]: message };
+      emit();
+    },
+    reconcile: (presentKeys) => {
+      if (Object.keys(errorByKey).length === 0) return;
+      const present = new Set(presentKeys);
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, value] of Object.entries(errorByKey)) {
+        if (present.has(key)) next[key] = value;
+        else changed = true;
+      }
+      if (!changed) return;
+      errorByKey = next;
+      emit();
+    },
+  };
+}
+
+const actionStoresByServer = new Map<string, DecisionActionStore>();
+
+function actionStoreFor(serverId: string): DecisionActionStore {
+  let store = actionStoresByServer.get(serverId);
+  if (!store) {
+    store = createDecisionActionStore();
+    actionStoresByServer.set(serverId, store);
+  }
+  return store;
 }
 
 function isExpectedUnsupportedError(error: unknown): boolean {
@@ -107,6 +263,8 @@ export interface DecisionQueueHandle {
   here: DecisionItem[];
   elsewhere: DecisionItem[];
   countsBySpace: Record<string, number>;
+  busyKeys: ReadonlySet<string>;
+  errorByKey: Readonly<Record<string, string>>;
   refresh: () => Promise<void>;
   approveOrDeny: (item: DecisionItem, allow: boolean, note?: string) => Promise<void>;
   chooseOption: (item: DecisionItem, label: string) => Promise<void>;
@@ -121,15 +279,16 @@ export interface DecisionQueueHandle {
 }
 
 /**
- * Unified owner decision queue for a server: merges live attention items, approvals, browser
- * takeovers, and foreground-polled loops, insight alerts, learning proposals, and guardrails,
- * partitioned by the active space with optimistic dismissal and rollback.
+ * Unified owner decision queue for a server: merges live attention items, prompts, approvals,
+ * browser takeovers, and foreground-polled loops, insight alerts, learning proposals, and
+ * guardrails, partitioned by the active space with post-resolution dismissal and busy/error state.
  */
 export function useDecisionQueue(serverId: string, options: UseDecisionQueueOptions = {}): DecisionQueueHandle {
   const { poll = true, requireFocus = true } = options;
-  const { t, format, sourceText: localizeSourceText } = useText();
+  const { t, format, errorMessage, sourceText: localizeSourceText } = useText();
   const actions = useMobileWorkspaceActions();
   const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const conversationStore = useMobileWorkspaceSelector((workspace) => workspace.conversationStore);
   const server = useMobileWorkspaceSelector((workspace) =>
     workspace.servers.find((candidate) => candidate.id === serverId),
   );
@@ -146,12 +305,40 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   );
   const rawAttention = useSyncExternalStore(liveState.subscribe, selectRawAttention);
 
+  const selectPromptSignal = useCallback((): string => {
+    const activities = liveState.get().activityByServer[serverId];
+    if (!activities) return "";
+    const waiting: string[] = [];
+    for (const [agentId, activity] of Object.entries(activities)) {
+      if (activity?.phase === "waiting" && activity.reason === "question") {
+        waiting.push(`${agentId}:${activity.turnId ?? ""}`);
+      }
+    }
+    return waiting.sort().join("\n");
+  }, [liveState, serverId]);
+  const promptSignal = useSyncExternalStore(liveState.subscribe, selectPromptSignal);
+
   const selectPolled = useCallback(() => readSources(serverId), [serverId]);
   const polled = useSyncExternalStore(subscribeSources, selectPolled);
 
   const dismissSet = dismissSetFor(serverId);
   const selectHiddenKeys = useCallback(() => dismissSet.keys(), [dismissSet]);
   const hiddenKeys = useSyncExternalStore(dismissSet.subscribe, selectHiddenKeys);
+
+  const actionStore = actionStoreFor(serverId);
+  const selectActionState = useCallback(() => actionStore.snapshot(), [actionStore]);
+  const actionState = useSyncExternalStore(actionStore.subscribe, selectActionState);
+
+  const pollerToken = useMemo(() => Symbol("decision-queue-poller"), []);
+  useEffect(() => {
+    if (!poll) return;
+    return registerPoller(serverId, pollerToken, !requireFocus);
+  }, [poll, pollerToken, requireFocus, serverId]);
+  const selectIsLeader = useCallback(
+    () => (poll ? isPollerLeader(serverId, pollerToken) : false),
+    [poll, pollerToken, serverId],
+  );
+  const isLeader = useSyncExternalStore(subscribePollerLeaders, selectIsLeader);
 
   const online = Boolean(server && showsOnline(server));
   const forkHost = useIsForkHost(serverId);
@@ -172,28 +359,50 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
 
   const spaceIds = useMemo(() => {
     if (!spaces.available || spaces.data.spaces.length === 0) return [spaces.currentSpaceId];
-    return spaces.data.spaces.slice(0, MAX_LOOP_SPACES).map((space) => space.id);
+    const ordered = spaces.data.spaces.map((space) => space.id);
+    if (ordered.length <= MAX_LOOP_SPACES) return ordered;
+    const top = ordered.slice(0, MAX_LOOP_SPACES);
+    if (!top.includes(spaces.currentSpaceId) && ordered.includes(spaces.currentSpaceId)) {
+      return [spaces.currentSpaceId, ...top.slice(0, MAX_LOOP_SPACES - 1)];
+    }
+    return top;
   }, [spaces.available, spaces.currentSpaceId, spaces.data.spaces]);
+  const spaceIdsKey = spaceIds.join("\n");
 
   const pollLoops = useCallback(async () => {
     if (unsupportedRef.current.loops) return;
     const api = actions.channelsApi(serverId);
+    const results = await Promise.allSettled(
+      spaceIds.map((spaceId) => api.workspaceLoops({ spaceId, decisionsOnly: true })),
+    );
     const collected: LoopDecision[] = [];
-    for (const spaceId of spaceIds) {
-      try {
-        const board = await api.workspaceLoops({ spaceId, decisionsOnly: true });
-        for (const decision of board.decisions) {
+    let sawSuccess = false;
+    let sawUnsupported404 = false;
+    let unsupportedCount = 0;
+    let firstError: unknown = null;
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        sawSuccess = true;
+        for (const decision of result.value.decisions) {
           if (decision.status === "pending") collected.push(decision);
         }
-      } catch (error: unknown) {
-        if (isExpectedUnsupportedError(error)) {
-          unsupportedRef.current.loops = true;
-          writeSources(serverId, { loopDecisions: [] });
-          return;
-        }
-        throw error;
+        continue;
       }
+      if (isExpectedUnsupportedError(result.reason)) {
+        unsupportedCount += 1;
+        if (result.reason instanceof Error && "reference" in result.reason && result.reason.reference === "http/404") {
+          sawUnsupported404 = true;
+        }
+        continue;
+      }
+      firstError ??= result.reason;
     }
+    if (sawUnsupported404 || (!sawSuccess && unsupportedCount === results.length && results.length > 0)) {
+      unsupportedRef.current.loops = true;
+      writeSources(serverId, { loopDecisions: [] });
+      return;
+    }
+    if (!sawSuccess && firstError !== null) throw firstError;
     writeSources(serverId, { loopDecisions: collected });
   }, [actions, serverId, spaceIds]);
 
@@ -242,14 +451,15 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     }
   }, [actions, serverId]);
 
-  const canPollFork = poll && online && forkHost;
+  const canPollFork = poll && isLeader && online && forkHost;
   const canPollAdmin = canPollFork && isAdmin;
 
   const loopsPoller = useForegroundPoll({
     enabled: canPollFork,
-    intervalMs: POLL_INTERVALS_MS.loops,
+    intervalMs: POLL_INTERVALS_MS.decisions,
     run: pollLoops,
     tag: "decision-loops",
+    key: `${serverId}\n${spaceIdsKey}`,
     requireFocus,
   });
   const insightPoller = useForegroundPoll({
@@ -257,6 +467,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     intervalMs: POLL_INTERVALS_MS.insight,
     run: pollInsight,
     tag: "decision-insight",
+    key: serverId,
     requireFocus,
   });
   const proposalsPoller = useForegroundPoll({
@@ -264,17 +475,19 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     intervalMs: POLL_INTERVALS_MS.decisions,
     run: pollProposals,
     tag: "decision-proposals",
+    key: serverId,
     requireFocus,
   });
   const guardrailsPoller = useForegroundPoll({
     enabled: canPollAdmin,
-    intervalMs: POLL_INTERVALS_MS.alerts,
+    intervalMs: POLL_INTERVALS_MS.decisions,
     run: pollGuardrails,
     tag: "decision-guardrails",
+    key: serverId,
     requireFocus,
   });
 
-  const refresh = useCallback(async () => {
+  const triggerLocalPolls = useCallback(async () => {
     if (!online || !forkHost) return;
     const tasks: Promise<void>[] = [loopsPoller.trigger()];
     if (isAdmin) {
@@ -282,6 +495,26 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     }
     await Promise.allSettled(tasks);
   }, [forkHost, guardrailsPoller, insightPoller, isAdmin, loopsPoller, online, proposalsPoller]);
+
+  const triggerLocalPollsRef = useRef(triggerLocalPolls);
+  triggerLocalPollsRef.current = triggerLocalPolls;
+
+  useEffect(() => {
+    if (!isLeader) return;
+    return registerRefreshHandler(serverId, pollerToken, () => triggerLocalPollsRef.current());
+  }, [isLeader, pollerToken, serverId]);
+
+  const refresh = useCallback(async () => {
+    if (!online || !forkHost) return;
+    if (!isLeader) {
+      const leaderHandler = refreshHandlersByServer.get(serverId)?.values().next().value;
+      if (leaderHandler) {
+        await leaderHandler();
+        return;
+      }
+    }
+    await triggerLocalPolls();
+  }, [forkHost, isLeader, online, serverId, triggerLocalPolls]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const channelsById = useMemo(
@@ -304,15 +537,37 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   );
   const seenInjectionSet = useMemo(() => new Set(seenInjections), [seenInjections]);
 
+  const livePrompts = useMemo<HeldPrompt[]>(() => {
+    void promptSignal;
+    void rawAttention;
+    const collected: HeldPrompt[] = [];
+    for (const agent of serverAgents) {
+      const conversation = conversationStore.get(agent.id);
+      if (!conversation) continue;
+      for (const message of conversation.messages) {
+        const prompt = message.questionPrompt;
+        if (!prompt || prompt.resolution) continue;
+        collected.push({
+          requestId: prompt.requestId,
+          agentId: agent.id,
+          threadId: conversation.threadId ?? agent.threadId ?? "",
+          turnId: message.turnId ?? conversation.activeTurnId ?? "",
+          questions: prompt.questions,
+        });
+      }
+    }
+    return collected;
+  }, [conversationStore, promptSignal, rawAttention, serverAgents]);
+
   const attention = useMemo(
     () =>
       needsYouItems({
         items: rawAttention ?? null,
-        prompts: [],
+        prompts: livePrompts,
         approvals,
         takeovers: browserRequests,
       }),
-    [approvals, browserRequests, rawAttention],
+    [approvals, browserRequests, livePrompts, rawAttention],
   );
 
   const rawQueue = useMemo(() => {
@@ -370,10 +625,12 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     t,
   ]);
 
-  // Drop stale optimistic keys once the host queue no longer reports them.
+  // Drop stale dismissed keys and errors once the host queue no longer reports them.
   useEffect(() => {
-    dismissSet.reconcile(rawQueue.map((item) => item.key));
-  }, [dismissSet, rawQueue]);
+    const presentKeys = rawQueue.map((item) => item.key);
+    dismissSet.reconcile(presentKeys);
+    actionStore.reconcile(presentKeys);
+  }, [actionStore, dismissSet, rawQueue]);
 
   const all = useMemo(
     () => (hiddenKeys.size > 0 ? rawQueue.filter((item) => !hiddenKeys.has(item.key)) : rawQueue),
@@ -385,11 +642,30 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     [all, spaces.available, spaces.currentSpaceId],
   );
 
+  // Keep the card mounted while the host call runs so errors and typed answers stay intact.
+  const runDecisionAction = useCallback(
+    async (key: string, action: () => Promise<void>) => {
+      if (actionStore.isBusy(key)) return;
+      actionStore.setBusy(key, true);
+      actionStore.setError(key, null);
+      try {
+        await action();
+        dismissSet.hide(key);
+      } catch (caught: unknown) {
+        actionStore.setError(key, errorMessage(caught, t("workspace.today.answerFailed")));
+        throw caught;
+      } finally {
+        actionStore.setBusy(key, false);
+      }
+    },
+    [actionStore, dismissSet, errorMessage, t],
+  );
+
   const approveOrDeny = useCallback(
     async (item: DecisionItem, allow: boolean, note?: string) => {
       if (item.source.kind !== "attention") return;
       const source = item.source;
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         if (source.item.kind === "approval") {
           await actions.respondToApproval(serverId, {
             requestId: source.item.requestId,
@@ -445,21 +721,21 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
         }
       });
     },
-    [actions, dismissSet, serverId, t],
+    [actions, runDecisionAction, serverId, t],
   );
 
   const chooseOption = useCallback(
     async (item: DecisionItem, label: string) => {
       if (item.source.kind !== "attention") return;
       const requestId = item.source.item.requestId;
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         await actions.respondToTaskPrompt(
           { requestId, answers: { [UI_CONFIRM_ACTION_QUESTION_ID]: [label] } },
           serverId,
         );
       });
     },
-    [actions, dismissSet, serverId],
+    [actions, runDecisionAction, serverId],
   );
 
   const answerLoop = useCallback(
@@ -467,7 +743,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
       if (item.source.kind !== "loop-decision") return;
       const decisionId = item.source.decision.id;
       const trimmedNote = note?.trim();
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         await actions.channelsApi(serverId).workspaceLoopAction({
           kind: "decide",
           decisionId,
@@ -479,7 +755,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
         });
       });
     },
-    [actions, dismissSet, serverId],
+    [actions, runDecisionAction, serverId],
   );
 
   const answerText = useCallback(
@@ -492,7 +768,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
       }
       if (item.source.kind === "attention" && item.source.isTicket) {
         const source = item.source;
-        await dismissSet.run(item.key, async () => {
+        await runDecisionAction(item.key, async () => {
           const port = {
             messageId: () => Crypto.randomUUID(),
             sendAgentMessage: ({
@@ -513,40 +789,40 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
         });
       }
     },
-    [actions, answerLoop, dismissSet, serverId, t],
+    [actions, answerLoop, runDecisionAction, serverId, t],
   );
 
   const decideProposal = useCallback(
     async (item: DecisionItem, decision: "approve" | "dismiss") => {
       if (item.source.kind !== "learning-proposal") return;
       const entryId = item.source.entry.id;
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         await hostEfficiencyCalls(() => actions.teamApi(serverId)).decideQueue(entryId, decision);
         writeSources(serverId, {
           learningProposals: readSources(serverId).learningProposals.filter((entry) => entry.id !== entryId),
         });
       });
     },
-    [actions, dismissSet, serverId],
+    [actions, runDecisionAction, serverId],
   );
 
   const resumePause = useCallback(
     async (item: DecisionItem) => {
       if (item.source.kind !== "guardrail-pause") return;
       const { scope, id } = item.source.pause;
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         const next = await hostTrustCalls(() => actions.teamApi(serverId)).guardrails.resume(scope, id);
         writeSources(serverId, { guardrails: next });
       });
     },
-    [actions, dismissSet, serverId],
+    [actions, runDecisionAction, serverId],
   );
 
   const allowInjectionOnce = useCallback(
     async (item: DecisionItem) => {
       if (item.source.kind !== "injection-blocked") return;
       const eventId = item.source.event.id;
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         const allowOnce = hostTrustCalls(() => actions.teamApi(serverId)).guardrails.allowOnce;
         if (allowOnce) {
           const next = await allowOnce(eventId);
@@ -555,7 +831,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
         mobileDeviceSeenStore.add("dismissed-injections", serverId, eventId);
       });
     },
-    [actions, dismissSet, serverId],
+    [actions, runDecisionAction, serverId],
   );
 
   const dismissInjection = useCallback(
@@ -570,7 +846,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     async (item: DecisionItem) => {
       if (item.source.kind !== "insight-alert") return;
       const alertId = item.source.alert.id;
-      await dismissSet.run(item.key, async () => {
+      await runDecisionAction(item.key, async () => {
         const next = await actions.channelsApi(serverId).workspaceInsightAction({
           kind: "alert-dismiss",
           alertId,
@@ -578,7 +854,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
         writeSources(serverId, { insightAlerts: next.alerts });
       });
     },
-    [actions, dismissSet, serverId],
+    [actions, runDecisionAction, serverId],
   );
 
   const openItem = useCallback(
@@ -586,6 +862,9 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
       void haptics.impact("soft");
       switch (item.source.kind) {
         case "loop-decision":
+          if (item.source.decision.spaceId) {
+            actions.spacesStore.selectSpace(serverId, item.source.decision.spaceId);
+          }
           router.push({
             pathname: "/business/loops",
             params: {
@@ -624,21 +903,44 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     [actions.spacesStore, serverId],
   );
 
-  return {
-    all,
-    here: partition.here,
-    elsewhere: partition.elsewhere,
-    countsBySpace: partition.countsBySpace,
-    refresh,
-    approveOrDeny,
-    chooseOption,
-    answerLoop,
-    answerText,
-    decideProposal,
-    resumePause,
-    allowInjectionOnce,
-    dismissInjection,
-    dismissAlert,
-    openItem,
-  };
+  return useMemo(
+    () => ({
+      all,
+      here: partition.here,
+      elsewhere: partition.elsewhere,
+      countsBySpace: partition.countsBySpace,
+      busyKeys: actionState.busyKeys,
+      errorByKey: actionState.errorByKey,
+      refresh,
+      approveOrDeny,
+      chooseOption,
+      answerLoop,
+      answerText,
+      decideProposal,
+      resumePause,
+      allowInjectionOnce,
+      dismissInjection,
+      dismissAlert,
+      openItem,
+    }),
+    [
+      actionState.busyKeys,
+      actionState.errorByKey,
+      all,
+      allowInjectionOnce,
+      answerLoop,
+      answerText,
+      approveOrDeny,
+      chooseOption,
+      decideProposal,
+      dismissAlert,
+      dismissInjection,
+      openItem,
+      partition.countsBySpace,
+      partition.elsewhere,
+      partition.here,
+      refresh,
+      resumePause,
+    ],
+  );
 }

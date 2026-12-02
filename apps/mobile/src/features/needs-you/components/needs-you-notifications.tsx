@@ -1,4 +1,4 @@
-import type { AgentAttentionItem } from "@openbot/contracts/ipc";
+import { type AgentAttentionItem, canAdministerServer } from "@openbot/contracts/ipc";
 import type { OwnerAwayState } from "@openbot/contracts/team-protocol/owner-away-v1";
 import {
   NEEDS_YOU_REMINDER_LIMIT,
@@ -18,6 +18,7 @@ import {
   scheduleNeedsYouReminders,
 } from "@/features/needs-you/model/needs-you-reminders";
 import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file";
+import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
 import {
   mutedUntil,
   registeredSound,
@@ -59,8 +60,19 @@ export function NeedsYouNotifications() {
   const actions = useMobileWorkspaceActions();
   const preference = usePushNotificationPreference();
   const foreground = useAppForeground();
-  const [away, setAway] = useState<ReadonlyMap<string, AwayRead>>(new Map());
+  const activeOwnerAway = useOwnerAway(activeServerId, { poll: false });
+  const [awayByServer, setAwayByServer] = useState<ReadonlyMap<string, OwnerAwayState | null>>(() => new Map());
+  const awayFetchedAtRef = useRef(new Map<string, number>());
+  const awayInFlightRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
   const lastBadgeRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Sync the app icon badge with the total Needs you attention count across all servers (0 clears it).
   useEffect(() => {
@@ -77,30 +89,49 @@ export function NeedsYouNotifications() {
     });
   }, [all, serverIds]);
 
-  // Keep the native quiet-hours file aligned when switching between already-loaded servers.
+  // Keep the native quiet-hours file aligned when switching servers or receiving fresh active state.
   useEffect(() => {
-    const known = away.get(activeServerId);
-    if (known) writeQuietHours(known.state);
-  }, [activeServerId, away]);
+    if (activeOwnerAway.state) {
+      writeQuietHours(activeOwnerAway.state);
+      return;
+    }
+    if (activeOwnerAway.unsupported) {
+      writeQuietHours(null);
+      return;
+    }
+    if (awayByServer.has(activeServerId)) {
+      writeQuietHours(awayByServer.get(activeServerId) ?? null);
+    }
+  }, [activeOwnerAway.state, activeOwnerAway.unsupported, activeServerId, awayByServer]);
 
-  // The owner's quiet hours and focus on each server, for the times of the reminders.
+  // Read quiet hours for non-active online servers without re-fetching the active server or cancelling siblings.
   useEffect(() => {
     if (!foreground || !onlineIds) return;
-    let current = true;
+    const now = Date.now();
+    const knownServers = read().servers;
     for (const serverId of onlineIds.split("\n")) {
-      const known = away.get(serverId);
-      if (known && Date.now() - known.at < OWNER_AWAY_REFRESH_MS) continue;
-      void actions.loadOwnerAway(serverId).then((state) => {
-        if (!current) return;
-        setAway((all) => new Map(all).set(serverId, { state, at: Date.now() }));
-        // The notification extension reads one file: the quiet hours of the server in use.
-        if (serverId === activeServerId) writeQuietHours(state);
-      });
+      if (serverId === activeServerId) continue;
+      if (awayInFlightRef.current.has(serverId)) continue;
+      const fetchedAt = awayFetchedAtRef.current.get(serverId);
+      if (fetchedAt !== undefined && now - fetchedAt < OWNER_AWAY_REFRESH_MS) continue;
+      const server = knownServers.find((candidate) => candidate.id === serverId);
+      if (server && !canAdministerServer(server.role)) continue;
+      awayInFlightRef.current.add(serverId);
+      void actions
+        .loadOwnerAway(serverId)
+        .then((state) => {
+          awayFetchedAtRef.current.set(serverId, Date.now());
+          if (!mountedRef.current) return;
+          setAwayByServer((previous) =>
+            previous.get(serverId) === state ? previous : new Map(previous).set(serverId, state),
+          );
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          awayInFlightRef.current.delete(serverId);
+        });
     }
-    return () => {
-      current = false;
-    };
-  }, [onlineIds, foreground, activeServerId, actions, away]);
+  }, [onlineIds, foreground, activeServerId, actions, read]);
 
   // The plan follows the lists: an answered item loses its reminders, a new one gets them.
   useEffect(() => {
@@ -119,7 +150,7 @@ export function NeedsYouNotifications() {
           const list = all[serverId];
           const setting = serverNotificationSetting(preference, serverId);
           if (!list || setting.level === "nothing" || mutedUntil(setting, now) !== null) return [];
-          const state = away.get(serverId)?.state ?? null;
+          const state = serverId === activeServerId ? activeOwnerAway.state : (awayByServer.get(serverId) ?? null);
           return planNeedsYouReminders({
             items: list.map((item) => ({ serverId, item })),
             now,
@@ -140,15 +171,10 @@ export function NeedsYouNotifications() {
       void scheduleNeedsYouReminders(plan, agentName, sound === "none" ? null : sound, keep).catch(() => undefined);
     }, PLAN_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [all, serverIds, preference, away, read]);
+  }, [all, serverIds, preference, activeServerId, activeOwnerAway.state, awayByServer, read]);
 
   useNeedsYouActions(activeServerId);
   return null;
-}
-
-interface AwayRead {
-  state: OwnerAwayState | null;
-  at: number;
 }
 
 function writeQuietHours(state: OwnerAwayState | null): void {

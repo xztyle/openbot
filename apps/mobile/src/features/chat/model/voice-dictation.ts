@@ -163,8 +163,9 @@ export interface ComposerControlsInput {
 }
 
 /**
- * The one control at the end of the composer, and what it does now. The voice
- * mode replaces it with its own round button while it is open.
+ * The primary control at the end of the composer, plus an optional compact
+ * secondary stop control when drafting while a turn is running. The voice mode
+ * replaces these with its own round button while it is open.
  */
 export interface ComposerAction {
   mode: "send" | "stop" | "dictate";
@@ -172,23 +173,33 @@ export interface ComposerAction {
   spinner: boolean;
   /** Filled with the action colour. */
   primed: boolean;
+  /** Compact stop button shown beside Send while drafting during an active turn. */
+  secondaryStop: { pressable: boolean; spinner: boolean } | null;
 }
 
 export function composerAction(input: ComposerControlsInput): ComposerAction {
   const empty = !input.hasDraft && !input.busy;
-  // A draft still sends while the agent works: the host queues it. So stop only
-  // takes the control when there is nothing to send. It wins over the mic: a
-  // running turn must stay easy to stop.
+  // A draft still sends while the agent works: the host queues it. When the
+  // composer is empty, stop takes the primary control (winning over the mic).
+  // When the user has draft text or attachments, Send takes the primary control
+  // and a compact secondary stop stays beside it so the turn can always be stopped.
   if (empty && input.canStop) {
-    return { mode: "stop", pressable: !input.disabled && !input.stopping, spinner: input.stopping, primed: true };
+    return {
+      mode: "stop",
+      pressable: !input.disabled && !input.stopping,
+      spinner: input.stopping,
+      primed: true,
+      secondaryStop: null,
+    };
   }
   if (empty && input.voiceAvailable) {
-    return { mode: "dictate", pressable: !input.disabled, spinner: false, primed: false };
+    return { mode: "dictate", pressable: !input.disabled, spinner: false, primed: false, secondaryStop: null };
   }
   return {
     mode: "send",
     pressable: !input.disabled && !input.busy && input.hasDraft,
     spinner: input.busy,
     primed: input.hasDraft || input.busy,
+    secondaryStop: input.canStop ? { pressable: !input.disabled && !input.stopping, spinner: input.stopping } : null,
   };
 }

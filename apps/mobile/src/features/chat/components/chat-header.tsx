@@ -10,7 +10,7 @@ import Bell from "lucide-react-native/icons/bell";
 import BellOff from "lucide-react-native/icons/bell-off";
 import Globe from "lucide-react-native/icons/globe";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { type ReactNode, useMemo } from "react";
+import { memo, type ReactNode, useEffect, useMemo } from "react";
 import { Pressable, View, type ViewStyle } from "react-native";
 import { useUniwind } from "uniwind";
 import { AgentPinAvatar } from "@/features/agents/components/agent-pin-avatar";
@@ -33,6 +33,9 @@ import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import type { ChatTarget } from "../model/chat-target";
+
+/** Extra vertical clearance added below the header bar when a Motion ticket chip is visible. */
+export const CHAT_HEADER_TICKET_EXTRA_HEIGHT = 30;
 
 interface ChatHeaderProps {
   target: ChatTarget;
@@ -58,9 +61,11 @@ interface ChatHeaderProps {
   trailing?: ReactNode;
   /** Optional active Motion ticket for this agent; fetched from workspace fleet when omitted on agent DMs. */
   ticket?: WorkspaceFleetTicket | null;
+  /** Notifies the parent when the active ticket chip appears or disappears so list clearance updates. */
+  onActiveTicketChange?: (hasTicket: boolean) => void;
 }
 
-export function ChatHeader({
+export const ChatHeader = memo(function ChatHeader({
   target,
   fallbackBackground,
   foreground,
@@ -74,6 +79,7 @@ export function ChatHeader({
   kicker,
   trailing,
   ticket,
+  onActiveTicketChange,
 }: ChatHeaderProps) {
   const { t } = useText();
   const { theme } = useUniwind();
@@ -96,6 +102,10 @@ export function ChatHeader({
     target.kind === "agent"
       ? (ticket ?? fleetQuery.data?.agents.find((entry) => entry.agentId === target.id)?.currentTicket ?? null)
       : null;
+  const hasActiveTicket = Boolean(activeTicket);
+  useEffect(() => {
+    onActiveTicketChange?.(hasActiveTicket);
+  }, [hasActiveTicket, onActiveTicketChange]);
   const conversationId = target.kind === "channel" ? target.id : agentDmConversationId(target.id);
   const notifyLevel = workspaceNotifyLevel(sidebar.prefs, conversationId);
   const bellShown = trailing === undefined && forkHost && !disconnected;
@@ -336,7 +346,7 @@ export function ChatHeader({
       </View>
       <SheetScrollEdgeEffect
         style={{
-          height: topInset + (activeTicket ? 112 : 82),
+          height: topInset + (activeTicket ? 82 + CHAT_HEADER_TICKET_EXTRA_HEIGHT : 82),
           left: 0,
           position: "absolute",
           right: 0,
@@ -346,4 +356,4 @@ export function ChatHeader({
       />
     </>
   );
-}
+});

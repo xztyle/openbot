@@ -1,5 +1,8 @@
 import {
   type AgentAttentionItem,
+  type BusyMessageMode,
+  canAdministerServer,
+  DEFAULT_BUSY_MESSAGE_MODE,
   inputEscalationsForDelegator,
   type RespondToPromptInput,
 } from "@openbot/contracts/ipc";
@@ -10,10 +13,11 @@ import {
   teammateRequestViews,
 } from "@openbot/team-client/teammate-requests";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
+import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
-import { useMobileSession } from "@/features/auth/context/mobile-session-context";
+import { useMobileSession, useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
 import { ChatChannelWorkRow } from "@/features/channels/components/chat-channel-work-row";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -34,6 +38,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { openTurnActivity } from "@/features/workspace/model/agent-activity";
+import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
 import {
@@ -161,6 +166,22 @@ export function MobileChatView({
   );
   // The history and the queue load again when the connection is back, so they read the live state.
   const online = server?.state === "online";
+  const serverOnline = showsOnline(server);
+  const queryScope = useQueryScope();
+  const canManageAgentHostSettings = useMobileWorkspaceSelector((current) =>
+    current.canManageAgentHostSettings(agent.serverId),
+  );
+  const hostSettingsQuery = useQuery({
+    queryKey: queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "host"),
+    queryFn: () => workspace().loadAgentHostSettings(agent.id, agent.serverId),
+    enabled: online && canManageAgentHostSettings && canAdministerServer(server?.role),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const busyMessageMode: BusyMessageMode = hostSettingsQuery.data
+    ? (hostSettingsQuery.data.busyMessageMode ?? hostSettingsQuery.data.defaultBusyMessageMode)
+    : DEFAULT_BUSY_MESSAGE_MODE;
+  const activeTurnId = serverOnline ? (conversation?.activeTurnId ?? null) : null;
   const delegatorPromptEscalations = useMemo(
     () => inputEscalationsForDelegator(serverEscalations, agent.id).filter((item) => item.kind === "prompt"),
     [serverEscalations, agent.id],
@@ -319,13 +340,7 @@ export function MobileChatView({
     for (const item of serverBrowserRequests) map.set(`${item.agentId}\n${String(item.requestId)}`, item);
     return map;
   }, [serverBrowserRequests]);
-  const queue = useChatQueue(
-    agent.id,
-    agent.serverId,
-    online,
-    conversation?.activeTurnId ?? null,
-    conversation?.messages,
-  );
+  const queue = useChatQueue(agent.id, agent.serverId, online, activeTurnId, conversation?.messages);
   const messages = useMemo(() => withFailureReasons(projected, queue.deliveries), [projected, queue.deliveries]);
   const [historyLoadFailed, setHistoryLoadFailed] = useState(false);
   const [catchingUp, setCatchingUp] = useState(false);
@@ -528,9 +543,11 @@ export function MobileChatView({
       historyLoadFailed={historyLoadFailed}
       // The phone keeps a message while the server is offline and sends it when it is back.
       canSend={!viewOnly}
+      readOnly={viewOnly}
+      busyMessageMode={busyMessageMode}
       notice={viewOnly ? t("mobile.chat.viewOnly") : null}
-      activity={activity}
-      activeTurnId={conversation?.activeTurnId ?? null}
+      activity={serverOnline ? activity : undefined}
+      activeTurnId={activeTurnId}
       stopTurn={stopTurn}
       questionForm={questionForm}
       activityAccessory={activityAccessory}

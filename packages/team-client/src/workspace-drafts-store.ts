@@ -150,18 +150,21 @@ function readDrafts(port: DeviceKeyValuePort, storageKey: string, limit: number)
 function writeDrafts(
   port: DeviceKeyValuePort,
   storageKey: string,
-  drafts: ReadonlyMap<string, WorkspaceDraftEntry>,
-  limit: number,
-): void {
+  ordered: readonly WorkspaceDraftEntry[],
+  lastSerialized: string | null,
+): string | null {
   try {
-    if (drafts.size === 0) {
-      port.removeItem(storageKey);
-      return;
+    if (ordered.length === 0) {
+      if (lastSerialized !== null) port.removeItem(storageKey);
+      return null;
     }
-    const ordered = [...drafts.values()].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, limit);
-    port.setItem(storageKey, JSON.stringify(ordered));
+    const serialized = JSON.stringify(ordered);
+    if (serialized === lastSerialized) return lastSerialized;
+    port.setItem(storageKey, serialized);
+    return serialized;
   } catch {
     // Keep the in-memory copy when storage is temporarily full or locked.
+    return lastSerialized;
   }
 }
 
@@ -173,6 +176,8 @@ export function createWorkspaceDraftsStore(
   const storageKey = options.storageKey ?? DEFAULT_DRAFTS_STORAGE_KEY;
   const limit = Math.max(1, options.limit ?? DEFAULT_DRAFTS_LIMIT);
   let drafts = new Map<string, WorkspaceDraftEntry>();
+  let orderedCache: WorkspaceDraftEntry[] | null = null;
+  let lastSerialized: string | null = null;
   let loaded = false;
   const listeners = new Set<() => void>();
 
@@ -184,17 +189,25 @@ export function createWorkspaceDraftsStore(
     if (loaded) return;
     loaded = true;
     drafts = readDrafts(port, storageKey, limit);
+    orderedCache = null;
+    lastSerialized = null;
   };
 
-  const sortedAll = (): WorkspaceDraftEntry[] =>
-    [...drafts.values()].sort((left, right) => right.updatedAt - left.updatedAt);
-
-  const persistAndNotify = () => {
-    if (drafts.size > limit) {
-      const kept = sortedAll().slice(0, limit);
-      drafts = new Map(kept.map((entry) => [entry.key, entry]));
+  const sortedAll = (): WorkspaceDraftEntry[] => {
+    if (orderedCache === null) {
+      orderedCache = [...drafts.values()].sort((left, right) => right.updatedAt - left.updatedAt);
     }
-    writeDrafts(port, storageKey, drafts, limit);
+    return [...orderedCache];
+  };
+
+  const persistAndNotify = (preordered?: WorkspaceDraftEntry[]) => {
+    const ordered = preordered ?? [...drafts.values()].sort((left, right) => right.updatedAt - left.updatedAt);
+    const bounded = ordered.length > limit ? ordered.slice(0, limit) : ordered;
+    if (ordered.length > limit) {
+      drafts = new Map(bounded.map((entry) => [entry.key, entry]));
+    }
+    orderedCache = bounded;
+    lastSerialized = writeDrafts(port, storageKey, bounded, lastSerialized);
     notify();
   };
 
@@ -202,7 +215,9 @@ export function createWorkspaceDraftsStore(
     load: () => {
       loaded = true;
       drafts = readDrafts(port, storageKey, limit);
-      return sortedAll();
+      orderedCache = [...drafts.values()].sort((left, right) => right.updatedAt - left.updatedAt);
+      lastSerialized = null;
+      return [...orderedCache];
     },
     get: (key) => {
       ensureLoaded();
@@ -220,8 +235,19 @@ export function createWorkspaceDraftsStore(
               threadRootId: input.threadRootId,
             });
       if (!input.text.trim()) {
-        if (drafts.delete(key)) persistAndNotify();
+        if (drafts.delete(key)) {
+          const nextOrdered = orderedCache ? orderedCache.filter((entry) => entry.key !== key) : undefined;
+          persistAndNotify(nextOrdered);
+        }
         return null;
+      }
+      const existing = drafts.get(key);
+      if (
+        existing &&
+        existing.text === input.text &&
+        (input.updatedAt === undefined || existing.updatedAt === input.updatedAt)
+      ) {
+        return existing;
       }
       const entry: WorkspaceDraftEntry = {
         key,
@@ -233,13 +259,21 @@ export function createWorkspaceDraftsStore(
         updatedAt: input.updatedAt ?? Date.now(),
       };
       drafts.set(key, entry);
-      persistAndNotify();
+      let nextOrdered: WorkspaceDraftEntry[] | undefined;
+      if (
+        orderedCache !== null &&
+        (orderedCache.length === 0 || entry.updatedAt >= (orderedCache[0]?.updatedAt ?? 0))
+      ) {
+        nextOrdered = [entry, ...orderedCache.filter((item) => item.key !== key)];
+      }
+      persistAndNotify(nextOrdered);
       return entry;
     },
     remove: (key) => {
       ensureLoaded();
       if (!drafts.delete(key)) return;
-      persistAndNotify();
+      const nextOrdered = orderedCache ? orderedCache.filter((entry) => entry.key !== key) : undefined;
+      persistAndNotify(nextOrdered);
     },
     listByServer: (serverId) => {
       ensureLoaded();
@@ -258,7 +292,10 @@ export function createWorkspaceDraftsStore(
           removed = true;
         }
       }
-      if (removed) persistAndNotify();
+      if (removed) {
+        const nextOrdered = orderedCache ? orderedCache.filter((entry) => entry.serverId !== serverId) : undefined;
+        persistAndNotify(nextOrdered);
+      }
     },
     draftKey,
     subscribe: (listener) => {

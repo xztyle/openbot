@@ -1,4 +1,3 @@
-import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useState } from "react";
 import { Linking } from "react-native";
@@ -14,7 +13,7 @@ import {
   savePushNotificationPreference,
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
-import { useIsForkHost, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -28,8 +27,7 @@ import { useText } from "@/shared/lib/text";
 export function NotificationsSettingsScreen() {
   const { t } = useText();
   const { theme } = useUniwind();
-  const { activeServer, servers } = useMobileWorkspace();
-  const activeServerIsFork = useIsForkHost(activeServer.id);
+  const { servers } = useMobileWorkspace();
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
@@ -103,17 +101,6 @@ export function NotificationsSettingsScreen() {
             onValueChange={(preview) => save({ preview })}
           />
         </SettingsRow>
-        {activeServerIsFork ? (
-          <SettingsRow
-            supportingText={t("workspace.away.settingsDescription")}
-            onPress={() => {
-              void haptics.impact("soft");
-              router.push({ pathname: "/owner-away-settings", params: { serverId: activeServer.id } });
-            }}
-          >
-            <Typography.Paragraph>{t("workspace.away.settingsTitle")}</Typography.Paragraph>
-          </SettingsRow>
-        ) : null}
       </SettingsSection>
       {isAndroid ? null : (
         <SettingsSection

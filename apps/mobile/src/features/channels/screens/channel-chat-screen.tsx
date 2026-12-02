@@ -5,7 +5,12 @@ import {
   channelMembersAnswer,
   type RespondToPromptInput,
 } from "@openbot/contracts/ipc";
-import { type ChannelDirectory, workspacePersonName } from "@openbot/team-client/workspace-channel-model";
+import {
+  type ChannelDirectory,
+  conversationName,
+  readerJoined,
+  workspacePersonName,
+} from "@openbot/team-client/workspace-channel-model";
 import { createWorkspaceLinkUrl } from "@openbot/team-client/workspace-location";
 import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
@@ -19,14 +24,13 @@ import Check from "lucide-react-native/icons/check";
 import Square from "lucide-react-native/icons/square";
 import SquareCheck from "lucide-react-native/icons/square-check";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, TextInput, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Pressable, TextInput, View, type ViewStyle } from "react-native";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
 import type { ChannelMessageHandlers } from "@/features/chat/components/chat-message-list";
 import { ChatView } from "@/features/chat/components/chat-view";
-import type { ChatAttachment } from "@/features/chat/components/use-chat-attachments";
 import { useLeaveChat } from "@/features/chat/components/use-leave-chat";
 import { useQuestionPrompt } from "@/features/chat/components/use-question-prompt";
 import { type ChatBubbleMessage, chatRowIndex, projectChannelMessages } from "@/features/chat/model/chat-messages";
@@ -57,9 +61,77 @@ import {
 } from "@/shared/lib/workspace-local-stores";
 import { ChannelTypingBar } from "../components/channel-typing-bar";
 import { useChannels } from "../components/use-channels";
-import { channelRecipient } from "../model/channel-draft";
 import { threadKey } from "../model/channel-store";
 import { channelTaskActivities, channelTasksNeedingAction } from "../model/channel-task-actions";
+
+const MAX_FOCUS_SEARCH_PAGES = 25;
+const FOCUS_NOT_FOUND_NOTICE_MS = 4_000;
+
+interface InlineMessageEditorProps {
+  messageId: string;
+  initialText: string;
+  saving: boolean;
+  fieldBackground: ViewStyle["backgroundColor"];
+  foreground: ViewStyle["backgroundColor"];
+  muted: ViewStyle["backgroundColor"];
+  accentForeground: ViewStyle["backgroundColor"];
+  onCancel: () => void;
+  onSave: (messageId: string, text: string) => void;
+}
+
+/** Keeps edit draft text local so typing does not re-render the channel screen or message list. */
+const InlineMessageEditor = memo(function InlineMessageEditor({
+  messageId,
+  initialText,
+  saving,
+  fieldBackground,
+  foreground,
+  muted,
+  accentForeground,
+  onCancel,
+  onSave,
+}: InlineMessageEditorProps) {
+  const { t } = useText();
+  const [text, setText] = useState(initialText);
+  return (
+    <View
+      className="mx-4 gap-2 rounded-2xl border border-border p-3"
+      style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
+    >
+      <View className="flex-row items-center justify-between">
+        <Typography.Paragraph type="body-xs" className="font-semibold text-foreground">
+          {t("workspace.app.edit.label")}
+        </Typography.Paragraph>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("workspace.app.composer.cancelEdit")}
+          hitSlop={8}
+          onPress={onCancel}
+        >
+          <X size={16} color={String(muted)} />
+        </Pressable>
+      </View>
+      <TextInput
+        autoFocus
+        multiline
+        value={text}
+        onChangeText={setText}
+        className="min-h-10 max-h-28 font-sans text-foreground"
+        {...selectionColorProps(foreground)}
+        style={{ fontSize: 15, lineHeight: 20, textAlignVertical: "top" }}
+      />
+      <View className="flex-row justify-end gap-2">
+        <Button size="sm" variant="ghost" isDisabled={saving} onPress={onCancel}>
+          <Button.Label>{t("common.cancel")}</Button.Label>
+        </Button>
+        <Button size="sm" variant="primary" isDisabled={saving || !text.trim()} onPress={() => onSave(messageId, text)}>
+          <Check size={14} color={String(accentForeground)} />
+          <Button.Label>{t("common.save")}</Button.Label>
+        </Button>
+      </View>
+    </View>
+  );
+});
 
 /** A channel, or with `rootId` one thread of it: the root message and its replies. */
 export function ChannelChatScreen() {
@@ -205,10 +277,45 @@ function ChannelChat({
     [state.channels],
   );
 
+  const joined = channel ? readerJoined(directory, channel) : true;
+  const readOnly = archived || !joined;
+
+  const [joining, setJoining] = useState(false);
+  const handleJoin = useCallback(() => {
+    if (!online || joining) return;
+    setJoining(true);
+    void haptics.selection();
+    void store
+      .command(serverId, { type: "join", operationId: Crypto.randomUUID(), channelId })
+      .then(() => haptics.notification("success"))
+      .catch((error: unknown) => {
+        void haptics.notification("error");
+        showFailureAlert(error, "turn", t("workspace.app.error.join"), t("mobile.chat.tryAgain"));
+      })
+      .finally(() => setJoining(false));
+  }, [online, joining, store, serverId, channelId, t]);
+
   const [activeFocusMessageId, setActiveFocusMessageId] = useState<string | null>(focusMessageId);
+  const [focusNotFound, setFocusNotFound] = useState(false);
+  const focusNotFoundTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showFocusNotFound = useCallback(() => {
+    setFocusNotFound(true);
+    if (focusNotFoundTimer.current !== null) clearTimeout(focusNotFoundTimer.current);
+    focusNotFoundTimer.current = setTimeout(() => {
+      focusNotFoundTimer.current = null;
+      setFocusNotFound(false);
+    }, FOCUS_NOT_FOUND_NOTICE_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (focusNotFoundTimer.current !== null) clearTimeout(focusNotFoundTimer.current);
+    },
+    [],
+  );
   const clearFocus = useCallback(() => setActiveFocusMessageId(null), []);
   useEffect(() => {
     setActiveFocusMessageId(focusMessageId);
+    if (focusMessageId) setFocusNotFound(false);
   }, [focusMessageId]);
 
   const membersAnswer = channel ? channelMembersAnswer(channel) : true;
@@ -223,7 +330,7 @@ function ChannelChat({
     [page?.messages, page?.tasks, server?.membershipId, directory, membersAnswer, activeFocusMessageId],
   );
 
-  // When opening at a focused message not present in the initial page, walk up to 6 older pages.
+  // When opening at a focused message not present in the initial page, walk up to 25 older pages.
   const hasPage = Boolean(page);
   const hasFocusInPage = Boolean(
     activeFocusMessageId && page?.messages.some((item) => item.id === activeFocusMessageId),
@@ -232,14 +339,15 @@ function ChannelChat({
   useEffect(() => {
     if (!activeFocusMessageId || !hasPage || !online || hasFocusInMessages) return;
     if (hasFocusInPage) {
-      // The message is in the page but produces no visible row (e.g. a filtered step entry).
+      // The message is in the page but produces no visible row (e.g. deleted or a filtered step entry).
       setActiveFocusMessageId(null);
+      showFocusNotFound();
       return;
     }
     let active = true;
     void (async () => {
       let pagesLoaded = 0;
-      while (active && pagesLoaded < 6) {
+      while (active && pagesLoaded < MAX_FOCUS_SEARCH_PAGES) {
         const currentState = store.get(serverId);
         const currentPage = rootId
           ? currentState.threads.get(threadKey(channelId, rootId))
@@ -259,12 +367,24 @@ function ChannelChat({
       const finalPage = rootId ? finalState.threads.get(threadKey(channelId, rootId)) : finalState.pages.get(channelId);
       if (!finalPage?.messages.some((item) => item.id === activeFocusMessageId)) {
         setActiveFocusMessageId(null);
+        showFocusNotFound();
       }
     })();
     return () => {
       active = false;
     };
-  }, [activeFocusMessageId, hasPage, hasFocusInPage, online, hasFocusInMessages, store, serverId, channelId, rootId]);
+  }, [
+    activeFocusMessageId,
+    hasPage,
+    hasFocusInPage,
+    online,
+    hasFocusInMessages,
+    store,
+    serverId,
+    channelId,
+    rootId,
+    showFocusNotFound,
+  ]);
 
   // Saved items state for this channel (refreshes when `workspace-saved-changed` arrives).
   const savedRevision = useWorkspaceSavedRevision(serverId);
@@ -361,7 +481,7 @@ function ChannelChat({
   const typingActiveRef = useRef(false);
   const sendTypingSignal = useCallback(
     (typing: boolean) => {
-      if (!online || archived || !forkHost) return;
+      if (!online || archived || !joined || !forkHost) return;
       const now = Date.now();
       if (typing) {
         if (typingActiveRef.current && now - lastTypingSentAt.current < CHANNEL_TYPING_INTERVAL_MS) return;
@@ -380,7 +500,7 @@ function ChannelChat({
         })
         .catch(() => undefined);
     },
-    [online, archived, forkHost, channelsApi, serverId, channelId, rootId],
+    [online, archived, joined, forkHost, channelsApi, serverId, channelId, rootId],
   );
   useEffect(() => () => sendTypingSignal(false), [sendTypingSignal]);
 
@@ -399,74 +519,55 @@ function ChannelChat({
     [draftKey, serverId, rootId, channelId, sendTypingSignal],
   );
 
-  // Thread "Also send to #channel" checkbox state.
+  // Thread "Also send to #channel" checkbox state (routed through the standard outbox).
   const [alsoToChannel, setAlsoToChannel] = useState(false);
-  const handleSendAlsoToChannel = useCallback(
-    async ({
-      text,
-      replyToMessageId,
-      files,
-    }: {
-      text: string;
-      replyToMessageId: string | null;
-      files: readonly ChatAttachment[];
-    }) => {
-      if (!rootId) return;
-      sendTypingSignal(false);
-      const attachmentDraftIds: string[] = [];
-      for (const file of files) {
-        const uploaded = await store.upload(serverId, file);
-        attachmentDraftIds.push(uploaded.id);
-      }
-      await channelsApi(serverId).channelCommand({
-        type: "send",
-        operationId: Crypto.randomUUID(),
-        channelId,
-        text,
-        recipientAgentId: channelRecipient(
-          text,
-          members.map((member) => ({ agentId: member.id })),
-        ),
-        replyToMessageId,
-        attachmentDraftIds,
-        threadRootId: rootId,
-        alsoToChannel: true,
-      });
-      setAlsoToChannel(false);
-      void store.refresh(serverId, channelId);
-    },
-    [rootId, sendTypingSignal, store, serverId, channelsApi, channelId, members],
-  );
+  const handleDidSend = useCallback(() => {
+    sendTypingSignal(false);
+    setAlsoToChannel(false);
+  }, [sendTypingSignal]);
 
-  // Inline message editor state for "Edit message".
-  const [editingMessage, setEditingMessage] = useState<{ id: string; text: string } | null>(null);
+  // Inline message editor state for "Edit message" (draft text lives inside `InlineMessageEditor`).
+  const [editingMessage, setEditingMessage] = useState<{ id: string; initialText: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
-  const handleSaveEdit = useCallback(() => {
-    if (!editingMessage || savingEdit) return;
-    const trimmed = editingMessage.text.trim();
-    if (!trimmed) return;
-    setSavingEdit(true);
+  const handleCancelEdit = useCallback(() => {
     void haptics.selection();
-    const messageId = editingMessage.id;
-    const revert = store.applyOptimisticEdit(serverId, channelId, messageId, trimmed, new Date().toISOString(), rootId);
-    void channelsApi(serverId)
-      .channelCommand({
-        type: "edit",
-        operationId: Crypto.randomUUID(),
+    setEditingMessage(null);
+  }, []);
+  const handleSaveEdit = useCallback(
+    (messageId: string, text: string) => {
+      if (savingEdit) return;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      setSavingEdit(true);
+      void haptics.selection();
+      const revert = store.applyOptimisticEdit(
+        serverId,
         channelId,
         messageId,
-        text: trimmed,
-      })
-      .then(() => {
-        setEditingMessage(null);
-      })
-      .catch((error: unknown) => {
-        revert?.();
-        void haptics.notification("error");
-        showFailureAlert(error, "turn", t("workspace.app.error.edit"), t("mobile.chat.tryAgain"));
-      })
-      .finally(() => setSavingEdit(false));
-  }, [editingMessage, savingEdit, store, serverId, channelId, rootId, channelsApi, t]);
+        trimmed,
+        new Date().toISOString(),
+        rootId,
+      );
+      void channelsApi(serverId)
+        .channelCommand({
+          type: "edit",
+          operationId: Crypto.randomUUID(),
+          channelId,
+          messageId,
+          text: trimmed,
+        })
+        .then(() => {
+          setEditingMessage(null);
+        })
+        .catch((error: unknown) => {
+          revert?.();
+          void haptics.notification("error");
+          showFailureAlert(error, "turn", t("workspace.app.error.edit"), t("mobile.chat.tryAgain"));
+        })
+        .finally(() => setSavingEdit(false));
+    },
+    [savingEdit, store, serverId, channelId, rootId, channelsApi, t],
+  );
 
   // Stop running agent tasks from the live typing bar.
   const [stoppingAgentIds, setStoppingAgentIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -620,7 +721,7 @@ function ChannelChat({
 
   // Channel message actions (4.1 reactions + 4.4 edit, delete, mark unread, pin, save, copy link).
   const channelActions = useMemo<ChannelMessageHandlers>(() => {
-    const canMutate = forkHost && online && !archived;
+    const canMutate = forkHost && online && !archived && joined;
     return {
       savedMessageIds: savedIds,
       followedThreadIds,
@@ -672,7 +773,7 @@ function ChannelChat({
         : undefined,
       onEditMessage: canMutate
         ? (message: ChatBubbleMessage) => {
-            setEditingMessage({ id: message.id, text: message.body });
+            setEditingMessage({ id: message.id, initialText: message.body });
           }
         : undefined,
       onDeleteMessage: canMutate
@@ -817,6 +918,7 @@ function ChannelChat({
     forkHost,
     online,
     archived,
+    joined,
     isAdmin,
     savedIds,
     followedThreadIds,
@@ -833,7 +935,7 @@ function ChannelChat({
   ]);
 
   // The phone keeps a message while the server is offline and sends it when it is back.
-  const canSend = Boolean(channel) && !archived;
+  const canSend = Boolean(channel) && !archived && joined;
   const [selectedPromptId, selectPrompt] = useState<string | null>(null);
   const pendingPrompts = messages.filter((message) => message.kind === "question" && !message.prompt.resolution);
   const activePrompt = pendingPrompts.find((message) => message.id === selectedPromptId) ?? pendingPrompts[0];
@@ -848,7 +950,7 @@ function ChannelChat({
     showsOnline(server) && canSend,
     respondToPrompt,
   );
-  const name = channel?.name ?? t("mobile.channel.chat.fallbackName");
+  const name = channel ? conversationName(directory, channel) : t("mobile.channel.chat.fallbackName");
   const target = useMemo(
     () => ({
       kind: "channel" as const,
@@ -893,8 +995,8 @@ function ChannelChat({
   ]);
 
   const composerAccessory = useMemo(() => {
-    const showTyping = forkHost && online && !archived;
-    const showAlsoSend = Boolean(rootId) && forkHost && !archived;
+    const showTyping = forkHost && online && !archived && joined;
+    const showAlsoSend = Boolean(rootId) && forkHost && !archived && joined;
     if (!showTyping && !showAlsoSend && !editingMessage) return null;
     return (
       <View className="gap-1.5">
@@ -913,58 +1015,18 @@ function ChannelChat({
           />
         ) : null}
         {editingMessage ? (
-          <View
-            className="mx-4 gap-2 rounded-2xl border border-border p-3"
-            style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
-          >
-            <View className="flex-row items-center justify-between">
-              <Typography.Paragraph type="body-xs" className="font-semibold text-foreground">
-                {t("workspace.app.edit.label")}
-              </Typography.Paragraph>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("workspace.app.composer.cancelEdit")}
-                hitSlop={8}
-                onPress={() => {
-                  void haptics.selection();
-                  setEditingMessage(null);
-                }}
-              >
-                <X size={16} color={String(muted)} />
-              </Pressable>
-            </View>
-            <TextInput
-              autoFocus
-              multiline
-              value={editingMessage.text}
-              onChangeText={(text) => setEditingMessage((current) => (current ? { ...current, text } : null))}
-              className="min-h-10 max-h-28 font-sans text-foreground"
-              {...selectionColorProps(foreground)}
-              style={{ fontSize: 15, lineHeight: 20, textAlignVertical: "top" }}
-            />
-            <View className="flex-row justify-end gap-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                isDisabled={savingEdit}
-                onPress={() => {
-                  void haptics.selection();
-                  setEditingMessage(null);
-                }}
-              >
-                <Button.Label>{t("common.cancel")}</Button.Label>
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                isDisabled={savingEdit || !editingMessage.text.trim()}
-                onPress={handleSaveEdit}
-              >
-                <Check size={14} color={String(accentForeground)} />
-                <Button.Label>{t("common.save")}</Button.Label>
-              </Button>
-            </View>
-          </View>
+          <InlineMessageEditor
+            key={editingMessage.id}
+            messageId={editingMessage.id}
+            initialText={editingMessage.initialText}
+            saving={savingEdit}
+            fieldBackground={fieldBackground}
+            foreground={foreground}
+            muted={muted}
+            accentForeground={accentForeground}
+            onCancel={handleCancelEdit}
+            onSave={handleSaveEdit}
+          />
         ) : null}
         {showAlsoSend ? (
           <Pressable
@@ -994,6 +1056,7 @@ function ChannelChat({
     forkHost,
     online,
     archived,
+    joined,
     rootId,
     editingMessage,
     typingEntries,
@@ -1010,12 +1073,30 @@ function ChannelChat({
     muted,
     foreground,
     savingEdit,
+    handleCancelEdit,
     handleSaveEdit,
     alsoToChannel,
     name,
     accent,
     accentForeground,
   ]);
+
+  const joinBanner = useMemo(() => {
+    if (archived || joined || !channel) return undefined;
+    return (
+      <View
+        className="flex-row items-center justify-between gap-3 rounded-2xl border border-border px-4 py-3"
+        style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
+      >
+        <Typography.Paragraph type="body-sm" className="min-w-0 shrink text-foreground">
+          {t("workspace.app.channel.notMember", { name })}
+        </Typography.Paragraph>
+        <Button size="sm" variant="primary" isDisabled={!online || joining} onPress={handleJoin}>
+          <Button.Label>{t("workspace.app.channel.join")}</Button.Label>
+        </Button>
+      </View>
+    );
+  }, [archived, joined, channel, fieldBackground, t, name, online, joining, handleJoin]);
 
   return (
     <ChatView
@@ -1032,8 +1113,10 @@ function ChannelChat({
         Boolean(state.pageErrors.get(channelId)) || (!page && Boolean(state.error)) || (!state.loading && !channel)
       }
       canSend={canSend}
-      readOnly={archived}
+      readOnly={readOnly}
       notice={archived ? t("mobile.channel.chat.deletedNotice") : null}
+      statusNotice={focusNotFound ? t("mobile.channel.records.gone") : null}
+      composerReplacement={joinBanner}
       activities={activities}
       activeTurnId={null}
       questionForm={questionForm}
@@ -1060,7 +1143,8 @@ function ChannelChat({
       channelActions={channelActions}
       initialDraft={initialDraft}
       onDraftChange={handleDraftChange}
-      onSendCustom={rootId && alsoToChannel && forkHost ? handleSendAlsoToChannel : undefined}
+      alsoToChannel={Boolean(rootId && alsoToChannel && forkHost)}
+      onDidSend={handleDidSend}
     />
   );
 }

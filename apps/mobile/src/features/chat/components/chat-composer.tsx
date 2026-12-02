@@ -24,14 +24,10 @@ import Animated, {
   cubicBezier,
   Easing,
   Extrapolation,
-  FadeIn,
-  FadeOut,
   interpolate,
-  LayoutAnimationConfig,
   ReduceMotion,
   type SharedValue,
   useAnimatedStyle,
-  useDerivedValue,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
@@ -40,7 +36,7 @@ import { showFailureAlert } from "@/features/analytics/failure-reports";
 import type { ChatBubbleMessage } from "@/features/chat/model/chat-messages";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
 import { haptics } from "@/shared/lib/haptics";
-import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
+import { useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid } from "@/shared/lib/platform";
 import { selectionColorProps } from "@/shared/lib/selection-color";
 import { useText } from "@/shared/lib/text";
@@ -54,6 +50,7 @@ import {
   type MentionMember,
   type MentionSkill,
   parseMentionDraft,
+  type WorkspaceTriggerQuery,
 } from "../model/composer-mentions";
 import { largePastedText } from "../model/composer-paste";
 import { deleteComposerFiles } from "../model/composer-requests";
@@ -71,34 +68,25 @@ export type { MentionChannel, MentionMember, MentionSkill };
 
 // The field grows to this many lines, then keeps its height and scrolls.
 const MAX_INPUT_LINES = 5;
-// Width the controls take from the single row, the card's own text inset, and
+// Width the controls take from the row, the card's own text inset, and
 // the gap between the card and the screen edge.
 const ROW_CONTROL_INSET = 48;
 const FIELD_INSET = 16;
 const BAR_INSET = 16;
 // The controls are 40 pt with a 4 pt inset, and one text line sits in the same
-// box: a line plus 13 pt above and below. One formula then covers both shapes.
+// box: a line plus 13 pt above and below.
 const TOOLBAR_HEIGHT = 48;
 const FIELD_VERTICAL_PADDING = 26;
 // A 112 pt tile plus its 8 pt inset. Known, so the block can open and close.
 const ATTACHMENT_BLOCK_HEIGHT = 120;
-// Typing is what drives this, and the user is looking straight at the line they
-// just wrote. An ease-in-out spends its first half barely moving, which reads as
-// the card answering late, so hold the shape open with a strong ease-out instead.
 const SHAPE_DURATION = 120;
-// A control's own box, matching the `size-10` the two of them are drawn in,
-// and the room the toolbar holds around them.
+// Primary control box (`size-10`), compact secondary stop button (`size-9`),
+// spacing between them, and toolbar edge padding.
 const CONTROL_SIZE = 40;
+const SECONDARY_STOP_SIZE = 36;
+const SECONDARY_CONTROL_GAP = 6;
+const FIELD_TRAILING_GAP = 6;
 const TOOLBAR_PADDING = 8;
-// At rest the composer is the same bar, smaller: it hugs its placeholder with
-// only this gap to each control, and gives up this much height. The height is
-// taken off the single line the field would otherwise be, so it follows the
-// text size instead of clipping the placeholder at a large one.
-const REST_TEXT_GAP = 10;
-const REST_HEIGHT_LOSS = 8;
-// The controls keep their layout box, so the touch target never shrinks with
-// the bar: only the drawing scales, and it then slides out to the bar's edge.
-const REST_CONTROL_SCALE = 0.8;
 
 // The voice mode turns the composer into one round button of this size. Stop
 // splits it: Cancel and Send come out of its sides, and it stays as Continue.
@@ -120,17 +108,7 @@ const VOICE_BARS = [0.55, 1, 0.75, 0.4] as const;
 
 const AnimatedGlassView = Animated.createAnimatedComponent(GlassView);
 const SHAPE_EASING = cubicBezier(0.23, 1, 0.32, 1);
-// The same curve for worklet-driven values, which take Reanimated's own Easing.
 const SHAPE_EASING_FN = Easing.bezier(0.23, 1, 0.32, 1);
-// A new placeholder, such as Describe edits while text is selected, resizes the resting bar on
-// screen, so it takes the ease-in-out curve. The old words fade out and the new ones in on the
-// same time, so a longer placeholder does not cross the edge of a bar that is still narrow.
-const PLACEHOLDER_DURATION = 200;
-const PLACEHOLDER_EASING_FN = Easing.bezier(0.77, 0, 0.175, 1);
-const PLACEHOLDER_IN = FadeIn.duration(PLACEHOLDER_DURATION).easing(SHAPE_EASING_FN).reduceMotion(ReduceMotion.System);
-const PLACEHOLDER_OUT = FadeOut.duration(PLACEHOLDER_DURATION)
-  .easing(SHAPE_EASING_FN)
-  .reduceMotion(ReduceMotion.System);
 
 interface ChatComposerProps {
   sendLabel?: string;
@@ -215,6 +193,12 @@ function VoiceLevelBar({ level, weight, color }: { level: SharedValue<number>; w
 const FOCUS_RETRY_MS = 1500;
 const FOCUS_RETRY_INTERVAL_MS = 100;
 
+function sameTriggerQuery(a: WorkspaceTriggerQuery | null, b: WorkspaceTriggerQuery | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.trigger === b.trigger && a.start === b.start && a.end === b.end && a.rawQuery === b.rawQuery;
+}
+
 export const ChatComposer = memo(function ChatComposer({
   sendLabel,
   action,
@@ -239,7 +223,6 @@ export const ChatComposer = memo(function ChatComposer({
   onChangeDraft,
   onSend,
   onStop,
-  keyboardProgress,
   menuOpen = false,
   menuProgress,
   stopping = false,
@@ -261,13 +244,23 @@ export const ChatComposer = memo(function ChatComposer({
   const voiceSplit = voice?.split ?? still;
   const files = attachments?.items ?? NO_FILES;
   const preparing = attachments?.preparing ?? false;
-  const display = parseMentionDraft(draft);
+  const display = useMemo(() => parseMentionDraft(draft), [draft]);
   const displayText = display.text;
-  const [cursor, setCursor] = useState(0);
+  const hasMentions = display.mentions.length > 0;
+  // Store cursor in a ref so typing and selection moves never trigger React re-renders
+  // unless an active `@` or `#` mention trigger actually opens, changes, or closes.
+  const cursorRef = useRef(0);
+  const [query, setQuery] = useState<WorkspaceTriggerQuery | null>(null);
+  const syncMentionTrigger = useCallback((source: string, nextCursor: number) => {
+    setQuery((current) => {
+      if (current === null && !source.includes("@") && !source.includes("#")) return current;
+      const next = activeMentionTrigger(source, nextCursor);
+      return sameTriggerQuery(current, next) ? current : next;
+    });
+  }, []);
   // The file whose preview is open. An ID, not a copy: a removed file closes its own preview.
   const [previewId, setPreviewId] = useState<string | null>(null);
   const previewItem = files.find((item) => item.id === previewId) ?? null;
-  const query = activeMentionTrigger(draft, cursor);
   // Set by Use skill in the plus menu: the list under that `@` shows the skills alone.
   const [skillsOnly, setSkillsOnly] = useState(false);
   const hasQuery = query !== null;
@@ -363,132 +356,63 @@ export const ChatComposer = memo(function ChatComposer({
     latestTextRef.current = next;
     onChangeDraft(next);
     const position = parseMentionDraft(next).text.length;
-    setCursor(position);
+    cursorRef.current = position;
     pendingCursor.current = position;
+    syncMentionTrigger(next, position);
     setSkillsOnly(true);
     inputRef.current?.focus();
-  }, [skillPickerVersion, onChangeDraft]);
+  }, [skillPickerVersion, onChangeDraft, syncMentionTrigger]);
+
   const { fontScale, width: windowWidth } = useWindowDimensions();
   const lineHeight = 22 * fontScale;
-  // Without the plus, the text starts at the card's own inset.
-  const leadingInset = attachments ? ROW_CONTROL_INSET : FIELD_INSET;
-  const rowTextWidth = windowWidth - BAR_INSET * 2 - ROW_CONTROL_INSET - leadingInset;
-  // One reading drives both the shape and the height. Measuring the two widths
-  // separately gave the card two targets in two frames, so it animated twice.
-  const [wrap, setWrap] = useState({ lines: 1, width: 0 });
-  // The bar stays a single row while the text fits beside the controls, then
-  // becomes a card with the field on its own line.
-  const stacked = wrap.lines > 1 || wrap.width > rowTextWidth;
-  const fieldHeight = Math.max(
-    TOOLBAR_HEIGHT,
-    Math.min(MAX_INPUT_LINES, wrap.lines) * lineHeight + FIELD_VERTICAL_PADDING,
-  );
+  const singleLineHeight = Math.max(TOOLBAR_HEIGHT, Math.ceil(lineHeight + FIELD_VERTICAL_PADDING));
+  const maxInputHeight = Math.ceil(MAX_INPUT_LINES * lineHeight + FIELD_VERTICAL_PADDING);
   const attachmentsOpen = files.length > 0;
   const reducedMotion = useReducedMotion();
   const shapeDuration = reducedMotion ? 0 : SHAPE_DURATION;
-  // Settings can keep the composer open, and reduced motion always does.
-  const resizes = useMotionPreference("composerResize");
-
-  // At rest the composer is a smaller bar: narrower, shorter, with the plus on
-  // the left, the placeholder centred and send on the right. It opens into the
-  // full field as the keyboard rises, so an interactive dismissal closes it
-  // frame by frame instead of snapping when the keyboard finally commits.
-  const [placeholderWidth, setPlaceholderWidth] = useState(0);
   const placeholderText = placeholder ?? t("mobile.chat.composer.ask", { name: agentName });
   const cardWidth = windowWidth - BAR_INSET * 2;
-  const restHeight = Math.max(TOOLBAR_HEIGHT, lineHeight + FIELD_VERTICAL_PADDING) - REST_HEIGHT_LOSS;
-  // The toolbar keeps its height and the control rides down into the smaller
-  // bar, so the box fills that bar's height.
-  const restControlOffset = (TOOLBAR_HEIGHT - restHeight) / 2;
-  // A smaller control leaves its box wider than it draws. Slide it out by that
-  // slack plus the toolbar's own padding, so the gap it keeps from the bar's
-  // side is the same one it keeps from the bar's bottom.
-  const restControlShift = TOOLBAR_PADDING + (CONTROL_SIZE - restHeight) / 2;
-  const restControlDrawn = CONTROL_SIZE * REST_CONTROL_SCALE;
-  const restTextInset = (restHeight - restControlDrawn) / 2 + restControlDrawn + REST_TEXT_GAP;
-  // Without the plus, the placeholder starts at the card's own inset.
-  const restLeadingInset = attachments ? restTextInset : FIELD_INSET;
-  // Sized from the placeholder, so the bar carries no empty space. Full width
-  // until the measurement lands: a bar that starts narrow would jump open.
-  const restWidth =
-    placeholderWidth > 0 ? Math.min(cardWidth, placeholderWidth + restLeadingInset + restTextInset) : cardWidth;
-  // The worklets read the resting width from here, so a new placeholder tweens the bar instead of
-  // snapping it. The first measurement is taken at once, as before: the bar must not shrink in
-  // from full width when the chat opens.
-  const restWidthValue = useSharedValue(restWidth);
-  const restWidthMeasured = useRef(false);
-  useLayoutEffect(() => {
-    if (!restWidthMeasured.current) {
-      restWidthValue.set(restWidth);
-      restWidthMeasured.current = placeholderWidth > 0;
-      return;
-    }
-    restWidthValue.set(
-      withTiming(restWidth, {
-        duration: reducedMotion ? 0 : PLACEHOLDER_DURATION,
-        easing: PLACEHOLDER_EASING_FN,
-        reduceMotion: ReduceMotion.System,
-      }),
-    );
-  }, [restWidth, placeholderWidth, restWidthValue, reducedMotion]);
-  // Content outlives the keyboard: a draft or an attachment has to stay
-  // readable after a dismissal, so it holds the composer open on its own.
-  // What the composer was when the card opened. The card is anchored to that
-  // shape, so the shape holds until the card is gone: choosing the camera puts
-  // the keyboard away, and the plus must not travel out from under a card that
-  // is already growing out of it. Recorded on the press, so opening the card
-  // never changes the shape on its own.
-  const [openedWith, setOpenedWith] = useState<{ expanded: boolean; focused: boolean } | null>(null);
+  const leadingInset = attachments ? ROW_CONTROL_INSET : FIELD_INSET;
+
+  const [focused, setFocused] = useState(false);
+  const [openedFocused, setOpenedFocused] = useState(false);
   useEffect(() => {
-    if (!menuOpen) setOpenedWith(null);
+    if (!menuOpen) setOpenedFocused(false);
   }, [menuOpen]);
   useEffect(() => {
     // Mounting the card resigns first responder somewhere in the native tree
     // and the keyboard leaves with it. Opening the card is not a reason to
     // close the keyboard, so take it back. This is a no-op when the input kept
     // it, which is why it is safe to run on every open.
-    if (menuOpen && openedWith?.focused) inputRef.current?.focus();
-  }, [menuOpen, openedWith]);
-  const anchored = hasDraft || Boolean(openedWith?.expanded);
-  const held = useSharedValue(anchored ? 1 : 0);
-  useEffect(() => {
-    held.set(
-      withTiming(anchored ? 1 : 0, {
-        duration: reducedMotion ? 0 : SHAPE_DURATION,
-        reduceMotion: ReduceMotion.System,
-      }),
-    );
-  }, [anchored, held, reducedMotion]);
-  // The keyboard drives the shape frame by frame, so zeroing the other
-  // durations leaves this one path moving. Reduced motion answers it by
-  // dropping the resting shape altogether: the composer stays open, and the
-  // keyboard changes nothing about it. Two discrete states would still jump
-  // on every keyboard, which is the motion the setting asks us to remove.
-  const expansion = useDerivedValue(() => (resizes ? Math.max(Math.min(1, keyboardProgress.get()), held.get()) : 1));
+    if (menuOpen && openedFocused) inputRef.current?.focus();
+  }, [menuOpen, openedFocused]);
+
   const cardStyle = useAnimatedStyle(() => {
     const voiced = morph.get();
-    const width = interpolate(expansion.get(), [0, 1], [restWidthValue.get(), cardWidth]);
     return {
-      width: width + (VOICE_BUTTON_SIZE - width) * voiced,
+      width: cardWidth + (VOICE_BUTTON_SIZE - cardWidth) * voiced,
       borderRadius: CARD_RADIUS + (VOICE_BUTTON_SIZE / 2 - CARD_RADIUS) * voiced,
     };
   });
-  // Both controls stay visible and pressable in the smaller bar, so the shape
-  // change owes them only a position and the size they are drawn at. Both are
-  // transforms: neither control re-lays-out on a single frame of the change.
+  const composerRowStyle = useAnimatedStyle(() => {
+    const voiced = morph.get();
+    const baseHeight = Math.min(singleLineHeight, VOICE_BUTTON_SIZE);
+    return {
+      minHeight: voiced === 0 ? singleLineHeight : baseHeight + (VOICE_BUTTON_SIZE - baseHeight) * voiced,
+    };
+  });
+  const fieldFadeStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(morph.get(), [0, 0.4], [1, 0], Extrapolation.CLAMP),
+  }));
   // In the voice mode the control rides on to the centre of the round button,
   // so the mic the user pressed is the button they speak with.
   const controlStyle = useAnimatedStyle(() => {
-    const progress = expansion.get();
     const voiced = morph.get();
-    const x = interpolate(progress, [0, 1], [restControlShift, 0]);
-    const y = interpolate(progress, [0, 1], [restControlOffset, 0]);
-    const scale = interpolate(progress, [0, 1], [REST_CONTROL_SCALE, 1]);
     return {
       transform: [
-        { translateX: x + (VOICE_CONTROL_SHIFT_X - x) * voiced },
-        { translateY: y + (VOICE_CONTROL_SHIFT_Y - y) * voiced },
-        { scale: scale + (VOICE_CONTROL_SCALE - scale) * voiced },
+        { translateX: VOICE_CONTROL_SHIFT_X * voiced },
+        { translateY: VOICE_CONTROL_SHIFT_Y * voiced },
+        { scale: 1 + (VOICE_CONTROL_SCALE - 1) * voiced },
       ],
     };
   });
@@ -533,90 +457,13 @@ export const ChatComposer = memo(function ChatComposer({
     };
   });
   const plusStyle = useAnimatedStyle(() => {
-    const progress = expansion.get();
     const voiced = morph.get();
-    const openWidth = interpolate(progress, [0, 1], [restWidthValue.get(), cardWidth]);
-    const width = openWidth + (VOICE_BUTTON_SIZE - openWidth) * voiced;
+    const width = cardWidth + (VOICE_BUTTON_SIZE - cardWidth) * voiced;
     return {
       opacity: interpolate(voiced, [0, 0.3], [1, 0], Extrapolation.CLAMP),
-      transform: [
-        // The card centres while it is narrow, so follow its left edge in, and
-        // out to it by the same slack the control on the far side takes.
-        { translateX: (cardWidth - width) / 2 - interpolate(progress, [0, 1], [restControlShift, 0]) },
-        { translateY: interpolate(progress, [0, 1], [restControlOffset, 0]) },
-        { scale: interpolate(progress, [0, 1], [REST_CONTROL_SCALE, 1]) },
-      ],
+      transform: [{ translateX: (cardWidth - width) / 2 }],
     };
   });
-  // The card shape drives the same slide, so it has to tween too. Reading
-  // `stacked` straight from React would snap the text sideways.
-  const stackedValue = useSharedValue(stacked ? 1 : 0);
-  useEffect(() => {
-    stackedValue.set(
-      withTiming(stacked ? 1 : 0, {
-        duration: reducedMotion ? 0 : SHAPE_DURATION,
-        easing: SHAPE_EASING_FN,
-        reduceMotion: ReduceMotion.System,
-      }),
-    );
-  }, [stacked, stackedValue, reducedMotion]);
-  // The field's own height tweens on the UI thread, so the resting shape can
-  // interpolate against it. A React-side transition would jump whenever a line
-  // arrived in the middle of a keyboard dismissal.
-  const fieldHeightValue = useSharedValue(fieldHeight);
-  useEffect(() => {
-    fieldHeightValue.set(
-      withTiming(fieldHeight, {
-        duration: shapeDuration,
-        easing: SHAPE_EASING_FN,
-        reduceMotion: ReduceMotion.System,
-      }),
-    );
-  }, [fieldHeight, fieldHeightValue, shapeDuration]);
-  const fieldBoxStyle = useAnimatedStyle(() => {
-    const voiced = morph.get();
-    const height = interpolate(expansion.get(), [0, 1], [restHeight, fieldHeightValue.get()]);
-    return {
-      // The text and the placeholder leave in the first part of the morph.
-      opacity: interpolate(voiced, [0, 0.4], [1, 0], Extrapolation.CLAMP),
-      // The voice mode closes the card to the round button's height.
-      height: height + (VOICE_BUTTON_SIZE - height) * voiced,
-      // The controls hold the bottom of the card. In a single row they overlay
-      // the field, so the text clears their width instead.
-      marginBottom: interpolate(stackedValue.get(), [0, 1], [0, TOOLBAR_HEIGHT]) * (1 - voiced),
-    };
-  });
-  // Centred at rest, and never further left than the plus: a placeholder wider
-  // than the smaller bar, or one not measured yet, keeps the open position and
-  // truncates instead of starting under a control.
-  const openTextOffset = leadingInset - FIELD_INSET;
-  const restTextOffset = placeholderWidth > 0 ? restLeadingInset - FIELD_INSET : openTextOffset;
-  const fieldSlideStyle = useAnimatedStyle(() => ({
-    height: fieldHeightValue.get(),
-    transform: [
-      {
-        translateX: interpolate(
-          expansion.get(),
-          [0, 1],
-          [restTextOffset, interpolate(stackedValue.get(), [0, 1], [openTextOffset, 0])],
-        ),
-      },
-    ],
-  }));
-  // The placeholder rides the same slide on its own node: it has to leave the
-  // centre in step with the text that replaces it.
-  const placeholderStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateX: interpolate(
-          expansion.get(),
-          [0, 1],
-          [restTextOffset, interpolate(stackedValue.get(), [0, 1], [openTextOffset, 0])],
-        ),
-      },
-    ],
-  }));
-  const [focused, setFocused] = useState(false);
 
   useLayoutEffect(() => {
     // Selecting a file is a draft edit even when TextInput never receives focus.
@@ -629,7 +476,8 @@ export const ChatComposer = memo(function ChatComposer({
 
   useEffect(() => {
     latestTextRef.current = draft;
-  }, [draft]);
+    syncMentionTrigger(draft, Math.min(cursorRef.current, displayText.length));
+  }, [draft, displayText.length, syncMentionTrigger]);
 
   useEffect(() => {
     if (disabled) {
@@ -669,18 +517,10 @@ export const ChatComposer = memo(function ChatComposer({
   const plusGlyphStyle = useAnimatedStyle(() => ({
     opacity: interpolate(menuMotion.get(), [0, 0.2], [1, 0], Extrapolation.CLAMP) * (leadingBlocked ? 0.45 : 1),
   }));
-  // Where the plus is drawn, in either shape, from the constants that draw it.
-  // Measuring it cannot work: `measureInWindow` reads the layout tree, and the
-  // plus and the composer around it both carry Reanimated transforms that
-  // never reach it. `focused` and `hasDraft` are the React mirror of the two
-  // things that open the composer, and both change once per interaction.
-  const restingPlus = resizes && !hasDraft && !focused;
-  const plusDrawn = CONTROL_SIZE * (restingPlus ? REST_CONTROL_SCALE : 1);
-  const plusInset = (CONTROL_SIZE - plusDrawn) / 2;
   const attachmentAnchor = {
-    left: BAR_INSET + TOOLBAR_PADDING + plusInset + (restingPlus ? (cardWidth - restWidth) / 2 - restControlShift : 0),
-    bottom: Math.max(bottomInset, 10) + 4 + plusInset - (restingPlus ? restControlOffset : 0),
-    size: plusDrawn,
+    left: BAR_INSET + TOOLBAR_PADDING,
+    bottom: Math.max(bottomInset, 10) + 4,
+    size: CONTROL_SIZE,
   };
   const control = composerAction({
     disabled,
@@ -690,6 +530,10 @@ export const ChatComposer = memo(function ChatComposer({
     stopping,
     voiceAvailable: voice?.available ?? false,
   });
+  const showSecondaryStop = !voiceOpen && Boolean(control.secondaryStop && onStop);
+  const trailingInset = showSecondaryStop
+    ? TOOLBAR_PADDING + CONTROL_SIZE + SECONDARY_CONTROL_GAP + SECONDARY_STOP_SIZE + FIELD_TRAILING_GAP
+    : TOOLBAR_PADDING + CONTROL_SIZE + FIELD_TRAILING_GAP;
 
   function requestSend(): void {
     if (disabled || preparing) return;
@@ -725,6 +569,11 @@ export const ChatComposer = memo(function ChatComposer({
   // Stop is pressable while the recognizer starts too, and then closes the
   // voice mode. Continue waits until the chat can listen again.
   const voicePressable = voice !== undefined && !voice.exit && (voice.stage === "listening" || voice.canResume);
+  // If the connection drops after speech was captured, allow submitting the
+  // transcript into the offline outbox whenever the composer itself is enabled.
+  const voiceCanSend =
+    voice !== undefined && (voice.canSend || (!disabled && Boolean(voice.transcript.trim()) && voice.exit === null));
+  const pressVoiceSend = voice?.canSend ? voice.send : voice?.queueSend;
 
   const focusInput = useCallback(() => {
     if (!disabled) inputRef.current?.focus();
@@ -742,6 +591,21 @@ export const ChatComposer = memo(function ChatComposer({
     [disabled, focused, focusInput, voiceOpen],
   );
 
+  const handleSelectMention = useCallback(
+    (item: Parameters<typeof insertComposerMention>[2]) => {
+      if (!query) return;
+      const { value, displayCursor } = insertComposerMention(latestTextRef.current, query, item);
+      latestTextRef.current = value;
+      onChangeDraft(value);
+      cursorRef.current = displayCursor;
+      pendingCursor.current = displayCursor;
+      syncMentionTrigger(value, displayCursor);
+      setSkillsOnly(false);
+      inputRef.current?.focus();
+    },
+    [onChangeDraft, query, syncMentionTrigger],
+  );
+
   return (
     <View>
       {suggestionsVisible && query ? (
@@ -750,15 +614,7 @@ export const ChatComposer = memo(function ChatComposer({
           liquidGlassAvailable={liquidGlassAvailable}
           fallbackBackground={fallbackBackground}
           foreground={foreground}
-          onSelect={(item) => {
-            const { value, displayCursor } = insertComposerMention(latestTextRef.current, query, item);
-            latestTextRef.current = value;
-            onChangeDraft(value);
-            setCursor(displayCursor);
-            pendingCursor.current = displayCursor;
-            setSkillsOnly(false);
-            inputRef.current?.focus();
-          }}
+          onSelect={handleSelectMention}
         />
       ) : null}
       <View
@@ -770,24 +626,6 @@ export const ChatComposer = memo(function ChatComposer({
           paddingBottom: Math.max(bottomInset, 10),
         }}
       >
-        {/* Measured in the bar, not the card: inside, the card's animating width
-            would clamp the reading and feed an ever narrower pill back into it. */}
-        <NativeText
-          accessible={false}
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          pointerEvents="none"
-          numberOfLines={1}
-          className="font-sans"
-          style={{ position: "absolute", left: 0, top: 0, opacity: 0, fontSize: 16, lineHeight: 22 }}
-          onLayout={({ nativeEvent }) =>
-            setPlaceholderWidth((current) =>
-              Math.abs(current - nativeEvent.layout.width) < 1 ? current : nativeEvent.layout.width,
-            )
-          }
-        >
-          {placeholderText}
-        </NativeText>
         {voiceOpen && voice ? (
           // Drawn before the card, so the two buttons come out from under it.
           <View
@@ -830,7 +668,7 @@ export const ChatComposer = memo(function ChatComposer({
                 // would stop iOS from drawing it.
                 <GlassView
                   glassEffectStyle="regular"
-                  tintColor={voice.canSend ? voiceAccent?.tint : undefined}
+                  tintColor={voiceCanSend ? voiceAccent?.tint : undefined}
                   style={{
                     width: VOICE_SIDE_SIZE,
                     height: VOICE_SIDE_SIZE,
@@ -841,30 +679,30 @@ export const ChatComposer = memo(function ChatComposer({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={sendLabel ?? t("mobile.chat.composer.send")}
-                    accessibilityState={{ disabled: !voice.canSend }}
-                    disabled={!voice.canSend}
+                    accessibilityState={{ disabled: !voiceCanSend }}
+                    disabled={!voiceCanSend}
                     className="flex-1 items-center justify-center"
-                    onPress={voice.send}
+                    onPress={pressVoiceSend}
                   >
                     {/* The tint lets the glass and the glow through, so the glyph
                         takes the text colour, like Cancel and Continue. */}
-                    <ArrowUp color={String(voice.canSend ? foreground : muted)} size={24} strokeWidth={2.2} />
+                    <ArrowUp color={String(voiceCanSend ? foreground : muted)} size={24} strokeWidth={2.2} />
                   </Pressable>
                 </GlassView>
               ) : (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={sendLabel ?? t("mobile.chat.composer.send")}
-                  accessibilityState={{ disabled: !voice.canSend }}
-                  disabled={!voice.canSend}
+                  accessibilityState={{ disabled: !voiceCanSend }}
+                  disabled={!voiceCanSend}
                   className="items-center justify-center rounded-full"
                   style={{
                     width: VOICE_SIDE_SIZE,
                     height: VOICE_SIDE_SIZE,
                     backgroundColor: voiceAccent?.fill ?? action,
-                    opacity: voice.canSend ? 1 : 0.45,
+                    opacity: voiceCanSend ? 1 : 0.45,
                   }}
-                  onPress={voice.send}
+                  onPress={pressVoiceSend}
                 >
                   <ArrowUp color={voiceAccent?.glyph ?? String(actionForeground)} size={24} strokeWidth={2.2} />
                 </Pressable>
@@ -892,33 +730,6 @@ export const ChatComposer = memo(function ChatComposer({
                 style={[{ position: "absolute", inset: 0, backgroundColor: voiceAccent.fill }, voiceFillStyle]}
               />
             ) : null}
-            {/* Measure wrapping independently of UITextView's constrained contentSize.
-                This node keeps the field's width whatever shape the card is in, so
-                its line count gives the height and its widest line says whether the
-                text would still fit beside the controls. */}
-            <NativeText
-              accessible={false}
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              pointerEvents="none"
-              className="font-sans"
-              style={{
-                position: "absolute",
-                left: FIELD_INSET,
-                right: FIELD_INSET,
-                top: 0,
-                opacity: 0,
-                fontSize: 16,
-                lineHeight: 22,
-              }}
-              onTextLayout={({ nativeEvent }) => {
-                const lines = Math.max(1, nativeEvent.lines.length);
-                const width = nativeEvent.lines.reduce((widest, line) => Math.max(widest, line.width), 0);
-                setWrap((current) => (current.lines === lines && current.width === width ? current : { lines, width }));
-              }}
-            >
-              {`${displayText}​`}
-            </NativeText>
             {/* The voice mode shows the reply above the spoken words instead. */}
             {replyTarget && !voiceOpen ? (
               <View className="flex-row items-center gap-2 pt-2 pl-4 pr-2">
@@ -978,20 +789,28 @@ export const ChatComposer = memo(function ChatComposer({
                 </ScrollView>
               ) : null}
             </Animated.View>
-            <View>
-              <Animated.View style={[{ overflow: "hidden" }, fieldBoxStyle]}>
-                {/* The field keeps its own height while the box closes over it:
-                    re-laying the input out every frame would reflow its text.
-                    The box is only ever shorter than the field while the field
-                    is empty, so nothing readable is ever clipped.
-                    The field also keeps one layout width and slides. Animating
-                    the inset would re-wrap the text on every frame, which reads
-                    as the text shaking. A single row is only ever used while the
-                    text fits the narrower measure, so the slid text still stops
-                    short of the controls. */}
-                <Animated.View
-                  style={[{ position: "absolute", left: FIELD_INSET, right: FIELD_INSET, bottom: 0 }, fieldSlideStyle]}
-                >
+            <Animated.View
+              style={[
+                {
+                  justifyContent: "flex-end",
+                  maxHeight: voiceOpen ? VOICE_BUTTON_SIZE : undefined,
+                  overflow: voiceOpen ? "hidden" : "visible",
+                },
+                composerRowStyle,
+              ]}
+            >
+              <Animated.View
+                pointerEvents={voiceOpen ? "none" : "auto"}
+                style={[
+                  {
+                    paddingLeft: leadingInset,
+                    paddingRight: trailingInset,
+                    minWidth: 0,
+                  },
+                  fieldFadeStyle,
+                ]}
+              >
+                <View style={{ flexDirection: "row", minWidth: 0 }}>
                   <ComposerPasteTarget onPasteFiles={pasteFiles}>
                     <TextInput
                       ref={inputRef}
@@ -1006,23 +825,30 @@ export const ChatComposer = memo(function ChatComposer({
                       autoCorrect
                       autoCapitalize="sentences"
                       multiline
-                      scrollEnabled={wrap.lines > MAX_INPUT_LINES}
+                      scrollEnabled
                       returnKeyType="default"
                       submitBehavior="newline"
+                      placeholder={placeholderText}
+                      placeholderTextColor={String(muted)}
+                      value={hasMentions ? undefined : draft}
                       {...selectionColorProps(foreground)}
                       style={{
-                        flex: 1,
+                        width: "100%",
                         minWidth: 0,
+                        minHeight: singleLineHeight,
+                        maxHeight: maxInputHeight,
                         fontSize: 16,
                         lineHeight: 22,
-                        paddingVertical: FIELD_VERTICAL_PADDING / 2,
+                        paddingTop: FIELD_VERTICAL_PADDING / 2,
+                        paddingBottom: FIELD_VERTICAL_PADDING / 2,
                         textAlignVertical: "top",
                       }}
-                      onSelectionChange={({ nativeEvent }) =>
-                        setCursor(
-                          nativeEvent.selection.start === nativeEvent.selection.end ? nativeEvent.selection.end : -1,
-                        )
-                      }
+                      onSelectionChange={({ nativeEvent }) => {
+                        const nextCursor =
+                          nativeEvent.selection.start === nativeEvent.selection.end ? nativeEvent.selection.end : -1;
+                        cursorRef.current = nextCursor;
+                        syncMentionTrigger(latestTextRef.current, nextCursor);
+                      }}
                       onFocus={() => {
                         sendGate.focus();
                         setFocused(true);
@@ -1036,12 +862,14 @@ export const ChatComposer = memo(function ChatComposer({
                           // Keep the pasted text until its attachment is durable. A failed write must not lose it.
                           latestTextRef.current = text;
                           onChangeDraft(text);
+                          syncMentionTrigger(text, cursorRef.current);
                           void Promise.resolve()
                             .then(() => attachments?.pasteText(pasted.text, () => {}))
                             .then(() => {
                               if (latestTextRef.current !== text) return;
                               latestTextRef.current = pasted.draft;
                               onChangeDraft(pasted.draft);
+                              syncMentionTrigger(pasted.draft, cursorRef.current);
                             })
                             .catch((error) => {
                               void haptics.notification("error");
@@ -1056,13 +884,18 @@ export const ChatComposer = memo(function ChatComposer({
                         }
                         const source = latestTextRef.current;
                         const previous = parseMentionDraft(source).text;
-                        const listEdit = markdownListReturn(previous, text, cursor);
-                        if (listEdit) pendingCursor.current = listEdit.caret;
+                        const caret = cursorRef.current;
+                        const listEdit = markdownListReturn(previous, text, caret);
+                        if (listEdit) {
+                          cursorRef.current = listEdit.caret;
+                          pendingCursor.current = listEdit.caret;
+                        }
                         const next = listEdit
-                          ? applyMarkdownListEdit(source, previous, cursor, listEdit)
+                          ? applyMarkdownListEdit(source, previous, caret, listEdit)
                           : editMentionDraft(source, text);
                         latestTextRef.current = next;
                         onChangeDraft(next);
+                        syncMentionTrigger(next, cursorRef.current);
                       }}
                       onSubmitEditing={({ nativeEvent }) => {
                         if (!disabled && sendGate.submit())
@@ -1075,76 +908,62 @@ export const ChatComposer = memo(function ChatComposer({
                         if (sendGate.commit() && !disabled) onSend(latestTextRef.current);
                       }}
                     >
-                      {/* TextInput requires native text children for editable attributed text. */}
-                      <NativeText>
-                        {display.mentions.map((mention, index) => (
-                          <NativeText key={mention.start}>
-                            {displayText.slice(index ? (display.mentions[index - 1]?.end ?? 0) : 0, mention.start)}
-                            <NativeText style={{ color: action }}>
-                              {displayText.slice(mention.start, mention.end)}
+                      {hasMentions ? (
+                        /* TextInput requires native text children for editable attributed text. */
+                        <NativeText>
+                          {display.mentions.map((mention, index) => (
+                            <NativeText key={mention.start}>
+                              {displayText.slice(index ? (display.mentions[index - 1]?.end ?? 0) : 0, mention.start)}
+                              <NativeText style={{ color: action }}>
+                                {displayText.slice(mention.start, mention.end)}
+                              </NativeText>
                             </NativeText>
-                          </NativeText>
-                        ))}
-                        {displayText.slice(display.mentions.at(-1)?.end ?? 0)}
-                      </NativeText>
+                          ))}
+                          {displayText.slice(display.mentions.at(-1)?.end ?? 0)}
+                        </NativeText>
+                      ) : undefined}
                     </TextInput>
                   </ComposerPasteTarget>
-                </Animated.View>
-                {displayText ? null : (
-                  <Animated.View
-                    accessible={false}
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    pointerEvents="none"
-                    // Own placeholder, not TextInput's: only a separate node can
-                    // leave the centre of the resting bar for the field's inset.
-                    // It renders through the native text primitive, like the
-                    // measuring node, so its metrics match the field it covers.
-                    style={[
-                      {
-                        position: "absolute",
-                        left: FIELD_INSET,
-                        right: ROW_CONTROL_INSET,
-                        top: 0,
-                        bottom: 0,
-                        justifyContent: "center",
-                        alignItems: "flex-start",
-                      },
-                      placeholderStyle,
-                    ]}
-                  >
-                    {/* Keyed by its words, so a new placeholder crossfades. The words that show
-                        when the draft empties or the chat opens appear at once, as before. */}
-                    <LayoutAnimationConfig skipEntering skipExiting>
-                      <Animated.View key={placeholderText} entering={PLACEHOLDER_IN} exiting={PLACEHOLDER_OUT}>
-                        <NativeText
-                          numberOfLines={1}
-                          className="font-sans"
-                          style={{ color: String(muted), fontSize: 16, lineHeight: 22 }}
-                        >
-                          {placeholderText}
-                        </NativeText>
-                      </Animated.View>
-                    </LayoutAnimationConfig>
-                  </Animated.View>
-                )}
+                </View>
               </Animated.View>
               <View
                 pointerEvents="box-none"
                 style={{
                   position: "absolute",
-                  left: 0,
                   right: 0,
                   bottom: 0,
-                  // Constant: the smaller bar moves the control down instead of
-                  // resizing this row under it, so the row never re-lays-out.
                   height: TOOLBAR_HEIGHT,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "flex-end",
+                  gap: SECONDARY_CONTROL_GAP,
                   paddingHorizontal: TOOLBAR_PADDING,
                 }}
               >
+                {showSecondaryStop && control.secondaryStop && onStop ? (
+                  <Pressable
+                    accessibilityLabel={t("mobile.chat.composer.stop", { name: agentName })}
+                    accessibilityRole="button"
+                    accessibilityState={{
+                      disabled: !control.secondaryStop.pressable,
+                      busy: control.secondaryStop.spinner,
+                    }}
+                    disabled={!control.secondaryStop.pressable}
+                    hitSlop={4}
+                    className="size-9 items-center justify-center rounded-full"
+                    style={{
+                      backgroundColor: raised,
+                      opacity: disabled || control.secondaryStop.pressable ? 1 : 0.45,
+                    }}
+                    onPress={onStop}
+                  >
+                    {control.secondaryStop.spinner ? (
+                      <Spinner size="sm" color={String(foreground)} />
+                    ) : (
+                      <Square color={String(foreground)} fill={String(foreground)} size={12} strokeWidth={2} />
+                    )}
+                  </Pressable>
+                ) : null}
                 <Animated.View style={controlStyle}>
                   {voiceOpen && voice ? (
                     <Pressable
@@ -1206,7 +1025,7 @@ export const ChatComposer = memo(function ChatComposer({
                   )}
                 </Animated.View>
               </View>
-            </View>
+            </Animated.View>
           </AnimatedGlassView>
         </GestureDetector>
         {/* Outside the glass container on purpose. A SwiftUI Menu anchored
@@ -1220,7 +1039,10 @@ export const ChatComposer = memo(function ChatComposer({
             importantForAccessibility={voiceOpen ? "no-hide-descendants" : "auto"}
             // Absolute insets here are measured from the bar's outer edge, so they
             // have to carry the bar's own padding to land on the card.
-            style={[{ position: "absolute", left: BAR_INSET + 8, bottom: Math.max(bottomInset, 10) + 4 }, plusStyle]}
+            style={[
+              { position: "absolute", left: BAR_INSET + TOOLBAR_PADDING, bottom: Math.max(bottomInset, 10) + 4 },
+              plusStyle,
+            ]}
           >
             <Pressable
               accessibilityRole="button"
@@ -1231,7 +1053,7 @@ export const ChatComposer = memo(function ChatComposer({
               className="size-10 items-center justify-center rounded-full"
               onPress={() => {
                 void haptics.selection();
-                setOpenedWith({ expanded: !restingPlus, focused });
+                setOpenedFocused(focused);
                 attachments?.openMenu(attachmentAnchor);
               }}
             >

@@ -1,9 +1,10 @@
-import { SERVER_MUTE_DURATIONS_MS, type ServerNotificationLevel } from "@openbot/contracts/ipc";
+import { canAdministerServer, SERVER_MUTE_DURATIONS_MS, type ServerNotificationLevel } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { router } from "expo-router";
 import { Typography } from "heroui-native";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUniwind } from "uniwind";
+import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
@@ -16,6 +17,7 @@ import {
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
 import { useIsForkHost, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import { showsOnline } from "@/features/workspace/model/server-status";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
@@ -47,16 +49,29 @@ export function ServerNotificationSettings({
   server,
   title,
 }: {
-  server: Pick<MobileServer, "id" | "state">;
+  server: Pick<MobileServer, "id" | "state" | "role">;
   title: string;
 }) {
   const { t, format } = useText();
   const { theme } = useUniwind();
   const { canSendNotifications } = useMobileWorkspace();
   const forkHost = useIsForkHost(server.id);
+  const isAdmin = canAdministerServer(server.role);
+  const online = showsOnline(server);
+  const ownerAway = useOwnerAway(server.id, { poll: false });
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
+  const attemptedOwnerAwayRef = useRef<string | null>(null);
+
+  // Load owner-away support once for non-active online fork admin servers so the row gates accurately.
+  useEffect(() => {
+    if (!forkHost || !isAdmin || !online || ownerAway.state || ownerAway.unsupported) return;
+    if (attemptedOwnerAwayRef.current === server.id) return;
+    attemptedOwnerAwayRef.current = server.id;
+    void ownerAway.refresh().catch(() => undefined);
+  }, [forkHost, isAdmin, online, ownerAway, server.id]);
+
   const setting = serverNotificationSetting(preference, server.id);
   const until = mutedUntil(setting, Date.now());
   // Android has no Live Activity.
@@ -137,7 +152,7 @@ export function ServerNotificationSettings({
       >
         <Typography.Paragraph>{t("mobile.settings.notifications.mute")}</Typography.Paragraph>
       </SettingsRow>
-      {forkHost ? (
+      {forkHost && isAdmin && ownerAway.supported ? (
         <SettingsRow
           supportingText={t("workspace.away.settingsDescription")}
           onPress={() => {

@@ -1,5 +1,5 @@
 import { createForegroundPoller } from "@openbot/team-client/foreground-poller";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { supportLog } from "@/features/support/model/support-log";
 import { useAppForeground } from "./use-app-foreground";
 import { useScreenFocusedWhile } from "./use-screen-focused-while";
@@ -14,19 +14,22 @@ export const POLL_INTERVALS_MS = {
 
 /**
  * Runs `run` immediately when the app is foregrounded and the screen is focused, then repeats
- * every `intervalMs` without overlapping calls.
+ * every `intervalMs` without overlapping calls. Changing `key` (such as a server or space id)
+ * resets staleness and triggers a fresh poll immediately while active.
  */
 export function useForegroundPoll({
   enabled,
   intervalMs,
   run,
   tag,
+  key,
   requireFocus = true,
 }: {
   enabled: boolean;
   intervalMs: number;
   run: () => Promise<void> | void;
   tag: string;
+  key?: string;
   requireFocus?: boolean;
 }): { trigger: () => Promise<void> } {
   const foreground = useAppForeground();
@@ -39,6 +42,7 @@ export function useForegroundPoll({
   const pollerRef = useRef<ReturnType<typeof createForegroundPoller> | null>(null);
 
   useEffect(() => {
+    void key;
     const poller = createForegroundPoller({
       intervalMs,
       run: () => runRef.current(),
@@ -55,13 +59,16 @@ export function useForegroundPoll({
       poller.dispose();
       if (pollerRef.current === poller) pollerRef.current = null;
     };
-  }, [intervalMs, tag]);
+  }, [intervalMs, key, tag]);
 
   useEffect(() => {
+    void intervalMs;
+    void key;
+    void tag;
     pollerRef.current?.setActive(active);
-  }, [active]);
+  }, [active, intervalMs, key, tag]);
 
-  return {
-    trigger: () => pollerRef.current?.trigger() ?? Promise.resolve(),
-  };
+  const trigger = useCallback(() => pollerRef.current?.trigger() ?? Promise.resolve(), []);
+
+  return useMemo(() => ({ trigger }), [trigger]);
 }

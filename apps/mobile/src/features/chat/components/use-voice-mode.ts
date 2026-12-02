@@ -35,6 +35,8 @@ export interface VoiceMode {
   /** Listens again and adds the speech after the text. */
   resume: () => void;
   send: () => void;
+  /** Sends the transcript into the offline outbox when the chat composer still accepts queued sends. */
+  queueSend: () => void;
   cancel: () => void;
   /** Android back, from the button or the edge swipe: stops listening, then cancels. */
   back: () => void;
@@ -141,7 +143,7 @@ export function useVoiceMode({
   const showReview = useCallback(() => split.set(timing(1, SPLIT_MS)), [split]);
 
   const open = useCallback(() => {
-    if (stageRef.current !== "closed" || !start("")) return;
+    if (stageRef.current !== "closed" || !sendRef.current.enabled || !sendRef.current.sendable || !start("")) return;
     conversation.current = { openedAt: performance.now(), turns: 1 };
     mobileAnalytics.track("voice_conversation_action", { action: "start", server_kind: "remote", result: "succeeded" });
     transcriptRef.current = "";
@@ -201,16 +203,23 @@ export function useVoiceMode({
     });
   }, [moveTo, split, start]);
 
-  const send = useCallback(() => {
-    if (stageRef.current !== "review" || exitRef.current) return;
-    // A press during the stop waits for the final result, so no words are lost.
-    void finishing.current.then(() => {
-      const text = transcriptRef.current.trim();
-      if (stageRef.current !== "review" || exitRef.current || !text || !sendRef.current.sendable) return;
-      leave("send");
-      sendRef.current.onSend(text);
-    });
-  }, [leave]);
+  const submit = useCallback(
+    (requireSendable: boolean) => {
+      if (stageRef.current !== "review" || exitRef.current) return;
+      // A press during the stop waits for the final result, so no words are lost.
+      void finishing.current.then(() => {
+        const text = transcriptRef.current.trim();
+        if (stageRef.current !== "review" || exitRef.current || !text) return;
+        if (requireSendable && !sendRef.current.sendable) return;
+        leave("send");
+        sendRef.current.onSend(text);
+      });
+    },
+    [leave],
+  );
+
+  const send = useCallback(() => submit(true), [submit]);
+  const queueSend = useCallback(() => submit(false), [submit]);
 
   const cancel = useCallback(() => {
     if (stageRef.current === "closed" || exitRef.current) return;
@@ -239,7 +248,7 @@ export function useVoiceMode({
   }, [stage, focused, back]);
 
   return {
-    available: dictation.available,
+    available: dictation.available && sendable,
     stage,
     exit,
     phase,
@@ -253,6 +262,7 @@ export function useVoiceMode({
     stop,
     resume,
     send,
+    queueSend,
     cancel,
     back,
   };

@@ -1,5 +1,7 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
+import { type BusyMessageMode, DEFAULT_BUSY_MESSAGE_MODE, WORKSPACE_SHARED_SECRET_SCOPE } from "@openbot/contracts/ipc";
 import { markdownPlainText } from "@openbot/contracts/markdown-preview-text";
+import { type FoundSecret, freeSecretName, scanForSecrets } from "@openbot/contracts/secret-hygiene";
 import { serializeSelectionInstruction } from "@openbot/contracts/selection-instruction";
 import { type CauseCode, classifyFailure, type FailureProperties } from "@openbot/telemetry";
 import { useQueryClient } from "@tanstack/react-query";
@@ -7,11 +9,12 @@ import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { router, useIsFocused } from "expo-router";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
-import { Typography } from "heroui-native";
+import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
+import X from "lucide-react-native/icons/x";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Keyboard, type LayoutChangeEvent, useColorScheme, View } from "react-native";
+import { AppState, Keyboard, type LayoutChangeEvent, Pressable, useColorScheme, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardGestureArea } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
@@ -32,9 +35,9 @@ import {
   VOICE_BUTTON_SIZE,
 } from "@/features/chat/components/chat-composer";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
-import { ChatHeader } from "@/features/chat/components/chat-header";
+import { CHAT_HEADER_TICKET_EXTRA_HEIGHT, ChatHeader } from "@/features/chat/components/chat-header";
 import { type ChannelMessageHandlers, ChatMessageList } from "@/features/chat/components/chat-message-list";
-import { type ChatAttachment, useChatAttachments } from "@/features/chat/components/use-chat-attachments";
+import { useChatAttachments } from "@/features/chat/components/use-chat-attachments";
 import { useChatMotion } from "@/features/chat/components/use-chat-motion";
 import type { QuestionPromptController } from "@/features/chat/components/use-question-prompt";
 import { useOutbox } from "@/features/chat/context/outbox-context";
@@ -105,8 +108,14 @@ export interface ChatViewProps {
   canSend: boolean;
   /** A note in place of the composer that says why the person cannot write here. */
   notice?: string | null;
+  /** Non-blocking informational notice shown above the composer (for example, jump target unavailable). */
+  statusNotice?: string | null;
+  /** Custom footer rendered in place of the composer (for example, a Join channel banner). */
+  composerReplacement?: ReactNode;
   /** The chat only shows its history, such as a deleted channel: no replies, answers or browser steps. */
   readOnly?: boolean;
+  /** How this agent handles messages sent while a turn runs. Defaults to `"steer"`. */
+  busyMessageMode?: BusyMessageMode;
   activity?: MobileAgentActivity;
   /** The activity of each member agent that works in a channel. */
   activities?: MobileAgentActivity[];
@@ -160,19 +169,28 @@ export interface ChatViewProps {
   channelActions?: ChannelMessageHandlers;
   /** Initial persisted draft restored for this chat. */
   initialDraft?: string;
-  /** Notified whenever the composer draft changes (for local persistence and outbound typing signals). */
+  /** Notified after a short pause or on clear/blur/unmount for local persistence and outbound typing signals. */
   onDraftChange?: (text: string) => void;
-  /** Optional custom send handler (used by thread replies with `alsoToChannel` enabled). */
-  onSendCustom?: (input: {
-    text: string;
-    replyToMessageId: string | null;
-    files: readonly ChatAttachment[];
-  }) => Promise<void>;
+  /** When true in a thread, also broadcasts sent messages to the parent channel via the outbox. */
+  alsoToChannel?: boolean;
+  /** Called right after a message is queued into the outbox. */
+  onDidSend?: () => void;
 }
 
 const CHAT_BACK_EDGE_WIDTH = 24;
 /** A host starts a turn within a second or two; this only ends a wait for a turn that never shows. */
 const AWAIT_TURN_MS = 10_000;
+const DRAFT_PERSIST_DEBOUNCE_MS = 400;
+const SECRET_OFFER_DURATION_MS = 60_000;
+const SECRET_OFFERS_LIMIT = 3;
+const SECRET_SAVED_NOTICE_MS = 4_000;
+
+interface SecretOffer {
+  id: number;
+  secret: FoundSecret;
+  saving: boolean;
+  error: string | null;
+}
 
 // One row object per outbox message state, so a list row draws again only when its message changes.
 const outboxRows = new WeakMap<OutboxMessage, ChatBubbleMessage>();
@@ -230,7 +248,10 @@ export function ChatView({
   historyLoadFailed,
   canSend,
   notice = null,
+  statusNotice = null,
+  composerReplacement,
   readOnly = false,
+  busyMessageMode = DEFAULT_BUSY_MESSAGE_MODE,
   activity,
   activities,
   activeTurnId,
@@ -264,7 +285,8 @@ export function ChatView({
   channelActions,
   initialDraft = "",
   onDraftChange,
-  onSendCustom,
+  alsoToChannel = false,
+  onDidSend,
 }: ChatViewProps) {
   const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
@@ -303,7 +325,17 @@ export function ChatView({
   const [appActive, setAppActive] = useState(AppState.currentState === "active");
   const reducedTransparency = useReducedTransparency();
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === target.serverId));
+  // A quiet return to the app counts as online: the chat keeps its look, and its requests wait.
+  const serverOnline = showsOnline(server);
+  const effectiveActiveTurnId = serverOnline ? activeTurnId : null;
+  const effectiveActivity = serverOnline ? activity : undefined;
+  const effectiveActivities = serverOnline ? activities : undefined;
   const insets = useSafeAreaInsets();
+  const [ticketHeaderExtra, setTicketHeaderExtra] = useState(0);
+  const handleActiveTicketChange = useCallback((hasTicket: boolean) => {
+    setTicketHeaderExtra(hasTicket ? CHAT_HEADER_TICKET_EXTRA_HEIGHT : 0);
+  }, []);
+  const headerTopInset = insets.top + ticketHeaderExtra;
   const keyboardOffset = Math.max(insets.bottom, 10) - 10;
   const [foreground, muted, fieldBackground, raised, action, actionForeground, background] = useThemeColor([
     "foreground",
@@ -320,22 +352,142 @@ export function ChatView({
   const selectionQuote = selection ? selection.selected.trim() || markdownPlainText(selection.message.body) : "";
   const [replyFocusVersion, setReplyFocusVersion] = useState(0);
   const [draft, setDraftState] = useState(initialDraft);
+  const draftRef = useRef(draft);
   const draftEditedRef = useRef(false);
+  const lastPersistedDraftRef = useRef(initialDraft);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
+  const flushDraftPersistence = useCallback((value?: string) => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const text = value ?? draftRef.current;
+    if (!draftEditedRef.current || text === lastPersistedDraftRef.current) return;
+    lastPersistedDraftRef.current = text;
+    onDraftChangeRef.current?.(text);
+  }, []);
+  const scheduleDraftPersistence = useCallback(
+    (resolved: string) => {
+      if (!resolved.trim()) {
+        flushDraftPersistence(resolved);
+        return;
+      }
+      if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = setTimeout(() => {
+        draftTimerRef.current = null;
+        flushDraftPersistence();
+      }, DRAFT_PERSIST_DEBOUNCE_MS);
+    },
+    [flushDraftPersistence],
+  );
   useEffect(() => {
-    if (!draftEditedRef.current && initialDraft && !draft) {
+    if (!draftEditedRef.current && initialDraft && !draftRef.current) {
+      draftRef.current = initialDraft;
+      lastPersistedDraftRef.current = initialDraft;
       setDraftState(initialDraft);
     }
-  }, [initialDraft, draft]);
-  const setDraft = useCallback((next: string | ((current: string) => string)) => {
-    draftEditedRef.current = true;
-    setDraftState((current) => {
-      const resolved = typeof next === "function" ? next(current) : next;
-      if (resolved !== current) onDraftChangeRef.current?.(resolved);
-      return resolved;
+  }, [initialDraft]);
+  useEffect(() => {
+    if (!isFocused) flushDraftPersistence();
+  }, [isFocused, flushDraftPersistence]);
+  useEffect(() => () => flushDraftPersistence(), [flushDraftPersistence]);
+  const setDraft = useCallback(
+    (next: string | ((current: string) => string)) => {
+      draftEditedRef.current = true;
+      const resolved = typeof next === "function" ? next(draftRef.current) : next;
+      if (resolved === draftRef.current) return;
+      draftRef.current = resolved;
+      setDraftState(resolved);
+      scheduleDraftPersistence(resolved);
+    },
+    [scheduleDraftPersistence],
+  );
+  // Pre-send secret hygiene offers: secrets stay only in memory until saved or dismissed.
+  const [secretOffers, setSecretOffers] = useState<readonly SecretOffer[]>([]);
+  const [secretSavedNotice, setSecretSavedNotice] = useState<string | null>(null);
+  const secretOfferIdRef = useRef(0);
+  const secretOfferTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const secretSavedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissSecretOffer = useCallback((id: number) => {
+    const timer = secretOfferTimers.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      secretOfferTimers.current.delete(id);
+    }
+    setSecretOffers((current) => current.filter((item) => item.id !== id));
+  }, []);
+  const offerSecrets = useCallback((found: readonly FoundSecret[]) => {
+    const additions: SecretOffer[] = found.slice(0, SECRET_OFFERS_LIMIT).map((secret) => {
+      const id = ++secretOfferIdRef.current;
+      const timer = setTimeout(() => {
+        secretOfferTimers.current.delete(id);
+        setSecretOffers((current) => current.filter((item) => item.id !== id));
+      }, SECRET_OFFER_DURATION_MS);
+      secretOfferTimers.current.set(id, timer);
+      return { id, secret, saving: false, error: null };
+    });
+    if (additions.length === 0) return;
+    setSecretOffers((current) => {
+      const combined = [...current, ...additions];
+      if (combined.length <= SECRET_OFFERS_LIMIT) return combined;
+      const evicted = combined.slice(0, combined.length - SECRET_OFFERS_LIMIT);
+      for (const item of evicted) {
+        const timer = secretOfferTimers.current.get(item.id);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          secretOfferTimers.current.delete(item.id);
+        }
+      }
+      return combined.slice(combined.length - SECRET_OFFERS_LIMIT);
     });
   }, []);
+  const saveSecretOffer = useCallback(
+    async (offer: SecretOffer) => {
+      setSecretOffers((current) =>
+        current.map((item) => (item.id === offer.id ? { ...item, saving: true, error: null } : item)),
+      );
+      try {
+        const api = workspace().channelsApi(target.serverId);
+        const taken = new Set(
+          (await api.workspaceSecrets()).secrets
+            .filter((item) => item.scope === WORKSPACE_SHARED_SECRET_SCOPE)
+            .map((item) => item.name),
+        );
+        const name = freeSecretName(offer.secret.name, taken);
+        await api.workspaceSecretSave({
+          scope: WORKSPACE_SHARED_SECRET_SCOPE,
+          name,
+          value: offer.secret.value,
+        });
+        dismissSecretOffer(offer.id);
+        void haptics.notification("success");
+        setSecretSavedNotice(t("workspace.secretHygiene.saved", { name }));
+        if (secretSavedTimer.current !== null) clearTimeout(secretSavedTimer.current);
+        secretSavedTimer.current = setTimeout(() => {
+          secretSavedTimer.current = null;
+          setSecretSavedNotice(null);
+        }, SECRET_SAVED_NOTICE_MS);
+      } catch {
+        void haptics.notification("error");
+        setSecretOffers((current) =>
+          current.map((item) =>
+            item.id === offer.id ? { ...item, saving: false, error: t("workspace.secretHygiene.saveFailed") } : item,
+          ),
+        );
+      }
+    },
+    [dismissSecretOffer, t, target.serverId, workspace],
+  );
+  useEffect(
+    () => () => {
+      for (const timer of secretOfferTimers.current.values()) clearTimeout(timer);
+      secretOfferTimers.current.clear();
+      if (secretSavedTimer.current !== null) clearTimeout(secretSavedTimer.current);
+    },
+    [],
+  );
   const [sendError, setSendError] = useState<{
     agentId: string;
     message: string;
@@ -369,7 +521,7 @@ export function ChatView({
     () => new Map([...messageAliases].map(([hostId, rowId]) => [rowId, hostId])),
     [messageAliases],
   );
-  const hostMessageId = (id: string) => hostMessageIds.get(id) ?? id;
+  const hostMessageId = useCallback((id: string) => hostMessageIds.get(id) ?? id, [hostMessageIds]);
   const [showStarter, setShowStarter] = useState(true);
   // The messages of this chat that the host has not drawn yet. They wait for the connection, in order.
   const { store: outbox, snapshot: outboxSnapshot } = useOutbox();
@@ -384,8 +536,14 @@ export function ChatView({
   );
   const sendingMessage = outboxMessages.find((message) => message.state === "sending") ?? null;
   const sendingUpload = sendingMessage ? outboxSnapshot.uploads.get(sendingMessage.clientMessageId) : undefined;
-  // While the agent works, the host queues a sent message: the queue sheet shows it, not the chat.
-  const sendsToQueue = Boolean(queue && (activeTurnId || queue.queued.length || queue.replies.length));
+  // Only agents configured to queue busy messages move in-flight sends to the queue sheet.
+  // Steered busy sends (the default) stay inline in `pendingMessages` until the transcript confirms them.
+  const sendsToQueue = Boolean(
+    serverOnline &&
+      queue &&
+      busyMessageMode === "queue" &&
+      (effectiveActiveTurnId || queue.queued.length || queue.replies.length),
+  );
   const queuePending = useMemo(
     () =>
       sendsToQueue && sendingMessage
@@ -531,12 +689,12 @@ export function ChatView({
   const tailUserIndex = messages.findLastIndex((message) => message.kind === "message" && message.author === "user");
   const tailUser = messages[tailUserIndex];
   const turnShown =
-    Boolean(activity || activeTurnId) ||
+    Boolean(effectiveActivity || effectiveActiveTurnId) ||
     tailUserIndex < messages.length - 1 ||
     (tailUser?.kind === "message" && tailUser.status === "failed");
   useEffect(() => {
-    if (awaitingTurn && turnShown) setAwaitingTurn(false);
-  }, [awaitingTurn, turnShown]);
+    if (awaitingTurn && (!serverOnline || turnShown)) setAwaitingTurn(false);
+  }, [awaitingTurn, serverOnline, turnShown]);
   useEffect(() => {
     if (!awaitingTurn) return;
     const timer = setTimeout(() => setAwaitingTurn(false), AWAIT_TURN_MS);
@@ -554,12 +712,12 @@ export function ChatView({
         !awaitedReceipts.current.has(message.clientMessageId)
       ) {
         awaitedReceipts.current.add(message.clientMessageId);
-        setAwaitingTurn(true);
+        if (serverOnline) setAwaitingTurn(true);
       }
-  }, [outboxMessages, target.kind]);
+  }, [outboxMessages, target.kind, serverOnline]);
   const rowsShown = useRowsAfterOpenTransition();
   const motion = useChatMotion(
-    insets.top + 84,
+    headerTopInset + 84,
     keyboardOffset,
     // The list takes its place at the latest message once its rows render.
     ready && rowsShown,
@@ -597,12 +755,10 @@ export function ChatView({
     void showLatestMessages().then(motion.returnToLatest, () => undefined);
   };
   const liquidGlassAvailable = isLiquidGlassAvailable() && !reducedTransparency;
-  // A quiet return to the app counts as online: the chat keeps its look, and its requests wait.
-  const serverOnline = showsOnline(server);
   // Speech goes to the voice mode's own transcript, and only Send makes it a
   // message. Leaving the chat or losing the server stops listening and keeps it.
   const voice = useVoiceMode({
-    enabled: isFocused && serverOnline && canSend && !readOnly && !notice,
+    enabled: isFocused && serverOnline && canSend && !readOnly && !notice && !composerReplacement,
     focused: isFocused,
     sendable: serverOnline && canSend,
     onSend: sendMessage,
@@ -643,9 +799,12 @@ export function ChatView({
     server?.initialConnectionPending,
   ]);
   useEffect(() => {
-    const subscription = AppState.addEventListener("change", (state) => setAppActive(state === "active"));
+    const subscription = AppState.addEventListener("change", (state) => {
+      setAppActive(state === "active");
+      if (state !== "active") flushDraftPersistence();
+    });
     return () => subscription.remove();
-  }, []);
+  }, [flushDraftPersistence]);
 
   // Opening a chat reads it, as on desktop. After the user scrolls away, only the latest message in view reads it.
   const seesLatest = !detached && (atLatest || (motion.historyVisible && !motion.userScrolled));
@@ -694,11 +853,11 @@ export function ChatView({
   // Hold the turn the stop was asked for, not a flag: the host clears the turn
   // when the stop lands, and the next turn must not inherit a pending state.
   const [stoppingTurnId, setStoppingTurnId] = useState<string | null>(null);
-  const stopping = stoppingTurnId !== null && stoppingTurnId === activeTurnId;
+  const stopping = stoppingTurnId !== null && stoppingTurnId === effectiveActiveTurnId;
 
   const requestStop = useMemo(() => {
-    if (!stopTurn || !activeTurnId) return undefined;
-    const turnId = activeTurnId;
+    if (!serverOnline || !stopTurn || !effectiveActiveTurnId) return undefined;
+    const turnId = effectiveActiveTurnId;
     return () => {
       setStoppingTurnId(turnId);
       setSendError(null);
@@ -714,7 +873,7 @@ export function ChatView({
         });
       });
     };
-  }, [stopTurn, activeTurnId, target.id, errorMessage, t, failureContext]);
+  }, [serverOnline, stopTurn, effectiveActiveTurnId, target.id, errorMessage, t, failureContext]);
 
   function sendMessage(value: string): void {
     if (!canSend) return;
@@ -733,15 +892,20 @@ export function ChatView({
       });
       return;
     }
+    const scanned = body
+      ? scanForSecrets(body, (secret) => t("workspace.secretHygiene.marker", { label: secret.label }))
+      : { text: body, found: [] };
+    const safeBody = scanned.text;
     // While the agent asks a question, the composer text is the answer. Files still go as a message.
     if (answersQuestion && questionForm && files.length === 0) {
-      if (!body || questionForm.disabled) return;
+      if (!safeBody || questionForm.disabled) return;
       Keyboard.dismiss();
       void haptics.impact();
       setDraft("");
       // A multi-select answer keeps the ticked options before the typed one, as on the desktop.
-      if (questionForm.question?.multiSelect) questionForm.sendPicks(parseMentionDraft(body).text);
-      else questionForm.answer([parseMentionDraft(body).text]);
+      if (questionForm.question?.multiSelect) questionForm.sendPicks(parseMentionDraft(safeBody).text);
+      else questionForm.answer([parseMentionDraft(safeBody).text]);
+      if (scanned.found.length > 0) offerSecrets(scanned.found);
       for (const id of takeEditedMessages()) void outbox.cancel(id);
       return;
     }
@@ -752,16 +916,17 @@ export function ChatView({
     const replaces = takeEditedMessages();
     // While text of a message is selected, the composer text says how to change it, as Describe
     // edits on desktop. A message with files goes as a usual message.
-    if (selection && body && files.length === 0) {
+    if (selection && safeBody && files.length === 0) {
       deliver(
-        serializeSelectionInstruction(body, selectionQuote),
+        serializeSelectionInstruction(safeBody, selectionQuote),
         hostMessageId(selection.message.id),
         files,
         replaces,
       );
     } else {
-      deliver(body, submittedReply ? hostMessageId(submittedReply.id) : null, files, replaces);
+      deliver(safeBody, submittedReply ? hostMessageId(submittedReply.id) : null, files, replaces);
     }
+    if (scanned.found.length > 0) offerSecrets(scanned.found);
     attachments.clear();
   }
 
@@ -788,18 +953,6 @@ export function ChatView({
     Keyboard.dismiss();
     void haptics.impact();
     setShowStarter(false);
-    if (onSendCustom) {
-      void onSendCustom({ text, replyToMessageId, files }).catch((error: unknown) => {
-        void haptics.notification("error");
-        setSendError({
-          cause: classifyFailure(error),
-          context: failureContext,
-          agentId: target.id,
-          message: errorMessage(error, t("mobile.chat.outbox.failed")),
-        });
-      });
-      return;
-    }
     // The outbox keeps the message on this phone and sends it while the server is online.
     outbox.add(
       target.kind === "agent"
@@ -813,10 +966,12 @@ export function ChatView({
               target.members.map((member) => ({ agentId: member.id })),
             ),
             ...(target.threadRootId ? { threadRootId: target.threadRootId } : {}),
+            ...(target.threadRootId && alsoToChannel ? { alsoToChannel: true } : {}),
           },
       { text, replyToMessageId, files },
       replaces,
     );
+    onDidSend?.();
   }
 
   /** Explain, Improve and the other selection actions send at once, as on desktop. */
@@ -905,6 +1060,19 @@ export function ChatView({
     setReplyTarget(message);
     setReplyFocusVersion((version) => version + 1);
   }, []);
+  const handleOpenThreadMessage = useCallback(
+    (message: ChatBubbleMessage) => {
+      onOpenThread?.(hostMessageId(message.id));
+    },
+    [onOpenThread, hostMessageId],
+  );
+  const canReply = !readOnly && serverOnline;
+  const stableOnReply = useMemo(
+    () => (canReply ? (onOpenThread ? handleOpenThreadMessage : replyToMessage) : undefined),
+    [canReply, onOpenThread, handleOpenThreadMessage, replyToMessage],
+  );
+  const stableOnOpenThread = onOpenThread ? handleOpenThreadMessage : undefined;
+  const canSaveSecretToVault = serverOnline && workspace().isForkHost(target.serverId);
   const latestSend = useRef(sendMessage);
   latestSend.current = sendMessage;
   const send = useCallback((value: string) => latestSend.current(value), []);
@@ -992,6 +1160,7 @@ export function ChatView({
               onBack={leaveConversation}
               kicker={headerKicker}
               trailing={headerTrailing}
+              onActiveTicketChange={handleActiveTicketChange}
               // The voice overlay covers the chat. It blocks touches, and this
               // keeps screen readers on the transcript and the voice controls.
               accessibilityHidden={voiceOpen}
@@ -1003,12 +1172,12 @@ export function ChatView({
               accessibilityHidden={voiceOpen}
               motion={motion}
               sending={Boolean(sendingMessage)}
-              awaitingTurn={awaitingTurn}
+              awaitingTurn={serverOnline && awaitingTurn}
               keyboardOffset={keyboardOffset}
               canSend={serverOnline && canSend}
               online={serverOnline}
-              activity={activity}
-              activities={activities}
+              activity={effectiveActivity}
+              activities={effectiveActivities}
               historyState={
                 ready
                   ? "ready"
@@ -1021,7 +1190,7 @@ export function ChatView({
                         : "loading"
               }
               appActive={appActive}
-              activeTurnId={activeTurnId}
+              activeTurnId={effectiveActiveTurnId}
               // The form is a new object on each render. Without a question the list does not read it,
               // so it is left out and does not draw the list again.
               questionForm={questionForm?.messageId ? questionForm : undefined}
@@ -1041,15 +1210,9 @@ export function ChatView({
               olderError={olderError}
               onLoadOlder={loadOlder}
               // In a channel with threads, Reply opens the message's thread, as on the desktop.
-              onReply={
-                readOnly
-                  ? undefined
-                  : onOpenThread
-                    ? (message) => onOpenThread(hostMessageId(message.id))
-                    : replyToMessage
-              }
-              onOpenThread={onOpenThread ? (message) => onOpenThread(hostMessageId(message.id)) : undefined}
-              onReact={canReact && !readOnly ? react : undefined}
+              onReply={stableOnReply}
+              onOpenThread={stableOnOpenThread}
+              onReact={canReact && !readOnly && serverOnline ? react : undefined}
               selectingMessageId={selection?.message.id ?? null}
               onSelectText={selectText}
               onSelectionChange={changeSelection}
@@ -1058,9 +1221,9 @@ export function ChatView({
               muted={muted}
               raised={raised}
               showStarter={
-                showStarter && serverOnline && canSend && ready && !activity && projectedMessages.length === 0
+                showStarter && serverOnline && canSend && ready && !effectiveActivity && projectedMessages.length === 0
               }
-              topInset={insets.top}
+              topInset={headerTopInset}
               onDismissStarter={dismissStarter}
               onSelectStarter={send}
               onSendMessage={readOnly ? undefined : send}
@@ -1157,6 +1320,70 @@ export function ChatView({
                     ))
                 : null}
               {!voiceOpen && !readOnly ? composerAccessory : null}
+              {statusNotice ? (
+                <Typography.Paragraph
+                  accessibilityRole="alert"
+                  type="body-xs"
+                  className="mx-4 mb-1.5 rounded-xl bg-surface-secondary px-3 py-2 text-foreground"
+                >
+                  {statusNotice}
+                </Typography.Paragraph>
+              ) : null}
+              {secretSavedNotice ? (
+                <Typography.Paragraph
+                  accessibilityRole="alert"
+                  type="body-xs"
+                  className="mx-4 mb-1.5 rounded-xl bg-surface-secondary px-3 py-2 text-foreground"
+                >
+                  {secretSavedNotice}
+                </Typography.Paragraph>
+              ) : null}
+              {secretOffers.length > 0 ? (
+                <View className="mx-4 mb-1.5 gap-1.5">
+                  {secretOffers.map((offer) => (
+                    <View
+                      key={offer.id}
+                      accessibilityRole="alert"
+                      className="gap-1.5 rounded-2xl border border-border px-3 py-2.5"
+                      style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
+                    >
+                      <View className="flex-row items-start justify-between gap-2">
+                        <Typography.Paragraph type="body-xs" className="min-w-0 shrink font-semibold text-foreground">
+                          {t("workspace.secretHygiene.title", { label: offer.secret.label })}
+                        </Typography.Paragraph>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t("common.close")}
+                          hitSlop={8}
+                          onPress={() => dismissSecretOffer(offer.id)}
+                        >
+                          <X size={16} color={String(muted)} />
+                        </Pressable>
+                      </View>
+                      <Typography.Paragraph type="body-xs" className="text-muted">
+                        {t("workspace.secretHygiene.body")}
+                      </Typography.Paragraph>
+                      {offer.error ? (
+                        <Typography.Paragraph type="body-xs" className="text-danger-text">
+                          {offer.error}
+                        </Typography.Paragraph>
+                      ) : null}
+                      {canSaveSecretToVault ? (
+                        <View className="flex-row justify-end">
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            isDisabled={offer.saving}
+                            onPress={() => void saveSecretOffer(offer)}
+                          >
+                            <Button.Label>{t("workspace.secretHygiene.save")}</Button.Label>
+                          </Button>
+                        </View>
+                      ) : null}
+                    </View>
+                  ))}
+                </View>
+              ) : null}
               {sendError?.agentId === target.id ? (
                 <Typography.Paragraph accessibilityRole="alert" className="bg-background px-4 py-2 text-danger-text">
                   {sendError.message}
@@ -1167,7 +1394,7 @@ export function ChatView({
                   {t("mobile.chat.outbox.saveFailed")}
                 </Typography.Paragraph>
               ) : null}
-              {queue && !notice ? (
+              {queue && !notice && !composerReplacement ? (
                 <ChatQueueButton
                   chatId={queue.chatId}
                   count={queueCount}
@@ -1195,6 +1422,10 @@ export function ChatView({
                 >
                   {notice}
                 </Typography.Paragraph>
+              ) : composerReplacement ? (
+                <View className="bg-background px-4 pt-3" style={{ paddingBottom: Math.max(insets.bottom, 10) + 8 }}>
+                  {composerReplacement}
+                </View>
               ) : secretRequest ? (
                 <BrowserSecretComposer
                   key={`${target.serverId}:${secretRequest.requestId}`}

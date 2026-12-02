@@ -5,6 +5,7 @@ import {
   type PropsWithChildren,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -12,7 +13,10 @@ import {
 import { reportMobileNotification } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChannelHistoryRefreshError } from "@/features/channels/model/channel-store";
-import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileWorkspaceContextValue } from "@/features/workspace/model/workspace-types";
 import { currentText } from "@/shared/lib/text";
 import type { OutboxMessage } from "../model/outbox";
@@ -30,8 +34,8 @@ const NO_SERVERS: ReadonlySet<string> = new Set();
 
 interface AccountOutbox {
   store: OutboxStore;
-  /** The workspace that sends now. A send in flight keeps the one that started it. */
-  workspace: { current: MobileWorkspaceContextValue | null };
+  /** Reads the workspace that sends now. A send in flight keeps the one that started it. */
+  readWorkspace: { current: (() => MobileWorkspaceContextValue) | null };
 }
 
 // One outbox per account for the whole run. A sign-out and a sign-in to the same account use it
@@ -39,12 +43,13 @@ interface AccountOutbox {
 const accountOutboxes = new Map<string, AccountOutbox>();
 
 function createAccountOutbox(scope: string | null): AccountOutbox {
-  const workspace: AccountOutbox["workspace"] = { current: null };
+  const readWorkspace: AccountOutbox["readWorkspace"] = { current: null };
   const store = new OutboxStore({
     storage: scope ? createOutboxFiles(scope) : null,
     deliver: async (message, delivery) => {
-      if (!workspace.current) throw new Error(currentText().t("mobile.workspace.error.transportNotReady"));
-      return deliverOutboxMessage(workspace.current, message, delivery);
+      const workspace = readWorkspace.current?.() ?? null;
+      if (!workspace) throw new Error(currentText().t("mobile.workspace.error.transportNotReady"));
+      return deliverOutboxMessage(workspace, message, delivery);
     },
     describeError: (error) => {
       const { t, errorMessage } = currentText();
@@ -53,7 +58,7 @@ function createAccountOutbox(scope: string | null): AccountOutbox {
     reportFailure: (error) => reportMobileNotification({ code: classifyFailure(error) }, "turn", "banner"),
     randomId: Crypto.randomUUID,
   });
-  return { store, workspace };
+  return { store, readWorkspace };
 }
 
 function accountOutbox(scope: string | null): AccountOutbox {
@@ -72,18 +77,25 @@ function accountOutbox(scope: string | null): AccountOutbox {
  * screen, and the phone keeps them over a restart.
  */
 export function OutboxProvider({ children }: PropsWithChildren) {
-  const workspace = useMobileWorkspace();
+  const readWorkspace = useMobileWorkspaceReader();
+  const onlineKey = useMobileWorkspaceSelector((current) =>
+    current.servers
+      .filter((server) => server.state === "online")
+      .map((server) => server.id)
+      .sort()
+      .join("\n"),
+  );
   const { session } = useMobileSession();
-  const [{ store, workspace: current }] = useState(() =>
+  const [{ store, readWorkspace: currentReader }] = useState(() =>
     accountOutbox(session ? `${session.apiUrl}:${session.user.id}` : null),
   );
-  current.current = workspace;
-  const onlineKey = workspace.servers
-    .filter((server) => server.state === "online")
-    .map((server) => server.id)
-    .sort()
-    .join("\n");
   const online = useMemo(() => new Set(onlineKey ? onlineKey.split("\n") : []), [onlineKey]);
+  useLayoutEffect(() => {
+    currentReader.current = readWorkspace;
+    return () => {
+      if (currentReader.current === readWorkspace) currentReader.current = null;
+    };
+  }, [currentReader, readWorkspace]);
   useEffect(() => {
     void store.load();
   }, [store]);
@@ -151,6 +163,7 @@ async function deliverOutboxMessage(
             replyToMessageId: message.replyToMessageId,
             attachmentDraftIds: ids,
             ...(target.threadRootId ? { threadRootId: target.threadRootId } : {}),
+            ...(target.threadRootId && target.alsoToChannel ? { alsoToChannel: true } : {}),
           },
           { waitForRefresh: true },
         );

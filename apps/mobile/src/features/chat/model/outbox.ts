@@ -16,6 +16,8 @@ export type OutboxTarget =
       recipientAgentId: string | null;
       /** A reply in the thread of this root message. */
       threadRootId?: string;
+      /** Also posts this thread reply to the parent channel timeline. */
+      alsoToChannel?: boolean;
     };
 
 /**
@@ -169,7 +171,8 @@ function decodeTarget(value: unknown): OutboxTarget | null {
     isString(value.channelId) &&
     value.channelId &&
     isNullableString(value.recipientAgentId) &&
-    (value.threadRootId === undefined || (isString(value.threadRootId) && value.threadRootId))
+    (value.threadRootId === undefined || (isString(value.threadRootId) && value.threadRootId)) &&
+    (value.alsoToChannel === undefined || isBoolean(value.alsoToChannel))
   )
     return {
       kind: "channel",
@@ -177,6 +180,7 @@ function decodeTarget(value: unknown): OutboxTarget | null {
       channelId: value.channelId,
       recipientAgentId: value.recipientAgentId,
       ...(value.threadRootId ? { threadRootId: value.threadRootId } : {}),
+      ...(value.threadRootId && value.alsoToChannel === true ? { alsoToChannel: true } : {}),
     };
   return null;
 }

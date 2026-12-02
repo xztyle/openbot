@@ -1,12 +1,16 @@
 import { Host, Switch } from "@expo/ui";
+import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
+import { isRoutineDate } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import {
+  parseRoutineDateKey,
   ROUTINE_EVERY_DAY,
   ROUTINE_EVERY_HOURS,
   ROUTINE_WORKDAYS,
   type RoutineDraftProblem,
   type RoutineScheduleDraft,
+  routineDateKey,
   routineDraftProblemCode,
   routineHourlyMinute,
   routineYearlyDaysInMonth,
@@ -14,7 +18,7 @@ import {
   toggleRoutineDay,
 } from "@openbot/team-client/routine-schedule-draft";
 import { Typography } from "heroui-native";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useUniwind } from "uniwind";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
@@ -23,6 +27,7 @@ import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
 import { nativeLabelFont } from "@/shared/lib/native-label-font";
+import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { RoutineTimePicker } from "./routine-schedule-time";
 
@@ -236,6 +241,12 @@ export function RoutineScheduleFields({
       hint = t("mobile.agent.record.cronHint");
       break;
     case "once":
+      fields = (
+        <>
+          <RoutineDatePicker date={draft.date} disabled={disabled} onChange={(date) => onChange({ ...draft, date })} />
+          {timeRow(draft.time, (time) => onChange({ ...draft, time }))}
+        </>
+      );
       break;
   }
 
@@ -248,6 +259,58 @@ export function RoutineScheduleFields({
       {fields}
       {footer}
     </SettingsSection>
+  );
+}
+
+/** Calendar date picker for a one-time (`once`) routine schedule. */
+function RoutineDatePicker({
+  date,
+  disabled,
+  onChange,
+}: {
+  date: string;
+  disabled: boolean;
+  onChange: (date: string) => void;
+}) {
+  const { t, format } = useText();
+  const { theme } = useUniwind();
+  const [open, setOpen] = useState(false);
+  const parsedDate = isRoutineDate(date) ? parseRoutineDateKey(date) : new Date();
+  const picker = (
+    <DateTimePicker
+      value={parsedDate}
+      mode="date"
+      display={isAndroid ? "default" : "compact"}
+      disabled={disabled}
+      themeVariant={isDarkTheme(theme) ? "dark" : "light"}
+      onDismiss={() => setOpen(false)}
+      onChange={(event, next) => {
+        setOpen(false);
+        if (event.type !== "set" || !next) return;
+        onChange(routineDateKey(next));
+      }}
+    />
+  );
+  return (
+    <>
+      <SettingsRow
+        disabled={disabled}
+        disclosure={false}
+        onPress={isAndroid ? () => setOpen(true) : undefined}
+        trailing={
+          isAndroid ? (
+            <Typography.Paragraph className="text-grouped-secondary">
+              {format.date(parsedDate, { year: "numeric", month: "short", day: "numeric" })}
+            </Typography.Paragraph>
+          ) : (
+            picker
+          )
+        }
+      >
+        <Typography.Paragraph>{t("workspace.search.date")}</Typography.Paragraph>
+      </SettingsRow>
+      {isAndroid && open ? picker : null}
+    </>
   );
 }
 

@@ -181,7 +181,7 @@ export function NotificationsSettingsScreen() {
         </SettingsRow>
       </SettingsSection>
       {servers.map((server) => (
-        <ServerNotificationSettings key={server.id} server={server} title={server.name} />
+        <ServerNotificationSettings key={server.id} server={server} title={server.name} showAgentNoise />
       ))}
     </SettingsContent>
   );

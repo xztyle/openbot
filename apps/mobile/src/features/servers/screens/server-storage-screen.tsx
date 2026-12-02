@@ -5,6 +5,9 @@ import {
   STORAGE_HYGIENE_RULES,
   type StorageCategory,
   type StorageDisk,
+  type StorageHygieneArea,
+  type StorageHygieneBreakdown,
+  type StorageHygieneItem,
   type StorageHygieneRule,
   type StorageHygieneSettings,
   type StorageHygieneState,
@@ -16,9 +19,14 @@ import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostStorageHygieneCalls } from "@openbot/team-client/storage-hygiene-port";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
+import Check from "lucide-react-native/icons/check";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Folder from "lucide-react-native/icons/folder";
+import Minus from "lucide-react-native/icons/minus";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, View } from "react-native";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { Size, StoredFile } from "@/features/agents/components/agent-files";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
@@ -92,7 +100,29 @@ const RECENT_MINUTE_OPTIONS = [10, 15, 30, 60, 120] as const;
 const CONVERT_DAY_OPTIONS = [3, 7, 14, 30] as const;
 const DELETE_DAY_OPTIONS = [14, 30, 60, 90, 180] as const;
 const LARGEST_CHATS = 5;
+const LARGEST_FOLDERS_LIMIT = 12;
+const PLAN_ITEMS_PREVIEW = 25;
 const HYGIENE_POLL_MS = 2_500;
+
+function selectionState(items: readonly StorageHygieneItem[], selected: ReadonlySet<string>): "all" | "some" | "none" {
+  let count = 0;
+  for (const item of items) if (selected.has(item.id)) count += 1;
+  if (count === 0) return "none";
+  return count === items.length ? "all" : "some";
+}
+
+function toggleItemSelection(
+  current: ReadonlySet<string>,
+  items: readonly StorageHygieneItem[],
+  on: boolean,
+): Set<string> {
+  const next = new Set(current);
+  for (const item of items) {
+    if (on) next.add(item.id);
+    else next.delete(item.id);
+  }
+  return next;
+}
 
 function decodeStorageDisk(value: unknown): StorageDisk {
   if (!isDynamicRecord(value)) return { freeBytes: null, totalBytes: null };
@@ -165,6 +195,12 @@ export function ServerStorageScreen() {
   const [hygieneLoading, setHygieneLoading] = useState(false);
   const [hygieneError, setHygieneError] = useState<string | null>(null);
   const [hygieneApplying, setHygieneApplying] = useState(false);
+  const [selectionChoice, setSelectionChoice] = useState<{ scannedAt: number; ids: ReadonlySet<string> } | null>(null);
+  const [expandedRules, setExpandedRules] = useState<ReadonlySet<StorageHygieneRule>>(new Set());
+  const [expandedRuleFull, setExpandedRuleFull] = useState<ReadonlySet<StorageHygieneRule>>(new Set());
+
+  const actionForeground = String(useCSSVariable("--openbot-action-foreground"));
+  const mutedColor = String(useCSSVariable("--openbot-text-grouped-secondary"));
 
   const [savedSettings, setSavedSettings] = useState<StorageHygieneSettings | null>(null);
   const [draftSettings, setDraftSettings] = useState<StorageHygieneSettings | null>(null);
@@ -282,17 +318,40 @@ export function ServerStorageScreen() {
   }
 
   const report = hygieneState?.report ?? null;
-  const recommendedIds = report ? report.items.filter((item) => item.recommended).map((item) => item.id) : [];
-  const recommendedTotals = report
-    ? storageHygieneSelectedBytes(report.items, new Set(recommendedIds))
-    : { bytes: 0, count: 0 };
+  const recommendedIds = new Set(report ? report.items.filter((item) => item.recommended).map((item) => item.id) : []);
+  const selectedIds: ReadonlySet<string> =
+    report && selectionChoice?.scannedAt === report.scannedAt ? selectionChoice.ids : recommendedIds;
+  const selectedTotals = report ? storageHygieneSelectedBytes(report.items, selectedIds) : { bytes: 0, count: 0 };
+
+  function updateSelectedIds(mutate: (current: ReadonlySet<string>) => ReadonlySet<string>) {
+    if (!report) return;
+    setSelectionChoice({ scannedAt: report.scannedAt, ids: mutate(selectedIds) });
+  }
+
+  const areaById = new Map((report?.areas ?? []).map((area) => [area.id, area]));
+  const areaDisplayName = (area: StorageHygieneArea) =>
+    area.kind === "agent" ? agentName(area.agentId ?? area.name) : area.name;
+  const largestAreaBytes = Math.max(1, ...(report?.areas.map((area) => area.bytes) ?? []));
+
+  const formatBreakdownParts = (breakdown: StorageHygieneBreakdown): string =>
+    [
+      breakdown.real > 0 ? `${t("storageHygiene.class.real")} ${format.fileSize(breakdown.real)}` : null,
+      breakdown.regenerable > 0
+        ? `${t("storageHygiene.class.regenerable")} ${format.fileSize(breakdown.regenerable)}`
+        : null,
+      breakdown.stale > 0 ? `${t("storageHygiene.class.stale")} ${format.fileSize(breakdown.stale)}` : null,
+      breakdown.evidence > 0 ? `${t("storageHygiene.class.evidence")} ${format.fileSize(breakdown.evidence)}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
   const ruleBreakdowns = report
     ? STORAGE_HYGIENE_RULES.map((rule) => {
         const matching = report.items.filter((item) => item.rule === rule);
         const ids = new Set(matching.map((item) => item.id));
         const { bytes, count } = storageHygieneSelectedBytes(matching, ids);
-        return { rule, bytes, count };
+        const chosen = storageHygieneSelectedBytes(matching, selectedIds);
+        return { rule, items: matching, bytes, count, selectedBytes: chosen.bytes, selectedCount: chosen.count };
       }).filter((entry) => entry.count > 0 && entry.bytes > 0)
     : [];
 
@@ -308,13 +367,14 @@ export function ServerStorageScreen() {
       )
     : null;
 
-  function confirmApplyRecommended() {
-    if (!report || recommendedIds.length === 0 || hygieneApplying || hygieneBusy) return;
+  function confirmApplySelected() {
+    if (!report || selectedTotals.count === 0 || hygieneApplying || hygieneBusy) return;
+    const itemIds = [...selectedIds];
     const recentMinutes = draftSettings?.recentMinutes ?? savedSettings?.recentMinutes ?? 30;
     Alert.alert(
-      t("storageHygiene.cleanup.confirmTitle", { size: format.fileSize(recommendedTotals.bytes) }),
+      t("storageHygiene.cleanup.confirmTitle", { size: format.fileSize(selectedTotals.bytes) }),
       t("storageHygiene.cleanup.confirmDescription", {
-        count: recommendedTotals.count,
+        count: selectedTotals.count,
         minutes: recentMinutes,
       }),
       [
@@ -326,7 +386,7 @@ export function ServerStorageScreen() {
             setHygieneApplying(true);
             setHygieneError(null);
             hygieneCalls
-              .apply({ itemIds: recommendedIds })
+              .apply({ itemIds })
               .then((next) => {
                 setHygieneState(next);
                 void haptics.notification("success");
@@ -569,30 +629,147 @@ export function ServerStorageScreen() {
               </>
             ) : null}
 
-            {ruleBreakdowns.map((entry) => (
-              <SettingsRow
-                key={entry.rule}
-                supportingText={t("storageHygiene.plan.items", { count: entry.count })}
-                trailing={<Size bytes={entry.bytes} />}
-              >
-                <Typography.Paragraph numberOfLines={1}>{t(HYGIENE_RULE_LABELS[entry.rule])}</Typography.Paragraph>
+            {report?.truncated ? (
+              <SettingsRow>
+                <Typography.Paragraph className="text-warning-text">
+                  {t("storageHygiene.truncated")}
+                </Typography.Paragraph>
               </SettingsRow>
-            ))}
+            ) : null}
 
-            {report && recommendedTotals.count > 0 ? (
+            {ruleBreakdowns.map((entry) => {
+              const state = selectionState(entry.items, selectedIds);
+              const expanded = expandedRules.has(entry.rule);
+              const showAllItems = expandedRuleFull.has(entry.rule);
+              const visibleItems = showAllItems ? entry.items : entry.items.slice(0, PLAN_ITEMS_PREVIEW);
+              const remainingCount = entry.items.length - visibleItems.length;
+              const Chevron = expanded ? ChevronDown : ChevronRight;
+              const countSummary =
+                entry.selectedCount === entry.count
+                  ? t("storageHygiene.plan.items", { count: entry.count })
+                  : `${entry.selectedCount}/${entry.count} · ${format.fileSize(entry.selectedBytes)}`;
+              return (
+                <View key={entry.rule}>
+                  <SettingsRow
+                    disclosure={false}
+                    expanded={expanded}
+                    leading={
+                      <HygieneCheckbox
+                        state={state}
+                        disabled={hygieneApplying || hygieneBusy}
+                        actionForeground={actionForeground}
+                        label={t(HYGIENE_RULE_LABELS[entry.rule])}
+                        onToggle={() => {
+                          void haptics.selection();
+                          updateSelectedIds((current) => toggleItemSelection(current, entry.items, state !== "all"));
+                        }}
+                      />
+                    }
+                    supportingText={countSummary}
+                    trailing={
+                      <View className="flex-row items-center gap-2">
+                        <Size bytes={entry.bytes} />
+                        <Chevron size={16} color={mutedColor} strokeWidth={1.8} />
+                      </View>
+                    }
+                    onPress={() => {
+                      void haptics.selection();
+                      setExpandedRules((current) => {
+                        const next = new Set(current);
+                        if (next.has(entry.rule)) next.delete(entry.rule);
+                        else next.add(entry.rule);
+                        return next;
+                      });
+                    }}
+                  >
+                    <Typography.Paragraph numberOfLines={1}>{t(HYGIENE_RULE_LABELS[entry.rule])}</Typography.Paragraph>
+                  </SettingsRow>
+                  {expanded ? (
+                    <View className="border-t border-grouped-border/60 bg-control/30 pl-6">
+                      {visibleItems.map((item) => {
+                        const area = areaById.get(item.areaId);
+                        const itemChecked = selectedIds.has(item.id);
+                        const pathLabel = area ? `${areaDisplayName(area)}/${item.path}` : item.path;
+                        const detailParts = [
+                          item.nestedIn ? t("storageHygiene.plan.nested") : null,
+                          item.detail ?? null,
+                        ].filter(Boolean);
+                        return (
+                          <SettingsRow
+                            key={item.id}
+                            disclosure={false}
+                            disabled={hygieneApplying || hygieneBusy}
+                            leading={
+                              <HygieneCheckbox
+                                state={itemChecked ? "all" : "none"}
+                                disabled={hygieneApplying || hygieneBusy}
+                                actionForeground={actionForeground}
+                                label={pathLabel}
+                                onToggle={() => {
+                                  void haptics.selection();
+                                  updateSelectedIds((current) => toggleItemSelection(current, [item], !itemChecked));
+                                }}
+                              />
+                            }
+                            supportingText={detailParts.length > 0 ? detailParts.join(" · ") : undefined}
+                            trailing={<Size bytes={item.bytes} />}
+                            onPress={() => {
+                              void haptics.selection();
+                              updateSelectedIds((current) => toggleItemSelection(current, [item], !itemChecked));
+                            }}
+                          >
+                            <Typography.Paragraph type="body-sm" numberOfLines={2}>
+                              {pathLabel}
+                            </Typography.Paragraph>
+                          </SettingsRow>
+                        );
+                      })}
+                      {remainingCount > 0 ? (
+                        <SettingsRow
+                          disclosure={false}
+                          onPress={() => {
+                            void haptics.selection();
+                            setExpandedRuleFull((current) => new Set(current).add(entry.rule));
+                          }}
+                        >
+                          <Typography.Paragraph type="body-sm" className="text-accent">
+                            {t("storageHygiene.plan.more", { count: remainingCount })}
+                          </Typography.Paragraph>
+                        </SettingsRow>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+
+            {report?.itemsTruncated ? (
+              <SettingsRow>
+                <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                  {t("storageHygiene.plan.truncated")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
+
+            {report && ruleBreakdowns.length > 0 ? (
               <SettingsRow disclosure={false}>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  isDisabled={hygieneApplying || hygieneBusy}
-                  onPress={confirmApplyRecommended}
-                >
-                  <Button.Label>
-                    {hygieneApplying || hygieneState?.cleanup.running
-                      ? t("storageHygiene.cleanup.pending")
-                      : t("storageHygiene.cleanup.button", { size: format.fileSize(recommendedTotals.bytes) })}
-                  </Button.Label>
-                </Button>
+                <View className="flex-row flex-wrap items-center gap-3">
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    isDisabled={selectedTotals.count === 0 || hygieneApplying || hygieneBusy}
+                    onPress={confirmApplySelected}
+                  >
+                    <Button.Label>
+                      {hygieneApplying || hygieneState?.cleanup.running
+                        ? t("storageHygiene.cleanup.pending")
+                        : t("storageHygiene.cleanup.button", { size: format.fileSize(selectedTotals.bytes) })}
+                    </Button.Label>
+                  </Button>
+                  <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                    {t("storageHygiene.plan.items", { count: selectedTotals.count })}
+                  </Typography.Paragraph>
+                </View>
               </SettingsRow>
             ) : report && !hygieneBusy ? (
               <SettingsRow>
@@ -602,6 +779,84 @@ export function ServerStorageScreen() {
               </SettingsRow>
             ) : null}
           </SettingsSection>
+
+          {report ? (
+            <SettingsSection title={t("storageHygiene.areas.title")}>
+              {report.areas.length === 0 ? (
+                <SettingsRow>
+                  <Typography.Paragraph className="text-grouped-secondary">
+                    {t("storageHygiene.areas.empty")}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              ) : (
+                [...report.areas]
+                  .sort((left, right) => right.bytes - left.bytes)
+                  .map((area) => {
+                    const agent =
+                      area.kind === "agent"
+                        ? agents.find((item) => item.id === (area.agentId ?? area.name) && item.serverId === serverId)
+                        : undefined;
+                    const tags = [
+                      area.kind === "agent" ? t("storageHygiene.areas.agent") : null,
+                      !area.complete ? t("storageHygiene.areas.incomplete") : null,
+                    ].filter(Boolean);
+                    const breakdownText = formatBreakdownParts(area.breakdown);
+                    const sub = [...tags, breakdownText].filter(Boolean).join(" · ");
+                    const fillPct = Math.max(2, Math.round((area.bytes / largestAreaBytes) * 100));
+                    return (
+                      <SettingsRow
+                        key={area.id}
+                        leading={
+                          area.kind === "agent" ? (
+                            <BloubAvatar
+                              agentId={area.agentId ?? area.name}
+                              serverId={serverId}
+                              hue={agent?.avatarHue ?? null}
+                              seed={agent?.avatarSeed ?? area.name}
+                              size={30}
+                              animateIdle={false}
+                            />
+                          ) : (
+                            <Folder size={20} color={mutedColor} strokeWidth={1.8} />
+                          )
+                        }
+                        supportingText={sub || undefined}
+                        trailing={<Size bytes={area.bytes} />}
+                      >
+                        <View className="gap-1.5">
+                          <Typography.Paragraph numberOfLines={1}>{areaDisplayName(area)}</Typography.Paragraph>
+                          <View className="h-1.5 overflow-hidden rounded-full bg-control">
+                            <View className="h-full rounded-full bg-accent" style={{ width: `${fillPct}%` }} />
+                          </View>
+                        </View>
+                      </SettingsRow>
+                    );
+                  })
+              )}
+            </SettingsSection>
+          ) : null}
+
+          {report && report.folders.length > 0 ? (
+            <SettingsSection title={t("storageHygiene.folders.title")}>
+              {report.folders.slice(0, LARGEST_FOLDERS_LIMIT).map((folder) => {
+                const area = areaById.get(folder.areaId);
+                const folderPath = area ? `${areaDisplayName(area)}/${folder.path}` : folder.path;
+                const breakdownText = formatBreakdownParts(folder.breakdown);
+                return (
+                  <SettingsRow
+                    key={`${folder.areaId}/${folder.path}`}
+                    leading={<Folder size={18} color={mutedColor} strokeWidth={1.8} />}
+                    supportingText={breakdownText || undefined}
+                    trailing={<Size bytes={folder.bytes} />}
+                  >
+                    <Typography.Paragraph type="body-sm" numberOfLines={2}>
+                      {folderPath}
+                    </Typography.Paragraph>
+                  </SettingsRow>
+                );
+              })}
+            </SettingsSection>
+          ) : null}
 
           {hygieneState?.lastCleanup ? (
             <SettingsSection title={t("storageHygiene.last.title")}>
@@ -949,6 +1204,42 @@ export function ServerStorageScreen() {
       ) : null}
       {usage.truncated ? <SettingsNote>{t("mobile.agent.files.truncated")}</SettingsNote> : null}
     </SettingsContent>
+  );
+}
+
+function HygieneCheckbox({
+  state,
+  disabled,
+  actionForeground,
+  label,
+  onToggle,
+}: {
+  state: "all" | "some" | "none";
+  disabled: boolean;
+  actionForeground: string;
+  label: string;
+  onToggle: () => void;
+}) {
+  const checked = state !== "none";
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: state === "some" ? "mixed" : checked, disabled }}
+      accessibilityLabel={label}
+      disabled={disabled}
+      hitSlop={8}
+      className={`size-5 items-center justify-center rounded-md border ${
+        checked ? "border-action bg-action" : "border-grouped-border bg-background"
+      }`}
+      style={{ opacity: disabled ? 0.45 : 1 }}
+      onPress={onToggle}
+    >
+      {state === "all" ? (
+        <Check size={13} color={actionForeground} strokeWidth={2.5} />
+      ) : state === "some" ? (
+        <Minus size={13} color={actionForeground} strokeWidth={2.5} />
+      ) : null}
+    </Pressable>
   );
 }
 

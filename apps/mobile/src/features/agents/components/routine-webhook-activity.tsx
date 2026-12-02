@@ -1,17 +1,21 @@
-import type { RoutineRunFields, RoutineRunStatus } from "@openbot/contracts/ipc";
+import { ROUTINE_MISSED_COUNT_LIMIT, type RoutineRunFields, type RoutineRunStatus } from "@openbot/contracts/ipc";
 import type { EventRoutineOwner, WebhookReceiptReason } from "@openbot/contracts/ipc-events";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { teamAgentRoutinesApi } from "@openbot/team-client/team-api-requests";
 import { useQuery } from "@tanstack/react-query";
-import { Spinner, Typography } from "heroui-native";
+import { router } from "expo-router";
+import { Button, Spinner, Typography } from "heroui-native";
+import MessageSquare from "lucide-react-native/icons/message-square";
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
+import { useCSSVariable } from "uniwind";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+import { useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 
 const IGNORED_KEYS = {
   "event-type": "mobile.agent.webhook.activity.ignoredEventType",
@@ -29,13 +33,25 @@ const RUN_STATUS_KEYS = {
   cancelled: "agentSettings.eventCheck.cancelled",
 } as const satisfies Record<RoutineRunStatus, MobileTextKey>;
 
+/** A scheduled run that started this long after its scheduled time ran late. */
+const LATE_RUN_MS = 60_000;
+const ACTIVE_RUN_POLL_MS = 3_000;
+
+function isLateRun(run: RoutineRunFields): boolean {
+  if (run.kind !== "scheduled" || run.missed) return false;
+  const startedAt = Date.parse(run.createdAt);
+  const scheduledFor = Date.parse(run.scheduledFor);
+  return Number.isFinite(startedAt) && Number.isFinite(scheduledFor) && startedAt - scheduledFor >= LATE_RUN_MS;
+}
+
+/** Nested under `queryKeys.routineWebhooks(serverId)` so host routine and turn events invalidate run history. */
 export function routineRunsQueryKey(serverId: string, owner: EventRoutineOwner, routineId: string) {
-  return ["routine-runs", serverId, owner.kind, owner.id, routineId] as const;
+  return [...queryKeys.routineWebhooks(serverId), owner.kind, owner.id, routineId, "runs"] as const;
 }
 
 /**
- * Past runs for a routine (status, timestamp, duration, error/instruction preview), plus
- * ignored webhook receipts for webhook routines.
+ * Past runs for a routine (status, timestamp, duration, missed/late status, error/instruction preview,
+ * and tap-to-open chat), plus ignored webhook receipts for webhook routines.
  */
 export function RoutineWebhookActivity({
   serverId,
@@ -49,12 +65,14 @@ export function RoutineWebhookActivity({
   showWebhookActivity?: boolean;
 }) {
   const { t, format, sourceText } = useText();
+  const accent = String(useCSSVariable("--openbot-accent"));
   const workspace = useMobileWorkspaceActions();
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
 
   const runsQuery = useQuery<RoutineRunFields[]>({
     queryKey: routineRunsQueryKey(serverId, owner, routineId),
     retry: false,
+    refetchOnMount: "always",
     queryFn: async () => {
       if (owner.kind === "agent") {
         return teamAgentRoutinesApi(workspace.teamApi(serverId)).listRoutineRuns({
@@ -78,8 +96,29 @@ export function RoutineWebhookActivity({
     queryFn: () => workspace.listEventActivity({ owner, routineId, limit: 50 }, serverId),
   });
 
+  const runs = runsQuery.data ?? [];
+  const hasActiveRun = runs.some((run) => run.status === "queued" || run.status === "running");
+
+  useForegroundPoll({
+    enabled: hasActiveRun,
+    intervalMs: ACTIVE_RUN_POLL_MS,
+    tag: "routine-runs",
+    run: async () => {
+      await runsQuery.refetch();
+    },
+  });
+
+  function openOwnerChat() {
+    void haptics.selection();
+    if (owner.kind === "agent") {
+      router.push({ pathname: "/chat/[agentId]", params: { agentId: owner.id } });
+    } else {
+      router.push({ pathname: "/channel/[channelId]", params: { channelId: owner.id, serverId } });
+    }
+  }
+
   function formatDuration(run: RoutineRunFields): string | null {
-    if (run.status === "queued" || run.status === "running") return null;
+    if (run.missed || run.status === "queued" || run.status === "running") return null;
     const start = Date.parse(run.createdAt);
     const end = Date.parse(run.updatedAt);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
@@ -97,7 +136,6 @@ export function RoutineWebhookActivity({
     });
   }
 
-  const runs = runsQuery.data ?? [];
   const ignoredRows = showWebhookActivity ? (activity.data ?? []).filter((entry) => entry.status === "ignored") : [];
 
   return (
@@ -111,7 +149,7 @@ export function RoutineWebhookActivity({
             </View>
           </SettingsRow>
         ) : runsQuery.isError ? (
-          <SettingsRow>
+          <SettingsRow disclosure={false} onPress={() => void runsQuery.refetch()}>
             <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
               {t("mobile.agent.webhook.activityFailed")}
             </Typography.Paragraph>
@@ -125,14 +163,35 @@ export function RoutineWebhookActivity({
         ) : (
           runs.map((run) => {
             const expanded = expandedRunId === run.id;
-            const when = format.date(new Date(run.createdAt), { dateStyle: "medium", timeStyle: "short" });
+            const missed = run.missed;
+            const late = isLateRun(run);
+            const startTime = format.date(new Date(missed ? run.scheduledFor : run.createdAt), {
+              dateStyle: "medium",
+              timeStyle: "short",
+            });
+            const missedRange =
+              missed?.until && missed.until !== run.scheduledFor
+                ? `${startTime} – ${format.date(new Date(missed.until), { dateStyle: "medium", timeStyle: "short" })}`
+                : startTime;
             const duration = formatDuration(run);
-            const meta = duration ? `${when} · ${duration}` : when;
+            const metaParts = [
+              missed ? missedRange : startTime,
+              late ? t("workspace.loops.late") : null,
+              duration,
+            ].filter(Boolean);
+            const meta = metaParts.join(" · ");
             const errorText = run.error ? sourceText(run.error) : null;
+            const statusLabel = missed
+              ? `${t("mobile.chat.question.answerSkipped")} (${
+                  missed.count > ROUTINE_MISSED_COUNT_LIMIT ? `${ROUTINE_MISSED_COUNT_LIMIT}+` : missed.count
+                })`
+              : late
+                ? `${t(RUN_STATUS_KEYS[run.status])} · ${t("workspace.loops.late")}`
+                : t(RUN_STATUS_KEYS[run.status]);
             const statusClass =
               run.status === "failed"
                 ? "text-danger-text"
-                : run.status === "needs-attention"
+                : run.status === "needs-attention" || missed || late
                   ? "text-warning-text"
                   : undefined;
 
@@ -142,13 +201,27 @@ export function RoutineWebhookActivity({
                 disclosure={false}
                 expanded={expanded}
                 supportingText={meta}
+                trailing={
+                  !missed ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("workspace.org.openChat")}
+                      hitSlop={8}
+                      className="min-h-9 min-w-9 items-center justify-center rounded-full"
+                      style={({ pressed }) => ({ opacity: pressed ? 0.55 : 1 })}
+                      onPress={openOwnerChat}
+                    >
+                      <MessageSquare size={16} color={accent} strokeWidth={1.8} />
+                    </Pressable>
+                  ) : undefined
+                }
                 onPress={() => {
                   void haptics.selection();
                   setExpandedRunId((current) => (current === run.id ? null : run.id));
                 }}
               >
                 <Typography.Paragraph weight="medium" className={statusClass} numberOfLines={1}>
-                  {t(RUN_STATUS_KEYS[run.status])}
+                  {statusLabel}
                 </Typography.Paragraph>
                 {errorText ? (
                   <Typography.Paragraph
@@ -162,6 +235,13 @@ export function RoutineWebhookActivity({
                   <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
                     {run.instruction}
                   </Typography.Paragraph>
+                ) : null}
+                {expanded && !missed ? (
+                  <View className="mt-2 self-start">
+                    <Button size="sm" variant="secondary" onPress={openOwnerChat}>
+                      <Button.Label>{t("workspace.org.openChat")}</Button.Label>
+                    </Button>
+                  </View>
                 ) : null}
               </SettingsRow>
             );

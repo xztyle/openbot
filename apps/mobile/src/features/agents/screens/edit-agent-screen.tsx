@@ -7,12 +7,14 @@ import {
 import { agentManagerRefusal, agentManagers } from "@openbot/contracts/agent-org";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
+  AGENT_BACKUP_MODEL_LIMIT,
   AGENT_TASK_LIMIT_DEFAULT,
   AGENT_TASK_LIMIT_MAX,
   type AgentBackupModelSettings,
   type AgentBackupModels,
   type AgentBrowserProfile,
   type AgentModelChoice,
+  type AgentProviderStatus,
   type AvatarHue,
   agentPermissionLevel,
   type BrowserProfileList,
@@ -22,6 +24,8 @@ import {
   canAdministerServer,
   DEFAULT_PROVIDER_ACCOUNT_ID,
   type HostProviderAccounts,
+  type ProviderAccountStatus,
+  sameAgentModelChoice,
   type UpdateAgentInput,
   type WorkspaceAgentChannelDefaults,
   type WorkspaceSettings,
@@ -29,6 +33,7 @@ import {
 import { AGENT_BACKUP_MODELS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-backup-models-v1";
 import { AGENT_TASK_LIMIT_CAPABILITY } from "@openbot/contracts/team-protocol/agent-task-limit-v1";
 import { BROWSER_PROFILES_CAPABILITY } from "@openbot/contracts/team-protocol/browser-profiles-v1";
+import { CLAUDE_API_KEY_ACCOUNT_ID } from "@openbot/contracts/team-protocol/claude-api-key-v1";
 import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostBrowserProfileCalls } from "@openbot/team-client/browser-profiles-port";
@@ -45,7 +50,8 @@ import Pencil from "lucide-react-native/icons/pencil";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import {
   AgentAccessFields,
@@ -85,6 +91,7 @@ import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -150,14 +157,6 @@ function parseBrowserProfileKey(key: string): AgentBrowserProfile {
   if (key === "shared") return { kind: "shared" };
   if (key === "agent") return { kind: "agent" };
   return { kind: "profile", profileId: key.replace(/^profile:/, "") };
-}
-
-function sameBackupChoice(left: AgentModelChoice, right: AgentModelChoice): boolean {
-  return (
-    left.provider === right.provider &&
-    left.model === right.model &&
-    (left.providerAccountId ?? "") === (right.providerAccountId ?? "")
-  );
 }
 
 type AgentPage =
@@ -230,6 +229,7 @@ function AgentForm({
   const showPermissions = canManageAgentAccess(agent.serverId) || canManageAgentHostSettings(agent.serverId);
   const showNotifications = agent.notifications !== undefined;
   const showAgentNoise = isForkHost(agent.serverId);
+  const isAdmin = Boolean(host && canAdministerServer(host.role));
   const showAdvanced =
     Boolean(agent.workspacePath) || canStartNewChat(agent.serverId) || canManageAgentHostSettings(agent.serverId);
   const [edits, setEdits] = useState<AgentEdits>({});
@@ -713,7 +713,7 @@ function AgentForm({
               ) : null}
               {showNotifications ? <AgentNotificationsRow agent={agent} available={available} /> : null}
               {showAgentNoise ? <AgentNoiseRow agent={agent} available={available} /> : null}
-              {showAgentNoise ? (
+              {showAgentNoise && isAdmin ? (
                 <SettingsRow
                   supportingText={t("agentSettings.group.historyDescription")}
                   onPress={() =>
@@ -726,7 +726,7 @@ function AgentForm({
                   <Typography.Paragraph>{t("efficiency.history.title")}</Typography.Paragraph>
                 </SettingsRow>
               ) : null}
-              {showAgentNoise ? (
+              {showAgentNoise && isAdmin ? (
                 <SettingsRow
                   supportingText={t("efficiency.learning.forgetHint")}
                   onPress={() =>
@@ -819,17 +819,19 @@ function AgentModelPolicyRow({ agent, available }: { agent: MobileAgent; availab
 /** Backup models & failover modal row under Brain. */
 function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; available: boolean }) {
   const { t, errorMessage } = useText();
+  const insets = useSafeAreaInsets();
   const { theme } = useUniwind();
   const muted = String(useThemeColor("muted"));
   const foreground = String(useThemeColor("foreground"));
-  const { teamApi, hasServerCapability, loadAgentModels } = useMobileWorkspace();
+  const { teamApi, hasServerCapability, loadAgentModels, canManageProviders, providerAdmin } = useMobileWorkspace();
   const queryScope = useQueryScope();
   const queryClient = useQueryClient();
   const supported = hasServerCapability(agent.serverId, AGENT_BACKUP_MODELS_CAPABILITY);
+  const canReadProviders = canManageProviders(agent.serverId);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [addingModelId, setAddingModelId] = useState("");
+  const [addingModelKey, setAddingModelKey] = useState("");
 
   const adminCalls = useMemo(() => hostAgentAdminCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
   const queryKey = queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "backup-models");
@@ -846,6 +848,14 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
     enabled: available && open && supported,
     retry: false,
   });
+  const providerStatusQuery = useQuery({
+    queryKey: queryKeys.providerStatus(queryScope, agent.serverId),
+    queryFn: () => providerAdmin(agent.serverId).readStatus(),
+    enabled: available && open && supported && canReadProviders,
+    retry: false,
+    staleTime: 0,
+  });
+  const { accounts: hostAccounts } = useProviderAccounts(agent, available && open && supported);
 
   if (!supported) return null;
 
@@ -860,15 +870,16 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
 
   async function save(next: AgentBackupModels | null) {
     if (!available || saving) return;
+    const bounded = next ? { automatic: next.automatic, order: next.order.slice(0, AGENT_BACKUP_MODEL_LIMIT) } : null;
     setSaving(true);
     setError(null);
     const previous = backupQuery.data;
     queryClient.setQueryData<AgentBackupModelSettings>(queryKey, {
-      backupModels: next,
+      backupModels: bounded,
       usageLimitReturn: previous?.usageLimitReturn ?? null,
     });
     try {
-      const saved = await adminCalls.updateAgentBackupModels({ agentId: agent.id, backupModels: next });
+      const saved = await adminCalls.updateAgentBackupModels({ agentId: agent.id, backupModels: bounded });
       queryClient.setQueryData(queryKey, saved);
       void haptics.notification("success");
     } catch (cause) {
@@ -880,17 +891,90 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
     }
   }
 
-  const availableModels = (modelsQuery.data ?? []).filter(
-    (option) =>
-      !(option.provider === agent.provider && option.id === agent.model) &&
-      !current.order.some((choice) => choice.provider === option.provider && choice.model === option.id),
-  );
-  const selectedAdd =
-    availableModels.find((option) => `${option.provider}:${option.id}` === addingModelId) ?? availableModels[0];
+  const providers: readonly AgentProviderStatus[] | undefined = providerStatusQuery.data?.providers;
+  const models = modelsQuery.data;
+  const availabilityLoading = modelsQuery.isPending || (canReadProviders && providerStatusQuery.isPending);
 
-  const modelName = (choice: AgentModelChoice) =>
-    modelsQuery.data?.find((option) => option.provider === choice.provider && option.id === choice.model)?.name ??
-    choice.model;
+  const ownAccountId =
+    hostAccounts?.agents.find((entry) => entry.agentId === agent.id)?.accountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
+  const ownChoice: AgentModelChoice | null =
+    agent.provider && agent.model
+      ? {
+          provider: agent.provider,
+          model: agent.model,
+          ...(ownAccountId === DEFAULT_PROVIDER_ACCOUNT_ID ? {} : { providerAccountId: ownAccountId }),
+        }
+      : null;
+
+  const providerAccountsFor = (
+    providerId: AgentModelChoice["provider"],
+  ): readonly ProviderAccountStatus[] | undefined =>
+    providers?.find((status) => status.id === providerId)?.accounts ??
+    hostAccounts?.providers.find((entry) => entry.provider === providerId)?.accounts;
+
+  const formatAccountName = (accounts: readonly ProviderAccountStatus[], accountId: string): string | null => {
+    if (accounts.length <= 1) return null;
+    const index = accounts.findIndex((entry) => entry.id === accountId);
+    const entry = index >= 0 ? accounts[index] : undefined;
+    if (!entry) return null;
+    return (
+      entry.label ||
+      entry.email ||
+      (entry.id === CLAUDE_API_KEY_ACCOUNT_ID
+        ? t("mobile.agent.runtime.accountApiKey")
+        : t("mobile.agent.runtime.accountNumbered", { number: index + 1 }))
+    );
+  };
+
+  const isChoiceUsable = (choice: AgentModelChoice): boolean => {
+    if (models && !models.some((option) => option.provider === choice.provider && option.id === choice.model)) {
+      return false;
+    }
+    if (!providers) return true;
+    const status = providers.find((entry) => entry.id === choice.provider);
+    if (!status || status.off === true || status.state !== "available") return false;
+    const accountId = choice.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
+    if (status.accounts !== undefined) {
+      return status.accounts.some((account) => account.id === accountId && account.state === "connected");
+    }
+    return accountId === DEFAULT_PROVIDER_ACCOUNT_ID;
+  };
+
+  const modelLabel = (choice: AgentModelChoice): string => {
+    const base =
+      models?.find((option) => option.provider === choice.provider && option.id === choice.model)?.name ?? choice.model;
+    const accounts = providerAccountsFor(choice.provider);
+    const accountId = choice.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
+    const account = accounts ? formatAccountName(accounts, accountId) : null;
+    return account ? t("agentSettings.backupModels.withAccount", { model: base, account }) : base;
+  };
+
+  const addableOptions: { key: string; choice: AgentModelChoice; label: string }[] = availabilityLoading
+    ? []
+    : (models ?? []).flatMap((option) => {
+        const status = providers?.find((entry) => entry.id === option.provider);
+        if (providers) {
+          if (!status || status.off === true || status.state !== "available") return [];
+        }
+        const accounts = status?.accounts;
+        const accountIds =
+          accounts !== undefined
+            ? accounts.filter((account) => account.state === "connected").map((account) => account.id)
+            : [DEFAULT_PROVIDER_ACCOUNT_ID];
+        return accountIds.flatMap((accountId) => {
+          const choice: AgentModelChoice = {
+            provider: option.provider,
+            model: option.id,
+            ...(accountId === DEFAULT_PROVIDER_ACCOUNT_ID ? {} : { providerAccountId: accountId }),
+          };
+          if (ownChoice && sameAgentModelChoice(ownChoice, choice)) return [];
+          if (current.order.some((saved) => sameAgentModelChoice(saved, choice))) return [];
+          return [{ key: `${choice.provider}:${accountId}:${choice.model}`, choice, label: modelLabel(choice) }];
+        });
+      });
+
+  const atLimit = current.order.length >= AGENT_BACKUP_MODEL_LIMIT;
+  const selectedAdd = addableOptions.find((option) => option.key === addingModelKey) ?? addableOptions[0];
 
   function move(index: number, delta: -1 | 1) {
     const target = index + delta;
@@ -905,15 +989,14 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
   }
 
   function remove(choice: AgentModelChoice) {
-    const order = current.order.filter((entry) => !sameBackupChoice(entry, choice));
+    const order = current.order.filter((entry) => !sameAgentModelChoice(entry, choice));
     const next: AgentBackupModels | null = !current.automatic && order.length === 0 ? null : { ...current, order };
     void save(next);
   }
 
   function addSelected() {
-    if (!selectedAdd) return;
-    const nextChoice: AgentModelChoice = { provider: selectedAdd.provider, model: selectedAdd.id };
-    void save({ ...current, order: [...current.order, nextChoice] });
+    if (!selectedAdd || atLimit) return;
+    void save({ ...current, order: [...current.order, selectedAdd.choice].slice(0, AGENT_BACKUP_MODEL_LIMIT) });
   }
 
   return (
@@ -928,8 +1011,17 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
       >
         <Typography.Paragraph>{t("agentSettings.backupModels.title")}</Typography.Paragraph>
       </SettingsRow>
-      <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpen(false)}>
-        <View className="flex-1 bg-sheet">
+      <Modal
+        visible={open}
+        animationType="slide"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+        onRequestClose={() => setOpen(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : "height"}
+          className="flex-1 bg-sheet"
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
             <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
               {t("agentSettings.backupModels.title")}
@@ -944,7 +1036,11 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
               <X size={18} color={foreground} />
             </Button>
           </View>
-          <ScrollView contentContainerClassName="gap-5 px-5 py-5 pb-safe-offset-5">
+          <ScrollView
+            contentContainerClassName="gap-5 px-5 py-5"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+            keyboardShouldPersistTaps="handled"
+          >
             <Typography.Paragraph type="body-sm" className="text-grouped-secondary">
               {t(current.automatic ? "agentSettings.backupModels.introAutomatic" : "agentSettings.backupModels.intro", {
                 name: agent.name,
@@ -982,10 +1078,12 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
                 </SettingsRow>
               ) : (
                 current.order.map((choice, index) => {
-                  const label = modelName(choice);
+                  const label = modelLabel(choice);
+                  const usable = availabilityLoading ? true : isChoiceUsable(choice);
                   return (
                     <SettingsRow
                       key={`${choice.provider}:${choice.model}:${choice.providerAccountId ?? ""}`}
+                      supportingText={usable ? undefined : t("agentSettings.backupModels.unavailable")}
                       trailing={
                         <View className="flex-row items-center gap-1">
                           <Button
@@ -1027,26 +1125,30 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
                 })
               )}
             </SettingsSection>
-            {availableModels.length > 0 ? (
+            {!atLimit && addableOptions.length > 0 ? (
               <SettingsSection title={t("agentSettings.backupModels.add")}>
                 <SettingsRow
                   trailing={
                     <SettingsPicker<string>
-                      value={selectedAdd ? `${selectedAdd.provider}:${selectedAdd.id}` : ""}
-                      options={availableModels.map((option) => ({
-                        value: `${option.provider}:${option.id}`,
-                        label: option.name,
+                      value={selectedAdd?.key ?? ""}
+                      options={addableOptions.map((option) => ({
+                        value: option.key,
+                        label: option.label,
                       }))}
                       enabled={available && !saving}
                       dark={isDarkTheme(theme)}
                       label={t("agentSettings.backupModels.add")}
-                      onChange={setAddingModelId}
+                      onChange={setAddingModelKey}
                     />
                   }
                 >
                   <Typography.Paragraph>{t("mobile.agent.runtime.model")}</Typography.Paragraph>
                 </SettingsRow>
-                <SettingsRow disclosure={false} disabled={!available || saving || !selectedAdd} onPress={addSelected}>
+                <SettingsRow
+                  disclosure={false}
+                  disabled={!available || saving || !selectedAdd || atLimit}
+                  onPress={addSelected}
+                >
                   <Typography.Paragraph className="text-accent">
                     {t("agentSettings.backupModels.add")}
                   </Typography.Paragraph>
@@ -1059,7 +1161,7 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
               </Typography.Paragraph>
             ) : null}
           </ScrollView>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </>
   );

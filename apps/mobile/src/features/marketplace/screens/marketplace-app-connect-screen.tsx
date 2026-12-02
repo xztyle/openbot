@@ -199,7 +199,7 @@ export function MarketplaceAppConnectScreen() {
 
 /** One step of a browser sign-in: a done step has a check, the current one the accent, the rest wait. */
 function ConnectStep({ index, current, label }: { index: number; current: number; label: string }) {
-  const [accent, muted, control] = useThemeColor(["accent", "muted", "surface-secondary"]);
+  const [accent, accentForeground, control] = useThemeColor(["accent", "accent-foreground", "surface-secondary"]);
   const done = index < current;
   const active = index === current;
   return (
@@ -210,11 +210,11 @@ function ConnectStep({ index, current, label }: { index: number; current: number
           style={{ backgroundColor: done || active ? String(accent) : String(control) }}
         >
           {done ? (
-            <Check color="#ffffff" size={15} strokeWidth={2.8} />
+            <Check color={String(accentForeground)} size={15} strokeWidth={2.8} />
           ) : (
             <Typography.Paragraph
-              className="font-semibold"
-              style={{ ...typeScale.caption, color: active ? "#ffffff" : String(muted) }}
+              className={active ? "font-semibold text-accent-foreground" : "font-semibold text-muted"}
+              style={typeScale.caption}
             >
               {index + 1}
             </Typography.Paragraph>

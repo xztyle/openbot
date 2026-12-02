@@ -18,7 +18,16 @@ import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  ScrollView,
+  TextInput,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -35,6 +44,7 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { selectionColorProps } from "@/shared/lib/selection-color";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
@@ -67,11 +77,18 @@ export function BrowserProfilesScreen() {
 
   const calls = useMemo(() => hostBrowserProfileCalls(() => actions.teamApi(serverId)), [actions, serverId]);
 
-  const [muted, foreground, accent, danger] = useThemeColor(["muted", "foreground", "accent", "danger"]);
+  const [muted, foreground, accent, accentForeground, dangerForeground] = useThemeColor([
+    "muted",
+    "foreground",
+    "accent",
+    "accent-foreground",
+    "danger-foreground",
+  ]);
   const mutedColor = String(muted);
   const fgColor = String(foreground);
   const accentColor = String(accent);
-  const dangerColor = String(danger);
+  const accentFgColor = String(accentForeground);
+  const dangerFgColor = String(dangerForeground);
 
   const serverAgents = useMemo(
     () => agents.filter((agent) => agent.serverId === serverId).sort((a, b) => a.name.localeCompare(b.name)),
@@ -391,12 +408,16 @@ export function BrowserProfilesScreen() {
       <Modal
         visible={createOpen}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
           if (!creating) setCreateOpen(false);
         }}
       >
-        <View className="flex-1 bg-background">
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : "height"}
+          className="flex-1 bg-background"
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <Typography.Paragraph weight="semibold" style={typeScale.body}>
               {t("agentSettings.browserProfile.new")}
@@ -412,7 +433,12 @@ export function BrowserProfilesScreen() {
             </Pressable>
           </View>
 
-          <View className="gap-4 px-4 py-5">
+          <ScrollView
+            className="flex-1"
+            contentContainerClassName="gap-4 px-4 py-5"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+            keyboardShouldPersistTaps="handled"
+          >
             <TextInput
               value={newName}
               onChangeText={setNewName}
@@ -433,21 +459,25 @@ export function BrowserProfilesScreen() {
             >
               <Button.Label>{t(creating ? "common.saving" : "common.add")}</Button.Label>
             </Button>
-          </View>
-        </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Profile detail / edit modal */}
       <Modal
         visible={selectedProfile !== null}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
           if (saving || clearing || deleting) return;
           setSelectedId(null);
         }}
       >
-        <View className="flex-1 bg-background">
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : "height"}
+          className="flex-1 bg-background"
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
               {selectedProfile ? (
@@ -507,7 +537,7 @@ export function BrowserProfilesScreen() {
                         className="size-8 items-center justify-center rounded-full"
                         style={{ backgroundColor: profileHueColor(hue) }}
                       >
-                        {selected ? <Check size={16} color="#ffffff" strokeWidth={2.5} /> : null}
+                        {selected ? <Check size={16} color={accentFgColor} strokeWidth={2.5} /> : null}
                       </Pressable>
                     );
                   })}
@@ -596,12 +626,12 @@ export function BrowserProfilesScreen() {
                 isDisabled={deleting || clearing}
                 onPress={() => confirmDeleteProfile(selectedProfile)}
               >
-                <Trash2 size={16} color={deleting ? dangerColor : "#ffffff"} />
+                <Trash2 size={16} color={dangerFgColor} />
                 <Button.Label>{t(deleting ? "common.deleting" : "common.delete")}</Button.Label>
               </Button>
             </ScrollView>
           ) : null}
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SettingsContent>
   );

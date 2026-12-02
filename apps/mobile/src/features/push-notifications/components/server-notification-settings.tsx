@@ -1,9 +1,16 @@
-import { canAdministerServer, SERVER_MUTE_DURATIONS_MS, type ServerNotificationLevel } from "@openbot/contracts/ipc";
+import {
+  canAdministerServer,
+  SERVER_MUTE_DURATIONS_MS,
+  type ServerNotificationLevel,
+  type WorkspaceAgentNoise,
+  workspaceAgentNoise,
+} from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { router } from "expo-router";
 import { Typography } from "heroui-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useUniwind } from "uniwind";
+import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
@@ -16,12 +23,15 @@ import {
   serverNotificationSetting,
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
+import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
 import { useIsForkHost, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
+
+const AGENT_NOISE_PREVIEW_LIMIT = 8;
 
 const LEVEL_KEYS = {
   all: "mobile.settings.notifications.level.all",
@@ -48,21 +58,28 @@ type MuteChoice = "current" | "off" | "forever" | `${number}`;
 export function ServerNotificationSettings({
   server,
   title,
+  showAgentNoise = false,
 }: {
   server: Pick<MobileServer, "id" | "state" | "role">;
   title: string;
+  /** When true, also lists per-agent update levels on fork hosts. */
+  showAgentNoise?: boolean;
 }) {
   const { t, format } = useText();
   const { theme } = useUniwind();
-  const { canSendNotifications } = useMobileWorkspace();
+  const { agents, canSendNotifications, sidebarStore } = useMobileWorkspace();
   const forkHost = useIsForkHost(server.id);
   const isAdmin = canAdministerServer(server.role);
   const online = showsOnline(server);
   const ownerAway = useOwnerAway(server.id, { poll: false });
+  const sidebar = useServerSidebar(server.id);
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
+  const [showAllAgents, setShowAllAgents] = useState(false);
   const attemptedOwnerAwayRef = useRef<string | null>(null);
+  const attemptedSidebarRef = useRef<string | null>(null);
+  const dark = isDarkTheme(theme);
 
   // Load owner-away support once for non-active online fork admin servers so the row gates accurately.
   useEffect(() => {
@@ -71,6 +88,35 @@ export function ServerNotificationSettings({
     attemptedOwnerAwayRef.current = server.id;
     void ownerAway.refresh().catch(() => undefined);
   }, [forkHost, isAdmin, online, ownerAway, server.id]);
+
+  // Ensure non-active online fork servers have synced sidebar noise preferences loaded.
+  useEffect(() => {
+    if (!showAgentNoise || !forkHost || !online || sidebar.home !== "pending") return;
+    if (attemptedSidebarRef.current === server.id) return;
+    attemptedSidebarRef.current = server.id;
+    void sidebarStore.readFromHost(server.id).catch(() => undefined);
+  }, [showAgentNoise, forkHost, online, server.id, sidebar.home, sidebarStore]);
+
+  const serverAgents = useMemo(() => {
+    if (!showAgentNoise || !forkHost) return [];
+    return agents
+      .filter((agent) => agent.serverId === server.id)
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }, [agents, forkHost, server.id, showAgentNoise]);
+
+  const noiseOptions = useMemo<{ value: WorkspaceAgentNoise; label: string }[]>(
+    () => [
+      { value: "all", label: t("mobile.agent.noise.all") },
+      { value: "important", label: t("mobile.agent.noise.important") },
+      { value: "digest", label: t("mobile.agent.noise.digest") },
+    ],
+    [t],
+  );
+
+  const visibleAgents =
+    showAllAgents || serverAgents.length <= AGENT_NOISE_PREVIEW_LIMIT
+      ? serverAgents
+      : serverAgents.slice(0, AGENT_NOISE_PREVIEW_LIMIT);
 
   const setting = serverNotificationSetting(preference, server.id);
   const until = mutedUntil(setting, Date.now());
@@ -93,76 +139,131 @@ export function ServerNotificationSettings({
       ? t("mobile.settings.notifications.serverUnsupported")
       : t("mobile.settings.notifications.serverFooter"));
   return (
-    <SettingsSection title={title} footer={footer}>
-      <SettingsRow
-        trailing={
-          <SettingsPicker
-            value={setting.level}
-            options={(["all", "needs-me", "nothing"] as const).map((level) => ({
-              value: level,
-              label: t(LEVEL_KEYS[level]),
-            }))}
-            enabled={enabled}
-            dark={isDarkTheme(theme)}
-            label={t("mobile.settings.notifications.notifyAbout")}
-            onChange={(level) => save({ level })}
-          />
-        }
-      >
-        <Typography.Paragraph>{t("mobile.settings.notifications.notifyAbout")}</Typography.Paragraph>
-      </SettingsRow>
-      <SettingsRow
-        trailing={
-          <SettingsPicker<MuteChoice>
-            value={mute}
-            options={[
-              // A timed mute shows its end, as no choice below names it.
-              ...(until !== null && until !== Number.POSITIVE_INFINITY
-                ? [
-                    {
-                      value: "current" as const,
-                      label: t("mobile.settings.notifications.mute.until", {
-                        time: format.date(new Date(until), {
-                          ...(new Date(until).toDateString() === new Date().toDateString() ? {} : { weekday: "short" }),
-                          hour: "numeric",
-                          minute: "2-digit",
-                        }),
-                      }),
-                    },
-                  ]
-                : []),
-              { value: "off", label: t("mobile.settings.notifications.mute.off") },
-              ...SERVER_MUTE_DURATIONS_MS.flatMap((duration, index) => {
-                const key = MUTE_KEYS[index];
-                return key ? [{ value: `${duration}` as const, label: t(key) }] : [];
-              }),
-              { value: "forever", label: t("mobile.settings.notifications.mute.untilTurnedOn") },
-            ]}
-            enabled={enabled}
-            dark={isDarkTheme(theme)}
-            label={t("mobile.settings.notifications.mute")}
-            onChange={(choice) => {
-              if (choice === "current") return;
-              save({
-                mute: choice === "off" ? null : { until: choice === "forever" ? null : Date.now() + Number(choice) },
-              });
-            }}
-          />
-        }
-      >
-        <Typography.Paragraph>{t("mobile.settings.notifications.mute")}</Typography.Paragraph>
-      </SettingsRow>
-      {forkHost && isAdmin && ownerAway.supported ? (
+    <>
+      <SettingsSection title={title} footer={footer}>
         <SettingsRow
-          supportingText={t("workspace.away.settingsDescription")}
-          onPress={() => {
-            void haptics.impact("soft");
-            router.push({ pathname: "/owner-away-settings", params: { serverId: server.id } });
-          }}
+          trailing={
+            <SettingsPicker
+              value={setting.level}
+              options={(["all", "needs-me", "nothing"] as const).map((level) => ({
+                value: level,
+                label: t(LEVEL_KEYS[level]),
+              }))}
+              enabled={enabled}
+              dark={dark}
+              label={t("mobile.settings.notifications.notifyAbout")}
+              onChange={(level) => save({ level })}
+            />
+          }
         >
-          <Typography.Paragraph>{t("workspace.away.settingsTitle")}</Typography.Paragraph>
+          <Typography.Paragraph>{t("mobile.settings.notifications.notifyAbout")}</Typography.Paragraph>
         </SettingsRow>
+        <SettingsRow
+          trailing={
+            <SettingsPicker<MuteChoice>
+              value={mute}
+              options={[
+                // A timed mute shows its end, as no choice below names it.
+                ...(until !== null && until !== Number.POSITIVE_INFINITY
+                  ? [
+                      {
+                        value: "current" as const,
+                        label: t("mobile.settings.notifications.mute.until", {
+                          time: format.date(new Date(until), {
+                            ...(new Date(until).toDateString() === new Date().toDateString()
+                              ? {}
+                              : { weekday: "short" }),
+                            hour: "numeric",
+                            minute: "2-digit",
+                          }),
+                        }),
+                      },
+                    ]
+                  : []),
+                { value: "off", label: t("mobile.settings.notifications.mute.off") },
+                ...SERVER_MUTE_DURATIONS_MS.flatMap((duration, index) => {
+                  const key = MUTE_KEYS[index];
+                  return key ? [{ value: `${duration}` as const, label: t(key) }] : [];
+                }),
+                { value: "forever", label: t("mobile.settings.notifications.mute.untilTurnedOn") },
+              ]}
+              enabled={enabled}
+              dark={dark}
+              label={t("mobile.settings.notifications.mute")}
+              onChange={(choice) => {
+                if (choice === "current") return;
+                save({
+                  mute: choice === "off" ? null : { until: choice === "forever" ? null : Date.now() + Number(choice) },
+                });
+              }}
+            />
+          }
+        >
+          <Typography.Paragraph>{t("mobile.settings.notifications.mute")}</Typography.Paragraph>
+        </SettingsRow>
+        {forkHost && isAdmin && ownerAway.supported ? (
+          <SettingsRow
+            supportingText={t("workspace.away.settingsDescription")}
+            onPress={() => {
+              void haptics.impact("soft");
+              router.push({ pathname: "/owner-away-settings", params: { serverId: server.id } });
+            }}
+          >
+            <Typography.Paragraph>{t("workspace.away.settingsTitle")}</Typography.Paragraph>
+          </SettingsRow>
+        ) : null}
+      </SettingsSection>
+      {showAgentNoise && forkHost && serverAgents.length > 0 ? (
+        <SettingsSection
+          title={`${title} · ${t("mobile.agent.noise.title")}`}
+          footer={t("mobile.agent.noise.description")}
+        >
+          {visibleAgents.map((agent) => {
+            const noise = workspaceAgentNoise(sidebar.prefs, agent.id);
+            return (
+              <SettingsRow
+                key={agent.id}
+                disclosure={false}
+                leading={
+                  <BloubAvatar
+                    agentId={agent.id}
+                    serverId={server.id}
+                    hue={agent.avatarHue}
+                    seed={agent.avatarSeed}
+                    size={28}
+                    animateIdle={false}
+                  />
+                }
+                trailing={
+                  <SettingsPicker<WorkspaceAgentNoise>
+                    value={noise}
+                    options={noiseOptions}
+                    enabled={online}
+                    dark={dark}
+                    label={agent.name}
+                    onChange={(next) => {
+                      if (next === noise) return;
+                      void haptics.selection();
+                      sidebarStore.setAgentNoise(server.id, agent.id, next);
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph numberOfLines={1}>{agent.name}</Typography.Paragraph>
+              </SettingsRow>
+            );
+          })}
+          {serverAgents.length > AGENT_NOISE_PREVIEW_LIMIT ? (
+            <SettingsRow disclosure={false} onPress={() => setShowAllAgents((current) => !current)}>
+              <Typography.Paragraph className="text-accent">
+                {showAllAgents
+                  ? t("workspace.message.showLess")
+                  : t("mobile.server.tasks.showAll", { count: serverAgents.length })}
+              </Typography.Paragraph>
+            </SettingsRow>
+          ) : null}
+        </SettingsSection>
       ) : null}
-    </SettingsSection>
+    </>
   );
 }

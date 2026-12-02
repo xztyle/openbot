@@ -7,6 +7,7 @@ import {
   type EventCheckDelivery,
   type EventCheckExecution,
   type EventCheckSchedule,
+  type EventCheckSource,
 } from "@openbot/contracts/event-checks";
 import {
   type EventFilterDraft,
@@ -23,21 +24,34 @@ import { EVENT_CHECK_TEMPLATES_CAPABILITY } from "@openbot/contracts/team-protoc
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { eventCheckTemplatesApi } from "@openbot/team-client/event-check-templates-api";
 import { eventChecksApi } from "@openbot/team-client/event-checks-api";
+import {
+  type RoutineDraftProblem,
+  type RoutineScheduleDraft,
+  routineDraftProblemCode,
+  routineScheduleFromDraft,
+  routineScheduleToDraft,
+  switchDraftKind,
+} from "@openbot/team-client/routine-schedule-draft";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
+import Check from "lucide-react-native/icons/check";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import Plus from "lucide-react-native/icons/plus";
 import X from "lucide-react-native/icons/x";
-import { useMemo, useState } from "react";
-import { Alert, Modal, ScrollView, View } from "react-native";
+import { useMemo, useRef, useState } from "react";
+import { Alert, KeyboardAvoidingView, Modal, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
+import { RoutineScheduleFields } from "@/features/agents/components/routine-schedule-fields";
+import { RoutineTriggerPicker } from "@/features/agents/components/routine-trigger-picker";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MobileAgent, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -49,7 +63,27 @@ const STATUS_TEXT = {
   cancelled: "mobile.agent.eventCheck.status.cancelled",
 } as const satisfies Record<EventCheckExecution["status"], MobileTextKey>;
 
+const EXECUTION_STATUS_TEXT = {
+  baseline: "agentSettings.eventCheck.baseline",
+  unchanged: "agentSettings.eventCheck.unchanged",
+  triggered: "agentSettings.eventCheck.triggered",
+  error: "agentSettings.eventCheck.error",
+  cancelled: "agentSettings.eventCheck.cancelled",
+} as const satisfies Record<EventCheckExecution["status"], MobileTextKey>;
+
+const SCHEDULE_PROBLEM_TEXT = {
+  invalidDate: "mobile.agent.record.problem.invalidDate",
+  cronRequired: "mobile.agent.record.problem.cronRequired",
+  cronTooLong: "mobile.agent.record.problem.cronTooLong",
+} as const satisfies Record<RoutineDraftProblem, MobileTextKey>;
+
 const DIGEST_CHOICES = [0, 300, 900, 1800, 3600, 14400] as const;
+
+type ScheduleMode = "interval" | "calendar";
+
+function eventCheckHistoryQueryKey(serverId: string, agentId: string, checkId: string) {
+  return ["event-check-history", serverId, agentId, checkId] as const;
+}
 
 function scheduleToSeconds(schedule: EventCheckSchedule): number | null {
   if (schedule.kind !== "interval") return null;
@@ -57,6 +91,13 @@ function scheduleToSeconds(schedule: EventCheckSchedule): number | null {
   if (schedule.unit === "minutes") return schedule.amount * 60;
   if (schedule.unit === "hours") return schedule.amount * 3600;
   return schedule.amount * 86400;
+}
+
+function initialCalendarDraft(schedule: EventCheckSchedule): RoutineScheduleDraft {
+  if (schedule.kind === "interval") {
+    return { kind: "daily", days: [0, 1, 2, 3, 4, 5, 6], time: "09:00" };
+  }
+  return routineScheduleToDraft(schedule);
 }
 
 function formatFiltersText(filters: readonly EventFilter[]): string {
@@ -181,8 +222,48 @@ export function AgentEventChecks({
       async () => {
         await workspace.runEventCheck(agent.id, check.id, agent.serverId);
         await queryClient.invalidateQueries({ queryKey, exact: true });
+        await queryClient.invalidateQueries({
+          queryKey: eventCheckHistoryQueryKey(agent.serverId, agent.id, check.id),
+          exact: true,
+        });
       },
       currentText().t("mobile.agent.eventCheck.checkFailed", { name: check.name }),
+    );
+  }
+
+  function testDryRun(check: EventCheck) {
+    const testFn = checksApi.test;
+    if (!testFn) return;
+    void haptics.impact("light");
+    run(
+      check,
+      async () => {
+        const result = await testFn({ agentId: agent.id, id: check.id });
+        await queryClient.invalidateQueries({
+          queryKey: eventCheckHistoryQueryKey(agent.serverId, agent.id, check.id),
+          exact: true,
+        });
+        const text = currentText();
+        const details = [
+          text.t(EXECUTION_STATUS_TEXT[result.status]),
+          text.t("agentSettings.eventCheck.result", {
+            items: result.itemCount,
+            events: result.eventCount,
+            ms: result.durationMs,
+          }),
+          result.skippedSelfCount > 0
+            ? text.t("agentSettings.eventCheck.skipped", { events: result.skippedSelfCount })
+            : null,
+          result.filteredCount > 0
+            ? text.t("agentSettings.eventCheck.filtered", { events: result.filteredCount })
+            : null,
+          result.error ? text.sourceText(result.error) : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        Alert.alert(check.name, details);
+      },
+      currentText().t("agentSettings.eventCheck.testFailed"),
     );
   }
 
@@ -274,6 +355,11 @@ export function AgentEventChecks({
                 {t(busy.has(check.id) ? "mobile.agent.eventCheck.checking" : "mobile.agent.eventCheck.checkNow")}
               </Typography.Paragraph>
             </SettingsRow>
+            {checksApi.test ? (
+              <SettingsRow disclosure={false} disabled={busy.has(check.id)} onPress={() => testDryRun(check)}>
+                <Typography.Paragraph>{t("agentSettings.eventCheck.test")}</Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
             <SettingsRow
               disabled={busy.has(check.id)}
               onPress={() => {
@@ -300,6 +386,7 @@ export function AgentEventChecks({
         <EditEventCheckModal
           agent={agent}
           check={editingCheck}
+          checksApi={checksApi}
           deliverySupported={deliverySupported}
           onClose={() => setEditingCheck(null)}
           onSave={async (updated) => {
@@ -318,6 +405,7 @@ export function AgentEventChecks({
       {templatesOpen ? (
         <EventCheckTemplatesModal
           agent={agent}
+          checks={checks}
           checksApi={checksApi}
           templatesApi={templatesApi}
           onClose={() => setTemplatesOpen(false)}
@@ -334,10 +422,11 @@ export function AgentEventChecks({
   );
 }
 
-/** Modal editor for an existing event check's name, instruction, active flag, interval, and delivery settings. */
+/** Modal editor for an existing event check's schedule, config, delivery, dry-run test, and execution history. */
 function EditEventCheckModal({
   agent,
   check,
+  checksApi,
   deliverySupported,
   onClose,
   onSave,
@@ -345,26 +434,55 @@ function EditEventCheckModal({
 }: {
   agent: MobileAgent;
   check: EventCheck;
+  checksApi: ReturnType<typeof eventChecksApi>;
   deliverySupported: boolean;
   onClose: () => void;
   onSave: (input: Omit<EventCheck, "health" | "revision" | "nextCheckAt" | "createdAt" | "updatedAt">) => Promise<void>;
   onDelete: (check: EventCheck) => Promise<void>;
 }) {
-  const { t, errorMessage } = useText();
+  const { t, format, errorMessage, sourceText } = useText();
   const { theme } = useUniwind();
+  const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
   const foreground = String(useThemeColor("foreground"));
   const initialSeconds = scheduleToSeconds(check.schedule);
+  const initialMode: ScheduleMode = check.schedule.kind === "interval" ? "interval" : "calendar";
 
   const [name, setName] = useState(check.name);
   const [instruction, setInstruction] = useState(check.instruction);
   const [active, setActive] = useState(check.active);
-  const [secondsText, setSecondsText] = useState(initialSeconds !== null ? String(initialSeconds) : "");
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>(initialMode);
+  const [secondsText, setSecondsText] = useState(String(initialSeconds ?? EVENT_CHECK_DEFAULT_INTERVAL_SECONDS));
   const [intervalTouched, setIntervalTouched] = useState(false);
+  const [calendarDraft, setCalendarDraft] = useState<RoutineScheduleDraft>(() => initialCalendarDraft(check.schedule));
+  const [calendarTouched, setCalendarTouched] = useState(false);
+  const [configValues, setConfigValues] = useState<Record<string, string>>(() =>
+    check.source.kind === "api"
+      ? Object.fromEntries(check.source.configuration.map((field) => [field.name, field.value]))
+      : {},
+  );
   const [digestSeconds, setDigestSeconds] = useState(check.delivery?.digestSeconds ?? 0);
   const [filtersText, setFiltersText] = useState(formatFiltersText(check.delivery?.itemFilters ?? []));
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<EventCheckExecution | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const historyKey = eventCheckHistoryQueryKey(agent.serverId, agent.id, check.id);
+  const historyQuery = useQuery({
+    queryKey: historyKey,
+    queryFn: () => checksApi.history({ agentId: agent.id, id: check.id }),
+    retry: false,
+  });
+
+  const scheduleModeOptions = useMemo(
+    () => [
+      { value: "interval" as const, label: t("agentSettings.eventCheck.interval") },
+      { value: "calendar" as const, label: t("agentSettings.eventCheck.calendar") },
+    ],
+    [t],
+  );
 
   const digestOptions = useMemo(() => {
     const labelFor = (seconds: number): string => {
@@ -379,6 +497,24 @@ function EditEventCheckModal({
       .map((value) => ({ value, label: labelFor(value) }));
   }, [digestSeconds, t]);
 
+  async function handleDryRunTest() {
+    const testFn = checksApi.test;
+    if (!testFn || testing || saving || deleting) return;
+    setError(null);
+    setTesting(true);
+    try {
+      const result = await testFn({ agentId: agent.id, id: check.id });
+      setTestResult(result);
+      void haptics.notification(result.status === "error" ? "error" : "success");
+      await queryClient.invalidateQueries({ queryKey: historyKey, exact: true });
+    } catch (cause) {
+      void haptics.notification("error");
+      setError(errorMessage(cause, t("agentSettings.eventCheck.testFailed")));
+    } finally {
+      setTesting(false);
+    }
+  }
+
   async function handleSave() {
     if (saving || deleting) return;
     setError(null);
@@ -388,19 +524,32 @@ function EditEventCheckModal({
     }
 
     let schedule: EventCheckSchedule = check.schedule;
-    if (intervalTouched || initialSeconds !== null) {
-      const parsed = Number(secondsText.trim());
-      if (!Number.isSafeInteger(parsed) || parsed < EVENT_CHECK_DEFAULT_INTERVAL_SECONDS) {
-        setError(t("agentSettings.eventCheck.intervalInvalid", { min: EVENT_CHECK_DEFAULT_INTERVAL_SECONDS }));
-        return;
+    if (scheduleMode === "interval") {
+      const switchedFromCalendar = initialMode !== "interval";
+      if (intervalTouched || switchedFromCalendar || initialSeconds !== null) {
+        const parsed = Number(secondsText.trim());
+        if (!Number.isSafeInteger(parsed) || parsed < EVENT_CHECK_DEFAULT_INTERVAL_SECONDS) {
+          setError(t("agentSettings.eventCheck.intervalInvalid", { min: EVENT_CHECK_DEFAULT_INTERVAL_SECONDS }));
+          return;
+        }
+        if (intervalTouched || switchedFromCalendar) {
+          schedule = {
+            kind: "interval",
+            amount: parsed,
+            unit: "seconds",
+            anchorAt: new Date().toISOString(),
+          };
+        }
       }
-      if (intervalTouched) {
-        schedule = {
-          kind: "interval",
-          amount: parsed,
-          unit: "seconds",
-          anchorAt: new Date().toISOString(),
-        };
+    } else {
+      const switchedFromInterval = initialMode !== "calendar";
+      if (calendarTouched || switchedFromInterval) {
+        const problem = routineDraftProblemCode(calendarDraft);
+        if (problem) {
+          setError(t(SCHEDULE_PROBLEM_TEXT[problem]));
+          return;
+        }
+        schedule = routineScheduleFromDraft(calendarDraft);
       }
     }
 
@@ -416,6 +565,17 @@ function EditEventCheckModal({
         itemFilters: parsedFilters.filters,
       };
     }
+
+    const updatedSource: EventCheckSource =
+      check.source.kind === "api" && check.source.configuration.length > 0
+        ? {
+            ...check.source,
+            configuration: check.source.configuration.map((field) => ({
+              ...field,
+              value: configValues[field.name] ?? field.value,
+            })),
+          }
+        : check.source;
 
     setSaving(true);
     try {
@@ -434,6 +594,7 @@ function EditEventCheckModal({
         instruction: instruction.trim(),
         active,
         schedule,
+        source: updatedSource,
         ...(delivery ? { delivery } : {}),
       });
       void haptics.notification("success");
@@ -470,9 +631,52 @@ function EditEventCheckModal({
     );
   }
 
+  function renderExecutionRow(execution: EventCheckExecution) {
+    const when = format.date(new Date(execution.finishedAt), { dateStyle: "medium", timeStyle: "short" });
+    const summaryParts = [
+      when,
+      t("agentSettings.eventCheck.result", {
+        items: execution.itemCount,
+        events: execution.eventCount,
+        ms: execution.durationMs,
+      }),
+      execution.skippedSelfCount > 0
+        ? t("agentSettings.eventCheck.skipped", { events: execution.skippedSelfCount })
+        : null,
+      execution.filteredCount > 0 ? t("agentSettings.eventCheck.filtered", { events: execution.filteredCount }) : null,
+    ].filter(Boolean);
+    return (
+      <SettingsRow key={execution.id} supportingText={summaryParts.join(" · ")}>
+        <Typography.Paragraph
+          weight="medium"
+          className={
+            execution.status === "error"
+              ? "text-danger-text"
+              : execution.status === "triggered"
+                ? "text-accent"
+                : undefined
+          }
+        >
+          {t(EXECUTION_STATUS_TEXT[execution.status])}
+        </Typography.Paragraph>
+        {execution.error ? (
+          <Typography.Paragraph className="text-danger-text" style={typeScale.caption}>
+            {sourceText(execution.error)}
+          </Typography.Paragraph>
+        ) : null}
+      </SettingsRow>
+    );
+  }
+
+  const busyModal = saving || deleting || testing;
+
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1 bg-sheet">
+      <KeyboardAvoidingView
+        className="flex-1 bg-sheet"
+        behavior={isIOS ? "padding" : "height"}
+        style={{ paddingTop: isIOS ? 0 : insets.top }}
+      >
         <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
           <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
             {t("agentSettings.eventCheck.check")}
@@ -508,31 +712,147 @@ function EditEventCheckModal({
             editable={!saving && !deleting}
             onChangeText={setInstruction}
           />
-          <SettingsSection title={t("agentSettings.eventCheck.timing")}>
-            <SettingsRow>
-              <SettingsSwitch
-                value={active}
+
+          {scheduleMode === "interval" ? (
+            <SettingsSection title={t("agentSettings.eventCheck.timing")}>
+              <SettingsRow>
+                <SettingsSwitch
+                  value={active}
+                  disabled={saving || deleting}
+                  label={t("agentSettings.eventCheck.active")}
+                  dark={isDarkTheme(theme)}
+                  onValueChange={setActive}
+                />
+              </SettingsRow>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker<ScheduleMode>
+                    value={scheduleMode}
+                    options={scheduleModeOptions}
+                    enabled={!saving && !deleting}
+                    dark={isDarkTheme(theme)}
+                    label={t("agentSettings.eventCheck.timing")}
+                    onChange={setScheduleMode}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("mobile.agent.record.schedule")}</Typography.Paragraph>
+              </SettingsRow>
+              <View className="px-4 py-3">
+                <SheetFormField
+                  appearance="soft"
+                  label={t("agentSettings.eventCheck.seconds")}
+                  hint={t("agentSettings.eventCheck.intervalHelp", { min: EVENT_CHECK_DEFAULT_INTERVAL_SECONDS })}
+                  keyboardType="number-pad"
+                  value={secondsText}
+                  editable={!saving && !deleting}
+                  onChangeText={(value) => {
+                    setIntervalTouched(true);
+                    setSecondsText(value);
+                  }}
+                />
+              </View>
+            </SettingsSection>
+          ) : (
+            <>
+              <SettingsSection title={t("agentSettings.eventCheck.timing")}>
+                <SettingsRow>
+                  <SettingsSwitch
+                    value={active}
+                    disabled={saving || deleting}
+                    label={t("agentSettings.eventCheck.active")}
+                    dark={isDarkTheme(theme)}
+                    onValueChange={setActive}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  disclosure={false}
+                  trailing={
+                    <SettingsPicker<ScheduleMode>
+                      value={scheduleMode}
+                      options={scheduleModeOptions}
+                      enabled={!saving && !deleting}
+                      dark={isDarkTheme(theme)}
+                      label={t("agentSettings.eventCheck.timing")}
+                      onChange={setScheduleMode}
+                    />
+                  }
+                >
+                  <Typography.Paragraph>{t("mobile.agent.record.schedule")}</Typography.Paragraph>
+                </SettingsRow>
+              </SettingsSection>
+              <RoutineScheduleFields
+                draft={calendarDraft}
                 disabled={saving || deleting}
-                label={t("agentSettings.eventCheck.active")}
-                dark={isDarkTheme(theme)}
-                onValueChange={setActive}
-              />
-            </SettingsRow>
-            <View className="px-4 py-3">
-              <SheetFormField
-                appearance="soft"
-                label={t("agentSettings.eventCheck.seconds")}
-                hint={t("agentSettings.eventCheck.intervalHelp", { min: EVENT_CHECK_DEFAULT_INTERVAL_SECONDS })}
-                keyboardType="number-pad"
-                value={secondsText}
-                editable={!saving && !deleting}
-                onChangeText={(value) => {
-                  setIntervalTouched(true);
-                  setSecondsText(value);
+                header={
+                  <RoutineTriggerPicker
+                    value={calendarDraft.kind}
+                    webhook={false}
+                    disabled={saving || deleting}
+                    onSelect={(choice) => {
+                      if (choice === "webhook") return;
+                      setCalendarDraft((current) => switchDraftKind(current, choice, new Date()));
+                      setCalendarTouched(true);
+                    }}
+                  />
+                }
+                footer={
+                  <SettingsRow
+                    trailing={
+                      <Typography type="body-sm" className="text-grouped-secondary">
+                        {check.timezone}
+                      </Typography>
+                    }
+                  >
+                    <Typography.Paragraph>{t("agentSettings.eventCheck.timezone")}</Typography.Paragraph>
+                  </SettingsRow>
+                }
+                onChange={(next) => {
+                  setCalendarDraft(next);
+                  setCalendarTouched(true);
                 }}
               />
-            </View>
-          </SettingsSection>
+            </>
+          )}
+
+          {check.source.kind === "api" && check.source.configuration.length > 0 ? (
+            <SettingsSection
+              title={t("agentSettings.eventCheck.configuration")}
+              footer={t("agentSettings.eventCheck.configurationHelp")}
+            >
+              {check.source.configuration.map((field) => {
+                const currentValue = configValues[field.name] ?? field.value;
+                const isBool = field.value === "true" || field.value === "false";
+                return isBool ? (
+                  <SettingsRow key={field.name} supportingText={field.description || undefined}>
+                    <SettingsSwitch
+                      value={currentValue === "true"}
+                      disabled={saving || deleting}
+                      label={field.label}
+                      dark={isDarkTheme(theme)}
+                      onValueChange={(next) =>
+                        setConfigValues((current) => ({ ...current, [field.name]: next ? "true" : "false" }))
+                      }
+                    />
+                  </SettingsRow>
+                ) : (
+                  <View key={field.name} className="px-4 py-3">
+                    <SheetFormField
+                      appearance="soft"
+                      label={field.label}
+                      hint={field.description || undefined}
+                      value={currentValue}
+                      editable={!saving && !deleting}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      onChangeText={(next) => setConfigValues((current) => ({ ...current, [field.name]: next }))}
+                    />
+                  </View>
+                );
+              })}
+            </SettingsSection>
+          ) : null}
 
           {deliverySupported ? (
             <SettingsSection
@@ -591,6 +911,42 @@ function EditEventCheckModal({
             </Button>
           </View>
 
+          {checksApi.test ? (
+            <SettingsSection title={t("agentSettings.eventCheck.activity")}>
+              <SettingsRow disclosure={false} disabled={busyModal} onPress={() => void handleDryRunTest()}>
+                <Typography.Paragraph className="text-accent">
+                  {t(testing ? "mobile.agent.eventCheck.checking" : "agentSettings.eventCheck.test")}
+                </Typography.Paragraph>
+              </SettingsRow>
+              {testResult ? renderExecutionRow(testResult) : null}
+            </SettingsSection>
+          ) : null}
+
+          <SettingsSection title={t("agentSettings.eventCheck.history")}>
+            {historyQuery.isPending ? (
+              <SettingsRow>
+                <View className="flex-row items-center gap-2.5">
+                  <Spinner size="sm" />
+                  <Typography.Paragraph className="text-grouped-secondary">{t("common.loading")}</Typography.Paragraph>
+                </View>
+              </SettingsRow>
+            ) : historyQuery.isError ? (
+              <SettingsRow disclosure={false} onPress={() => void historyQuery.refetch()}>
+                <Typography.Paragraph className="text-danger-text" style={typeScale.caption}>
+                  {t("agentSettings.eventCheck.historyFailed")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : !historyQuery.data?.length ? (
+              <SettingsRow>
+                <Typography.Paragraph className="text-grouped-secondary">
+                  {t("agentSettings.eventCheck.noHistory")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : (
+              historyQuery.data.map(renderExecutionRow)
+            )}
+          </SettingsSection>
+
           <SettingsSection>
             <SettingsRow disclosure={false} disabled={saving || deleting} onPress={handleDelete}>
               <Typography.Paragraph className="text-danger-text">
@@ -599,7 +955,7 @@ function EditEventCheckModal({
             </SettingsRow>
           </SettingsSection>
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -607,12 +963,14 @@ function EditEventCheckModal({
 /** Modal to browse host event-check templates and install one onto the agent. */
 function EventCheckTemplatesModal({
   agent,
+  checks,
   checksApi,
   templatesApi,
   onClose,
   onInstalled,
 }: {
   agent: MobileAgent;
+  checks: EventCheck[];
   checksApi: ReturnType<typeof eventChecksApi>;
   templatesApi: ReturnType<typeof eventCheckTemplatesApi>;
   onClose: () => void;
@@ -620,7 +978,9 @@ function EventCheckTemplatesModal({
 }) {
   const { t, errorMessage } = useText();
   const { theme } = useUniwind();
+  const insets = useSafeAreaInsets();
   const foreground = String(useThemeColor("foreground"));
+  const successColor = String(useCSSVariable("--openbot-success-text"));
   const [selected, setSelected] = useState<EventCheckTemplate | null>(null);
   const [name, setName] = useState("");
   const [accountLabel, setAccountLabel] = useState("");
@@ -630,6 +990,18 @@ function EventCheckTemplatesModal({
   const [variableValues, setVariableValues] = useState<Record<string, string>>({});
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const installedRef = useRef<{ slug: string; check: EventCheck } | null>(null);
+
+  const installedSlugs = useMemo(
+    () =>
+      new Set(
+        checks.flatMap((item) =>
+          item.source.kind === "api" && item.source.template ? [item.source.template.slug] : [],
+        ),
+      ),
+    [checks],
+  );
 
   const templatesQuery = useQuery({
     queryKey: ["event-check-templates", agent.serverId],
@@ -646,16 +1018,20 @@ function EventCheckTemplatesModal({
     setIntervalText(String(template.intervalSeconds));
     setConfigValues(Object.fromEntries(template.configuration.map((field) => [field.name, field.value])));
     setVariableValues(Object.fromEntries(template.variables.map((variable) => [variable.name, ""])));
+    installedRef.current = null;
     setError(null);
   }
 
   async function installSelected() {
-    if (!selected || installing) return;
+    if (!selected || busyRef.current || installing) return;
     setError(null);
+    const trimmedName = name.trim();
+    const trimmedAccount = accountLabel.trim();
+    const trimmedInstruction = instruction.trim();
     const missing: string[] = [];
-    if (!name.trim()) missing.push(t("agentSettings.eventCheck.name"));
-    if (!accountLabel.trim()) missing.push(t("agentSettings.eventCheck.accountLabel"));
-    if (!instruction.trim()) missing.push(t("agentSettings.eventCheck.instruction"));
+    if (!trimmedName) missing.push(t("agentSettings.eventCheck.name"));
+    if (!trimmedAccount) missing.push(t("agentSettings.eventCheck.accountLabel"));
+    if (!trimmedInstruction) missing.push(t("agentSettings.eventCheck.instruction"));
     for (const field of selected.configuration) {
       if (field.required && !(configValues[field.name] ?? "").trim()) {
         missing.push(field.label);
@@ -672,21 +1048,38 @@ function EventCheckTemplatesModal({
       return;
     }
 
+    const alreadyInstalled = checks.find(
+      (item) =>
+        item.source.kind === "api" &&
+        item.source.template?.slug === selected.slug &&
+        (item.name.trim().toLowerCase() === trimmedName.toLowerCase() ||
+          item.source.connectionId.trim().toLowerCase() === trimmedAccount.toLowerCase()),
+    );
+    if (alreadyInstalled && installedRef.current?.check.id !== alreadyInstalled.id) {
+      setError(t("agentSettings.eventCheck.fromTemplate", { name: alreadyInstalled.name, version: selected.version }));
+      return;
+    }
+
+    busyRef.current = true;
     setInstalling(true);
     try {
-      const created = await templatesApi.install({
-        slug: selected.slug,
-        agentId: agent.id,
-        name: name.trim(),
-        accountLabel: accountLabel.trim(),
-        instruction: instruction.trim(),
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        intervalSeconds,
-        accountActorIds: [],
-        configuration: Object.fromEntries(
-          selected.configuration.map((field) => [field.name, configValues[field.name] ?? field.value]),
-        ),
-      });
+      const existingCreated = installedRef.current?.slug === selected.slug ? installedRef.current.check : null;
+      const created =
+        existingCreated ??
+        (await templatesApi.install({
+          slug: selected.slug,
+          agentId: agent.id,
+          name: trimmedName,
+          accountLabel: trimmedAccount,
+          instruction: trimmedInstruction,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          intervalSeconds,
+          accountActorIds: [],
+          configuration: Object.fromEntries(
+            selected.configuration.map((field) => [field.name, configValues[field.name] ?? field.value]),
+          ),
+        }));
+      installedRef.current = { slug: selected.slug, check: created };
       if (checksApi.setEnvironment) {
         for (const variable of selected.variables) {
           const val = (variableValues[variable.name] ?? "").trim();
@@ -706,13 +1099,18 @@ function EventCheckTemplatesModal({
       void haptics.notification("error");
       setError(errorMessage(cause, t("agentSettings.eventCheck.saveFailed")));
     } finally {
+      busyRef.current = false;
       setInstalling(false);
     }
   }
 
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1 bg-sheet">
+      <KeyboardAvoidingView
+        className="flex-1 bg-sheet"
+        behavior={isIOS ? "padding" : "height"}
+        style={{ paddingTop: isIOS ? 0 : insets.top }}
+      >
         <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
           <View className="flex-row items-center gap-2">
             {selected ? (
@@ -724,6 +1122,7 @@ function EventCheckTemplatesModal({
                 accessibilityLabel={t("common.back")}
                 onPress={() => {
                   setSelected(null);
+                  installedRef.current = null;
                   setError(null);
                 }}
               >
@@ -776,6 +1175,11 @@ function EventCheckTemplatesModal({
                   <SettingsRow
                     key={template.slug}
                     supportingText={`${template.tagline} · v${template.version}`}
+                    trailing={
+                      installedSlugs.has(template.slug) ? (
+                        <Check size={16} color={successColor} strokeWidth={2} />
+                      ) : undefined
+                    }
                     onPress={() => pickTemplate(template)}
                   >
                     <Typography.Paragraph weight="semibold">{template.name}</Typography.Paragraph>
@@ -890,7 +1294,7 @@ function EventCheckTemplatesModal({
             </>
           )}
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

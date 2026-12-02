@@ -22,7 +22,8 @@ import Check from "lucide-react-native/icons/check";
 import Upload from "lucide-react-native/icons/upload";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Modal, Pressable, ScrollView, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { AgentAppearancePicker, type AgentFaceChange } from "@/features/agents/components/agent-appearance-picker";
 import { AgentRuntimeFields } from "@/features/agents/components/agent-runtime-fields";
@@ -589,13 +590,23 @@ function StagedImportModal({
   onApply: () => void;
 }) {
   const { t } = useText();
+  const insets = useSafeAreaInsets();
   const foreground = String(useThemeColor("foreground"));
   const accent = String(useCSSVariable("--openbot-accent"));
   if (!preview) return null;
 
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onCancel}>
-      <View className="flex-1 bg-sheet">
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+      onRequestClose={onCancel}
+    >
+      <KeyboardAvoidingView
+        behavior={isIOS ? "padding" : "height"}
+        className="flex-1 bg-sheet"
+        style={{ paddingTop: isIOS ? 0 : insets.top }}
+      >
         <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
           <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
             {t("mobile.link.template.install.action")}
@@ -611,7 +622,11 @@ function StagedImportModal({
             <X size={18} color={foreground} />
           </Button>
         </View>
-        <ScrollView contentContainerClassName="gap-5 px-5 py-5 pb-safe-offset-5">
+        <ScrollView
+          contentContainerClassName="gap-5 px-5 py-5"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+          keyboardShouldPersistTaps="handled"
+        >
           <SettingsSection title={t("workspace.picker.agents")}>
             {preview.agents.map((agent) => {
               const checked = selectedAgents.has(agent.key);
@@ -693,7 +708,7 @@ function StagedImportModal({
             </Button>
           </View>
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

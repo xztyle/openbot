@@ -6,10 +6,18 @@ import type {
   HostBackupsOverview,
   HostRestoreCheck,
 } from "@openbot/contracts/team-protocol/host-backups-v1";
-import type {
-  CloudProvider,
-  CloudWarning,
-  HostCloudBackupsOverview,
+import {
+  CLOUD_GROUPS,
+  CLOUD_INTERVALS,
+  type CloudGroup,
+  type CloudInterval,
+  type CloudPlan,
+  type CloudProblem,
+  type CloudProvider,
+  type CloudRestore,
+  type CloudSnapshot,
+  type CloudWarning,
+  type HostCloudBackupsOverview,
 } from "@openbot/contracts/team-protocol/host-cloud-backups-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostBackupsCalls, hostCloudBackupsCalls } from "@openbot/team-client/host-feature-clients";
@@ -21,9 +29,19 @@ import HardDrive from "lucide-react-native/icons/hard-drive";
 import ShieldCheck from "lucide-react-native/icons/shield-check";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  ScrollView,
+  TextInput,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
+import { RoutineTimePicker } from "@/features/agents/components/routine-schedule-time";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import {
   SettingsContent,
@@ -31,7 +49,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/features/settings/components/settings-content";
-import { SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useMobileWorkspaceActions,
@@ -41,6 +59,7 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { selectionColorProps } from "@/shared/lib/selection-color";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
@@ -76,6 +95,46 @@ const CLOUD_WARNING_LABELS = {
   "test-failed": "backups.cloud.warning.testFailed",
 } as const satisfies Record<CloudWarning, MobileTextKey>;
 
+const CLOUD_INTERVAL_LABELS = {
+  "15m": "backups.cloud.interval.quarter",
+  "1h": "backups.cloud.interval.hourly",
+  "6h": "backups.cloud.interval.sixHours",
+  daily: "backups.cloud.interval.daily",
+} as const satisfies Record<CloudInterval, MobileTextKey>;
+
+const CLOUD_GROUP_LABELS = {
+  database: ["backups.cloud.group.database", "backups.cloud.group.databaseHint"],
+  conversations: ["backups.cloud.group.conversations", "backups.cloud.group.conversationsHint"],
+  agents: ["backups.cloud.group.agents", "backups.cloud.group.agentsHint"],
+  settings: ["backups.cloud.group.settings", "backups.cloud.group.settingsHint"],
+  motion: ["backups.cloud.group.motion", "backups.cloud.group.motionHint"],
+  work: ["backups.cloud.group.work", "backups.cloud.group.workHint"],
+} as const satisfies Record<CloudGroup, readonly [MobileTextKey, MobileTextKey]>;
+
+const CLOUD_PROBLEM_LABELS = {
+  "two-factor": "backups.cloud.problem.twoFactor",
+  "mailbox-password": "backups.cloud.problem.mailboxPassword",
+  credentials: "backups.cloud.problem.credentials",
+  verification: "backups.cloud.problem.verification",
+  "rate-limited": "backups.cloud.problem.rateLimited",
+  relogin: "backups.cloud.problem.relogin",
+  "repository-password": "backups.cloud.problem.repositoryPassword",
+  "drive-full": "backups.cloud.problem.driveFull",
+  network: "backups.cloud.problem.network",
+  busy: "backups.cloud.problem.busy",
+  "restore-test": "backups.cloud.problem.restoreTest",
+  unavailable: "backups.cloud.problem.unavailable",
+  other: "backups.cloud.problem.other",
+} as const satisfies Record<CloudProblem, MobileTextKey>;
+
+function copyCloudPlan(plan: CloudPlan): CloudPlan {
+  return {
+    ...plan,
+    groups: { ...plan.groups },
+    retention: { ...plan.retention },
+  };
+}
+
 function statusTone(status: HostBackupStatus) {
   if (status === "ok") return "text-success-text";
   if (status === "failed") return "text-danger-text";
@@ -93,7 +152,7 @@ function cloudDuration(seconds: number): string {
  * Server settings > Backups:
  * - Local backups: overview (latest backup, schedule, size, disk), Back up now, Verify / Check,
  *   and Owner-only Restore gated behind an explicit typed-confirmation modal.
- * - Cloud backups (simplified): overview (provider, account, status, last run) and Run cloud backup now.
+ * - Cloud backups: overview, Run backup/test now, Backup plan & schedule editing, and Cloud snapshots restore/apply.
  */
 export function ServerBackupsScreen() {
   const { t, format, errorMessage } = useText();
@@ -129,7 +188,29 @@ export function ServerBackupsScreen() {
 
   const [cloudOverview, setCloudOverview] = useState<HostCloudBackupsOverview | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
-  const [runningCloud, setRunningCloud] = useState(false);
+  const [cloudAction, setCloudAction] = useState<"backup" | "test" | "plan" | "passwordSaved" | null>(null);
+  const [planDraft, setPlanDraft] = useState<CloudPlan | null>(null);
+  const [planDirty, setPlanDirty] = useState(false);
+  const [planSavedNote, setPlanSavedNote] = useState(false);
+
+  // Cloud snapshots & restore state
+  const [snapshots, setSnapshots] = useState<CloudSnapshot[] | null>(null);
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
+  const [restoringSnapshot, setRestoringSnapshot] = useState<CloudSnapshot | null>(null);
+  const [restorePartialMode, setRestorePartialMode] = useState(false);
+  const [restoreSelectedGroups, setRestoreSelectedGroups] = useState<Record<CloudGroup, boolean>>({
+    database: true,
+    conversations: true,
+    agents: true,
+    settings: true,
+    motion: true,
+    work: true,
+  });
+  const [cloudRestoring, setCloudRestoring] = useState(false);
+  const [applyingRestore, setApplyingRestore] = useState<CloudRestore | null>(null);
+  const [applyUnderstood, setApplyUnderstood] = useState(false);
+  const [applying, setApplying] = useState(false);
 
   // Verify / Restore modal state
   const [selectedBackup, setSelectedBackup] = useState<HostBackup | null>(null);
@@ -139,6 +220,17 @@ export function ServerBackupsScreen() {
   const [checkError, setCheckError] = useState<string | null>(null);
   const [confirmInput, setConfirmInput] = useState("");
   const [restoring, setRestoring] = useState(false);
+
+  const acceptCloudOverview = useCallback(
+    (next: HostCloudBackupsOverview, forceResetPlan = false) => {
+      setCloudOverview(next);
+      if (next.available && (forceResetPlan || !planDirty)) {
+        setPlanDraft(copyCloudPlan(next.plan));
+        if (forceResetPlan) setPlanDirty(false);
+      }
+    },
+    [planDirty],
+  );
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -159,14 +251,14 @@ export function ServerBackupsScreen() {
         setLocalError(errorMessage(localResult.reason, t("backups.loadFailed", { name: server.name })));
       }
       if (cloudResult.status === "fulfilled") {
-        setCloudOverview(cloudResult.value);
+        acceptCloudOverview(cloudResult.value);
         setCloudError(null);
       } else if (!silent) {
         setCloudError(errorMessage(cloudResult.reason, t("backups.cloud.loadFailed")));
       }
       if (!silent) setLocalLoading(false);
     },
-    [available, cloudCalls, errorMessage, localCalls, server.name, t],
+    [acceptCloudOverview, available, cloudCalls, errorMessage, localCalls, server.name, t],
   );
 
   useEffect(() => {
@@ -234,28 +326,182 @@ export function ServerBackupsScreen() {
     }
   }, [available, creatingLocal, localCalls]);
 
-  const startCloudBackup = useCallback(async () => {
-    if (!available || runningCloud) return;
-    void haptics.impact("medium");
-    setRunningCloud(true);
+  const startCloudRun = useCallback(
+    async (kind: "backup" | "test") => {
+      if (!available || cloudAction !== null) return;
+      void haptics.impact("medium");
+      setCloudAction(kind);
+      try {
+        const next = await cloudCalls.run(kind);
+        acceptCloudOverview(next);
+        void haptics.notification("success");
+        Alert.alert(
+          t("backups.cloud.title"),
+          t(kind === "test" ? "backups.cloud.testStarted" : "backups.cloud.started"),
+        );
+      } catch (caught: unknown) {
+        void haptics.notification("error");
+        const text = currentText();
+        showFailureAlert(
+          caught,
+          "maintenance",
+          text.t("backups.cloud.startFailed"),
+          text.errorMessage(caught, text.t("backups.cloud.startFailed")),
+        );
+      } finally {
+        setCloudAction(null);
+      }
+    },
+    [acceptCloudOverview, available, cloudAction, cloudCalls, t],
+  );
+
+  const confirmCloudPasswordSaved = useCallback(async () => {
+    if (!available || !isOwner || cloudAction !== null) return;
+    void haptics.selection();
+    setCloudAction("passwordSaved");
     try {
-      const next = await cloudCalls.run("backup");
-      setCloudOverview(next);
+      const next = await cloudCalls.passwordSaved();
+      acceptCloudOverview(next);
       void haptics.notification("success");
-      Alert.alert(t("backups.cloud.title"), t("backups.cloud.started"));
     } catch (caught: unknown) {
       void haptics.notification("error");
       const text = currentText();
       showFailureAlert(
         caught,
         "maintenance",
-        text.t("backups.cloud.startFailed"),
-        text.errorMessage(caught, text.t("backups.cloud.startFailed")),
+        text.t("backups.cloud.title"),
+        text.errorMessage(caught, text.t("backups.cloud.problem.other")),
       );
     } finally {
-      setRunningCloud(false);
+      setCloudAction(null);
     }
-  }, [available, cloudCalls, runningCloud, t]);
+  }, [acceptCloudOverview, available, cloudAction, cloudCalls, isOwner]);
+
+  const updatePlan = useCallback((mutate: (draft: CloudPlan) => void) => {
+    setPlanSavedNote(false);
+    setPlanDraft((current) => {
+      if (!current) return current;
+      const next = copyCloudPlan(current);
+      mutate(next);
+      return next;
+    });
+    setPlanDirty(true);
+  }, []);
+
+  const saveCloudPlan = useCallback(async () => {
+    if (!available || !isOwner || !planDraft || !planDirty || cloudAction !== null) return;
+    void haptics.impact("light");
+    setCloudAction("plan");
+    setPlanSavedNote(false);
+    try {
+      const next = await cloudCalls.savePlan(planDraft);
+      acceptCloudOverview(next, true);
+      setPlanSavedNote(true);
+      void haptics.notification("success");
+    } catch (caught: unknown) {
+      void haptics.notification("error");
+      const text = currentText();
+      showFailureAlert(
+        caught,
+        "maintenance",
+        text.t("backups.cloud.plan"),
+        text.errorMessage(caught, text.t("backups.cloud.problem.other")),
+      );
+    } finally {
+      setCloudAction(null);
+    }
+  }, [acceptCloudOverview, available, cloudAction, cloudCalls, isOwner, planDirty, planDraft]);
+
+  const loadCloudSnapshots = useCallback(async () => {
+    if (!available || snapshotsLoading) return;
+    void haptics.selection();
+    setSnapshotsLoading(true);
+    setSnapshotsError(null);
+    try {
+      const result = await cloudCalls.snapshots();
+      setSnapshots(result.snapshots);
+      if (!result.ok) setSnapshotsError(t(CLOUD_PROBLEM_LABELS[result.problem]));
+    } catch (caught: unknown) {
+      setSnapshotsError(errorMessage(caught, t("backups.cloud.copiesFailed")));
+    } finally {
+      setSnapshotsLoading(false);
+    }
+  }, [available, cloudCalls, errorMessage, snapshotsLoading, t]);
+
+  const openCloudRestoreModal = useCallback((snapshot: CloudSnapshot) => {
+    void haptics.selection();
+    setRestoringSnapshot(snapshot);
+    setRestorePartialMode(false);
+    const availableGroups = snapshot.groups.length > 0 ? snapshot.groups : [...CLOUD_GROUPS];
+    setRestoreSelectedGroups({
+      database: availableGroups.includes("database"),
+      conversations: availableGroups.includes("conversations"),
+      agents: availableGroups.includes("agents"),
+      settings: availableGroups.includes("settings"),
+      motion: availableGroups.includes("motion"),
+      work: availableGroups.includes("work"),
+    });
+  }, []);
+
+  const executeCloudSnapshotRestore = useCallback(async () => {
+    if (!isOwner || !restoringSnapshot || cloudRestoring) return;
+    const pickedGroups = restorePartialMode ? CLOUD_GROUPS.filter((group) => restoreSelectedGroups[group]) : undefined;
+    if (restorePartialMode && (!pickedGroups || pickedGroups.length === 0)) return;
+    void haptics.impact("medium");
+    setCloudRestoring(true);
+    try {
+      const next = await cloudCalls.restore(restoringSnapshot.id, pickedGroups ? { groups: pickedGroups } : undefined);
+      acceptCloudOverview(next);
+      setRestoringSnapshot(null);
+      void haptics.notification("success");
+      Alert.alert(t("backups.cloud.restoreTitle"), t("backups.cloud.restoreStarted"));
+    } catch (caught: unknown) {
+      void haptics.notification("error");
+      const text = currentText();
+      showFailureAlert(
+        caught,
+        "maintenance",
+        text.t("backups.cloud.restoreTitle"),
+        text.errorMessage(caught, text.t("backups.cloud.problem.other")),
+      );
+    } finally {
+      setCloudRestoring(false);
+    }
+  }, [
+    acceptCloudOverview,
+    cloudCalls,
+    cloudRestoring,
+    isOwner,
+    restorePartialMode,
+    restoreSelectedGroups,
+    restoringSnapshot,
+    t,
+  ]);
+
+  const executeCloudApply = useCallback(async () => {
+    if (!isOwner || !applyingRestore || !applyUnderstood || applying) return;
+    void haptics.impact("heavy");
+    setApplying(true);
+    try {
+      await cloudCalls.apply(applyingRestore.id);
+      setApplyingRestore(null);
+      setApplyUnderstood(false);
+      void haptics.notification("success");
+      Alert.alert(t("backups.cloud.restoreTitle"), t("backups.cloud.applyStarted"));
+      void loadAll(true);
+    } catch (caught: unknown) {
+      void haptics.notification("error");
+      const text = currentText();
+      showFailureAlert(
+        caught,
+        "maintenance",
+        text.t("backups.cloud.restoreTitle"),
+        text.errorMessage(caught, text.t("backups.cloud.problem.other")),
+      );
+    } finally {
+      setApplying(false);
+    }
+  }, [applying, applyingRestore, applyUnderstood, cloudCalls, isOwner, loadAll, t]);
 
   const executeRestore = useCallback(async () => {
     if (!isOwner || !selectedBackup || !checkResult?.ok || restoring) return;
@@ -295,6 +541,11 @@ export function ServerBackupsScreen() {
     t,
   ]);
 
+  const intervalOptions = useMemo(
+    () => CLOUD_INTERVALS.map((value) => ({ value, label: t(CLOUD_INTERVAL_LABELS[value]) })),
+    [t],
+  );
+
   if (!available) {
     return (
       <SettingsContent>
@@ -315,6 +566,12 @@ export function ServerBackupsScreen() {
 
   const latestLocal = localOverview?.available ? (localOverview.backups[0] ?? null) : null;
   const confirmMatches = Boolean(checkResult && confirmInput.trim() === checkResult.confirm);
+  const cloudSizeOf = (group: CloudGroup): number | null =>
+    cloudOverview?.available ? (cloudOverview.sizes.find((row) => row.group === group)?.bytes ?? null) : null;
+  const cloudBusy = cloudAction !== null || Boolean(cloudOverview?.available && cloudOverview.running !== null);
+  const snapshotGroupsToShow =
+    restoringSnapshot && restoringSnapshot.groups.length > 0 ? restoringSnapshot.groups : [...CLOUD_GROUPS];
+  const hasSelectedRestoreGroup = snapshotGroupsToShow.some((group) => restoreSelectedGroups[group]);
 
   return (
     <SettingsContent>
@@ -466,7 +723,7 @@ export function ServerBackupsScreen() {
         </>
       ) : null}
 
-      {/* Cloud backups (simplified: overview + Run cloud backup now only) */}
+      {/* Cloud backups: status, test restore, plan & schedule, and snapshots restore */}
       {cloudError ? (
         <SettingsSection title={t("backups.cloud.title")} footer={cloudError}>
           <SettingsRow disclosure={false} onPress={() => void loadAll()}>
@@ -474,129 +731,401 @@ export function ServerBackupsScreen() {
           </SettingsRow>
         </SettingsSection>
       ) : cloudOverview?.available ? (
-        <SettingsSection title={t("backups.cloud.title")} footer={t("backups.cloud.description")}>
-          {cloudOverview.destinations.length === 0 ? (
-            <SettingsRow leading={<Cloud size={18} color={mutedColor} />}>
-              <Typography.Paragraph className="text-grouped-secondary">
-                {t("backups.cloud.notConnected")}
-              </Typography.Paragraph>
-            </SettingsRow>
-          ) : (
-            cloudOverview.destinations.map((destination) => {
-              const spaceText = destination.space
-                ? destination.space.freeBytes !== null
-                  ? t("backups.cloud.space", {
-                      used: format.fileSize(destination.space.usedBytes),
-                      free: format.fileSize(destination.space.freeBytes),
-                    })
-                  : t("backups.cloud.spaceUsed", { used: format.fileSize(destination.space.usedBytes) })
-                : null;
-              const sub = [
-                destination.account,
-                spaceText,
-                destination.folder ? t("backups.cloud.folder", { folder: destination.folder }) : null,
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              return (
-                <SettingsRow
-                  key={destination.id}
-                  leading={<Cloud size={18} color={accentColor} />}
-                  supportingText={sub}
-                  trailing={
-                    <Typography.Paragraph
-                      className={destination.status === "ok" ? "text-success-text" : "text-warning-text"}
-                      style={typeScale.caption}
-                      weight="medium"
-                    >
-                      {t(
-                        destination.status === "ok"
-                          ? "mobile.server.connectors.statusConnected"
-                          : "mobile.server.connectors.statusAttention",
-                      )}
+        <>
+          <SettingsSection title={t("backups.cloud.title")} footer={t("backups.cloud.description")}>
+            {cloudOverview.destinations.length === 0 ? (
+              <SettingsRow leading={<Cloud size={18} color={mutedColor} />}>
+                <Typography.Paragraph className="text-grouped-secondary">
+                  {t("backups.cloud.notConnected")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : (
+              cloudOverview.destinations.map((destination) => {
+                const spaceText = destination.space
+                  ? destination.space.freeBytes !== null
+                    ? t("backups.cloud.space", {
+                        used: format.fileSize(destination.space.usedBytes),
+                        free: format.fileSize(destination.space.freeBytes),
+                      })
+                    : t("backups.cloud.spaceUsed", { used: format.fileSize(destination.space.usedBytes) })
+                  : null;
+                const sub = [
+                  destination.account,
+                  spaceText,
+                  destination.folder ? t("backups.cloud.folder", { folder: destination.folder }) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <SettingsRow
+                    key={destination.id}
+                    leading={<Cloud size={18} color={accentColor} />}
+                    supportingText={sub}
+                    trailing={
+                      <Typography.Paragraph
+                        className={destination.status === "ok" ? "text-success-text" : "text-warning-text"}
+                        style={typeScale.caption}
+                        weight="medium"
+                      >
+                        {t(
+                          destination.status === "ok"
+                            ? "mobile.server.connectors.statusConnected"
+                            : "mobile.server.connectors.statusAttention",
+                        )}
+                      </Typography.Paragraph>
+                    }
+                  >
+                    <Typography.Paragraph>{t(CLOUD_PROVIDER_LABELS[destination.provider])}</Typography.Paragraph>
+                  </SettingsRow>
+                );
+              })
+            )}
+
+            {cloudOverview.warnings.map((warning) => (
+              <SettingsRow
+                key={warning}
+                disclosure={false}
+                disabled={warning === "password-not-saved" && isOwner ? cloudAction !== null : false}
+                trailing={
+                  warning === "password-not-saved" && isOwner ? (
+                    <Typography.Paragraph className="text-accent" style={typeScale.caption} weight="medium">
+                      {t("backups.cloud.warning.passwordSaved")}
                     </Typography.Paragraph>
-                  }
-                >
-                  <Typography.Paragraph>{t(CLOUD_PROVIDER_LABELS[destination.provider])}</Typography.Paragraph>
-                </SettingsRow>
-              );
-            })
-          )}
+                  ) : undefined
+                }
+                onPress={
+                  warning === "password-not-saved" && isOwner ? () => void confirmCloudPasswordSaved() : undefined
+                }
+              >
+                <Typography.Paragraph className="text-warning-text" style={typeScale.small}>
+                  {t(CLOUD_WARNING_LABELS[warning])}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ))}
 
-          {cloudOverview.warnings.map((warning) => (
-            <SettingsRow key={warning}>
-              <Typography.Paragraph className="text-warning-text" style={typeScale.small}>
-                {t(CLOUD_WARNING_LABELS[warning])}
-              </Typography.Paragraph>
-            </SettingsRow>
-          ))}
+            {cloudOverview.running ? (
+              <SettingsRow
+                leading={<ActivityIndicator size="small" />}
+                supportingText={
+                  cloudOverview.running.progress
+                    ? cloudOverview.running.progress.totalBytes > 0
+                      ? t("backups.cloud.progress", {
+                          done: format.fileSize(cloudOverview.running.progress.bytesDone),
+                          total: format.fileSize(cloudOverview.running.progress.totalBytes),
+                          speed: format.fileSize(cloudOverview.running.progress.bytesPerSecond),
+                          left: cloudDuration(cloudOverview.running.progress.secondsRemaining),
+                        })
+                      : t("backups.cloud.progressNoTotal", {
+                          done: format.fileSize(cloudOverview.running.progress.bytesDone),
+                          speed: format.fileSize(cloudOverview.running.progress.bytesPerSecond),
+                        })
+                    : undefined
+                }
+              >
+                <Typography.Paragraph className="text-accent">
+                  {t(
+                    cloudOverview.running.kind === "test"
+                      ? "backups.cloud.running.test"
+                      : cloudOverview.running.kind === "restore"
+                        ? "backups.cloud.running.restore"
+                        : cloudOverview.running.kind === "move"
+                          ? "backups.cloud.running.move"
+                          : "backups.cloud.running.backup",
+                  )}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
 
-          {cloudOverview.running ? (
             <SettingsRow
-              leading={<ActivityIndicator size="small" />}
               supportingText={
-                cloudOverview.running.progress
-                  ? t("backups.cloud.progress", {
-                      done: format.fileSize(cloudOverview.running.progress.bytesDone),
-                      total: format.fileSize(cloudOverview.running.progress.totalBytes),
-                      speed: format.fileSize(cloudOverview.running.progress.bytesPerSecond),
-                      left: cloudDuration(cloudOverview.running.progress.secondsRemaining),
-                    })
-                  : undefined
+                cloudOverview.lastBackup
+                  ? cloudOverview.lastBackup.ok
+                    ? t("backups.cloud.lastCopyDetail", {
+                        size: format.fileSize(cloudOverview.lastBackup.totalBytes),
+                        added: format.fileSize(cloudOverview.lastBackup.addedBytes),
+                        duration: cloudDuration(cloudOverview.lastBackup.seconds),
+                      })
+                    : t(CLOUD_PROBLEM_LABELS[cloudOverview.lastBackup.problem ?? "other"])
+                  : cloudOverview.plan.enabled && cloudOverview.nextRunAt
+                    ? t("backups.cloud.next", { time: formatUpdatedAt(cloudOverview.nextRunAt, format) })
+                    : !cloudOverview.plan.enabled
+                      ? t("backups.cloud.paused")
+                      : undefined
               }
             >
-              <Typography.Paragraph className="text-accent">
-                {t(
-                  cloudOverview.running.kind === "test"
-                    ? "backups.cloud.running.test"
-                    : cloudOverview.running.kind === "restore"
-                      ? "backups.cloud.running.restore"
-                      : cloudOverview.running.kind === "move"
-                        ? "backups.cloud.running.move"
-                        : "backups.cloud.running.backup",
-                )}
+              <Typography.Paragraph>
+                {cloudOverview.lastBackup
+                  ? cloudOverview.lastBackup.ok
+                    ? t("backups.cloud.lastCopy", { ago: formatUpdatedAt(cloudOverview.lastBackup.finishedAt, format) })
+                    : t("backups.cloud.lastFailed", {
+                        ago: formatUpdatedAt(cloudOverview.lastBackup.finishedAt, format),
+                      })
+                  : t("backups.cloud.never")}
               </Typography.Paragraph>
             </SettingsRow>
-          ) : null}
 
-          <SettingsRow
-            supportingText={
-              cloudOverview.lastBackup
-                ? cloudOverview.lastBackup.ok
-                  ? t("backups.cloud.lastCopyDetail", {
-                      size: format.fileSize(cloudOverview.lastBackup.totalBytes),
-                      added: format.fileSize(cloudOverview.lastBackup.addedBytes),
-                      duration: cloudDuration(cloudOverview.lastBackup.seconds),
-                    })
-                  : (cloudOverview.lastBackup.detail ?? undefined)
-                : cloudOverview.plan.enabled && cloudOverview.nextRunAt
-                  ? t("backups.cloud.next", { time: formatUpdatedAt(cloudOverview.nextRunAt, format) })
-                  : !cloudOverview.plan.enabled
-                    ? t("backups.cloud.paused")
-                    : undefined
-            }
-          >
-            <Typography.Paragraph>
-              {cloudOverview.lastBackup
-                ? cloudOverview.lastBackup.ok
-                  ? t("backups.cloud.lastCopy", { ago: formatUpdatedAt(cloudOverview.lastBackup.finishedAt, format) })
-                  : t("backups.cloud.lastFailed", { ago: formatUpdatedAt(cloudOverview.lastBackup.finishedAt, format) })
-                : t("backups.cloud.never")}
-            </Typography.Paragraph>
-          </SettingsRow>
+            {cloudOverview.destinations.length > 0 ? (
+              <>
+                <SettingsRow
+                  supportingText={
+                    cloudOverview.lastTest && !cloudOverview.lastTest.ok
+                      ? t(CLOUD_PROBLEM_LABELS[cloudOverview.lastTest.problem ?? "other"])
+                      : undefined
+                  }
+                >
+                  <Typography.Paragraph>
+                    {cloudOverview.lastTest
+                      ? cloudOverview.lastTest.ok
+                        ? t("backups.cloud.testOk", {
+                            ago: formatUpdatedAt(cloudOverview.lastTest.finishedAt, format),
+                          })
+                        : t("backups.cloud.testFailed", {
+                            ago: formatUpdatedAt(cloudOverview.lastTest.finishedAt, format),
+                          })
+                      : t("backups.cloud.testNever")}
+                  </Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow disclosure={false} disabled={cloudBusy} onPress={() => void startCloudRun("backup")}>
+                  <Typography.Paragraph className="text-accent" weight="medium">
+                    {t(
+                      cloudAction === "backup" || cloudOverview.running?.kind === "backup"
+                        ? "backups.cloud.running.backup"
+                        : "backups.backUpNow",
+                    )}
+                  </Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow disclosure={false} disabled={cloudBusy} onPress={() => void startCloudRun("test")}>
+                  <Typography.Paragraph className="text-accent" weight="medium">
+                    {t(
+                      cloudAction === "test" || cloudOverview.running?.kind === "test"
+                        ? "backups.cloud.running.test"
+                        : "backups.cloud.testNow",
+                    )}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              </>
+            ) : null}
+          </SettingsSection>
 
-          {cloudOverview.destinations.length > 0 ? (
-            <SettingsRow
-              disclosure={false}
-              disabled={runningCloud || cloudOverview.running !== null}
-              onPress={() => void startCloudBackup()}
-            >
-              <Typography.Paragraph className="text-accent" weight="medium">
-                {t(runningCloud || cloudOverview.running ? "backups.cloud.running.backup" : "backups.backUpNow")}
-              </Typography.Paragraph>
-            </SettingsRow>
+          {cloudOverview.destinations.length > 0 && planDraft ? (
+            <>
+              <SettingsSection
+                title={t("backups.cloud.plan")}
+                footer={
+                  planSavedNote ? t("backups.cloud.plan.saved") : !isOwner ? t("backups.cloud.ownerOnly") : undefined
+                }
+              >
+                <SettingsRow disclosure={false}>
+                  <SettingsSwitch
+                    value={planDraft.enabled}
+                    disabled={!isOwner || cloudAction === "plan"}
+                    label={t("backups.cloud.plan.enabled")}
+                    dark={dark}
+                    onValueChange={(enabled) => {
+                      void haptics.selection();
+                      updatePlan((draft) => {
+                        draft.enabled = enabled;
+                      });
+                    }}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  disclosure={false}
+                  trailing={
+                    <SettingsPicker<CloudInterval>
+                      value={planDraft.interval}
+                      options={intervalOptions}
+                      enabled={isOwner && cloudAction !== "plan"}
+                      dark={dark}
+                      label={t("backups.cloud.plan.frequency")}
+                      onChange={(interval) => {
+                        void haptics.selection();
+                        updatePlan((draft) => {
+                          draft.interval = interval;
+                        });
+                      }}
+                    />
+                  }
+                >
+                  <Typography.Paragraph>{t("backups.cloud.plan.frequency")}</Typography.Paragraph>
+                </SettingsRow>
+                {planDraft.interval === "daily" ? (
+                  <RoutineTimePicker
+                    time={planDraft.dailyTime}
+                    label={t("backups.cloud.plan.time", { zone: planDraft.timezone })}
+                    disabled={!isOwner || cloudAction === "plan"}
+                    onChange={(dailyTime) =>
+                      updatePlan((draft) => {
+                        draft.dailyTime = dailyTime;
+                      })
+                    }
+                  />
+                ) : null}
+                <SettingsRow disclosure={false} supportingText={t("backups.cloud.plan.saveSpaceHint")}>
+                  <SettingsSwitch
+                    value={!planDraft.retention.keepAll}
+                    disabled={!isOwner || cloudAction === "plan"}
+                    label={t("backups.cloud.plan.saveSpace")}
+                    dark={dark}
+                    onValueChange={(saveSpace) => {
+                      void haptics.selection();
+                      updatePlan((draft) => {
+                        draft.retention.keepAll = !saveSpace;
+                      });
+                    }}
+                  />
+                </SettingsRow>
+              </SettingsSection>
+
+              <SettingsSection title={t("backups.cloud.plan.what")}>
+                {CLOUD_GROUPS.map((group) => {
+                  const [labelKey, hintKey] = CLOUD_GROUP_LABELS[group];
+                  const size = cloudSizeOf(group);
+                  const sizeLabel =
+                    size === null
+                      ? t("backups.cloud.sizeUnknown")
+                      : t("backups.cloud.groupSize", { size: format.fileSize(size) });
+                  return (
+                    <SettingsRow key={group} disclosure={false} supportingText={`${t(hintKey)} · ${sizeLabel}`}>
+                      <SettingsSwitch
+                        value={planDraft.groups[group]}
+                        disabled={!isOwner || cloudAction === "plan"}
+                        label={t(labelKey)}
+                        dark={dark}
+                        onValueChange={(included) => {
+                          void haptics.selection();
+                          updatePlan((draft) => {
+                            draft.groups[group] = included;
+                          });
+                        }}
+                      />
+                    </SettingsRow>
+                  );
+                })}
+                {isOwner && planDirty ? (
+                  <SettingsRow disclosure={false}>
+                    <View className="flex-row items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        isDisabled={cloudAction === "plan"}
+                        onPress={() => void saveCloudPlan()}
+                      >
+                        <Button.Label>{t(cloudAction === "plan" ? "common.saving" : "common.save")}</Button.Label>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        isDisabled={cloudAction === "plan"}
+                        onPress={() => {
+                          void haptics.selection();
+                          setPlanDraft(copyCloudPlan(cloudOverview.plan));
+                          setPlanDirty(false);
+                          setPlanSavedNote(false);
+                        }}
+                      >
+                        <Button.Label>{t("storageHygiene.settings.reset")}</Button.Label>
+                      </Button>
+                    </View>
+                  </SettingsRow>
+                ) : null}
+              </SettingsSection>
+
+              <SettingsSection
+                title={t("backups.cloud.restoreTitle")}
+                footer={snapshotsError ?? t("backups.cloud.restoreDescription")}
+              >
+                {cloudOverview.restores
+                  .slice()
+                  .reverse()
+                  .map((row) => (
+                    <SettingsRow
+                      key={row.id}
+                      disclosure={false}
+                      disabled={row.status !== "ok" || !isOwner || Boolean(row.preparedAs) || cloudBusy}
+                      trailing={
+                        row.status === "ok" && isOwner ? (
+                          row.preparedAs ? (
+                            <Typography.Paragraph className="text-success-text" style={typeScale.caption}>
+                              {t("backups.cloud.preparedBadge")}
+                            </Typography.Paragraph>
+                          ) : (
+                            <Typography.Paragraph className="text-accent" style={typeScale.caption} weight="medium">
+                              {t("backups.cloud.apply")}
+                            </Typography.Paragraph>
+                          )
+                        ) : undefined
+                      }
+                      onPress={
+                        row.status === "ok" && isOwner && !row.preparedAs
+                          ? () => {
+                              void haptics.selection();
+                              setApplyUnderstood(false);
+                              setApplyingRestore(row);
+                            }
+                          : undefined
+                      }
+                    >
+                      <Typography.Paragraph>
+                        {row.status !== "ok"
+                          ? t("backups.cloud.restoreFailedRow", { when: formatUpdatedAt(row.finishedAt, format) })
+                          : row.partial
+                            ? t("backups.cloud.restorePartialReady", { when: formatUpdatedAt(row.finishedAt, format) })
+                            : t("backups.cloud.restoreReady", { when: formatUpdatedAt(row.finishedAt, format) })}
+                      </Typography.Paragraph>
+                    </SettingsRow>
+                  ))}
+
+                <SettingsRow
+                  disclosure={false}
+                  disabled={snapshotsLoading}
+                  trailing={snapshotsLoading ? <ActivityIndicator size="small" /> : undefined}
+                  onPress={() => void loadCloudSnapshots()}
+                >
+                  <Typography.Paragraph className="text-accent" weight="medium">
+                    {t(snapshotsLoading ? "common.loading" : "backups.cloud.showCopies")}
+                  </Typography.Paragraph>
+                </SettingsRow>
+
+                {snapshots && snapshots.length === 0 && !snapshotsError ? (
+                  <SettingsRow>
+                    <Typography.Paragraph className="text-grouped-secondary">
+                      {t("backups.cloud.noCopies")}
+                    </Typography.Paragraph>
+                  </SettingsRow>
+                ) : null}
+
+                {(snapshots ?? []).map((snapshot) => {
+                  const groupsSummary =
+                    snapshot.groups.length > 0
+                      ? t("backups.cloud.copyGroups", {
+                          groups: snapshot.groups.map((group) => t(CLOUD_GROUP_LABELS[group][0])).join(", "),
+                        })
+                      : t("backups.cloud.copyAll");
+                  return (
+                    <SettingsRow
+                      key={snapshot.id}
+                      disabled={!isOwner || cloudBusy}
+                      supportingText={`${format.fileSize(snapshot.bytes)} · ${groupsSummary}`}
+                      trailing={
+                        isOwner ? (
+                          <Typography.Paragraph className="text-accent" style={typeScale.caption} weight="medium">
+                            {t("backups.cloud.restore")}
+                          </Typography.Paragraph>
+                        ) : undefined
+                      }
+                      onPress={isOwner ? () => openCloudRestoreModal(snapshot) : undefined}
+                    >
+                      <Typography.Paragraph numberOfLines={1}>
+                        {formatUpdatedAt(snapshot.time, format)}
+                      </Typography.Paragraph>
+                    </SettingsRow>
+                  );
+                })}
+              </SettingsSection>
+            </>
           ) : null}
-        </SettingsSection>
+        </>
       ) : null}
 
       {/* Verify / Check & Owner-only Typed-Confirmation Restore Modal */}
@@ -609,7 +1138,11 @@ export function ServerBackupsScreen() {
           setSelectedBackup(null);
         }}
       >
-        <View className="flex-1 bg-background">
+        <KeyboardAvoidingView
+          className="flex-1 bg-background"
+          behavior={isIOS ? "padding" : "height"}
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
               <ShieldCheck size={18} color={accentColor} />
@@ -763,7 +1296,175 @@ export function ServerBackupsScreen() {
               </>
             ) : null}
           </ScrollView>
-        </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Cloud Snapshot Download / Restore Modal */}
+      <Modal
+        visible={restoringSnapshot !== null}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => {
+          if (cloudRestoring) return;
+          setRestoringSnapshot(null);
+        }}
+      >
+        <KeyboardAvoidingView
+          className="flex-1 bg-background"
+          behavior={isIOS ? "padding" : "height"}
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
+          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+            <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
+              <Cloud size={18} color={accentColor} />
+              <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
+                {restoringSnapshot
+                  ? t("backups.cloud.restoreConfirmTitle", { when: formatUpdatedAt(restoringSnapshot.time, format) })
+                  : t("backups.cloud.restoreTitle")}
+              </Typography.Paragraph>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              disabled={cloudRestoring}
+              hitSlop={10}
+              onPress={() => setRestoringSnapshot(null)}
+            >
+              <X size={22} color={mutedColor} />
+            </Pressable>
+          </View>
+
+          <ScrollView
+            className="flex-1"
+            contentContainerClassName="gap-4 px-4 py-4"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {restoringSnapshot ? (
+              <>
+                <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+                  {t("backups.cloud.restoreConfirmDescription")}
+                </Typography.Paragraph>
+
+                <SettingsSection title={t("backups.cloud.restoreWhat")}>
+                  <SettingsRow disclosure={false}>
+                    <SettingsSwitch
+                      value={restorePartialMode}
+                      disabled={cloudRestoring}
+                      label={t(restorePartialMode ? "backups.cloud.restoreSome" : "backups.cloud.restoreWhole")}
+                      dark={dark}
+                      onValueChange={(next) => {
+                        void haptics.selection();
+                        setRestorePartialMode(next);
+                      }}
+                    />
+                  </SettingsRow>
+                  {restorePartialMode
+                    ? snapshotGroupsToShow.map((group) => (
+                        <SettingsRow key={group} disclosure={false}>
+                          <SettingsSwitch
+                            value={restoreSelectedGroups[group]}
+                            disabled={cloudRestoring}
+                            label={t(CLOUD_GROUP_LABELS[group][0])}
+                            dark={dark}
+                            onValueChange={(next) => {
+                              void haptics.selection();
+                              setRestoreSelectedGroups((current) => ({ ...current, [group]: next }));
+                            }}
+                          />
+                        </SettingsRow>
+                      ))
+                    : null}
+                </SettingsSection>
+
+                <Button
+                  variant="primary"
+                  isDisabled={cloudRestoring || (restorePartialMode && !hasSelectedRestoreGroup)}
+                  onPress={() => void executeCloudSnapshotRestore()}
+                >
+                  <Button.Label>
+                    {t(cloudRestoring ? "backups.cloud.running.restore" : "backups.cloud.restoreConfirm")}
+                  </Button.Label>
+                </Button>
+              </>
+            ) : null}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Cloud Apply Downloaded Restore Modal */}
+      <Modal
+        visible={applyingRestore !== null}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => {
+          if (applying) return;
+          setApplyingRestore(null);
+        }}
+      >
+        <KeyboardAvoidingView
+          className="flex-1 bg-background"
+          behavior={isIOS ? "padding" : "height"}
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
+          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+            <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
+              <ShieldCheck size={18} color={accentColor} />
+              <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
+                {applyingRestore
+                  ? t("backups.cloud.applyTitle", { when: formatUpdatedAt(applyingRestore.finishedAt, format) })
+                  : t("backups.cloud.restoreTitle")}
+              </Typography.Paragraph>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              disabled={applying}
+              hitSlop={10}
+              onPress={() => setApplyingRestore(null)}
+            >
+              <X size={22} color={mutedColor} />
+            </Pressable>
+          </View>
+
+          <ScrollView
+            className="flex-1"
+            contentContainerClassName="gap-4 px-4 py-4"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {applyingRestore ? (
+              <>
+                <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+                  {t("backups.cloud.applyDescription", {
+                    when: formatUpdatedAt(applyingRestore.finishedAt, format),
+                  })}
+                </Typography.Paragraph>
+
+                <View className="rounded-grouped bg-grouped px-4 py-3" style={{ borderCurve: "continuous" }}>
+                  <SettingsSwitch
+                    value={applyUnderstood}
+                    disabled={applying}
+                    label={t("backups.cloud.applyUnderstand")}
+                    dark={dark}
+                    onValueChange={(next) => {
+                      void haptics.selection();
+                      setApplyUnderstood(next);
+                    }}
+                  />
+                </View>
+
+                <Button
+                  variant="danger"
+                  isDisabled={!applyUnderstood || applying}
+                  onPress={() => void executeCloudApply()}
+                >
+                  <Button.Label>{t(applying ? "backups.restoreStarting" : "backups.cloud.applyConfirm")}</Button.Label>
+                </Button>
+              </>
+            ) : null}
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </SettingsContent>
   );

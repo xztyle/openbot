@@ -216,6 +216,11 @@ export class MobileChannelStore {
     const entry = this.entries.get(serverId);
     return Boolean(entry && (entry.observed.size > 0 || entry.observedThreads.size > 0));
   }
+  /** The channel IDs currently displayed on screen for `serverId`. */
+  observedChannelIds(serverId: string): string[] {
+    const entry = this.entries.get(serverId);
+    return entry ? [...entry.observed.keys()] : [];
+  }
   /**
    * Shows the channel list of the local copy until the host list answers. It does nothing when the
    * phone already has a list. The list stays not `listed`, so a wait for the host list still waits.
@@ -224,6 +229,73 @@ export class MobileChannelStore {
     const entry = this.entry(serverId);
     if (entry.state.listed || entry.state.channels.length > 0) return;
     this.publish(entry, { channels });
+  }
+  /**
+   * Shows cached channel message pages from the local copy until the host answers. Sets revision 0
+   * and clears `olderCursor` so any live host page replaces the cached copy cleanly.
+   */
+  seedPages(serverId: string, pages: readonly ChannelPage[]) {
+    if (pages.length === 0) return;
+    const entry = this.entry(serverId);
+    let nextPages: Map<string, ChannelPage> | null = null;
+    for (const page of pages) {
+      if (entry.state.pages.has(page.channel.id)) continue;
+      nextPages ??= new Map(entry.state.pages);
+      nextPages.set(page.channel.id, {
+        ...page,
+        channel: { ...page.channel, revision: 0 },
+        olderCursor: null,
+      });
+    }
+    if (nextPages) this.publish(entry, { pages: nextPages });
+  }
+  /** Up to `maxChannels` cached channel pages (observed first), trimmed to `maxMessages` each. */
+  keptPages(serverId: string, maxChannels: number, maxMessages: number): ChannelPage[] {
+    const entry = this.entries.get(serverId);
+    if (!entry || entry.state.pages.size === 0) return [];
+    const orderedIds = [...new Set([...entry.observed.keys(), ...[...entry.state.pages.keys()].reverse()])];
+    const kept: ChannelPage[] = [];
+    for (const id of orderedIds) {
+      if (kept.length >= maxChannels) break;
+      const page = entry.state.pages.get(id);
+      if (!page) continue;
+      kept.push({
+        ...page,
+        messages: page.messages.slice(-maxMessages),
+        olderCursor: null,
+      });
+    }
+    return kept;
+  }
+  /**
+   * Loads one open channel page directly (used on reconnect to prioritize the visible channel ahead
+   * of workspace metadata and background reads).
+   */
+  async loadOpenChannel(
+    serverId: string,
+    channelId: string,
+    read: () => Promise<ChannelPage>,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const entry = this.entry(serverId);
+    const writes = entry.writes;
+    const page = await read();
+    if (!entry.valid || !this.active || !isCurrent() || writes !== entry.writes) return;
+    if (!entry.observed.has(channelId)) return;
+    if (entry.state.pageErrors.has(channelId)) {
+      const pageErrors = new Map(entry.state.pageErrors);
+      pageErrors.delete(channelId);
+      this.publish(entry, { pageErrors });
+    }
+    const current = entry.state.pages.get(channelId);
+    if (current && page.channel.revision < current.channel.revision) return;
+    const merged = mergeLatestChannelPage(current, page);
+    if (merged !== current) {
+      const nextPages = new Map(entry.state.pages);
+      nextPages.set(channelId, merged);
+      this.publish(entry, { pages: nextPages });
+    }
+    this.finishHistory(entry, channelId, true);
   }
   observe(serverId: string, channelId: string) {
     const entry = this.entry(serverId);

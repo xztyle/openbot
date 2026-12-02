@@ -16,7 +16,7 @@ import { useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid } from "@/shared/lib/platform";
 import { SPLASH_EASE_OUT } from "@/shared/lib/splash-motion";
 import { BloubEyes, EYES_HEIGHT, EYES_WIDTH } from "./bloub-eyes";
-import { BLOUB_MOVE, BLOUB_MOVE_MS, BLOUB_RADIUS, bloubEyesFrame, bloubGradient, useBloubColors } from "./bloub-look";
+import { BLOUB_MOVE, BLOUB_RADIUS, bloubEyesFrame, bloubGradient, useBloubColors } from "./bloub-look";
 import { useBloubStage } from "./bloub-stage-context";
 import type { BloubMood, BloubStageRequest } from "./bloub-stage-store";
 import { StageBackButton } from "./stage-back-button";
@@ -24,6 +24,9 @@ import { StageBackButton } from "./stage-back-button";
 // Over a camera, the block fades once it has mostly covered the screen; it comes back at once.
 const CLEAR_DELAY_MS = 300;
 const VEIL = { duration: 360, easing: SPLASH_EASE_OUT };
+// When the splash uncovers ready content, fade out quickly so ready content is never held back.
+const SPLASH_DISMISS_FADE_MS = 140;
+const SPLASH_DISMISS_VEIL = { duration: SPLASH_DISMISS_FADE_MS, easing: SPLASH_EASE_OUT };
 const STATUS_GAP = 32;
 // Android 12 and later show the splash icon only inside a 192 dp circle in a 288 dp square. At full
 // size the tip of the left eye is 117.5 pt from the middle, so the Android splash draws the eyes at
@@ -156,6 +159,7 @@ export function BloubStage({
   useEffect(() => {
     if (request) setShown(true);
   }, [request]);
+  const dismissFade = !shape && shown;
   const target = !shape
     ? shown
       ? 0
@@ -186,11 +190,20 @@ export function BloubStage({
   const dim = useSharedValue(dimmed ? 1 : 0);
 
   useEffect(() => {
+    if (dismissFade) {
+      // Fade out in place over 140 ms instead of a 560 ms roll-up, then park the edge off-screen.
+      edge.set(reduced ? 0 : withDelay(SPLASH_DISMISS_FADE_MS, withTiming(0, { duration: 0 })));
+      return;
+    }
     edge.set(reduced ? target : withTiming(target, BLOUB_MOVE));
-  }, [edge, reduced, target]);
+  }, [dismissFade, edge, reduced, target]);
   useEffect(() => {
+    if (dismissFade) {
+      veil.set(reduced ? 0 : withTiming(0, SPLASH_DISMISS_VEIL));
+      return;
+    }
     veil.set(clear ? withDelay(reduced ? 0 : CLEAR_DELAY_MS, withTiming(0, VEIL)) : withTiming(1, VEIL));
-  }, [clear, reduced, veil]);
+  }, [clear, dismissFade, reduced, veil]);
   useEffect(() => {
     // The bright and the dim block cross-fade when a loader and a screen hand over.
     dim.set(withTiming(dimmed ? 1 : 0, { duration: reduced ? 160 : 300, easing: SPLASH_EASE_OUT }));
@@ -222,7 +235,7 @@ export function BloubStage({
       setStatusStyle(wantedStatus);
       return;
     }
-    const timer = setTimeout(() => setStatusStyle(null), reduced ? 0 : BLOUB_MOVE_MS / 2);
+    const timer = setTimeout(() => setStatusStyle(null), reduced ? 0 : SPLASH_DISMISS_FADE_MS / 2);
     return () => clearTimeout(timer);
   }, [reduced, wantedStatus]);
 
@@ -240,7 +253,7 @@ export function BloubStage({
   const eyesStyle = useAnimatedStyle(() => {
     const frame = bloubEyesFrame(edge.get() - lift.get(), height, top);
     return {
-      opacity: frame.opacity,
+      opacity: frame.opacity * veil.get(),
       transform: [
         { translateY: frame.center + raise.get() - EYES_HEIGHT / 2 },
         { scale: frame.scale * moodScale.get() * splashScale.get() },

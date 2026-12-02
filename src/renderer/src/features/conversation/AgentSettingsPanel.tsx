@@ -34,6 +34,8 @@ import { AgentMemorySection, AgentSettingsHistorySection } from "../efficiency/A
 import type { EfficiencyCalls } from "../efficiency/efficiency-port";
 import { type AgentFilesOptions, AgentFilesSettings } from "../files/AgentFilesSettings";
 import { createStorageUsage } from "../files/storage-usage";
+import { AgentMediaAllowanceSection } from "../media/AgentMediaAllowanceSection";
+import type { MediaAllowanceCalls } from "../media/media-allowance-port";
 import { AgentTrustSection } from "../untrusted/AgentTrustSection";
 import type { UntrustedCalls } from "../untrusted/untrusted-port";
 import { AgentChannelDefaults, type AgentChannelDefaultsApi } from "./AgentChannelDefaults";
@@ -107,6 +109,8 @@ interface AgentSettingsPanelProps
   efficiency?: EfficiencyCalls | undefined;
   /** The trust settings calls of the host, for an owner or admin of a fork host; only the owner changes them. */
   trust?: { calls: UntrustedCalls; owner: boolean } | undefined;
+  /** The media allowance calls of the host, for an owner or admin of a fork host; only the owner changes it. */
+  media?: { calls: MediaAllowanceCalls; owner: boolean } | undefined;
 }
 
 export type { AgentSkillsMode };
@@ -547,6 +551,9 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
                 agents={props.agents ?? []}
               />
             )}
+          </Show>
+          <Show when={props.media}>
+            {(media) => <AgentMediaAllowanceSection agent={props.agent} calls={media().calls} owner={media().owner} />}
           </Show>
           <Show when={props.efficiency}>
             {(calls) => <AgentReviewSection agentId={props.agent.id} calls={calls()} />}

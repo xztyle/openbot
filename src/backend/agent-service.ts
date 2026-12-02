@@ -333,6 +333,7 @@ import { type McpOperationError, toMcpOperationError } from "./mcp-effects";
 import type { McpSignInOpener } from "./mcp-oauth-provider";
 import type { McpEndpoint, McpEndpointRefusal } from "./mcp-provider-shapes";
 import { McpServerStore } from "./mcp-server-store";
+import { MediaAllowance } from "./media/media-allowance";
 import { MessagingThreads, toMessagingThreadFailed } from "./messaging/messaging-threads";
 import { REQUEST_DECISION_ACTIONS } from "./openbot-tools";
 import type { OwnerAwayService } from "./owner-away";
@@ -613,6 +614,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly secrets: WorkspaceSecretsService;
   /** Untrusted agents: their trust mode, sheet, capabilities and the approvals of their drafts. */
   readonly untrusted: UntrustedAgents;
+  /** The owner's standing permission for paid media, and the scope of the requests they made. */
+  readonly mediaAllowance: MediaAllowance;
   /** The spaces, and the space of each agent and channel. Agents see and reach only their own space. */
   readonly spaces: SpaceService;
   /** The owner's loops (pipelines) of each space, their items, experiments and decisions. */
@@ -1013,6 +1016,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       emitError: (code, error, agentId) => this.#emitError(code, error, agentId),
       isStopping: () => this.#stopping,
     });
+    this.mediaAllowance = new MediaAllowance({ userDataPath: store.database.userDataPath });
     this.untrusted = new UntrustedAgents({
       userDataPath: store.database.userDataPath,
       agents: () => this.#store.list(),
@@ -2139,6 +2143,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
     this.#tools = new OpenBotToolRouter({
       untrusted: this.untrusted,
+      mediaAllowance: this.mediaAllowance,
       capturedSteps: (session) => this.#threads.capturedWorkSteps(session).pipe(toToolOperationFailed),
       store,
       mailbox,
@@ -5652,6 +5657,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   ) {
     this.#stopping = false;
     // Before any agent runs: an untrusted agent must never start as a trusted one.
+    yield* Effect.promise(() => this.mediaAllowance.load());
     yield* Effect.promise(() => this.untrusted.start());
     yield* this.#store
       .initialize()

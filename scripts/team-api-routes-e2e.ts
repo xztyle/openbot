@@ -410,6 +410,7 @@ const fakeAgents: TeamApiAgents = {
   },
   untrusted: { view: unused("untrusted.view") },
   saveUntrusted: unused("saveUntrusted"),
+  mediaAllowance: { view: unused("mediaAllowance.view"), save: unused("mediaAllowance.save") },
 };
 
 const mailbox: TeamApiMailbox = {

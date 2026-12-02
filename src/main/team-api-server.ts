@@ -252,6 +252,7 @@ import { routeMcpChat } from "./team-api/route-mcp-chat";
 import { routeMcpOAuth } from "./team-api/route-mcp-oauth";
 import { routeMcpSignIn } from "./team-api/route-mcp-sign-in";
 import { routeMcpSignInApp } from "./team-api/route-mcp-sign-in-app";
+import { routeMediaAllowance } from "./team-api/route-media-allowance";
 import { routeOnePasswordConnector } from "./team-api/route-onepassword-connector";
 import { routeOwnerAway } from "./team-api/route-owner-away";
 import { routePortfolio } from "./team-api/route-portfolio";
@@ -1098,6 +1099,7 @@ export class TeamApiServer {
       if ((await routeTrustControl(context, this.#options.trust)) === "handled") return;
       if ((await routeGuardrails(context, this.#options.guardrails)) === "handled") return;
       if ((await routeUntrustedAgents(context, this.#options.agents)) === "handled") return;
+      if ((await routeMediaAllowance(context, this.#options.agents)) === "handled") return;
       if ((await routeMcpChat(context, this.#options.chatMcp)) === "handled") return;
       if ((await routeMcpOAuth(context, this.#options.mcpOAuth)) === "handled") return;
       return this.#json(response, 404, { error: sourceText("error.team.routeNotFound") });

@@ -14,6 +14,7 @@ import type { AgentSkillCalls } from "../../skills-port";
 import type { AgentTemplatePublishCalls } from "../agent-templates/agent-templates-port";
 import type { BrowserProfileCalls } from "../browser/browser-profiles-port";
 import type { EfficiencyCalls } from "../efficiency/efficiency-port";
+import type { MediaAllowanceCalls } from "../media/media-allowance-port";
 import type { ChatCardCalls } from "../portfolio/WorkspaceChatCard";
 import type { UntrustedCalls } from "../untrusted/untrusted-port";
 import type { AgentChannelDefaultsApi } from "./AgentChannelDefaults";
@@ -113,6 +114,8 @@ export interface ConversationRuntime {
         efficiency?: EfficiencyCalls | undefined;
         /** The trust settings calls of the host (`untrusted-agents-v1`, under `fork-host-v1`). */
         untrusted?: UntrustedCalls | undefined;
+        /** The media allowance calls of the host (`media-allowance-v1`, under `fork-host-v1`). */
+        mediaAllowance?: MediaAllowanceCalls | undefined;
         /** The chat cards of the host (`fork-host-v1`), which an agent posts in its own chat. */
         chatCards?: ChatCardCalls | undefined;
         sessionSettings?:

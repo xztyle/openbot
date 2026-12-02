@@ -57,6 +57,7 @@ import { MCP_CHAT_CODECS } from "./mcp-chat-v1";
 import { MCP_OAUTH_CODECS } from "./mcp-oauth-v1";
 import { MCP_SIGN_IN_APP_CODECS } from "./mcp-sign-in-app-v1";
 import { MCP_SIGN_IN_CODECS } from "./mcp-sign-in-v1";
+import { MEDIA_ALLOWANCE_CODECS } from "./media-allowance-v1";
 import { ONEPASSWORD_CONNECTOR_CODECS } from "./onepassword-connector-v1";
 import { OWNER_AWAY_CODECS } from "./owner-away-v1";
 import { PORTFOLIO_CODECS } from "./portfolio-v1";
@@ -202,6 +203,7 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...GUARDRAILS_CODECS,
   ...AGENT_QUEUES_CODECS,
   ...UNTRUSTED_AGENTS_CODECS,
+  ...MEDIA_ALLOWANCE_CODECS,
 ]);
 
 export function optionalRouteCodec(path: string): OptionalRouteCodec | undefined {

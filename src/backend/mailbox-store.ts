@@ -2254,6 +2254,62 @@ export class MailboxStore {
     return chain;
   }
 
+  /**
+   * The owner's own request that this turn's work comes from: the turn is started by a person's
+   * message, or by a teammate's request that was sent in a turn of such a chain, at any depth (the same
+   * walk as `delegationChain`). Answers the person's messages that started the root turn, the id of the
+   * first, when it was sent, and the agents on the way, nearest first. Null when the chain starts at a
+   * routine, a Motion wake, a mail, a channel or Atelier's own note, or is longer than `limit` hops.
+   */
+  ownerRequestChain(
+    agentId: string,
+    turnId: string,
+    limit = 8,
+  ): { messageId: string; texts: string[]; sentAt: string; agentIds: string[] } | null {
+    const turnIds = this.#sourceTurnIds();
+    const messages = this.#messagesById();
+    const agentIds: string[] = [];
+    const seen = new Set<string>();
+    let current: { agentId: string; turnId: string } | null = { agentId, turnId };
+    for (let hop = 0; current && hop <= limit; hop += 1) {
+      const key = `${current.agentId}\n${current.turnId}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      const starters = this.#state.deliveries
+        .filter(
+          (delivery) =>
+            delivery.recipientAgentId === current?.agentId && delivery.turnId === current.turnId && !delivery.steeredAt,
+        )
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+        .flatMap((delivery) => messages.get(delivery.messageId) ?? []);
+      const first = starters[0];
+      if (!first) return null;
+      const own = (message: StoredMessage) =>
+        message.sender.kind === "user" &&
+        !message.notice &&
+        !message.eventCheck &&
+        !message.channelId &&
+        !message.messaging;
+      // A turn that a person's own message started is theirs, also when teammates' answers waited with it.
+      const ownMessages = starters.filter(own);
+      const firstOwn = ownMessages[0];
+      if (firstOwn) {
+        return {
+          messageId: firstOwn.id,
+          texts: ownMessages.map((message) => message.text),
+          sentAt: firstOwn.createdAt,
+          agentIds,
+        };
+      }
+      const request = this.#delegatingRequest(current.agentId, current.turnId, messages);
+      if (request?.sender.kind !== "agent") return null;
+      agentIds.push(request.sender.agentId);
+      const sourceTurnId = turnIds.get(request.id);
+      current = sourceTurnId ? { agentId: request.sender.agentId, turnId: sourceTurnId } : null;
+    }
+    return null;
+  }
+
   #delegatingRequest(
     agentId: string,
     turnId: string,

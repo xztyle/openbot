@@ -75,7 +75,16 @@ import type { GuardrailsService } from "../guardrails/guardrails-service";
 import type { LoopService } from "../loops/loop-service";
 import type { MailboxStore } from "../mailbox-store";
 import { agentMcpServers } from "../mcp-provider-shapes";
-import { MediaGrants, ownerAskedForMedia, type PaidMediaKind } from "../media/paid-media-approval";
+import type { MediaAllowance, MediaReservation } from "../media/media-allowance";
+import {
+  chainScopeOf,
+  MediaGrants,
+  type MediaSpend,
+  type MediaUnit,
+  ownerAskedForMedia,
+  ownerTextAsksFor,
+  type PaidMediaKind,
+} from "../media/paid-media-approval";
 import { WorkspaceMediaError, workspaceMediaFolder } from "../media/workspace-media";
 import type { MessagingThreads } from "../messaging/messaging-threads";
 import { MESSAGING_OUTBOUND_TOOLS } from "../messaging/messaging-tools";
@@ -88,6 +97,7 @@ import {
   parseMediaRequest,
   runMediaRequest,
   runMinimaxInfoTool,
+  weeklyPlanPercent,
   weeklyPlanSharePercent,
 } from "../minimax/minimax-media";
 import { MINIMAX_KEY_NAME } from "../minimax/minimax-text";
@@ -240,6 +250,27 @@ interface PaidMediaCard {
   /** The trust audit label and the card's technical details, such as `minimax.generate_image`. */
   label: string;
   detail: string;
+  /** What one call uses of an owner request's scope (`unit`, `count`) and of the budgets (`spend`). */
+  unit: MediaUnit;
+  spend: MediaSpend;
+  /** The card's reason when the agent's standing budget is used up. */
+  overBudgetReason: string;
+}
+
+/** How a paid media call was covered, for the trust log. `card`: the owner answered a card. */
+interface MediaCover {
+  decision: "approved" | "allowed" | "decline" | "cancel";
+  reservation: MediaReservation | null;
+  /** A plain line for the trust log about the permission that covered it; empty for a card or the owner's own words. */
+  note: string;
+}
+
+/** A paid media card that waits for the owner. */
+interface PendingMediaCard {
+  agentId: string;
+  card: PaidMediaCard;
+  /** Set when a standing permission answered the card. */
+  cover?: MediaCover;
 }
 
 /** How long the plan card of `acknowledge_request` waits before the host presses its start button. */
@@ -423,6 +454,8 @@ export interface OpenBotToolRouterOptions {
   ownerText?: ((agentId: string, text: string) => void) | null | undefined;
   /** The human version of a Motion page link, which `share_preview` draws. */
   motionPreview?: MotionPagePreview | null | undefined;
+  /** The owner's standing permission for paid media and the scope of their requests. */
+  mediaAllowance?: MediaAllowance | null | undefined;
   /** The trust policy and audit trail; null where nothing enforces one. */
   trust?: TrustService | null | undefined;
   /** The guardrails: the injection monitor and money approval expiry. Null where none run. */
@@ -540,6 +573,10 @@ export class OpenBotToolRouter {
   readonly #untrusted: UntrustedAgents | null;
   /** The rest of each set of paid media generations (MiniMax, Google Flow) that the owner approved. */
   readonly #mediaGrants = new MediaGrants();
+  /** The owner's standing permission and request scopes for paid media; null where none is kept. */
+  readonly #mediaAllowance: MediaAllowance | null;
+  /** The paid media cards that wait for the owner, by request id. */
+  readonly #pendingMedia = new Map<string | number, PendingMediaCard>();
   readonly #googleFlow: GoogleFlowCli | null;
 
   constructor(options: OpenBotToolRouterOptions) {
@@ -549,6 +586,8 @@ export class OpenBotToolRouter {
       capturedSteps: options.capturedSteps ?? (() => Effect.succeed(null)),
     });
     this.#store = options.store;
+    this.#mediaAllowance = options.mediaAllowance ?? null;
+    this.#mediaAllowance?.onEnabled((agentId) => this.#answerPendingMedia(agentId));
     this.#mailbox = options.mailbox;
     this.#mailboxSync = options.mailboxSync;
     this.#conversation = options.conversation;
@@ -1113,13 +1152,13 @@ export class OpenBotToolRouter {
           : "The reference pictures could not be read. Check the paths and retry.",
       );
     const label = `minimax.${params.tool}`;
-    const record = (outcome: "approved" | "declined" | "allowed", answeredByOwner: boolean) =>
+    const record = (outcome: "approved" | "declined" | "allowed", answeredByOwner: boolean, note = "") =>
       this.#trust?.recordMedia({
         agentId,
         threadId: params.threadId,
         turnId: params.turnId,
         label,
-        summary: `${media.purpose} · ${media.detail}`,
+        summary: `${media.purpose} · ${media.detail}${note ? ` · ${note}` : ""}`,
         amount: media.costUsd,
         outcome,
         answeredByOwner,
@@ -1127,7 +1166,7 @@ export class OpenBotToolRouter {
     const total = (media.costUsd / media.count) * media.batch;
     const usd = total.toFixed(2);
     const share = weeklyPlanSharePercent(total);
-    const decision = yield* this.#paidMediaApproval(client, request, params, agentId, {
+    const cover = yield* this.#paidMediaApproval(client, request, params, agentId, {
       kind: media.kind,
       set: `minimax:${media.kind}`,
       count: media.count,
@@ -1140,9 +1179,13 @@ export class OpenBotToolRouter {
           ? sourceText("status.agent.mediaCard.costShare", { usd, share })
           : sourceText("status.agent.mediaCard.cost", { usd }),
       reason: sourceText("status.agent.mediaCard.reason"),
+      overBudgetReason: sourceText("status.agent.mediaCard.reasonOverBudget"),
       label,
       detail: media.detail,
+      unit: media.kind,
+      spend: { flowCredits: 0, minimaxPercent: weeklyPlanPercent(media.costUsd) },
     });
+    const decision = cover.decision;
     if (decision !== "approved" && decision !== "allowed") {
       record("declined", decision === "decline");
       return openBotToolFailure(
@@ -1168,6 +1211,7 @@ export class OpenBotToolRouter {
       }),
     );
     if (Result.isFailure(run)) {
+      cover.reservation?.refund();
       const cause = run.failure;
       logger.warn("A MiniMax generation failed.", {
         tool: params.tool,
@@ -1180,7 +1224,8 @@ export class OpenBotToolRouter {
           : "MiniMax did not make it. Try again later.",
       );
     }
-    record(outcome, outcome === "approved");
+    cover.reservation?.settle();
+    record(outcome, outcome === "approved", cover.note);
     const paths = run.success;
     const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
     const attached = yield* Effect.result(this.#attachments.attachFiles(agentId, params, paths, messageId));
@@ -1196,10 +1241,14 @@ export class OpenBotToolRouter {
   });
 
   /**
-   * The owner's approval of one paid media call (docs/approvals.md, "Media generation"): `allowed` when
-   * the owner asked for it in the message that started the turn or an approved set still covers it,
-   * else an owner-only card: `approved` on a yes (the rest of the set is kept for 3 hours), and the
-   * answer otherwise. Routines, teammates, Motion wakes and mails never count as the owner asking.
+   * The owner's approval of one paid media call (docs/approvals.md, "Media generation"). It runs with
+   * no card (`allowed`) when:
+   * 1. the owner asked for it in the message that started the turn, or an approved set still covers it;
+   * 2. the turn belongs to the owner's request chain (a person's own message, passed on from agent to
+   *    agent) that asked for this kind of media, and the request's scope still covers it;
+   * 3. the owner turned on the agent's standing permission and the call fits its budget.
+   * Otherwise an owner-only card: `approved` on a yes (the rest of the set is kept for 3 hours), and
+   * the answer otherwise. Routines, Motion wakes and mails alone never count as the owner asking.
    */
   readonly #paidMediaApproval = Effect.fn("OpenBotToolRouter.paidMediaApproval")(function* (
     this: OpenBotToolRouter,
@@ -1214,36 +1263,139 @@ export class OpenBotToolRouter {
       notice: context.notice !== undefined || context.eventCheck !== undefined,
       text: context.delivery.text,
     }));
-    if (ownerAskedForMedia(card.kind, card.ownerAsked, starters)) return "allowed" as const;
-    if (this.#mediaGrants.consume(agentId, card.set, card.count)) return "allowed" as const;
+    const allowed = (note: string, reservation: MediaReservation | null = null): MediaCover => ({
+      decision: "allowed",
+      reservation,
+      note,
+    });
+    if (ownerAskedForMedia(card.kind, card.ownerAsked, starters)) return allowed("");
+    if (this.#mediaGrants.consume(agentId, card.set, card.count)) return allowed("");
+    const chain = this.#coveredByOwnerRequest(agentId, params.turnId, card);
+    if (chain) return chain;
+    const standing = this.#mediaAllowance?.reserveStanding(agentId, card.spend);
+    if (standing && standing !== "off" && standing !== "over")
+      return allowed(sourceText("status.agent.mediaCard.noteStanding"), standing);
     const command = trustCardText({
       purpose: { text: card.purpose, by: "agent" },
       action: [card.action],
       amount: card.amount,
       details: `${card.label}: ${card.detail}`,
     });
-    const answer = yield* this.#attention.awaitToolApproval(
-      client,
-      request,
-      {
-        requestId: request.id,
-        agentId,
-        threadId: this.#conversation.publicThreadId(agentId, params.threadId),
-        turnId: params.turnId,
-        kind: "permissions",
-        command,
-        cwd: null,
-        reason: card.reason,
-        grantRoot: null,
-        permissions: null,
-      },
-      // Money is the owner's: no manager and no full access answers it.
-      { ownerOnly: true },
-    );
-    if (answer !== "accept") return answer;
+    const pending: PendingMediaCard = { agentId, card };
+    this.#pendingMedia.set(request.id, pending);
+    const answer = yield* this.#attention
+      .awaitToolApproval(
+        client,
+        request,
+        {
+          requestId: request.id,
+          agentId,
+          threadId: this.#conversation.publicThreadId(agentId, params.threadId),
+          turnId: params.turnId,
+          kind: "permissions",
+          command,
+          cwd: null,
+          // One sentence a line, so each reader sees each one in their own language. A yes covers the
+          // rest of the set the agent described, which the owner could miss on the action line alone.
+          reason: [
+            standing === "over" ? card.overBudgetReason : card.reason,
+            card.batch > card.count
+              ? sourceText("status.agent.mediaCard.setRest", { count: card.batch - card.count })
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          grantRoot: null,
+          permissions: null,
+        },
+        // Money is the owner's: no manager and no full access answers it.
+        { ownerOnly: true },
+      )
+      .pipe(Effect.ensuring(Effect.sync(() => this.#pendingMedia.delete(request.id))));
+    // A standing permission that the owner turned on while the card waited answered it.
+    if (pending.cover) return pending.cover;
+    if (answer !== "accept") return { decision: answer, reservation: null, note: "" } satisfies MediaCover;
     this.#mediaGrants.grant(agentId, card.set, card.batch - card.count);
-    return "approved" as const;
+    return { decision: "approved", reservation: null, note: "" } satisfies MediaCover;
   });
+
+  /**
+   * Whether the owner's request chain covers this call: the turn comes, through any number of
+   * teammates' requests, from a person's own message that asked for this kind of media. The request
+   * sets the scope (such as 4 videos, and the pictures and longer clips they need, inside a credit cap)
+   * and a time window; what is used comes off it, and once it is used the card comes back.
+   */
+  #coveredByOwnerRequest(agentId: string, turnId: string, card: PaidMediaCard): MediaCover | null {
+    const allowance = this.#mediaAllowance;
+    if (!allowance) return null;
+    const root = this.#mailbox.ownerRequestChain(agentId, turnId);
+    if (!root || root.agentIds.length === 0) return null;
+    const unitKind: PaidMediaKind = card.unit === "extra" ? "video" : card.unit;
+    const asked =
+      ownerTextAsksFor(unitKind, root.texts) || (card.unit === "image" && ownerTextAsksFor("video", root.texts));
+    if (!asked) return null;
+    const sentAt = Date.parse(root.sentAt);
+    const scope = allowance.chain(root.messageId, () =>
+      chainScopeOf(root.texts, Math.max(1, card.batch), Number.isFinite(sentAt) ? sentAt : Date.now()),
+    );
+    if (!scope) return null;
+    const reservation = allowance.reserveChain(root.messageId, card.unit, card.count, card.spend);
+    if (!reservation) return null;
+    const names = [agentId, ...root.agentIds].map(
+      (id) => this.#store.list().find((agent) => agent.id === id)?.name ?? id,
+    );
+    logger.info("A paid media call runs under the owner's request.", {
+      agentId,
+      unit: card.unit,
+      request: root.texts.at(-1)?.slice(0, 80),
+      rootMessageId: root.messageId,
+      hops: root.agentIds.length,
+    });
+    const asking = (root.texts.at(-1) ?? "").replace(/\s+/gu, " ").trim().slice(0, 120);
+    return {
+      decision: "allowed",
+      reservation,
+      note: sourceText("status.agent.mediaCard.noteChain", {
+        request: asking,
+        agents: names.reverse().join(" > "),
+      }),
+    };
+  }
+
+  /**
+   * The owner just turned on an agent's standing permission: the media cards that wait for that agent
+   * and fit its budget are answered yes now, one after the other, as if the permission had been on.
+   */
+  #answerPendingMedia(agentId: string): void {
+    const allowance = this.#mediaAllowance;
+    if (!allowance) return;
+    for (const [requestId, pending] of [...this.#pendingMedia]) {
+      if (pending.agentId !== agentId || pending.cover) continue;
+      const reservation = allowance.reserveStanding(agentId, pending.card.spend);
+      if (reservation === "off" || reservation === "over") continue;
+      pending.cover = {
+        decision: "allowed",
+        reservation,
+        note: sourceText("status.agent.mediaCard.noteStanding"),
+      };
+      Effect.runFork(
+        this.#attention.respondToApproval({ requestId, decision: "accept" }).pipe(
+          Effect.catch(() =>
+            Effect.sync(() => {
+              pending.cover = undefined;
+              reservation.refund();
+            }),
+          ),
+          Effect.catchDefect(() =>
+            Effect.sync(() => {
+              pending.cover = undefined;
+              reservation.refund();
+            }),
+          ),
+        ),
+      );
+    }
+  }
 
   /**
    * A Google Flow tool (`src/backend/google-flow`). The free ones run at once. A paid one (pictures,
@@ -1306,6 +1458,8 @@ export class OpenBotToolRouter {
     return yield* Effect.gen({ self: this }, function* () {
       const label = `google-flow.${params.tool}`;
       let outcome: "approved" | "allowed" = "allowed";
+      // How the call was covered; a holder, since the closures below read it after the approval.
+      const covered: { cover: MediaCover | null } = { cover: null };
       const record = (result: "approved" | "declined" | "allowed", answeredByOwner: boolean, credits: number) =>
         paid &&
         this.#trust?.recordMedia({
@@ -1313,7 +1467,7 @@ export class OpenBotToolRouter {
           threadId: params.threadId,
           turnId: params.turnId,
           label,
-          summary: `${paid.purpose} · ${paid.detail}`,
+          summary: `${paid.purpose} · ${paid.detail}${covered.cover?.note ? ` · ${covered.cover.note}` : ""}`,
           amount: credits,
           currency: "CREDITS",
           platform: "google-flow",
@@ -1334,7 +1488,7 @@ export class OpenBotToolRouter {
                     credits: perCall * paid.batch,
                   },
                 );
-        const decision = yield* this.#paidMediaApproval(client, request, params, agentId, {
+        const cover = yield* this.#paidMediaApproval(client, request, params, agentId, {
           kind: paid.kind,
           set: `flow:${paid.tool}`,
           count: paid.count,
@@ -1344,9 +1498,14 @@ export class OpenBotToolRouter {
           action,
           amount,
           reason: sourceText("status.agent.flowCard.reason"),
+          overBudgetReason: sourceText("status.agent.flowCard.reasonOverBudget"),
           label,
           detail: paid.detail,
+          unit: paid.action === "extend" || paid.action === "upscale" ? "extra" : paid.kind,
+          spend: { flowCredits: paid.maxCredits, minimaxPercent: 0 },
         });
+        covered.cover = cover;
+        const decision = cover.decision;
         if (decision !== "approved" && decision !== "allowed") {
           record("declined", decision === "decline", 0);
           return openBotToolFailure(
@@ -1370,9 +1529,11 @@ export class OpenBotToolRouter {
             agentId,
             message: cause instanceof Error ? redactText(cause.message).slice(0, 300) : "unknown",
           });
+        covered.cover?.reservation?.refund();
         return correctable(cause);
       }
       const done = run.success;
+      covered.cover?.reservation?.settle(done.credits);
       record(outcome, outcome === "approved", done.credits ?? paid?.maxCredits ?? 0);
       const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
       const attached = yield* Effect.result(this.#attachments.attachFiles(agentId, params, done.files, messageId));

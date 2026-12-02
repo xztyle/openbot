@@ -414,6 +414,25 @@ export const messages = defineMessages("agentSettings", {
   "agentSettings.memory.forgetConsequence": "The agent loses these memories. You cannot undo this.",
   "agentSettings.history.loading": "Loading the history",
   "agentSettings.channels.focusDescription": "What it takes care of in channels. Others leave that to it.",
+  "agentSettings.media.title": "Pictures, video and audio",
+  "agentSettings.media.description":
+    "Making pictures, videos and voice spends your Google Flow credits or your MiniMax plan.",
+  "agentSettings.media.allow": "Generate images, video and audio without asking me",
+  "agentSettings.media.allowHint":
+    "Off: the agent asks you on a card each time. On: it makes them by itself, up to the limits below. Over a limit, it asks you again.",
+  "agentSettings.media.flowCredits": "Flow credits a day",
+  "agentSettings.media.flowCreditsHint":
+    "The most Google Flow credits this agent may use in 24 hours with no question.",
+  "agentSettings.media.flowCreditsCount": "{count} credits",
+  "agentSettings.media.minimax": "MiniMax plan a week",
+  "agentSettings.media.minimaxHint":
+    "The most of your MiniMax weekly allowance this agent may use in 7 days with no question.",
+  "agentSettings.media.minimaxPercent": "{count}% of the week",
+  "agentSettings.media.used":
+    "Used so far: {credits} Flow credits in the last 24 hours, {percent}% of the MiniMax week.",
+  "agentSettings.media.ownerOnly": "Only the owner can change this.",
+  "agentSettings.media.loadFailed": "Could not load this setting.",
+  "agentSettings.media.saveFailed": "Could not save this setting.",
   "agentSettings.trust.title": "Trust and access",
   "agentSettings.trust.description":
     "Choose whether this agent works like the others or only does the tasks you give it.",

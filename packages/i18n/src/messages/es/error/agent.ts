@@ -161,6 +161,8 @@ export const messages = {
     "Un agente con acceso restringido solo funciona con Claude o Codex. Elige uno de ellos en sus ajustes.",
   "error.agent.untrustedNeedsJail":
     "Un agente con acceso restringido solo funciona en un servidor que aísla a sus agentes.",
+  "error.agent.mediaAllowanceOwnerOnly":
+    "Solo el propietario puede dejar que un agente cree imágenes, vídeo y audio sin preguntar.",
   "error.agent.untrustedOwnerOnly": "Solo el propietario puede cambiar la confianza de un agente y lo que puede hacer.",
   "error.agent.untrustedApprover":
     "Un agente que aprueba por un agente restringido también debe tener acceso restringido.",

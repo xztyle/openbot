@@ -112,6 +112,14 @@ export const messages = {
     "unos {usd} USD, más o menos el {share}% del cupo semanal de MiniMax, mientras le quede cupo",
   "status.agent.mediaCard.reason":
     "Crear imágenes, vídeos o voz cuesta dinero de tu plan MiniMax. No lo pediste en tu mensaje, así que el agente pregunta antes. Sí: los crea ahora. No: no crea nada.",
+  "status.agent.mediaCard.reasonOverBudget":
+    "Dejaste que este agente cree imágenes, vídeos y voz sin preguntarte, hasta un límite de MiniMax. Ese límite ya se ha usado, así que pregunta antes. Sí: los crea ahora. No: no crea nada.",
+  "status.agent.mediaCard.setRest":
+    "Un Sí cubre además las {count} siguientes de este conjunto durante 3 horas, sin otra tarjeta.",
+  "status.agent.mediaCard.noteStanding": "Permitido por el permiso permanente del dueño para este agente",
+  "status.agent.mediaCard.noteChain": 'Cubierto por la petición del dueño "{request}", pasada por {agents}',
+  "status.agent.flowCard.reasonOverBudget":
+    "Dejaste que este agente cree imágenes y vídeos sin preguntarte, hasta un límite diario de créditos de Flow. Ese límite ya se ha usado por hoy, así que pregunta antes. Sí: los crea ahora. No: no crea nada.",
   "status.agent.flowCard.image": {
     one: "Crear {count} imagen con Google Flow",
     other: "Crear {count} imágenes con Google Flow",

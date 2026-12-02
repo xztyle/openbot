@@ -203,6 +203,8 @@ export type TeamApiAgents = TeamApiAgentMethods & {
   /** untrusted-agents-v1 (`fork-host-v1`): the trust settings of an agent and its drafts. */
   untrusted: Pick<UntrustedAgents, "view">;
   saveUntrusted: AgentService["saveUntrusted"];
+  /** media-allowance-v1 (`fork-host-v1`): the owner's standing permission for paid media, per agent. */
+  mediaAllowance: Pick<AgentService["mediaAllowance"], "view" | "save">;
   /** workspace-loops-v1 (`fork-host-v1`): the loops of each space. */
   loops?: Pick<LoopService, "board" | "apply">;
   /** workspace-insight-v1 (`fork-host-v1`): goals, money, costs, the briefing and the timeline of a request. */

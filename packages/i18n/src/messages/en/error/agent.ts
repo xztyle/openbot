@@ -152,6 +152,7 @@ export const messages = defineMessages("error.agent", {
   "error.agent.untrustedProvider":
     "An agent with restricted access runs only on Claude or Codex. Choose one of them in its settings.",
   "error.agent.untrustedNeedsJail": "An agent with restricted access runs only on a server that isolates its agents.",
+  "error.agent.mediaAllowanceOwnerOnly": "Only the owner can let an agent make images, video and audio without asking.",
   "error.agent.untrustedOwnerOnly": "Only the owner can change who an agent trusts and what it may do.",
   "error.agent.untrustedApprover": "An agent that approves for a restricted agent must have restricted access itself.",
   "error.agent.untrustedApproverInUse":

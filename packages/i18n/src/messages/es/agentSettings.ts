@@ -441,6 +441,25 @@ export const messages = {
   "agentSettings.memory.forgetConsequence": "El agente pierde estas memorias. No se puede deshacer.",
   "agentSettings.history.loading": "Cargando el historial",
   "agentSettings.channels.focusDescription": "De qué se ocupa en los canales. Los demás le dejan eso a él.",
+  "agentSettings.media.title": "Imágenes, vídeo y audio",
+  "agentSettings.media.description":
+    "Crear imágenes, vídeos y voz gasta tus créditos de Google Flow o tu plan de MiniMax.",
+  "agentSettings.media.allow": "Generar imágenes, vídeo y audio sin preguntarme",
+  "agentSettings.media.allowHint":
+    "Desactivado: el agente te pregunta con una tarjeta cada vez. Activado: los crea por su cuenta, hasta los límites de abajo. Si se pasa de un límite, vuelve a preguntarte.",
+  "agentSettings.media.flowCredits": "Créditos de Flow al día",
+  "agentSettings.media.flowCreditsHint":
+    "Lo máximo de créditos de Google Flow que este agente puede usar en 24 horas sin preguntar.",
+  "agentSettings.media.flowCreditsCount": "{count} créditos",
+  "agentSettings.media.minimax": "Plan de MiniMax a la semana",
+  "agentSettings.media.minimaxHint":
+    "Lo máximo de tu cupo semanal de MiniMax que este agente puede usar en 7 días sin preguntar.",
+  "agentSettings.media.minimaxPercent": "{count}% de la semana",
+  "agentSettings.media.used":
+    "Usado hasta ahora: {credits} créditos de Flow en las últimas 24 horas, {percent}% de la semana de MiniMax.",
+  "agentSettings.media.ownerOnly": "Solo el propietario puede cambiar esto.",
+  "agentSettings.media.loadFailed": "No se pudo cargar este ajuste.",
+  "agentSettings.media.saveFailed": "No se pudo guardar este ajuste.",
   "agentSettings.trust.title": "Confianza y acceso",
   "agentSettings.trust.description":
     "Elige si este agente trabaja como los demás o solo hace las tareas que tú le das.",

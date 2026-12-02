@@ -83,12 +83,14 @@ function readBody(text: string): MiniMaxBody {
 
 /** What a fake model call passes to the tool. `__tool` names it. */
 interface MediaArgs {
-  __tool: "generate_image" | "generate_video" | "generate_speech" | "list_voices" | "minimax_quota";
+  __tool: "generate_image" | "generate_video" | "generate_speech" | "list_voices" | "minimax_quota" | "send_message";
   prompt?: string;
   text?: string;
   purpose?: string;
   ownerAsked?: boolean;
   count?: number;
+  recipientAgentIds?: string[];
+  expectsReply?: boolean;
   batch?: number;
   durationSeconds?: number;
   [option: string]: unknown;
@@ -213,6 +215,18 @@ const finish = (threadId, turnId) => {
   write({ method: "item/completed", params: { threadId, turnId, item } });
   write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
 };
+// One tool call at a time; the next one starts when the result of the last one comes back.
+const next = (threadId, turnId, queue) => {
+  if (queue.length === 0) return finish(threadId, turnId);
+  const { __tool, ...args } = queue[0];
+  const id = "tool-" + turnId + "-" + queue.length;
+  waiting.set(id, { threadId, turnId, queue: queue.slice(1) });
+  write({
+    id,
+    method: "item/tool/call",
+    params: { threadId, turnId, callId: "call-" + id, namespace: "openbot", tool: "tool_call", arguments: { name: "openbot." + __tool, arguments: args } },
+  });
+};
 const answer = (message) => {
   const params = message.params || {};
   switch (message.method) {
@@ -236,14 +250,8 @@ const answer = (message) => {
       write({ method: "turn/started", params: { threadId: params.threadId, turn: { id: turnId } } });
       const match = text.includes(${JSON.stringify(CALL_MARK)}) ? /<<ARGS([\\s\\S]*?)ARGS>>/.exec(text) : null;
       if (!match) return setTimeout(() => finish(params.threadId, turnId), 20);
-      const id = "tool-" + turnId;
-      waiting.set(id, { threadId: params.threadId, turnId });
-      const { __tool, ...args } = JSON.parse(match[1]);
-      return write({
-        id,
-        method: "item/tool/call",
-        params: { threadId: params.threadId, turnId, callId: "call-" + turnId, namespace: "openbot", tool: "tool_call", arguments: { name: "openbot." + __tool, arguments: args } },
-      });
+      const parsed = JSON.parse(match[1]);
+      return next(params.threadId, turnId, Array.isArray(parsed) ? parsed : [parsed]);
     }
     case "turn/interrupt": {
       write({ id: message.id, result: {} });
@@ -267,7 +275,7 @@ process.stdin.on("data", (chunk) => {
         const turn = waiting.get(message.id);
         waiting.delete(message.id);
         log({ turnId: turn.turnId, result: message.result ?? null, error: message.error ?? null });
-        finish(turn.threadId, turn.turnId);
+        next(turn.threadId, turn.turnId, turn.queue);
       }
     }
     newline = buffer.indexOf("\\n");
@@ -364,11 +372,25 @@ const events: AgentEvent[] = [];
 agents.on("event", (event) => events.push(event));
 
 /** What the owner does with each card while a call runs. */
-let cardAnswer: "accept" | "decline" = "decline";
+let cardAnswer: "accept" | "decline" | "turn-on" | "turn-on-small" = "decline";
+/** The agent whose standing permission the owner turns on while a card waits ("turn-on" modes). */
+let turnOnFor = "";
 const cards: { command: string; reason: string }[] = [];
 agents.on("event", (event) => {
   if (event.type !== "approval") return;
   cards.push({ command: event.approval.command ?? "", reason: event.approval.reason ?? "" });
+  if (cardAnswer === "turn-on" || cardAnswer === "turn-on-small") {
+    // The owner switches the permission on while the card waits: the host answers what fits the budget.
+    agents.mediaAllowance.save({
+      agentId: turnOnFor,
+      enabled: true,
+      flowCreditsPerDay: 100,
+      minimaxWeeklyPercent: cardAnswer === "turn-on" ? 15 : 1,
+    });
+    if (cardAnswer === "turn-on") return;
+    void runCauseEffect(agents.respondToApproval({ requestId: event.approval.requestId, decision: "decline" }));
+    return;
+  }
   void runCauseEffect(agents.respondToApproval({ requestId: event.approval.requestId, decision: cardAnswer }));
 });
 
@@ -376,7 +398,11 @@ async function call(name: string, agentId: string, text: string, args: MediaArgs
   const cardsBefore = cards.length;
   const minimaxBefore = minimaxCalls.length;
   const receipt = await runCauseEffect(
-    agents.sendMessage({ agentId, text: `${text} ${CALL_MARK} <<ARGS${JSON.stringify(args)}ARGS>>` }),
+    // A literal ARGS>> inside the arguments (a message that carries another call) is written as \u003e.
+    agents.sendMessage({
+      agentId,
+      text: `${text} ${CALL_MARK} <<ARGS${JSON.stringify(args).replaceAll("ARGS>>", "ARGS\\u003e\\u003e")}ARGS>>`,
+    }),
   );
   const deliveryId = receipt.deliveries[0]?.id;
   assert.ok(deliveryId, `${name}: no delivery`);
@@ -855,6 +881,264 @@ try {
   pass(
     "Options do not change the rule: a voice the owner did not ask for raises a card",
     speechNotAsked.card && cards.length === routineRefs + 1,
+  );
+
+  // 10. The owner's standing permission for an agent (docs/approvals.md, "Media generation").
+  const offView = agents.mediaAllowance.view(agent.id);
+  pass(
+    "The standing permission is off by default, with 100 Flow credits a day and 15% of the MiniMax week",
+    !offView.settings.enabled &&
+      offView.settings.flowCreditsPerDay === 100 &&
+      offView.settings.minimaxWeeklyPercent === 15,
+  );
+  cardAnswer = "decline";
+  const stillAsks = await call("standing off", agent.id, "Prepare the menu for Friday.", image());
+  pass("With the permission off the card appears as before", stillAsks.card && stillAsks.minimaxCalls === 0);
+
+  // Stale cards: the owner turns it on while a card waits, and the card is answered by the host.
+  turnOnFor = agent.id;
+  cardAnswer = "turn-on";
+  const cardsBeforeStale = cards.length;
+  const stale = await call("card waits, owner turns it on", agent.id, "Prepare the menu for Friday.", image());
+  pass(
+    "Turning the permission on answers the waiting card that fits the budget, and the image is made",
+    cards.length === cardsBeforeStale + 1 && stale.success === true && stale.minimaxCalls === 1,
+    stale.text,
+  );
+  const allowanceUsed = agents.mediaAllowance.view(agent.id).usage.minimaxPercent;
+  pass("The waiting card used the budget", allowanceUsed > 0, String(allowanceUsed));
+  cardAnswer = "decline";
+  const standing = await call("standing on", agent.id, "Prepare the menu for Friday.", image());
+  pass(
+    "With the permission on, an image inside the budget runs with no card",
+    !standing.card && standing.success === true && standing.minimaxCalls === 1,
+    standing.text,
+  );
+  pass(
+    "The standing generation counts against the budget",
+    agents.mediaAllowance.view(agent.id).usage.minimaxPercent >= allowanceUsed,
+  );
+  const standingVideo = await call("standing video", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_video",
+    prompt: "A slow pan over the menu.",
+    purpose: "Menu pan",
+    ownerAsked: false,
+    durationSeconds: 6,
+  });
+  pass(
+    "A video inside the budget runs with no card too",
+    !standingVideo.card && standingVideo.success === true,
+    standingVideo.text,
+  );
+  // Over budget: the card comes back and says the limit is used up.
+  agents.mediaAllowance.save({ ...agents.mediaAllowance.settings(agent.id), minimaxWeeklyPercent: 1 });
+  const over = await call("standing over budget", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_video",
+    prompt: "A long sequence of the menu.",
+    purpose: "Long sequence",
+    ownerAsked: false,
+    durationSeconds: 15,
+    firstFrameImage: "media/first.jpg",
+  });
+  pass(
+    "Over the budget the card returns and says the limit is used up",
+    over.card && over.minimaxCalls === 0 && cards.at(-1)?.reason.includes("limit is used up") === true,
+    cards.at(-1)?.reason,
+  );
+  // A waiting card that does not fit the budget is not answered when the permission is turned on again.
+  agents.mediaAllowance.save({ ...agents.mediaAllowance.settings(agent.id), enabled: false });
+  cardAnswer = "turn-on-small";
+  const notFitting = await call("waiting card over budget", agent.id, "Prepare the menu for Friday.", {
+    __tool: "generate_video",
+    prompt: "A long sequence of the menu.",
+    purpose: "Long sequence",
+    ownerAsked: false,
+    durationSeconds: 15,
+    firstFrameImage: "media/first.jpg",
+  });
+  pass(
+    "Turning it on does not answer a waiting card that is over the budget",
+    notFitting.card && notFitting.minimaxCalls === 0 && notFitting.success === false,
+  );
+  agents.mediaAllowance.save({ ...agents.mediaAllowance.settings(agent.id), enabled: false });
+  cardAnswer = "decline";
+  const offAgain = await call("standing off again", agent.id, "Prepare the menu for Friday.", image());
+  pass("Turned off, the agent asks again", offAgain.card && offAgain.minimaxCalls === 0);
+
+  // Only the owner changes it: the Team API route answers 403 to an admin and saves for the owner.
+  const { routeMediaAllowance } = await import("../src/main/team-api/route-media-allowance");
+  const { HttpError } = await import("../src/main/team-api/http-error");
+  const { MEDIA_ALLOWANCE_ROUTES } = await import("@openbot/contracts/team-protocol/media-allowance-v1");
+  const route = createServer((request, response) => {
+    void (async () => {
+      const role = request.headers["x-role"] === "owner" ? "owner" : "admin";
+      const context = {
+        request,
+        response,
+        method: request.method ?? "GET",
+        url: new URL(request.url ?? "/", "http://localhost"),
+        capabilities: new Set(["fork-host-v1"]),
+        member: { id: role, role, username: role, name: role },
+        json: (status: number, value: object | null) => {
+          response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+          return "handled" as const;
+        },
+      };
+      try {
+        await routeMediaAllowance(
+          // biome-ignore lint/nursery/noUnsafeTypeAssertion: the route reads only these fields of its context.
+          context as never,
+          // biome-ignore lint/nursery/noUnsafeTypeAssertion: the route reads only these fields of its agents.
+          { mediaAllowance: agents.mediaAllowance, listAgents: () => agents.listAgents() } as never,
+        );
+      } catch (error) {
+        const status = error instanceof HttpError ? error.status : 500;
+        response.writeHead(status).end(JSON.stringify({ error: String(error) }));
+      }
+    })();
+  });
+  await new Promise<void>((done) => route.listen(0, "127.0.0.1", done));
+  const routeAddress = route.address();
+  const routePort = routeAddress && typeof routeAddress === "object" ? routeAddress.port : 0;
+  const ask = async (path: string, role: string, body: unknown) => {
+    const answer = await fetch(`http://127.0.0.1:${routePort}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-role": role },
+      body: JSON.stringify(body),
+    });
+    return { status: answer.status, body: await answer.text() };
+  };
+  const wanted = { agentId: agent.id, enabled: true, flowCreditsPerDay: 250, minimaxWeeklyPercent: 25 };
+  const byAdmin = await ask(MEDIA_ALLOWANCE_ROUTES.save, "admin", { settings: wanted });
+  pass(
+    "An admin cannot turn it on (403) and nothing changes",
+    byAdmin.status === 403 && !agents.mediaAllowance.settings(agent.id).enabled,
+    byAdmin.body,
+  );
+  const adminRead = await ask(MEDIA_ALLOWANCE_ROUTES.get, "admin", { agentId: agent.id });
+  pass("An admin can read it", adminRead.status === 200 && adminRead.body.includes('"enabled":false'), adminRead.body);
+  const byOwner = await ask(MEDIA_ALLOWANCE_ROUTES.save, "owner", { settings: wanted });
+  pass(
+    "The owner turns it on with their own budget",
+    byOwner.status === 200 &&
+      agents.mediaAllowance.settings(agent.id).enabled &&
+      agents.mediaAllowance.settings(agent.id).flowCreditsPerDay === 250 &&
+      agents.mediaAllowance.settings(agent.id).minimaxWeeklyPercent === 25,
+    byOwner.body,
+  );
+  route.close();
+  agents.mediaAllowance.save({ ...agents.mediaAllowance.settings(agent.id), enabled: false });
+
+  // 11. The owner's request chain: the owner asks one agent, who passes the work on to a teammate.
+  const { statedCount, chainScopeOf } = await import("../src/backend/media/paid-media-approval");
+  pass(
+    "The owner's number is read from the words, the last message wins",
+    statedCount("video", ["Hazme los otros dos videos", "perdon, los otros 4 videos"]) === 4 &&
+      statedCount("video", ["make 3 videos"]) === 3 &&
+      statedCount("video", ["Hazme un video"]) === 1 &&
+      statedCount("video", ["Hazme videos"]) === null &&
+      chainScopeOf(["Hazme 4 videos"], 1, 0)?.video === 4 &&
+      chainScopeOf(["Prepara el menu"], 1, 0) === null,
+  );
+  const director = await runCauseEffect(
+    agents.createAgent({
+      name: "Director",
+      description: "Delegates the ads.",
+      avatarSeed: "director",
+      avatarHue: null,
+      initialMessage: "Hello.",
+    }),
+  );
+  const producer = await runCauseEffect(
+    agents.createAgent({
+      name: "Producer",
+      description: "Makes the videos.",
+      avatarSeed: "producer",
+      avatarHue: null,
+      initialMessage: "Hello.",
+    }),
+  );
+  for (const created of [director, producer])
+    await waitFor("the first chat turn to end", () =>
+      agents
+        .listQueue(created.id)
+        .deliveries.every((delivery) => !["queued", "starting", "running"].includes(delivery.status)),
+    );
+  const videoArgs = (purpose: string, extra: Partial<MediaArgs> = {}): MediaArgs => ({
+    __tool: "generate_video",
+    prompt: "The apple turns slowly on the table.",
+    purpose,
+    ownerAsked: true,
+    durationSeconds: 6,
+    ...extra,
+  });
+  /** The owner writes to the Director, who sends the Producer a request that makes `calls` in one turn. */
+  async function delegated(name: string, ownerText: string, calls: MediaArgs[]) {
+    const cardsBefore = cards.length;
+    const minimaxBefore = minimaxCalls.length;
+    const logsBefore = toolLogs().length;
+    const relay = await call(`${name}: owner to Director`, director.id, ownerText, {
+      __tool: "send_message",
+      recipientAgentIds: [producer.id],
+      text: `Hazlo ${CALL_MARK} <<ARGS${JSON.stringify(calls)}ARGS>>`,
+      expectsReply: true,
+    });
+    assert.ok(relay.success, `${name}: the Director's message failed: ${relay.text}`);
+    const results = await waitFor(`${name}: the Producer's calls`, () => {
+      const fresh = toolLogs().slice(logsBefore + 1);
+      return fresh.length >= calls.length ? fresh : null;
+    });
+    await waitFor(`${name}: the Producer's turn to end`, () =>
+      agents
+        .listQueue(producer.id)
+        .deliveries.every((delivery) => !["queued", "starting", "running"].includes(delivery.status)),
+    );
+    return {
+      successes: results.map((entry) => entry.result?.success === true),
+      cardsRaised: cards.length - cardsBefore,
+      minimaxCalls: minimaxCalls.length - minimaxBefore - 0,
+    };
+  }
+  cardAnswer = "decline";
+  const c1 = await delegated("2 videos", "Hazme 2 videos de la manzana, por favor.", [
+    videoArgs("Take 1"),
+    videoArgs("Take 2"),
+    image({ purpose: "Opening frame" }),
+    videoArgs("Take 3"),
+  ]);
+  pass(
+    "Work passed on through a teammate under 'Hazme 2 videos' runs with no card: 2 videos and a picture",
+    c1.successes.slice(0, 3).every(Boolean) && c1.successes.length === 4,
+    JSON.stringify(c1),
+  );
+  pass(
+    "After the 2 videos are used the third video asks the owner again, and No makes nothing",
+    c1.successes[3] === false && c1.cardsRaised === 1,
+    JSON.stringify(c1),
+  );
+  const c2 = await delegated("no media asked", "Prepara el menu de la semana.", [videoArgs("Take A")]);
+  pass(
+    "A chain that did not ask for media still asks (card, nothing made)",
+    c2.cardsRaised === 1 && c2.successes[0] === false,
+    JSON.stringify(c2),
+  );
+  const c3 = await delegated("speech not asked", "Hazme un video de la manzana.", [
+    { __tool: "generate_speech", text: "Hola.", purpose: "Greeting", ownerAsked: true },
+  ]);
+  pass(
+    "A request for a video does not cover a voice recording",
+    c3.cardsRaised === 1 && c3.successes[0] === false,
+    JSON.stringify(c3),
+  );
+  const c4 = await delegated("a number is stated", "Hazme los otros 3 videos.", [
+    videoArgs("A"),
+    videoArgs("B"),
+    videoArgs("C"),
+  ]);
+  pass(
+    "The number the owner states sizes the scope: 3 videos run with no card",
+    c4.successes.every(Boolean) && c4.cardsRaised === 0,
+    JSON.stringify({ c4, cards: cards.slice(-3), minimax: minimaxCalls.slice(-3).map((c) => c.path) }),
   );
 
   // 6. The key is nowhere the agent or the chat can read.

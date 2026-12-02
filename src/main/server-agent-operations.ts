@@ -53,6 +53,11 @@
  *   `POST` replaces them with a JSON body of `AgentTrustSettings`, as the owner does in the agent
  *   settings; `POST /v1/agents/<agentId>/trust/poll` `{ capabilityId }` reads one inbound capability now.
  *
+ * - `GET /v1/agents/<agentId>/media-allowance` answers the agent's standing permission for paid media
+ *   (`view`, JSON) and what it used; `POST` with `enabled`, `flowCreditsPerDay` and
+ *   `minimaxWeeklyPercent` (any of them) changes it, as the owner does in the agent settings. Only for an
+ *   agent that the owner told to stop asking.
+ *
  * A body is JSON or form fields. Every action is logged without the text. The resume route keeps the
  * deliveries it handled in a small file, so a second call, or a call after another restart, does not
  * send the note again.
@@ -63,6 +68,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { type GuardrailPause, type GuardrailPolicy, normalizeGuardrailPolicy } from "@openbot/contracts/guardrails";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type { QueuedMessageReceipt, SendMessageInput, SystemNoticeKind } from "@openbot/contracts/ipc";
+import {
+  type MediaAllowanceSettings,
+  type MediaAllowanceView,
+  normalizeMediaAllowance,
+} from "@openbot/contracts/media-allowance";
 import { type DynamicRecord, isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import {
   AGENT_MAILBOX_MODES,
@@ -149,6 +159,11 @@ export interface ServerAgentOperationsDependencies {
   createAgent?: (body: DynamicRecord) => Promise<{ agentId: string; name: string }>;
   /** The agent mailboxes (`AgentMail`), as the Secrets page changes them; null before the connectors start. */
   mailboxes?: () => OperatorMailboxes | null;
+  /** The standing permission for paid media, as the owner changes it in the agent settings. */
+  mediaAllowance?: {
+    view(agentId: string): MediaAllowanceView;
+    save(settings: MediaAllowanceSettings): MediaAllowanceView;
+  };
   /** The untrusted agents' settings, as the owner changes them in the agent settings. */
   untrusted?: {
     view(agentId: string): UntrustedAgentsView;
@@ -259,6 +274,30 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
     }
   }
 
+  /** `GET` reads an agent's standing permission for paid media; `POST` changes the fields it names. */
+  function mediaAllowanceRoute(method: string | undefined, agentId: string, rawBody: string): ControlAnswer {
+    const allowance = dependencies.mediaAllowance;
+    if (!allowance) return failure(404, "not_found");
+    if (!dependencies.agentIds().includes(agentId)) return failure(404, "unknown_agent");
+    if (method === "GET") return { status: 200, lines: { view: JSON.stringify(allowance.view(agentId)) } };
+    if (method !== "POST") return failure(405, "method_not_allowed");
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return failure(400, "invalid_json");
+    }
+    const settings = normalizeMediaAllowance({
+      ...allowance.view(agentId).settings,
+      ...(isDynamicRecord(body) ? body : {}),
+      agentId,
+    });
+    if (!settings) return failure(400, "invalid_settings");
+    const view = allowance.save(settings);
+    dependencies.log("Operator changed an agent's standing permission for paid media.");
+    return { status: 200, lines: { view: JSON.stringify(view) } };
+  }
+
   async function route(method: string | undefined, path: string, rawBody: string): Promise<ControlAnswer | null> {
     if (path === "/v1/agents") {
       if (method !== "POST") return failure(405, "method_not_allowed");
@@ -274,6 +313,8 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
       if (method !== "POST") return failure(405, "method_not_allowed");
       return updateSettings(decodeURIComponent(settings[1]), rawBody);
     }
+    const media = path.match(/^\/v1\/agents\/([^/]+)\/media-allowance$/u);
+    if (media?.[1] !== undefined) return mediaAllowanceRoute(method, decodeURIComponent(media[1]), rawBody);
     const trust = path.match(/^\/v1\/agents\/([^/]+)\/trust(\/poll)?$/u);
     if (trust?.[1] !== undefined)
       return trustRoute(method, decodeURIComponent(trust[1]), trust[2] !== undefined, rawBody);

@@ -310,7 +310,8 @@ export function ApprovalCard(props: {
             <Show when={trust().amount}>
               {(amount) => (
                 <p class="approval-amount">
-                  <span class="approval-detail-label">{t("prompt.approval.amount")}</span> <strong>{amount()}</strong>
+                  <span class="approval-detail-label">{t("prompt.approval.amount")}</span>{" "}
+                  <strong>{sourceText(amount())}</strong>
                 </p>
               )}
             </Show>

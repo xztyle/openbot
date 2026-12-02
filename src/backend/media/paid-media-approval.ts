@@ -93,3 +93,125 @@ export class MediaGrants {
     return true;
   }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The owner's request chain: work that the owner asked for, passed on from agent to agent.
+
+/** What one paid call uses of a scope: one unit of a kind, and its price. */
+export type MediaUnit = "video" | "image" | "speech" | "extra";
+
+/** What a call costs, for the budgets: Flow credits, and a share of the MiniMax weekly plan in percent. */
+export interface MediaSpend {
+  flowCredits: number;
+  minimaxPercent: number;
+}
+
+/** How much one owner request covers. Every number counts down as agents make media under it. */
+export interface ChainScope {
+  /** When it ends: a time after the owner's message. */
+  until: number;
+  video: number;
+  image: number;
+  speech: number;
+  /** Longer clips and upscales of the videos that were asked for. */
+  extra: number;
+  flowCredits: number;
+  minimaxPercent: number;
+}
+
+/** How long an owner's request keeps covering the work that follows from it. */
+export const CHAIN_WINDOW_MS = 12 * 3_600_000;
+const CHAIN_VIDEO_MAX = 12;
+const CHAIN_IMAGES_PER_VIDEO = 3;
+const CHAIN_EXTRAS_PER_VIDEO = 4;
+const CHAIN_FLOW_CREDITS_PER_VIDEO = 300;
+const CHAIN_MINIMAX_PERCENT_PER_ITEM = 15;
+
+const NUMBER_WORDS: Record<string, number> = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  one: 1,
+  dos: 2,
+  two: 2,
+  tres: 3,
+  three: 3,
+  cuatro: 4,
+  four: 4,
+  cinco: 5,
+  five: 5,
+  seis: 6,
+  six: 6,
+  siete: 7,
+  seven: 7,
+  ocho: 8,
+  eight: 8,
+  nueve: 9,
+  nine: 9,
+  diez: 10,
+  ten: 10,
+};
+
+/**
+ * The number the owner states for a kind: "4 videos", "los otros dos videos". The last message wins,
+ * so a correction ("perdon, los otros 4 videos") replaces what came before. Null when none is stated.
+ */
+export function statedCount(kind: PaidMediaKind, texts: readonly string[]): number | null {
+  const media = MEDIA_WORDS[kind].source;
+  const pattern = new RegExp(
+    `\\b(\\d{1,3}|${Object.keys(NUMBER_WORDS).join("|")})\\s+(?:(?:otros|otras|nuevos|nuevas|more|other|new|extra)\\s+)?${media}`,
+    "gu",
+  );
+  for (const text of [...texts].reverse()) {
+    const matches = [...plain(text).matchAll(pattern)];
+    const last = matches.at(-1)?.[1];
+    if (last === undefined) continue;
+    const value = /^\d+$/u.test(last) ? Number(last) : NUMBER_WORDS[last];
+    if (value !== undefined && value >= 1) return value;
+  }
+  return null;
+}
+
+/**
+ * The scope of an owner's request, or null when it asks for no media. A stated number sizes it ("4
+ * videos" covers 4 video calls); with none stated, the set that the agent described (`hint`) does.
+ * Videos bring their pictures (start frames, characters) and longer clips with them, inside a credit cap.
+ */
+export function chainScopeOf(texts: readonly string[], hint: number, sentAtMs: number): ChainScope | null {
+  const asks = (kind: PaidMediaKind) => ownerTextAsksFor(kind, texts);
+  const clamp = (value: number, max: number) => Math.min(max, Math.max(1, Math.round(value)));
+  const wantsVideo = asks("video");
+  const wantsImage = asks("image");
+  const wantsSpeech = asks("speech");
+  if (!wantsVideo && !wantsImage && !wantsSpeech) return null;
+  const video = wantsVideo ? clamp(statedCount("video", texts) ?? hint, CHAIN_VIDEO_MAX) : 0;
+  const imageAsked = wantsImage ? clamp(statedCount("image", texts) ?? hint, 20) : 0;
+  const speech = wantsSpeech ? clamp(statedCount("speech", texts) ?? hint, 20) : 0;
+  const image = Math.max(imageAsked, video * CHAIN_IMAGES_PER_VIDEO);
+  return {
+    until: sentAtMs + CHAIN_WINDOW_MS,
+    video,
+    image,
+    speech,
+    extra: video * CHAIN_EXTRAS_PER_VIDEO,
+    flowCredits: video * CHAIN_FLOW_CREDITS_PER_VIDEO,
+    minimaxPercent: Math.min(100, CHAIN_MINIMAX_PERCENT_PER_ITEM * (video + speech) + Math.ceil(image / 4) * 5),
+  };
+}
+
+/** Takes `count` units and `spend` out of a scope when it all fits; returns whether it did. */
+export function takeFromScope(scope: ChainScope, unit: MediaUnit, count: number, spend: MediaSpend, now: number) {
+  if (scope.until < now || scope[unit] < count) return false;
+  if (scope.flowCredits < spend.flowCredits || scope.minimaxPercent < spend.minimaxPercent) return false;
+  scope[unit] -= count;
+  scope.flowCredits -= spend.flowCredits;
+  scope.minimaxPercent -= spend.minimaxPercent;
+  return true;
+}
+
+/** Gives back what `takeFromScope` took, for a generation that failed. */
+export function giveBackToScope(scope: ChainScope, unit: MediaUnit, count: number, spend: MediaSpend): void {
+  scope[unit] += count;
+  scope.flowCredits += spend.flowCredits;
+  scope.minimaxPercent += spend.minimaxPercent;
+}

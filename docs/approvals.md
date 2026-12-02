@@ -122,6 +122,28 @@ agent's own; a wrong path fails before any card. `flow_status`, `flow_models`, `
 
 
 
+Two more ways to run with no card, both the owner's own wish (`media/media-allowance.ts`), checked in
+this order after the owner's own message and an approved set:
+
+- **The owner's request chain.** The turn comes, through any number of teammates' requests (the walk
+  of `MailboxStore.ownerRequestChain`, the same links as the quiet-DM rule), from a person's own
+  message that asked for that kind of media. The request sets a scope, `chainScopeOf`: the number the
+  owner states ("4 videos" covers 4 video calls; the last message wins, so "perdon, 4" replaces an
+  earlier number) or, with none, the set the agent described. Videos bring their pictures (3 each) and
+  longer clips or upscales (4 each), inside a Flow credit cap (300 per video) and a MiniMax share cap.
+  The scope lasts 12 hours from the owner's message and is kept in `media-allowance-v1.json`. Used up
+  or past its window, the card comes back. Each generation's trust entry names the request and the
+  agents it passed through.
+- **The standing permission of an agent.** Off by default; only the owner turns it on, in the agent
+  settings ("Generar imágenes, vídeo y audio sin preguntarme", `media-allowance-v1` routes, owner-only
+  save, and the operator route `POST /v1/agents/<id>/media-allowance`). It has a budget: Flow credits
+  for each 24 hours (100 by default) and a share of the MiniMax weekly plan for each 7 days (15% by
+  default). Inside it, generations run with no card and are logged; over it the owner's card returns and
+  says the budget is used up. When the owner turns it on, the agent's waiting media cards that fit the
+  budget are answered yes at once.
+
+Both are checked per call: a failed generation gives its share back. Agents cannot turn either on.
+
 The drafts of an untrusted agent (`docs/untrusted-agents.md`) follow the approval policy that the
 owner sets per capability: approver agents in order, then the owner, or the owner always in draft-only
 mode. Changing who an agent trusts is tier 2 (security): only the owner.

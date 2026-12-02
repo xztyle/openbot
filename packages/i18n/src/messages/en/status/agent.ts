@@ -104,6 +104,13 @@ export const messages = defineMessages("status.agent", {
     "about {usd} USD, roughly {share}% of this week's MiniMax allowance, while it has room",
   "status.agent.mediaCard.reason":
     "Making images, videos or voice costs money from your MiniMax plan. You did not ask for this in your message, so the agent asks first. Yes: it makes them now. No: it makes nothing.",
+  "status.agent.mediaCard.reasonOverBudget":
+    "You let this agent make images, videos and voice without asking, up to a limit for MiniMax. That limit is used up for now, so it asks first. Yes: it makes them now. No: it makes nothing.",
+  "status.agent.mediaCard.setRest": "Yes also covers the next {count} of this set for 3 hours, with no new card.",
+  "status.agent.mediaCard.noteStanding": "Allowed by the owner's standing permission for this agent",
+  "status.agent.mediaCard.noteChain": 'Covered by the owner\'s request "{request}", passed on through {agents}',
+  "status.agent.flowCard.reasonOverBudget":
+    "You let this agent make pictures and videos without asking, up to a daily limit of Flow credits. That limit is used up for today, so it asks first. Yes: it makes them now. No: it makes nothing.",
   "status.agent.flowCard.image": {
     one: "Make {count} picture with Google Flow",
     other: "Make {count} pictures with Google Flow",

@@ -157,7 +157,7 @@ export function ChatApprovalCard({
           ))}
           {trust?.amount ? (
             <Typography.Paragraph type="body-sm" weight="medium">
-              {t("mobile.chat.approval.amount", { amount: trust.amount })}
+              {t("mobile.chat.approval.amount", { amount: sourceText(trust.amount) })}
             </Typography.Paragraph>
           ) : null}
           {reasonLines.map((line) =>

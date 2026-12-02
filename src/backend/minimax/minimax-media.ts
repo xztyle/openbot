@@ -365,6 +365,11 @@ const SPEECH_USD_PER_CHARACTER: Record<(typeof SPEECH_MODELS)[number], number> =
  */
 const WEEKLY_PLAN_USD = 17;
 
+/** The share of the weekly plan that this much money is, in percent, unrounded (for the budgets). */
+export function weeklyPlanPercent(usd: number): number {
+  return Math.min(100, (usd / WEEKLY_PLAN_USD) * 100);
+}
+
 /** The share of the weekly plan that this much money is, in whole percent. 0 when it is under 1%. */
 export function weeklyPlanSharePercent(usd: number): number {
   const percent = Math.round((usd / WEEKLY_PLAN_USD) * 100);

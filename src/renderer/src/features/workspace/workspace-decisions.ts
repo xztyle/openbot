@@ -225,7 +225,7 @@ export function useDecisionQueue() {
       const trustDetail = trust
         ? [
             ...trust.action.map((line) => sourceText(plainTrustAction(line).shown)),
-            trust.amount ? `${t("prompt.approval.amount")}: ${trust.amount}` : "",
+            trust.amount ? `${t("prompt.approval.amount")}: ${sourceText(trust.amount)}` : "",
             ...lines(held?.reason),
           ]
             .filter(Boolean)

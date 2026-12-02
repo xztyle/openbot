@@ -43,6 +43,7 @@ const loadAgentSettingsPanel = () => import("./AgentSettingsPanel");
 
 import { Portal } from "@solidjs/web";
 import { createEffect, createMemo, createProjection, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import { hostMediaAllowanceCalls, type MediaAllowanceCalls } from "../media/media-allowance-port";
 import { hostUntrustedCalls, type UntrustedCalls } from "../untrusted/untrusted-port";
 import { conversationPort } from "./conversation-port";
 
@@ -202,6 +203,19 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
     if (!serverHasForkOwnerRoutes(server)) return undefined;
     const serverId = server.id;
     return { calls: hostUntrustedCalls(() => desktopForkRequest(() => serverId)), owner };
+  });
+  /** The media allowance calls of the host, over the same request as the trust settings. */
+  const media = createMemo((): { calls: MediaAllowanceCalls; owner: boolean } | undefined => {
+    if (!serverCanAdminister(props.server, FORK_HOST_CAPABILITY)) return undefined;
+    const owner = props.server.kind === "local" || props.server.role === "owner";
+    if (props.runtime) {
+      const calls = props.runtime.admin?.mediaAllowance;
+      return calls ? { calls, owner } : undefined;
+    }
+    const server = props.server;
+    if (!serverHasForkOwnerRoutes(server)) return undefined;
+    const serverId = server.id;
+    return { calls: hostMediaAllowanceCalls(() => desktopForkRequest(() => serverId)), owner };
   });
   let browserPreviewTrigger: HTMLButtonElement | undefined;
   /** The panes this chat can open. The web client has no Files pane, and a chat without a thread has no files. */
@@ -647,6 +661,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
               channelDefaults={channelDefaults()}
               efficiency={efficiency()}
               trust={trust()}
+              media={media()}
             />
           </Loading>
         )}

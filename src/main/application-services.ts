@@ -3765,6 +3765,10 @@ export async function createApplicationServices({
         announceRestart: (state) => host.announceRestart(state, null),
         cloudBench: () => cloudBackups.bench(),
         mailboxes: () => connectorsReady?.mail ?? null,
+        mediaAllowance: {
+          view: (agentId) => service.mediaAllowance.view(agentId),
+          save: (settings) => service.mediaAllowance.save(settings),
+        },
         untrusted: {
           view: (agentId) => service.untrusted.view(agentId),
           save: (settings, by) => service.saveUntrusted(settings, by),

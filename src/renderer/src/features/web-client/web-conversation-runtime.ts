@@ -35,6 +35,7 @@ import { webEventRoutinesApi } from "../conversation/routine-webhooks-api";
 import { webMemoriesPort } from "../conversation/web-memories-port";
 import { webRoutinesPort } from "../conversation/web-routines-port";
 import { hostEfficiencyCalls } from "../efficiency/efficiency-port";
+import { hostMediaAllowanceCalls } from "../media/media-allowance-port";
 import { hostPortfolioCalls } from "../portfolio/portfolio-port";
 import { hostUntrustedCalls } from "../untrusted/untrusted-port";
 import { createWebAttachmentMedia } from "./web-attachment-media";
@@ -124,6 +125,7 @@ function webHostAdmin(
     // The caller shows it only for a host with `fork-host-v1`; an older host answers 404.
     efficiency: hostEfficiencyCalls(() => request()),
     untrusted: hostUntrustedCalls(() => request()),
+    mediaAllowance: hostMediaAllowanceCalls(() => request()),
     // A member or an older host refuses; the card then stays its message's text.
     chatCards: hostPortfolioCalls(() => request()),
     workspaceSettings: {

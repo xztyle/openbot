@@ -190,6 +190,18 @@ const finish = (threadId, turnId) => {
   write({ method: "item/completed", params: { threadId, turnId, item } });
   write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
 };
+// One tool call at a time; the next one starts when the result of the last one comes back.
+const next = (threadId, turnId, queue) => {
+  if (queue.length === 0) return finish(threadId, turnId);
+  const { __tool, ...args } = queue[0];
+  const id = "tool-" + turnId + "-" + queue.length;
+  waiting.set(id, { threadId, turnId, queue: queue.slice(1) });
+  write({
+    id,
+    method: "item/tool/call",
+    params: { threadId, turnId, callId: "call-" + id, namespace: "openbot", tool: "tool_call", arguments: { name: "openbot." + __tool, arguments: args } },
+  });
+};
 const answer = (message) => {
   const params = message.params || {};
   switch (message.method) {
@@ -213,14 +225,8 @@ const answer = (message) => {
       write({ method: "turn/started", params: { threadId: params.threadId, turn: { id: turnId } } });
       const match = text.includes(${JSON.stringify(CALL_MARK)}) ? /<<ARGS([\\s\\S]*?)ARGS>>/.exec(text) : null;
       if (!match) return setTimeout(() => finish(params.threadId, turnId), 20);
-      const id = "tool-" + turnId;
-      waiting.set(id, { threadId: params.threadId, turnId });
-      const { __tool, ...args } = JSON.parse(match[1]);
-      return write({
-        id,
-        method: "item/tool/call",
-        params: { threadId: params.threadId, turnId, callId: "call-" + turnId, namespace: "openbot", tool: "tool_call", arguments: { name: "openbot." + __tool, arguments: args } },
-      });
+      const parsed = JSON.parse(match[1]);
+      return next(params.threadId, turnId, Array.isArray(parsed) ? parsed : [parsed]);
     }
     case "turn/interrupt": {
       write({ id: message.id, result: {} });
@@ -244,7 +250,7 @@ process.stdin.on("data", (chunk) => {
         const turn = waiting.get(message.id);
         waiting.delete(message.id);
         log({ turnId: turn.turnId, result: message.result ?? null, error: message.error ?? null });
-        finish(turn.threadId, turn.turnId);
+        next(turn.threadId, turn.turnId, turn.queue);
       }
     }
     newline = buffer.indexOf("\\n");
@@ -367,10 +373,17 @@ const agents = new AgentService({
 const events: AgentEvent[] = [];
 agents.on("event", (event) => events.push(event));
 
-let cardAnswer: "accept" | "decline" = "decline";
+let cardAnswer: "accept" | "decline" | "turn-on" = "decline";
+/** The agent whose standing permission the owner turns on while a card waits ("turn-on"). */
+let turnOnFor = "";
 const cards: { command: string; reason: string; ownerOnly: boolean }[] = [];
 agents.on("event", (event) => {
   if (event.type !== "approval") return;
+  if (cardAnswer === "turn-on") {
+    cards.push({ command: event.approval.command ?? "", reason: event.approval.reason ?? "", ownerOnly: true });
+    agents.mediaAllowance.save({ agentId: turnOnFor, enabled: true, flowCreditsPerDay: 100, minimaxWeeklyPercent: 15 });
+    return;
+  }
   cards.push({
     command: event.approval.command ?? "",
     reason: event.approval.reason ?? "",
@@ -385,7 +398,11 @@ async function call(name: string, agentId: string, text: string, args: FlowArgs)
   const cardsBefore = cards.length;
   const runsBefore = gflowRuns().length;
   const receipt = await runCauseEffect(
-    agents.sendMessage({ agentId, text: `${text} ${CALL_MARK} <<ARGS${JSON.stringify(args)}ARGS>>` }),
+    // A literal ARGS>> inside the arguments (a message that carries another call) is written as \u003e.
+    agents.sendMessage({
+      agentId,
+      text: `${text} ${CALL_MARK} <<ARGS${JSON.stringify(args).replaceAll("ARGS>>", "ARGS\\u003e\\u003e")}ARGS>>`,
+    }),
   );
   const deliveryId = receipt.deliveries[0]?.id;
   assert.ok(deliveryId, `${name}: no delivery`);
@@ -795,6 +812,156 @@ try {
   await assert.rejects(runCauseEffect(connector.signOut(false)), /Only the owner/u);
   const signedOut = await runCauseEffect(connector.signOut(true));
   pass("Sign out removes the session", signedOut.state === "not-connected" && !existsSync(cli.profileDir));
+
+  // 9. The standing permission (docs/approvals.md, "Media generation"): off asks, on runs inside the
+  // daily Flow credit budget, over the budget asks again and says so.
+  const { localizeSourceText, sourceText } = await import("@openbot/i18n/source");
+  const amountEs = localizeSourceText(sourceText("status.agent.flowCard.credits", { credits: 360 }), "es");
+  pass(
+    "The amount of the card is in the reader's language, with no English left",
+    amountEs === "como mucho 360 créditos de Flow de tu cuenta de Google",
+    amountEs,
+  );
+  pass(
+    "The standing permission is off by default, with 100 credits a day",
+    !agents.mediaAllowance.settings(agent.id).enabled &&
+      agents.mediaAllowance.settings(agent.id).flowCreditsPerDay === 100,
+  );
+  cardAnswer = "decline";
+  const offCard = await call("standing off", agent.id, "Prepare the spring campaign.", video());
+  pass("With the permission off the card appears as before", offCard.card && offCard.gflowRuns === 0);
+  turnOnFor = agent.id;
+  cardAnswer = "turn-on";
+  const cardsBeforeStale = cards.length;
+  const stale = await call("card waits, owner turns it on", agent.id, "Prepare the spring campaign.", video());
+  pass(
+    "Turning the permission on answers the waiting card that fits the budget, and gflow runs",
+    cards.length === cardsBeforeStale + 1 && stale.success === true && stale.gflowRuns === 1,
+    stale.text,
+  );
+  pass(
+    "The waiting card used 20 credits of the day",
+    agents.mediaAllowance.view(agent.id).usage.flowCredits <= 20 &&
+      agents.mediaAllowance.view(agent.id).usage.flowCredits > 0,
+    JSON.stringify(agents.mediaAllowance.view(agent.id)),
+  );
+  cardAnswer = "decline";
+  let ranOn = 0;
+  for (let index = 0; index < 3; index += 1) {
+    const withinBudget = await call(`standing ${index}`, agent.id, "Prepare the spring campaign.", video());
+    if (!withinBudget.card && withinBudget.success === true && withinBudget.gflowRuns === 1) ranOn += 1;
+  }
+  pass("Three more videos inside the budget run with no card", ranOn === 3, String(ranOn));
+  const usedNow = agents.mediaAllowance.view(agent.id).usage.flowCredits;
+  pass(
+    "The budget counts what was used (the quote when Flow gives one)",
+    usedNow > 0 && usedNow <= 80,
+    String(usedNow),
+  );
+  agents.mediaAllowance.save({ ...agents.mediaAllowance.settings(agent.id), flowCreditsPerDay: 25 });
+  const overBudget = await call("standing over budget", agent.id, "Prepare the spring campaign.", video());
+  pass(
+    "Over the daily budget the card returns, says the budget is used up, and gflow does not run",
+    overBudget.card &&
+      overBudget.gflowRuns === 0 &&
+      cards.at(-1)?.reason.includes("limit is used up for today") === true,
+    cards.at(-1)?.reason,
+  );
+  agents.mediaAllowance.save({ ...agents.mediaAllowance.settings(agent.id), enabled: false });
+
+  // 10. The owner's request chain: the owner asks the Director, who passes the work to the Producer.
+  const director = await runCauseEffect(
+    agents.createAgent({
+      name: "Director",
+      description: "Delegates.",
+      avatarSeed: "director",
+      avatarHue: null,
+      initialMessage: "Hello.",
+    }),
+  );
+  const producer = await runCauseEffect(
+    agents.createAgent({
+      name: "Producer",
+      description: "Makes them.",
+      avatarSeed: "producer",
+      avatarHue: null,
+      initialMessage: "Hello.",
+    }),
+  );
+  for (const created of [director, producer])
+    await waitFor("the first chat turn to end", () =>
+      agents
+        .listQueue(created.id)
+        .deliveries.every((delivery) => !["queued", "starting", "running"].includes(delivery.status)),
+    );
+  const extend = (purpose: string): FlowArgs => ({
+    __tool: "flow_extend_video",
+    mediaId: "clip-12345678",
+    prompt: "The same shot continues.",
+    purpose,
+    ownerAsked: true,
+    maxCredits: 30,
+  });
+  async function delegated(name: string, ownerText: string, calls: FlowArgs[]) {
+    const cardsBefore = cards.length;
+    const runsBefore = gflowRuns().length;
+    const logsBefore = toolLogs().length;
+    const relay = await call(`${name}: owner to Director`, director.id, ownerText, {
+      __tool: "send_message",
+      recipientAgentIds: [producer.id],
+      text: `Hazlo ${CALL_MARK} <<ARGS${JSON.stringify(calls)}ARGS>>`,
+      expectsReply: true,
+    });
+    assert.ok(relay.success, `${name}: the Director's message failed: ${relay.text}`);
+    const results = await waitFor(`${name}: the Producer's calls`, () => {
+      const fresh = toolLogs().slice(logsBefore + 1);
+      return fresh.length >= calls.length ? fresh : null;
+    });
+    await waitFor(`${name}: the Producer's turn to end`, () =>
+      agents
+        .listQueue(producer.id)
+        .deliveries.every((delivery) => !["queued", "starting", "running"].includes(delivery.status)),
+    );
+    return {
+      successes: results.map((entry) => entry.result?.success === true),
+      cardsRaised: cards.length - cardsBefore,
+      gflowRuns: gflowRuns().length - runsBefore,
+    };
+  }
+  cardAnswer = "decline";
+  const c1 = await delegated("4 videos", "Hazme 2 videos del café, por favor.", [
+    video({ purpose: "Take 1" }),
+    video({ purpose: "Take 2" }),
+    extend("Take 1 longer"),
+    extend("Take 2 longer"),
+    video({ purpose: "Take 3" }),
+  ]);
+  pass(
+    "Work passed on through a teammate under 'Hazme 2 videos' runs with no card: 2 videos and 2 longer clips",
+    c1.successes.slice(0, 4).every(Boolean) && c1.gflowRuns === 4,
+    JSON.stringify(c1),
+  );
+  pass(
+    "After the 2 videos are used, a third asks the owner again and No runs nothing",
+    c1.successes[4] === false && c1.cardsRaised === 1 && c1.gflowRuns === 4,
+    JSON.stringify(c1),
+  );
+  const c2 = await delegated("not asked", "Prepara la campaña de primavera.", [video({ purpose: "Take A" })]);
+  pass(
+    "A chain that did not ask for media still asks",
+    c2.cardsRaised === 1 && c2.successes[0] === false && c2.gflowRuns === 0,
+    JSON.stringify(c2),
+  );
+  const c3 = await delegated("a corrected number", "Hazme los otros dos videos. Perdon, los otros 3 videos.", [
+    video({ purpose: "Take 4" }),
+    video({ purpose: "Take 5" }),
+    video({ purpose: "Take 6" }),
+  ]);
+  pass(
+    "The owner's last stated number sizes the scope: 3 videos run with no card",
+    c3.successes.every(Boolean) && c3.cardsRaised === 0,
+    JSON.stringify(c3),
+  );
 
   // 8. No cookie, session or key anywhere the agent, the chat or the logs reach.
   const conversation = await runCauseEffect(agents.readConversation(agent.id));

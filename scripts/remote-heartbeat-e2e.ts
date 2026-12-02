@@ -15,6 +15,8 @@
 // - malformed-optional-event: the host sends a malformed optional event, such as a newer value, then
 //   a valid one. The peer skips and acknowledges the malformed one and stays online, so the host does
 //   not send it again after a reconnect, and the valid event reaches the consumer.
+// - resumed: as suspended, but the page's visibility handler calls `pageResumed` before the late
+//   timer runs, as a browser can order them; the peer fails the lost connection at once.
 // - suspended: the page's timers stop for longer than the host keeps a lost connection, as on a phone
 //   that was locked, and the path is gone. When the timers run again, the peer fails at once and the
 //   consumer connects again, without waiting for a probe's answer window first. The host gets the
@@ -630,6 +632,35 @@ try {
       await waitFor("the host gets the report", 2_000, () =>
         host.reports.some((item) => item.reason === "webrtc/suspended"),
       );
+      assert.ok(
+        !diagnostics.some((item) => item.step === "probe" && item.at >= resumedAt),
+        "The peer sent a probe on a connection that the host has dropped.",
+      );
+    },
+  );
+  await check(
+    "resumed",
+    "a frozen page whose visibility handler runs before its late timers fails the lost connection at once",
+    async (measure) => {
+      host.startTurn("turn-resumed");
+      await waitFor("the turn start reaches the client", 5_000, () => consumer.turn.id === "turn-resumed");
+      const connectionsBefore = connections.length;
+      delivery.path = false;
+      host.completeTurn();
+      clockOffset += REMOTE_PEER_LOST_AFTER_MS + 40_000;
+      const resumedAt = Date.now();
+      // The web client's visibility handler asks the peer first, before any late timer runs.
+      const failed = peer.pageResumed();
+      assert.ok(failed, "The peer did not find the frozen connection.");
+      await waitFor("the client finds the lost connection", 200, () =>
+        consumer.updates.some((update) => update.at >= resumedAt && update.state === "offline"),
+      );
+      measure.limitMs = 200;
+      measure.detectedAfterMs =
+        (consumer.updates.find((u) => u.at >= resumedAt && u.state === "offline")?.at ?? 0) - resumedAt;
+      await waitFor("the client reads the ended turn", 5_000, () => consumer.turn.completed);
+      measure.resyncedAfterMs = Date.now() - resumedAt;
+      assert.ok(connections.length > connectionsBefore, "The client did not make a new connection.");
       assert.ok(
         !diagnostics.some((item) => item.step === "probe" && item.at >= resumedAt),
         "The peer sent a probe on a connection that the host has dropped.",

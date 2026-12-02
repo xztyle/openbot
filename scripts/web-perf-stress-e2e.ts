@@ -666,6 +666,8 @@ async function open(browser: Browser, origin: string) {
     await page.waitForTimeout(3_000);
     // The page drops the query from its address, so the reload is a navigation to the same query.
     await page.goto(url, { waitUntil: "commit" });
+    const copied = await page.evaluate(() => localStorage.getItem("openbot.workspace-cache:preview-account") !== null);
+    if (run === 0) check("a loaded workspace leaves its local copy for the next start", copied);
     const warm = await measure(page);
     await page.waitForTimeout(31_000);
     await page.evaluate(() => {

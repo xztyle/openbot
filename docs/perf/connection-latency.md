@@ -162,3 +162,62 @@ It needs code too, so it is not proposed alone.
 - `bun scripts/remote-heartbeat-e2e.ts` (case `suspended`).
 - `bun scripts/web-perf-stress-e2e.ts --only=reconnect --latency=100 --account-latency=400`
   (metric `reconnect.toOnlineMs`).
+
+## Round 2 (2026-12-02, commit 48d43e697): build, measure, ship
+
+### What changed
+
+| Area | Change |
+| --- | --- |
+| Open chat first | On connect the open chat's page is requested before the roster; panels, queues, unread counts, member and presence wait until it answered (2.5 s at most). The opening layout read is reused (no second `sidebarLayout`). |
+| Loading screen | `AppLoadingScreen quickExit`: a 120 ms fade, no crew jump-out, over a ready chat and over the signed-in workspace. |
+| Local copy | `team-client/workspace-cache` + web `localStorage`: roster, layout and the open chat's newest 30 messages, one server per account, 1.5 M chars, 14 days. Drawn while connecting (messages dimmed, no bar); the saved server connects at once with its pinned key beside the server list. Removed on sign-out, server switch, revocation. Sends wait for online; a chat selected from the copy is read by the connect. |
+| Boot | `web-boot.ts`: the `/app` route starts the session check, the workspace chunk and the saved language beside the web client's code. `pageshow` acts only when `event.persisted`. |
+| Account calls | `POST /v2/remote/sessions/` with `clientPublicKey` answers `bootstrap` (ticket + Signal URL): one call less per connect; older Workers fall back. Server list member limits: 2 queries for all servers, not 2 per server. `/v2/hosting/servers`: one read on load. |
+| Worker size | Server build minified, languages loaded on use on the Worker too: all server JS 47 MB to 29 MB, the first-request graph 24.9 MB to 9.3 MB. |
+| Signal | The shared peer opens the Signal socket at the last ticket's address while the ticket is made (`signalUrlStore`; web keeps it in `localStorage`). |
+| Refocus | A focus reads the host at once (open chat first); the session and server list run beside it. A return probe runs together with the resync. `peer.pageResumed()` fails a frozen peer (heartbeat check >= 160 s late) before any probe. |
+| 16 s first attempt | Root cause in the host log: TURN `486 Allocation Quota Reached`. Every device connection of the host shares one TURN user (`user-quota=24` on this coturn), the container has 3 networks, so each connection took about 5 allocations, and a `failed` host connection kept its allocations. Fix: a server gathers on its default route only (`setWebRTCIPHandlingPolicy`), a host connection that stays `failed` for 20 s ends, and the client fails an attempt after 6 s when the host offered no relay or srflx candidate. |
+
+`setActive(!document.hidden)` is not wired on the web on purpose: a desktop tab keeps a healthy
+connection while hidden, and `setActive(true)` after 160 s would replace it on every return.
+`pageResumed()` gives the same fast path, but only when the page was really frozen.
+
+### Measurements
+
+Stress harness `open` phase (new), mock host with 100 ms per call, one ordered 1 MB/s request link,
+1.5 s connection set-up, 1.6 s server list, 300 ms account calls; times from navigation, 3 runs,
+Vite development modules (about 2 s of each load is module loading, the same before and after):
+
+| Case | Before | After |
+| --- | --- | --- |
+| Cold open (nothing saved): open chat's page | 6.18-6.24 s | 6.03-6.09 s |
+| Reload: open chat's page from the host | 5.80-5.88 s | 3.59-3.65 s |
+| Reload: first message on the screen | 5.93 s | 4.23 s (the harness opens a channel, which needs the host) |
+| Live refocus after 30 s: open chat's page | 2.69-2.70 s | 0.80 s |
+
+Heartbeat harness (real peer, fake host), dead peer after a frozen page:
+
+| Case | Before d4bfff7ab | d4bfff7ab (timer) | Now (`pageResumed` on visibility) |
+| --- | --- | --- | --- |
+| Lost connection found | 2,918 ms | 434 ms | 0 ms (resync 41 ms) |
+
+Live Worker after the deploy, from this server: `/app` and `/app/x/dm/y` 77-130 ms warm; the first
+request of a new isolate 1.36-1.72 s.
+
+Not measured here: real WebRTC with 100 ms RTT (tc netem would touch the live host's interfaces).
+Expected production gains, from the round 1 timeline: session+ticket in one call 0.2-1.7 s,
+Signal pre-open 0.25-0.4 s, no server list before the connect on a return 0.3-3 s, parallel boot
+(session beside the code) about 0.7 s.
+
+### Still open
+
+- Compression of large answers behind a capability (roster 298 KB): not built. Design: the host
+  lists `rpc-compression-v1`; a client that sees it adds an optional `acceptEncoding: "gzip"` to its
+  request frame through a new protocol version; the host answers bodies over 16 KB as gzip with
+  `CompressionStream`. Needs a protocol version bump in `packages/contracts/src/team-protocol`.
+- The local copy draws the agent chat; channels and the workspace sidebar still wait for the host.
+- The remote session is not kept in `sessionStorage`: with one call for session and ticket, a reuse
+  saves no call.
+- Worker: `codeSplitting.groups` for `packages/contracts` would take the UI chunks out of the
+  first-request graph (about 6 MB more); needs a build check.

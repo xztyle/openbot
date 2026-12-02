@@ -191,7 +191,14 @@ interface LiveActivityInput {
   servers: readonly Server[];
   activeServerId: string | null;
   agents: readonly Agent[];
-  liveState: { get(): { unreadAgentIds: string[]; unreadCounts: Record<string, number> }; subscribe(): () => void };
+  liveState: {
+    get(): {
+      unreadAgentIds: string[];
+      unreadCounts: Record<string, number>;
+      attentionItems: Record<string, unknown[]>;
+    };
+    subscribe(): () => void;
+  };
   foreground: boolean;
   post: Post;
   loadAgentAvatar: () => Promise<string>;
@@ -230,7 +237,7 @@ const post: Post = async (serverId, path, body) => {
   requests.push({ serverId, path, ...(token === undefined ? {} : { token }) });
 };
 const liveState = {
-  get: () => ({ unreadAgentIds: [], unreadCounts: {} }),
+  get: () => ({ unreadAgentIds: [], unreadCounts: {}, attentionItems: {} }),
   subscribe: () => () => undefined,
 };
 

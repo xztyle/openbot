@@ -203,7 +203,8 @@ async function checkLanding(browser: Browser, width: number, height: number, tou
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.waitForFunction(() => document.querySelector(".al-bar")?.getAttribute("data-shown") === "false");
       const atHero = await barShown(page);
-      await page.locator("#al-como").scrollIntoViewIfNeeded();
+      // Put the section at the top, not just in view: the hero's buttons then always leave the screen.
+      await page.locator("#al-como").evaluate((section) => section.scrollIntoView({ block: "start" }));
       await page.waitForFunction(() => document.querySelector(".al-bar")?.getAttribute("data-shown") === "true");
       const belowHero = await barShown(page);
       await page.screenshot({ path: resolve(OUT, `landing-${width}-bar.png`) });

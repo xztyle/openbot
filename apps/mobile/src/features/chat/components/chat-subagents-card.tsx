@@ -7,7 +7,7 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CirclePause from "lucide-react-native/icons/circle-pause";
 import CircleX from "lucide-react-native/icons/circle-x";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -17,10 +17,10 @@ interface ChatSubagentsCardProps {
   fallbackText: string;
 }
 
-function subagentDurationMs(subagent: ConversationSubagent): number | null {
+function subagentDurationMs(subagent: ConversationSubagent, now: number): number | null {
   const start = Date.parse(subagent.startedAt);
   if (!Number.isFinite(start)) return null;
-  const end = subagent.endedAt ? Date.parse(subagent.endedAt) : Date.now();
+  const end = subagent.endedAt ? Date.parse(subagent.endedAt) : now;
   if (!Number.isFinite(end) || end < start) return null;
   return end - start;
 }
@@ -66,6 +66,14 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
   const runningCount = subagents.filter((item) => item.status === "running").length;
   const [open, setOpen] = useState(runningCount > 0);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (runningCount === 0) return;
+    setNow(Date.now());
+    const interval = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(interval);
+  }, [runningCount]);
 
   if (subagents.length === 0) {
     if (!fallbackText.trim()) return null;
@@ -134,8 +142,9 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
         <View className="gap-2 border-t px-3 py-2.5" style={{ borderTopColor: border }}>
           {subagents.map((subagent) => {
             const title = subagent.title || subagent.agentType || subagent.id;
-            const durationMs = subagentDurationMs(subagent);
-            const hasDetails = subagent.steps.length > 0 || Boolean(subagent.error);
+            const durationMs = subagentDurationMs(subagent, now);
+            const promptText = subagent.prompt?.trim() ?? "";
+            const hasDetails = subagent.steps.length > 0 || Boolean(subagent.error) || Boolean(promptText);
             const detailOpen = expandedIds.has(subagent.id);
             const statusText =
               subagent.status === "running"
@@ -187,9 +196,14 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
                 </Pressable>
 
                 {detailOpen && hasDetails ? (
-                  <View className="ml-6 gap-1 border-l border-border pl-2.5">
-                    {subagent.steps.slice(-8).map((step) => (
-                      <Typography.Paragraph key={step.id} type="body-xs" numberOfLines={2} className="text-muted">
+                  <View className="ml-6 gap-1.5 border-l border-border pl-2.5">
+                    {promptText ? (
+                      <Typography.Paragraph type="body-xs" className="text-text-secondary">
+                        {promptText}
+                      </Typography.Paragraph>
+                    ) : null}
+                    {subagent.steps.map((step) => (
+                      <Typography.Paragraph key={step.id} type="body-xs" className="text-muted">
                         {step.text}
                       </Typography.Paragraph>
                     ))}

@@ -111,6 +111,7 @@ export interface DecisionQueueHandle {
   approveOrDeny: (item: DecisionItem, allow: boolean, note?: string) => Promise<void>;
   chooseOption: (item: DecisionItem, label: string) => Promise<void>;
   answerLoop: (item: DecisionItem, decision: "approve" | "reject", note?: string) => Promise<void>;
+  answerText: (item: DecisionItem, text: string) => Promise<void>;
   decideProposal: (item: DecisionItem, decision: "approve" | "dismiss") => Promise<void>;
   resumePause: (item: DecisionItem) => Promise<void>;
   allowInjectionOnce: (item: DecisionItem) => Promise<void>;
@@ -481,6 +482,40 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     [actions, dismissSet, serverId],
   );
 
+  const answerText = useCallback(
+    async (item: DecisionItem, text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      if (item.source.kind === "loop-decision") {
+        await answerLoop(item, "approve", trimmed);
+        return;
+      }
+      if (item.source.kind === "attention" && item.source.isTicket) {
+        const source = item.source;
+        await dismissSet.run(item.key, async () => {
+          const port = {
+            messageId: () => Crypto.randomUUID(),
+            sendAgentMessage: ({
+              agentId,
+              text: messageText,
+              clientMessageId,
+            }: {
+              agentId: string;
+              text: string;
+              clientMessageId: string;
+            }) => actions.sendMessage(agentId, messageText, [], null, serverId, clientMessageId),
+            agent: {
+              respondToPrompt: (input: { requestId: string | number; answers: Record<string, string[]> }) =>
+                actions.respondToTaskPrompt(input, serverId),
+            },
+          };
+          await answerTicket(port, source.item, ticketMessage(source.item, trimmed, t), trimmed);
+        });
+      }
+    },
+    [actions, answerLoop, dismissSet, serverId, t],
+  );
+
   const decideProposal = useCallback(
     async (item: DecisionItem, decision: "approve" | "dismiss") => {
       if (item.source.kind !== "learning-proposal") return;
@@ -549,14 +584,41 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   const openItem = useCallback(
     (item: DecisionItem) => {
       void haptics.impact("soft");
-      if (item.channelId) {
-        actions.spacesStore.followConversation(serverId, { channelId: item.channelId });
-        router.push({ pathname: "/channel/[channelId]", params: { channelId: item.channelId, serverId } });
-        return;
-      }
-      if (item.agentId) {
-        actions.spacesStore.followConversation(serverId, { agentId: item.agentId });
-        router.push({ pathname: "/chat/[agentId]", params: { agentId: item.agentId } });
+      switch (item.source.kind) {
+        case "loop-decision":
+          router.push({
+            pathname: "/business/loops",
+            params: {
+              serverId,
+              loopId: item.source.decision.loopId,
+              decisionId: item.source.decision.id,
+            },
+          });
+          return;
+        case "insight-alert":
+          router.push({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
+          return;
+        case "learning-proposal": {
+          const entrySource = item.source.entry.source;
+          const tab = entrySource === "playbook" ? "playbooks" : entrySource === "learning" ? "learning" : "reviews";
+          router.push({ pathname: "/business/reviews", params: { serverId, tab } });
+          return;
+        }
+        case "guardrail-pause":
+        case "injection-blocked":
+          router.push({ pathname: "/business/trust", params: { serverId, tab: "guardrails" } });
+          return;
+        case "attention":
+          if (item.channelId) {
+            actions.spacesStore.followConversation(serverId, { channelId: item.channelId });
+            router.push({ pathname: "/channel/[channelId]", params: { channelId: item.channelId, serverId } });
+            return;
+          }
+          if (item.agentId) {
+            actions.spacesStore.followConversation(serverId, { agentId: item.agentId });
+            router.push({ pathname: "/chat/[agentId]", params: { agentId: item.agentId } });
+          }
+          return;
       }
     },
     [actions.spacesStore, serverId],
@@ -571,6 +633,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     approveOrDeny,
     chooseOption,
     answerLoop,
+    answerText,
     decideProposal,
     resumePause,
     allowInjectionOnce,

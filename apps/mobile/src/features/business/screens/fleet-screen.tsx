@@ -16,12 +16,15 @@ import { useThemeColor } from "heroui-native/hooks";
 import Activity from "lucide-react-native/icons/activity";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
 import Bot from "lucide-react-native/icons/bot";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CirclePause from "lucide-react-native/icons/circle-pause";
 import Clock from "lucide-react-native/icons/clock";
 import FolderKanban from "lucide-react-native/icons/folder-kanban";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Moon from "lucide-react-native/icons/moon";
+import Plus from "lucide-react-native/icons/plus";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import Settings from "lucide-react-native/icons/settings";
 import Square from "lucide-react-native/icons/square";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -164,10 +167,16 @@ export function FleetScreen() {
   const [slowError, setSlowError] = useState<string | null>(null);
   const [slowNow, setSlowNow] = useState(() => Date.now());
 
-  const [foregroundColor, mutedColor, warningColor] = useThemeColor(["foreground", "muted", "warning"]);
+  const [foregroundColor, mutedColor, warningColor, accentForegroundColor] = useThemeColor([
+    "foreground",
+    "muted",
+    "warning",
+    "accent-foreground",
+  ]);
   const fgColor = String(foregroundColor);
   const muted = String(mutedColor);
   const warning = String(warningColor);
+  const accentFgColor = String(accentForegroundColor);
   const successTextColor = String(useCSSVariable("--openbot-success-text"));
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
@@ -316,6 +325,19 @@ export function FleetScreen() {
     },
     [actions.spacesStore, serverId],
   );
+
+  const openAgentSettings = useCallback(
+    (agentId: string) => {
+      void haptics.impact("soft");
+      router.push({ pathname: "/agent-info/[agentId]", params: { agentId, serverId } });
+    },
+    [serverId],
+  );
+
+  const openAddAgent = useCallback(() => {
+    void haptics.impact("soft");
+    router.push("/add-agent");
+  }, []);
 
   const stopWorker = useCallback(
     async (row: FleetRowModel) => {
@@ -508,23 +530,43 @@ export function FleetScreen() {
               </View>
             )}
 
-            <Button
-              size="sm"
-              variant="secondary"
-              isDisabled={!available || unsupported || rows.length === 0}
-              onPress={() => openWhySlow()}
-            >
-              <Clock size={14} color={fgColor} strokeWidth={2} />
-              <Button.Label>{t("insight.slow.button")}</Button.Label>
-            </Button>
+            <View className="flex-row items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                isDisabled={!available || unsupported || rows.length === 0}
+                onPress={() => openWhySlow()}
+              >
+                <Clock size={14} color={fgColor} strokeWidth={2} />
+                <Button.Label>{t("insight.slow.button")}</Button.Label>
+              </Button>
+              {available && !unsupported ? (
+                <Button size="sm" variant="primary" onPress={openAddAgent}>
+                  <Plus size={14} color={accentFgColor} strokeWidth={2} />
+                  <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
+                </Button>
+              ) : null}
+            </View>
           </View>
 
-          <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
-            {t("workspace.fleet.today", {
-              cost: costText(totals.cost),
-              time: formatDurationMs(totals.duration, t),
-            })}
-          </Typography.Paragraph>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("workspace.today.openMoney")}
+            onPress={() => {
+              void haptics.impact("soft");
+              router.push({ pathname: "/business/money", params: { serverId, tab: "costs" } });
+            }}
+            className="flex-row items-center justify-between gap-2 py-0.5"
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          >
+            <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+              {t("workspace.fleet.today", {
+                cost: costText(totals.cost),
+                time: formatDurationMs(totals.duration, t),
+              })}
+            </Typography.Paragraph>
+            <ChevronRight size={14} color={muted} strokeWidth={2} />
+          </Pressable>
         </View>
 
         {/* Filter pills: All | Working | Waiting | Idle | Sleeping */}
@@ -581,7 +623,7 @@ export function FleetScreen() {
             </Button>
           </View>
         ) : rows.length === 0 ? (
-          <View className="items-center gap-2 rounded-grouped bg-grouped px-5 py-8">
+          <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-8">
             <Bot size={28} color={muted} strokeWidth={1.8} />
             <Typography.Paragraph weight="semibold" style={typeScale.body}>
               {t("workspace.fleet.noAgents")}
@@ -589,6 +631,10 @@ export function FleetScreen() {
             <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
               {t("workspace.fleet.noAgentsHint")}
             </Typography.Paragraph>
+            <Button size="sm" variant="primary" onPress={openAddAgent}>
+              <Plus size={14} color={accentFgColor} strokeWidth={2} />
+              <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
+            </Button>
           </View>
         ) : visibleRows.length === 0 ? (
           <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-7">
@@ -732,10 +778,19 @@ export function FleetScreen() {
                   </View>
 
                   {/* Card actions */}
-                  <View className="flex-row items-center gap-2 pt-0.5">
+                  <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
                     <Button size="sm" variant="secondary" onPress={() => openAgentDirectChat(row.agentId)}>
                       <MessageSquare size={13} color={fgColor} strokeWidth={2} />
                       <Button.Label>{t("workspace.fleet.message")}</Button.Label>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      accessibilityLabel={t("workspace.fleet.settings", { name: row.name })}
+                      onPress={() => openAgentSettings(row.agentId)}
+                    >
+                      <Settings size={13} color={muted} strokeWidth={2} />
+                      <Button.Label>{t("workspace.fleet.settingsShort")}</Button.Label>
                     </Button>
                     {row.category === "working" || row.category === "waiting" || row.queueDepth > 0 ? (
                       <Button size="sm" variant="ghost" onPress={() => openWhySlow(row.agentId)}>

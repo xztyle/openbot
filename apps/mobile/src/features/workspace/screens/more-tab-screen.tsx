@@ -23,16 +23,21 @@ import ShieldCheck from "lucide-react-native/icons/shield-check";
 import ShoppingBag from "lucide-react-native/icons/shopping-bag";
 import SquareCheck from "lucide-react-native/icons/square-check";
 import UsersRound from "lucide-react-native/icons/users-round";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppDrawer } from "@/features/servers/components/app-drawer-shell";
 import { ServerAvatar } from "@/features/servers/components/server-avatar";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
+import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
-import { serverStatusLabel } from "@/features/workspace/model/server-status";
+import type { MobileAgentActivities } from "@/features/workspace/model/agent-activity";
+import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
+
+const NO_ACTIVITIES: MobileAgentActivities = {};
 
 /**
  * More tab: native grouped list linking to Server Drawer/Switcher, Spaces, Business views
@@ -44,15 +49,34 @@ export function MoreTabScreen() {
   const insets = useSafeAreaInsets();
   const { openDrawer } = useAppDrawer();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
+  const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const canUseTasks = useMobileWorkspaceSelector((current) => current.canUseTasks);
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
   const spaces = useServerSpaces(activeServer.id);
   const muted = String(useThemeColor("muted"));
 
   const serverId = activeServer.id;
+  const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
   const tasksSupported = canUseTasks(serverId);
   const statusText = serverStatusLabel(activeServer, t);
   const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];
+
+  const selectActivities = useCallback(
+    () => (online ? (liveState.get().activityByServer[serverId] ?? NO_ACTIVITIES) : NO_ACTIVITIES),
+    [liveState, online, serverId],
+  );
+  const serverActivities = useSyncExternalStore(liveState.subscribe, selectActivities);
+
+  const workingCount = useMemo(() => {
+    if (!online) return 0;
+    let count = 0;
+    for (const agent of activeAgents) {
+      const phase = serverActivities[agent.id]?.phase;
+      if (phase === "working" || phase === "responding") count += 1;
+    }
+    return count;
+  }, [activeAgents, online, serverActivities]);
 
   return (
     <View className="flex-1 bg-background">
@@ -102,6 +126,9 @@ export function MoreTabScreen() {
             </SettingsRow>
             <SettingsRow
               leading={<Activity size={19} color={muted} strokeWidth={1.8} />}
+              supportingText={
+                workingCount > 0 ? t("workspace.sidebar.workingCount", { count: workingCount }) : undefined
+              }
               onPress={() => router.push({ pathname: "/business/fleet", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.fleet")}</Typography.Paragraph>

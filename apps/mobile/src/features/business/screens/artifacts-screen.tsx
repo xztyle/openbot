@@ -143,13 +143,14 @@ function useArtifactThumbnailUri(serverId: string, artifact: WorkspaceArtifactRe
 export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: ArtifactsScreenTab }) {
   const { t, format } = useText();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ serverId?: string }>();
+  const params = useLocalSearchParams<{ serverId?: string; agentId?: string }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
   const servers = useMobileWorkspaceSelector((state) => state.servers);
   const agents = useMobileWorkspaceSelector((state) => state.agents);
 
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
+  const paramAgentId = Array.isArray(params.agentId) ? params.agentId[0] : params.agentId;
   const server = servers.find((item) => item.id === serverId) ?? activeServer;
   const online = showsOnline(server);
 
@@ -159,9 +160,14 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
 
   const [tab, setTab] = useState<ArtifactsScreenTab>(initialTab);
   const [selectedChannelId, setSelectedChannelId] = useState<string>(ALL_CHANNELS);
+  const [filterAgentId, setFilterAgentId] = useState<string | null>(() => paramAgentId || null);
   const [selectedArtifact, setSelectedArtifact] = useState<WorkspaceArtifactRecord | null>(null);
   const [selectedPair, setSelectedPair] = useState<WorkspaceAgentPair | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    setFilterAgentId(paramAgentId || null);
+  }, [paramAgentId]);
 
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
   const fgColor = String(foreground);
@@ -268,6 +274,11 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     if (!pairs) return [];
     return pairs.filter((pair) => pair.agentIds.every((id) => membership.agentInCurrent(id)));
   }, [membership, pairs]);
+
+  const filteredPairs = useMemo(() => {
+    if (!filterAgentId) return spacePairs;
+    return spacePairs.filter((pair) => pair.agentIds.includes(filterAgentId));
+  }, [filterAgentId, spacePairs]);
 
   const segmentOptions = useMemo(
     () => [
@@ -387,23 +398,70 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
               {t("workspace.agentTalk.description")}
             </Typography.Paragraph>
 
+            {filterAgentId ? (
+              <View className="flex-row flex-wrap items-center gap-2">
+                <View className="flex-row items-center gap-1.5 rounded-full bg-accent/15 px-3 py-1">
+                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                    {t("workspace.agentTalk.filter", { name: agentName(filterAgentId) })}
+                  </Typography.Paragraph>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("workspace.agentTalk.clear")}
+                    hitSlop={8}
+                    onPress={() => {
+                      void haptics.selection();
+                      setFilterAgentId(null);
+                    }}
+                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                  >
+                    <X size={13} color={fgColor} strokeWidth={2} />
+                  </Pressable>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void haptics.selection();
+                    setFilterAgentId(null);
+                  }}
+                  style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                >
+                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                    {t("workspace.agentTalk.clear")}
+                  </Typography.Paragraph>
+                </Pressable>
+              </View>
+            ) : null}
+
             {pairsError ? (
               <ErrorBanner message={pairsError} onRetry={() => void loadPairs()} />
             ) : pairs === null ? (
               <LoadingBlock />
-            ) : spacePairs.length === 0 ? (
+            ) : filteredPairs.length === 0 ? (
               <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
                 <ArrowLeftRight size={28} color={mutedColor} strokeWidth={1.6} />
                 <Typography.Paragraph weight="semibold" align="center">
                   {t("workspace.agentTalk.empty")}
                 </Typography.Paragraph>
-                <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
-                  {t("workspace.agentTalk.emptyHint")}
-                </Typography.Paragraph>
+                {filterAgentId ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => {
+                      void haptics.selection();
+                      setFilterAgentId(null);
+                    }}
+                  >
+                    <Button.Label>{t("workspace.agentTalk.clear")}</Button.Label>
+                  </Button>
+                ) : (
+                  <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
+                    {t("workspace.agentTalk.emptyHint")}
+                  </Typography.Paragraph>
+                )}
               </View>
             ) : (
               <View className="gap-2.5">
-                {spacePairs.map((pair) => {
+                {filteredPairs.map((pair) => {
                   const first = agentsById.get(pair.agentIds[0]);
                   const second = agentsById.get(pair.agentIds[1]);
                   const firstName = agentName(pair.agentIds[0]);
@@ -796,6 +854,16 @@ function AgentExchangeModal({
     [agentsById, t],
   );
 
+  const openSenderChat = useCallback(
+    (agentId: string) => {
+      void haptics.impact("soft");
+      onClose();
+      actions.spacesStore.followConversation(serverId, { agentId });
+      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+    },
+    [actions.spacesStore, onClose, serverId],
+  );
+
   const loadExchange = useCallback(
     async (before?: number) => {
       setLoading(true);
@@ -877,24 +945,34 @@ function AgentExchangeModal({
                   style={{ borderCurve: "continuous" }}
                 >
                   <View className="flex-row items-center gap-2">
-                    {sender ? (
-                      <BloubAvatar
-                        agentId={sender.id}
-                        serverId={sender.serverId}
-                        hue={sender.avatarHue}
-                        seed={sender.avatarSeed}
-                        size={24}
-                        animateIdle={false}
-                      />
-                    ) : null}
-                    <Typography.Paragraph
-                      weight="semibold"
-                      numberOfLines={1}
-                      className="min-w-0 flex-1"
-                      style={typeScale.small}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("mobile.workspace.needsYou.openChat", {
+                        name: agentName(message.senderAgentId),
+                      })}
+                      onPress={() => openSenderChat(message.senderAgentId)}
+                      className="min-w-0 flex-1 flex-row items-center gap-2"
+                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                     >
-                      {agentName(message.senderAgentId)}
-                    </Typography.Paragraph>
+                      {sender ? (
+                        <BloubAvatar
+                          agentId={sender.id}
+                          serverId={sender.serverId}
+                          hue={sender.avatarHue}
+                          seed={sender.avatarSeed}
+                          size={24}
+                          animateIdle={false}
+                        />
+                      ) : null}
+                      <Typography.Paragraph
+                        weight="semibold"
+                        numberOfLines={1}
+                        className="min-w-0 flex-1 text-accent-text"
+                        style={typeScale.small}
+                      >
+                        {agentName(message.senderAgentId)}
+                      </Typography.Paragraph>
+                    </Pressable>
                     <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                       {format.date(message.createdAt, { dateStyle: "short", timeStyle: "short" })}
                     </Typography.Paragraph>

@@ -1,4 +1,5 @@
-import type { WorkspaceSidebarSnapshot } from "@openbot/team-client/workspace-sidebar-state";
+import { channelKind } from "@openbot/contracts/ipc";
+import { agentDmConversationId, type WorkspaceSidebarSnapshot } from "@openbot/team-client/workspace-sidebar-state";
 import {
   computeSpaceUnreadCounts,
   type SpaceUnreadCountsResult,
@@ -40,7 +41,7 @@ export function useServerSidebar(serverId: string): WorkspaceSidebarSnapshot {
 
 /** Computes per-space unread & mention counts plus "elsewhere" totals for `serverId`. */
 export function useSpaceUnreadSummary(serverId: string): SpaceUnreadCountsResult {
-  const { agents, spacesStore } = useMobileWorkspace();
+  const { agents, activeAgents, activeServer, spacesStore } = useMobileWorkspace();
   const spaces = useServerSpaces(serverId);
   const sidebar = useServerSidebar(serverId);
   const channelsState = useChannels(serverId);
@@ -49,27 +50,41 @@ export function useSpaceUnreadSummary(serverId: string): SpaceUnreadCountsResult
   return useMemo(() => {
     const controller = spacesStore.controller(serverId);
     const unreadSet = new Set(unreadAgentIds);
-    const serverAgents = agents.filter((agent) => agent.serverId === serverId);
+    const closedSet = new Set(sidebar.prefs.closed ?? []);
+    const serverAgents =
+      serverId === activeServer.id ? activeAgents : agents.filter((agent) => agent.serverId === serverId);
     const rows = [
       ...channelsState.channels
-        .filter((channel) => !channel.archived)
+        .filter((channel) => !channel.archived && !(channelKind(channel) !== "channel" && closedSet.has(channel.id)))
         .map((channel) => ({
           id: channel.id,
           spaceId: controller.channelSpace(channel.id),
           unread: channel.unreadCount > 0,
-          mentionCount: channel.kind === "dm" || channel.kind === "group" ? channel.unreadCount : 0,
+          mentionCount: channelKind(channel) !== "channel" ? channel.unreadCount : 0,
         })),
-      ...serverAgents.map((agent) => ({
-        id: `agent:${agent.id}`,
-        spaceId: controller.agentSpace(agent.id),
-        unread: unreadSet.has(agent.id),
-        mentionCount: 0,
-      })),
+      ...serverAgents
+        .filter((agent) => !closedSet.has(agentDmConversationId(agent.id)))
+        .map((agent) => ({
+          id: agentDmConversationId(agent.id),
+          spaceId: controller.agentSpace(agent.id),
+          unread: unreadSet.has(agent.id),
+          mentionCount: 0,
+        })),
     ];
     return computeSpaceUnreadCounts({
       rows,
       currentSpaceId: spaces.currentSpaceId,
       prefs: sidebar.prefs,
     });
-  }, [agents, serverId, spacesStore, channelsState.channels, spaces, sidebar.prefs, unreadAgentIds]);
+  }, [
+    activeAgents,
+    activeServer.id,
+    agents,
+    channelsState.channels,
+    serverId,
+    sidebar.prefs,
+    spaces,
+    spacesStore,
+    unreadAgentIds,
+  ]);
 }

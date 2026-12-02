@@ -35,7 +35,7 @@ import Target from "lucide-react-native/icons/target";
 import Trash2 from "lucide-react-native/icons/trash";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
@@ -173,6 +173,9 @@ export function MoneyInsightScreen() {
   const available = online && forkHost && isAdmin;
 
   const [tab, setTab] = useState<MoneyInsightTab>(() => parseInitialTab(params.tab));
+  useEffect(() => {
+    if (params.tab) setTab(parseInitialTab(params.tab));
+  }, [params.tab]);
   const [days, setDays] = useState<number>(30);
   const [serverData, setServerData] = useState<{
     serverId: string;

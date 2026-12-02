@@ -1,5 +1,6 @@
 import type { OwnerHeldItem } from "@openbot/contracts/team-protocol/owner-away-v1";
 import type { OwnerAwayHeldAnswerInput } from "@openbot/team-client/owner-away";
+import { parseWorkspaceDeepLink } from "@openbot/team-client/workspace-location";
 import { Button, Input, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Clock3 from "lucide-react-native/icons/clock-3";
@@ -9,6 +10,7 @@ import { useMemo, useState } from "react";
 import { Alert, Linking, View } from "react-native";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { navigateToWorkspaceTarget } from "@/features/links/model/incoming-links";
 import type { OwnerAwayHandle } from "@/features/owner-away/model/use-owner-away";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
@@ -65,6 +67,7 @@ export function WhenBackSection({ serverId, ownerAway }: WhenBackSectionProps) {
           return (
             <WhenBackCard
               key={item.id}
+              serverId={serverId}
               item={item}
               agent={agent}
               where={channel ? t("workspace.activity.in", { channel: channel.name }) : undefined}
@@ -79,12 +82,14 @@ export function WhenBackSection({ serverId, ownerAway }: WhenBackSectionProps) {
 }
 
 function WhenBackCard({
+  serverId,
   item,
   agent,
   where,
   onAnswer,
   onRefresh,
 }: {
+  serverId: string;
   item: OwnerHeldItem;
   agent: MobileAgent | undefined;
   where: string | undefined;
@@ -124,6 +129,11 @@ function WhenBackCard({
 
   const openUrl = (url: string) => {
     void haptics.impact("soft");
+    const target = parseWorkspaceDeepLink(url);
+    if (target) {
+      navigateToWorkspaceTarget(target, serverId, "in-app");
+      return;
+    }
     void Linking.openURL(url).catch(() => {
       const text = currentText();
       Alert.alert(text.t("mobile.chat.markdown.linkFailedTitle"), text.t("mobile.chat.markdown.linkFailedMessage"));

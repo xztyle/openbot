@@ -12,6 +12,7 @@ import * as Crypto from "expo-crypto";
 import { router } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CheckCircle2 from "lucide-react-native/icons/circle-check";
 import Coins from "lucide-react-native/icons/coins";
 import Hand from "lucide-react-native/icons/hand";
@@ -27,12 +28,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
+import { useChannels } from "@/features/channels/components/use-channels";
 import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { FocusMenu } from "@/features/owner-away/components/focus-menu";
 import { WhenBackSection } from "@/features/owner-away/components/when-back-section";
 import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
-import { createSpaceMembership } from "@/features/spaces/model/space-filter";
+import { agentSpaceFromSnapshot, createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { TodayDecisionCard } from "@/features/today/components/today-decision-card";
 import { TicketChip } from "@/features/workspace/components/ticket-chip";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
@@ -82,6 +84,14 @@ function firstNameOf(name: string | null | undefined, email: string | null | und
   return local || "";
 }
 
+function formatElapsedMs(ms: number, t: ReturnType<typeof useText>["t"]): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1_000));
+  if (totalSeconds < 60) return t("workspace.duration.seconds", { seconds: totalSeconds });
+  const minutes = Math.floor(totalSeconds / 60);
+  if (minutes < 60) return t("workspace.duration.minutes", { minutes, seconds: totalSeconds % 60 });
+  return t("workspace.duration.hours", { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
+}
+
 /**
  * Today tab: owner's daily home combining dynamic greeting, focus/quiet-hours menu, "When you're
  * back" held items, unified "Waiting on you" decision queue, "Working now" fleet rows with Motion
@@ -96,6 +106,7 @@ export function TodayTabScreen() {
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const spaces = useServerSpaces(activeServer.id);
+  const channelsState = useChannels(activeServer.id);
   const [foreground, muted, warning] = useThemeColor(["foreground", "muted", "warning"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
@@ -216,11 +227,25 @@ export function TodayTabScreen() {
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
+  const channelsById = useMemo(
+    () => new Map(channelsState.channels.map((channel) => [channel.id, channel.name])),
+    [channelsState.channels],
+  );
+  const spaceNamesById = useMemo(
+    () => new Map(spaces.data.spaces.map((space) => [space.id, space.name])),
+    [spaces.data.spaces],
+  );
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
 
   const workingAgents = useMemo(() => {
     if (!fleet) return [];
-    return fleet.agents.filter((entry) => entry.status.kind === "working" && membership.agentInCurrent(entry.agentId));
+    return fleet.agents
+      .filter((entry) => entry.status.kind === "working")
+      .sort((left, right) => {
+        const leftHere = membership.agentInCurrent(left.agentId) ? 0 : 1;
+        const rightHere = membership.agentInCurrent(right.agentId) ? 0 : 1;
+        return leftHere - rightHere;
+      });
   }, [fleet, membership]);
 
   const todayCostUsd = useMemo(() => {
@@ -428,11 +453,27 @@ export function TodayTabScreen() {
         {/* Working now */}
         {forkHost ? (
           <View className="gap-3">
-            <View className="flex-row items-center gap-2 px-1">
-              <Zap size={16} color={mutedColor} strokeWidth={2} />
-              <Typography.Heading type="h4">
-                {t("workspace.today.working", { count: workingAgents.length })}
-              </Typography.Heading>
+            <View className="flex-row items-center justify-between gap-2 px-1">
+              <View className="flex-row items-center gap-2">
+                <Zap size={16} color={mutedColor} strokeWidth={2} />
+                <Typography.Heading type="h4">
+                  {t("workspace.today.working", { count: workingAgents.length })}
+                </Typography.Heading>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void haptics.impact("soft");
+                  router.push({ pathname: "/business/fleet", params: { serverId } });
+                }}
+                className="flex-row items-center gap-0.5 py-0.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                  {t("workspace.view.fleet")}
+                </Typography.Paragraph>
+                <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+              </Pressable>
             </View>
 
             {workingAgents.length === 0 ? (
@@ -449,12 +490,26 @@ export function TodayTabScreen() {
                   if (status.kind !== "working") return null;
                   const liveTurnId = liveState.get().activityByServer[serverId]?.[entry.agentId]?.turnId ?? null;
                   const canStop = Boolean((status.channelId && status.taskId) || liveTurnId);
+                  const workerSpaceId = spaces.available ? agentSpaceFromSnapshot(spaces, entry.agentId) : null;
+                  const workerSpaceName = workerSpaceId ? spaceNamesById.get(workerSpaceId) : undefined;
+                  const workerChannelName = status.channelId ? channelsById.get(status.channelId) : undefined;
+                  const workerWhere =
+                    [
+                      workerSpaceName,
+                      workerChannelName ? t("workspace.activity.in", { channel: workerChannelName }) : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || undefined;
+                  const elapsed =
+                    status.startedAt > 0 ? formatElapsedMs(Math.max(0, now - status.startedAt), t) : undefined;
                   return (
                     <TodayWorkerRow
                       key={entry.agentId}
                       entry={entry}
                       agent={agent}
                       what={status.what}
+                      where={workerWhere}
+                      elapsed={elapsed}
                       canStop={canStop && online}
                       stopping={stoppingIds.has(entry.agentId)}
                       onStop={() => void stopWorker(entry)}
@@ -488,12 +543,29 @@ export function TodayTabScreen() {
             </View>
 
             {todayCostUsd !== undefined || weekUsd !== undefined ? (
-              <View className="gap-2.5 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-                <View className="flex-row items-center gap-1.5">
-                  <Coins size={15} color={mutedColor} strokeWidth={2} />
-                  <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                    {t("workspace.today.spend")}
-                  </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.today.openMoney")}
+                onPress={() => {
+                  void haptics.impact("soft");
+                  router.push({ pathname: "/business/money", params: { serverId, tab: "money" } });
+                }}
+                className="gap-2.5 rounded-grouped bg-grouped p-3.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+              >
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-row items-center gap-1.5">
+                    <Coins size={15} color={mutedColor} strokeWidth={2} />
+                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                      {t("workspace.today.spend")}
+                    </Typography.Paragraph>
+                  </View>
+                  <View className="flex-row items-center gap-0.5">
+                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                      {t("workspace.today.openMoney")}
+                    </Typography.Paragraph>
+                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                  </View>
                 </View>
                 <View className="flex-row gap-4">
                   {todayCostUsd !== undefined ? (
@@ -520,16 +592,33 @@ export function TodayTabScreen() {
                     </View>
                   ) : null}
                 </View>
-              </View>
+              </Pressable>
             ) : null}
 
             {spaceGoals.length > 0 ? (
-              <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-                <View className="flex-row items-center gap-1.5">
-                  <Target size={15} color={mutedColor} strokeWidth={2} />
-                  <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                    {t("workspace.today.goals")}
-                  </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.today.openGoals")}
+                onPress={() => {
+                  void haptics.impact("soft");
+                  router.push({ pathname: "/business/money", params: { serverId, tab: "goals" } });
+                }}
+                className="gap-3 rounded-grouped bg-grouped p-3.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+              >
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-row items-center gap-1.5">
+                    <Target size={15} color={mutedColor} strokeWidth={2} />
+                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                      {t("workspace.today.goals")}
+                    </Typography.Paragraph>
+                  </View>
+                  <View className="flex-row items-center gap-0.5">
+                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                      {t("workspace.today.openGoals")}
+                    </Typography.Paragraph>
+                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                  </View>
                 </View>
                 <View className="gap-3">
                   {spaceGoals.map((goal) => {
@@ -579,25 +668,37 @@ export function TodayTabScreen() {
                     );
                   })}
                 </View>
-              </View>
+              </Pressable>
             ) : null}
 
             {insight?.briefing.lastText ? (
-              <View className="gap-2 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.today.lastBriefing")}
+                onPress={() => {
+                  void haptics.impact("soft");
+                  router.push({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
+                }}
+                className="gap-2 rounded-grouped bg-grouped p-3.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+              >
                 <View className="flex-row items-center justify-between gap-2">
                   <Typography.Paragraph weight="semibold" style={typeScale.small}>
                     {t("workspace.today.lastBriefing")}
                   </Typography.Paragraph>
-                  {Number.isFinite(briefingSentAt) ? (
-                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                      {format.date(briefingSentAt, { weekday: "short", hour: "numeric", minute: "2-digit" })}
-                    </Typography.Paragraph>
-                  ) : null}
+                  <View className="flex-row items-center gap-1">
+                    {Number.isFinite(briefingSentAt) ? (
+                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                        {format.date(briefingSentAt, { weekday: "short", hour: "numeric", minute: "2-digit" })}
+                      </Typography.Paragraph>
+                    ) : null}
+                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                  </View>
                 </View>
                 <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
                   {insight.briefing.lastText}
                 </Typography.Paragraph>
-              </View>
+              </Pressable>
             ) : null}
           </View>
         ) : null}
@@ -605,9 +706,26 @@ export function TodayTabScreen() {
         {/* Shipped (recent artifacts) */}
         {shippedItems.length > 0 ? (
           <View className="gap-3">
-            <View className="flex-row items-center gap-2 px-1">
-              <LayoutDashboard size={16} color={mutedColor} strokeWidth={2} />
-              <Typography.Heading type="h4">{t("workspace.today.shipped")}</Typography.Heading>
+            <View className="flex-row items-center justify-between gap-2 px-1">
+              <View className="flex-row items-center gap-2">
+                <LayoutDashboard size={16} color={mutedColor} strokeWidth={2} />
+                <Typography.Heading type="h4">{t("workspace.today.shipped")}</Typography.Heading>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.today.openShipped")}
+                onPress={() => {
+                  void haptics.impact("soft");
+                  router.push({ pathname: "/business/artifacts", params: { serverId } });
+                }}
+                className="flex-row items-center gap-0.5 py-0.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                  {t("workspace.needsYou.stack.showAll")}
+                </Typography.Paragraph>
+                <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+              </Pressable>
             </View>
             <View className="gap-2">
               {shippedItems.map((artifact) => {
@@ -660,6 +778,8 @@ function TodayWorkerRow({
   entry,
   agent,
   what,
+  where,
+  elapsed,
   canStop,
   stopping,
   onStop,
@@ -668,6 +788,8 @@ function TodayWorkerRow({
   entry: WorkspaceFleetAgent;
   agent: MobileAgent | undefined;
   what: string;
+  where: string | undefined;
+  elapsed: string | undefined;
   canStop: boolean;
   stopping: boolean;
   onStop: () => void;
@@ -698,16 +820,26 @@ function TodayWorkerRow({
             />
           ) : null}
           <View className="min-w-0 flex-1 gap-0.5">
-            <View className="flex-row items-center gap-2">
+            <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
               <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
                 {agentName}
               </Typography.Paragraph>
+              {elapsed ? (
+                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                  {elapsed}
+                </Typography.Paragraph>
+              ) : null}
               {entry.todayCostUsd !== undefined ? (
                 <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                   {t("workspace.today.costToday", { cost: format.currencyUsd(entry.todayCostUsd) })}
                 </Typography.Paragraph>
               ) : null}
             </View>
+            {where ? (
+              <Typography.Paragraph numberOfLines={1} className="text-muted" style={typeScale.caption}>
+                {where}
+              </Typography.Paragraph>
+            ) : null}
             <Typography.Paragraph numberOfLines={2} className="text-text-secondary" style={typeScale.small}>
               {entry.currentStep || what}
             </Typography.Paragraph>

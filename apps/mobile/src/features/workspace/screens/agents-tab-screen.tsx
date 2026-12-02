@@ -1,31 +1,57 @@
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { router } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
+import Activity from "lucide-react-native/icons/activity";
+import BookOpen from "lucide-react-native/icons/book-open";
+import CircleDollarSign from "lucide-react-native/icons/circle-dollar-sign";
+import FileStack from "lucide-react-native/icons/file-stack";
 import Moon from "lucide-react-native/icons/moon";
+import Network from "lucide-react-native/icons/network";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import Search from "lucide-react-native/icons/search";
 import Users from "lucide-react-native/icons/users";
-import { memo, useCallback, useMemo } from "react";
-import { FlatList, Pressable, View } from "react-native";
+import X from "lucide-react-native/icons/x";
+import { type ComponentRef, memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { FlatList, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
-import { useAgentActivity, useAgentWaitReason } from "@/features/workspace/components/use-agent-activity";
-import { useAgentFailedTurn } from "@/features/workspace/components/use-live-workspace";
+import {
+  useAgentActivity,
+  useAgentWaitReason,
+  useWaitingAgentIds,
+} from "@/features/workspace/components/use-agent-activity";
+import { selectLiveState, useAgentFailedTurn } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
-import { type MobileAgent, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  type MobileAgent,
+  useIsForkHost,
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
+import type { MobileAgentActivities } from "@/features/workspace/model/agent-activity";
+import { showsOnline } from "@/features/workspace/model/server-status";
+import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
+type AgentStatusFilter = "all" | "working" | "waiting" | "idle";
+const AGENT_STATUS_FILTERS: readonly AgentStatusFilter[] = ["all", "working", "waiting", "idle"];
+const NO_ACTIVITIES: MobileAgentActivities = {};
+
 const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: MobileAgent }) {
   const { t } = useText();
+  const workspace = useMobileWorkspaceReader();
   const muted = String(useThemeColor("muted"));
   const activity = useAgentActivity(agent.id);
   const waitReason = useAgentWaitReason(agent.id);
   const hasFailedTurn = Boolean(useAgentFailedTurn(agent.serverId, agent.id));
-  const isSleeping = Boolean(agent.sleepingSince);
-  const isWorking = activity?.phase === "working";
+  const isWorking = activity?.phase === "working" || activity?.phase === "responding";
+  const isSleeping = Boolean(agent.sleepingSince) && !isWorking && !waitReason;
 
   return (
     <Pressable
@@ -33,6 +59,8 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: Mo
       accessibilityLabel={agent.name}
       onPress={() => {
         void haptics.impact("soft");
+        workspace().sidebarStore.reopenDm(agent.serverId, agentDmConversationId(agent.id));
+        markAgentDmOpened(agent.serverId, agent.id);
         router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
       }}
       className="flex-row items-center gap-3 px-4 py-3"
@@ -52,10 +80,16 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: Mo
       </View>
 
       <View className="min-w-0 flex-1 gap-0.5">
-        <View className="flex-row items-center gap-2">
-          <Typography.Paragraph className="min-w-0 flex-1 font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
+        <View className="flex-row items-center gap-1.5">
+          <Typography.Paragraph className="min-w-0 shrink font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
             {agent.name}
           </Typography.Paragraph>
+          <View className="rounded bg-control px-1 py-0.5">
+            <Typography.Paragraph weight="semibold" className="text-muted" style={{ fontSize: 10, lineHeight: 12 }}>
+              {t("workspace.member.ai")}
+            </Typography.Paragraph>
+          </View>
+          <View className="flex-1" />
           {waitReason ? (
             <AgentWaitChip reason={waitReason} />
           ) : hasFailedTurn ? (
@@ -64,17 +98,18 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: Mo
                 {t("mobile.workspace.status.failedTurn")}
               </Typography.Paragraph>
             </View>
+          ) : isWorking ? (
+            <View className="flex-row items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5">
+              <View className="size-1.5 rounded-full bg-accent" />
+              <Typography.Paragraph className="text-accent-text" weight="medium" style={typeScale.small}>
+                {t("workspace.org.state.working")}
+              </Typography.Paragraph>
+            </View>
           ) : isSleeping ? (
             <View className="flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
               <Moon size={11} color={muted} strokeWidth={2} />
               <Typography.Paragraph className="text-muted" style={typeScale.small}>
                 {t("efficiency.sleep.label")}
-              </Typography.Paragraph>
-            </View>
-          ) : isWorking ? (
-            <View className="rounded-full bg-accent/15 px-2 py-0.5">
-              <Typography.Paragraph className="text-accent-text" weight="medium" style={typeScale.small}>
-                {t("workspace.org.state.working")}
               </Typography.Paragraph>
             </View>
           ) : (
@@ -98,15 +133,34 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: Mo
 });
 
 /**
- * Agents tab: space-scoped list of agents with sleeping, failed-turn, waiting, and working badges.
+ * Agents tab: space-scoped list of agents with inline search, status filter pills,
+ * fork-host business shortcuts, live working counts, and status badges.
  */
 export function AgentsTabScreen() {
   const { t } = useText();
   const insets = useSafeAreaInsets();
-  const muted = String(useThemeColor("muted"));
+  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const textColor = String(foreground);
+  const mutedColor = String(muted);
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
   const spaces = useServerSpaces(activeServer.id);
+  const waitingAgentIds = useWaitingAgentIds();
+
+  const serverId = activeServer.id;
+  const online = showsOnline(activeServer);
+  const forkHost = useIsForkHost(serverId);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
+  const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+
+  const selectActivities = useCallback(
+    () => (online ? (liveState.get().activityByServer[serverId] ?? NO_ACTIVITIES) : NO_ACTIVITIES),
+    [liveState, online, serverId],
+  );
+  const serverActivities = useSyncExternalStore(liveState.subscribe, selectActivities);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const spaceAgents = useMemo(
@@ -114,52 +168,290 @@ export function AgentsTabScreen() {
     [activeAgents, membership],
   );
 
+  const agentCounts = useMemo(() => {
+    let working = 0;
+    let waiting = 0;
+    let idle = 0;
+    for (const agent of spaceAgents) {
+      if (waitingAgentIds.has(agent.id)) {
+        waiting += 1;
+      } else {
+        const phase = serverActivities[agent.id]?.phase;
+        if (phase === "working" || phase === "responding") working += 1;
+        else idle += 1;
+      }
+    }
+    return { all: spaceAgents.length, working, waiting, idle };
+  }, [serverActivities, spaceAgents, waitingAgentIds]);
+
+  const filteredAgents = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase();
+    return spaceAgents.filter((agent) => {
+      if (statusFilter !== "all") {
+        const isWaiting = waitingAgentIds.has(agent.id);
+        const phase = serverActivities[agent.id]?.phase;
+        const isWorking = !isWaiting && (phase === "working" || phase === "responding");
+        if (statusFilter === "waiting" && !isWaiting) return false;
+        if (statusFilter === "working" && !isWorking) return false;
+        if (statusFilter === "idle" && (isWaiting || isWorking)) return false;
+      }
+      if (!query) return true;
+      return (
+        agent.name.toLocaleLowerCase().includes(query) ||
+        agent.title.toLocaleLowerCase().includes(query) ||
+        (agent.playbookRole?.toLocaleLowerCase().includes(query) ?? false)
+      );
+    });
+  }, [searchQuery, serverActivities, spaceAgents, statusFilter, waitingAgentIds]);
+
   const openAddAgent = useCallback(() => {
     router.push("/add-agent");
   }, []);
 
+  const focusSearch = useCallback(() => {
+    searchInputRef.current?.focus();
+  }, []);
+
+  const filterLabel = (filter: AgentStatusFilter): string => {
+    if (filter === "working") return t("workspace.fleet.working", { count: agentCounts.working });
+    if (filter === "waiting") return t("workspace.fleet.waiting", { count: agentCounts.waiting });
+    if (filter === "idle") return t("workspace.fleet.idle", { count: agentCounts.idle });
+    return t("workspace.fleet.all", { count: agentCounts.all });
+  };
+
   const renderItem = useCallback(({ item }: { item: MobileAgent }) => <AgentDirectoryRow agent={item} />, []);
+
+  const hasFilters = statusFilter !== "all" || searchQuery.trim().length > 0;
 
   return (
     <View className="flex-1 bg-background">
-      <SpaceHeaderBar onAdd={openAddAgent} addAccessibilityLabel={t("workspace.fleet.addAgent")} />
+      <SpaceHeaderBar
+        onSearch={focusSearch}
+        onAdd={openAddAgent}
+        addAccessibilityLabel={t("workspace.fleet.addAgent")}
+      />
+
+      {forkHost ? (
+        <View className="border-b border-grouped-border/40 py-2">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="flex-row items-center gap-2 px-4"
+          >
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/fleet", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <Activity size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.view.fleet")}
+              </Typography.Paragraph>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/loops", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <RefreshCw size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.view.loops")}
+              </Typography.Paragraph>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/money", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <CircleDollarSign size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.view.money")}
+              </Typography.Paragraph>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/org", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <Network size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.view.org")}
+              </Typography.Paragraph>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/knowledge", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <BookOpen size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.knowledge.title")}
+              </Typography.Paragraph>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/artifacts", params: { serverId } });
+              }}
+              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <FileStack size={14} color={mutedColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                {t("workspace.view.artifacts")}
+              </Typography.Paragraph>
+            </Pressable>
+          </ScrollView>
+        </View>
+      ) : null}
+
+      {spaceAgents.length > 0 ? (
+        <View className="gap-2 border-b border-grouped-border/40 pt-2.5 pb-2">
+          <View className="mx-4 flex-row items-center gap-2 rounded-xl bg-control px-3 py-2">
+            <Search size={16} color={mutedColor} strokeWidth={2} />
+            <TextInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={t("workspace.fleet.search")}
+              placeholderTextColor={mutedColor}
+              returnKeyType="search"
+              autoCorrect={false}
+              autoCapitalize="none"
+              style={{ flex: 1, color: textColor, fontSize: 15, paddingVertical: 0 }}
+            />
+            {searchQuery.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("common.close")}
+                hitSlop={8}
+                onPress={() => setSearchQuery("")}
+              >
+                <X size={15} color={mutedColor} strokeWidth={2} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="flex-row items-center gap-2 px-4"
+          >
+            {AGENT_STATUS_FILTERS.map((filter) => {
+              const active = statusFilter === filter;
+              return (
+                <Pressable
+                  key={filter}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    void haptics.selection();
+                    setStatusFilter(filter);
+                  }}
+                  className={active ? "rounded-full bg-accent px-3 py-1" : "rounded-full bg-control/80 px-3 py-1"}
+                >
+                  <Typography.Paragraph
+                    weight={active ? "semibold" : "medium"}
+                    style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                  >
+                    {filterLabel(filter)}
+                  </Typography.Paragraph>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
 
       <FlatList
-        data={spaceAgents}
+        data={filteredAgents}
         keyExtractor={(agent) => agent.id}
         renderItem={renderItem}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
           paddingTop: 8,
           paddingBottom: insets.bottom + 32,
-          ...(spaceAgents.length === 0 ? { flexGrow: 1 } : undefined),
+          ...(filteredAgents.length === 0 ? { flexGrow: 1 } : undefined),
         }}
         ListHeaderComponent={
-          spaceAgents.length > 0 ? (
-            <View className="flex-row items-baseline justify-between px-4 pb-2">
+          filteredAgents.length > 0 ? (
+            <View className="flex-row items-center justify-between px-4 pb-2">
               <Typography.Heading type="h3">{t("workspace.phone.agents")}</Typography.Heading>
-              <Typography.Paragraph type="body-xs" className="text-muted">
-                {t("workspace.spaces.agentCount", { count: spaceAgents.length })}
-              </Typography.Paragraph>
+              <View className="flex-row items-center gap-2">
+                {agentCounts.working > 0 ? (
+                  <View className="flex-row items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5">
+                    <View className="size-1.5 rounded-full bg-accent" />
+                    <Typography.Paragraph className="text-accent-text" weight="medium" style={typeScale.small}>
+                      {t("workspace.sidebar.workingCount", { count: agentCounts.working })}
+                    </Typography.Paragraph>
+                  </View>
+                ) : null}
+                <Typography.Paragraph type="body-xs" className="text-muted">
+                  {t("workspace.spaces.agentCount", { count: filteredAgents.length })}
+                </Typography.Paragraph>
+              </View>
             </View>
           ) : undefined
         }
         ListEmptyComponent={
-          <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
-            <View className="size-16 items-center justify-center rounded-3xl bg-control">
-              <Users size={28} color={muted} strokeWidth={1.6} />
-            </View>
-            <View className="items-center gap-1.5">
+          hasFilters && spaceAgents.length > 0 ? (
+            <View className="flex-1 items-center justify-center gap-3 px-8 py-16">
               <Typography.Heading type="h4" align="center">
-                {t("workspace.fleet.noAgents")}
+                {t("workspace.org.noMatch")}
               </Typography.Heading>
               <Typography.Paragraph align="center" className="text-text-secondary">
-                {t("workspace.fleet.noAgentsHint")}
+                {t("workspace.view.noMatchHint")}
               </Typography.Paragraph>
+              <Button
+                variant="secondary"
+                onPress={() => {
+                  setSearchQuery("");
+                  setStatusFilter("all");
+                }}
+              >
+                <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
+              </Button>
             </View>
-            <Button variant="secondary" onPress={openAddAgent}>
-              <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
-            </Button>
-          </View>
+          ) : (
+            <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
+              <View className="size-16 items-center justify-center rounded-3xl bg-control">
+                <Users size={28} color={mutedColor} strokeWidth={1.6} />
+              </View>
+              <View className="items-center gap-1.5">
+                <Typography.Heading type="h4" align="center">
+                  {t("workspace.fleet.noAgents")}
+                </Typography.Heading>
+                <Typography.Paragraph align="center" className="text-text-secondary">
+                  {t("workspace.fleet.noAgentsHint")}
+                </Typography.Paragraph>
+              </View>
+              <Button variant="secondary" onPress={openAddAgent}>
+                <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
+              </Button>
+            </View>
+          )
         }
       />
     </View>

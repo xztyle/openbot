@@ -9,6 +9,7 @@ import {
   teammateRequestsFor,
   teammateRequestViews,
 } from "@openbot/team-client/teammate-requests";
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
@@ -35,6 +36,11 @@ import {
 import { openTurnActivity } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
+import {
+  hydrateWorkspaceLocalStores,
+  mobileWorkspaceDraftsStore,
+  mobileWorkspaceFrecencyStore,
+} from "@/shared/lib/workspace-local-stores";
 import { chatRowIndex, latestReadableMessage, projectChatMessages, withFailureReasons } from "../model/chat-messages";
 import { useAgentMentionSkills } from "../model/use-agent-mention-skills";
 import { ChatErrorBanner } from "./chat-error-banner";
@@ -59,6 +65,35 @@ export function MobileChatView({
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const conversationStore = useMobileWorkspaceSelector((current) => current.conversationStore);
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === agent.serverId));
+  const draftKey = useMemo(
+    () =>
+      mobileWorkspaceDraftsStore.draftKey({
+        serverId: agent.serverId,
+        kind: "agent",
+        targetId: agent.id,
+      }),
+    [agent.serverId, agent.id],
+  );
+  const [initialDraft, setInitialDraft] = useState(() => mobileWorkspaceDraftsStore.get(draftKey)?.text ?? "");
+  useEffect(() => {
+    void hydrateWorkspaceLocalStores().then(() => {
+      mobileWorkspaceFrecencyStore.record(agentDmConversationId(agent.id));
+      const saved = mobileWorkspaceDraftsStore.get(draftKey)?.text ?? "";
+      if (saved) setInitialDraft((current) => current || saved);
+    });
+  }, [agent.id, draftKey]);
+  const handleDraftChange = useCallback(
+    (text: string) => {
+      mobileWorkspaceDraftsStore.set({
+        key: draftKey,
+        serverId: agent.serverId,
+        kind: "agent",
+        targetId: agent.id,
+        text,
+      });
+    },
+    [draftKey, agent.serverId, agent.id],
+  );
   const loadConversation = useMobileWorkspaceSelector((current) => current.loadConversation);
   const loadConversationAround = useMobileWorkspaceSelector((current) => current.loadConversationAround);
   const loadLatestMessages = useMobileWorkspaceSelector((current) => current.loadLatestMessages);
@@ -517,6 +552,8 @@ export function MobileChatView({
       detached={detached}
       showLatestMessages={showLatestMessages}
       onLeave={onLeave}
+      initialDraft={initialDraft}
+      onDraftChange={handleDraftChange}
     />
   );
 }

@@ -34,13 +34,14 @@ import { AgentDecisionsSection } from "@/features/needs-you/components/agent-dec
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useUnreadAgentIds } from "@/features/workspace/components/use-live-workspace";
-import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
+import { useServerSidebar, useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
@@ -108,6 +109,7 @@ export function InboxTabScreen() {
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const spaces = useServerSpaces(activeServer.id);
+  const sidebar = useServerSidebar(activeServer.id);
   const channelsState = useChannels(activeServer.id);
   const unreadAgentIds = useUnreadAgentIds();
 
@@ -126,6 +128,7 @@ export function InboxTabScreen() {
 
   const [activity, setActivity] = useState<WorkspaceActivity | null>(null);
   const [savedItems, setSavedItems] = useState<WorkspaceSavedItem[]>([]);
+  const [savedOpenItems, setSavedOpenItems] = useState<WorkspaceSavedItem[]>([]);
   const [sentHits, setSentHits] = useState<WorkspaceSearchHit[]>([]);
   const [followedOverrides, setFollowedOverrides] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
@@ -146,6 +149,7 @@ export function InboxTabScreen() {
   const agentsById = useMemo(() => new Map(activeAgents.map((agent) => [agent.id, agent])), [activeAgents]);
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const unreadAgentSet = useMemo(() => new Set(unreadAgentIds), [unreadAgentIds]);
+  const mutedSet = useMemo(() => new Set(sidebar.prefs.muted), [sidebar.prefs.muted]);
 
   const loadRemote = useCallback(async () => {
     if (!online || !forkHost) return;
@@ -175,7 +179,10 @@ export function InboxTabScreen() {
         setActivity(activityResult.value);
         setFollowedOverrides({});
       }
-      if (savedResult.status === "fulfilled") setSavedItems(savedResult.value.items);
+      if (savedResult.status === "fulfilled") {
+        setSavedItems(savedResult.value.items);
+        if (laterFilter === "saved") setSavedOpenItems(savedResult.value.items);
+      }
       if (sentResult.status === "fulfilled" && sentResult.value !== null) {
         setSentHits(sentResult.value.hits);
       }
@@ -307,11 +314,18 @@ export function InboxTabScreen() {
     (item: WorkspaceSavedItem, nextState: WorkspaceSavedState | null) => {
       void haptics.impact("soft");
       const previous = savedItems;
+      const previousOpen = savedOpenItems;
       setSavedItems((current) =>
         current.filter(
           (candidate) => !(candidate.channelId === item.channelId && candidate.messageId === item.messageId),
         ),
       );
+      setSavedOpenItems((current) => {
+        const without = current.filter(
+          (candidate) => !(candidate.channelId === item.channelId && candidate.messageId === item.messageId),
+        );
+        return nextState === "saved" ? [{ ...item, state: "saved" }, ...without] : without;
+      });
       void workspace()
         .channelsApi(serverId)
         .workspaceSetSaved({
@@ -325,6 +339,7 @@ export function InboxTabScreen() {
         })
         .catch((cause: unknown) => {
           setSavedItems(previous);
+          setSavedOpenItems(previousOpen);
           void haptics.notification("error");
           const text = currentText();
           showFailureAlert(
@@ -335,29 +350,70 @@ export function InboxTabScreen() {
           );
         });
     },
-    [savedItems, serverId, workspace],
+    [savedItems, savedOpenItems, serverId, workspace],
   );
 
   const unreadChannelsInSpace = useMemo(
     () =>
       channelsState.channels.filter(
-        (channel) => !channel.archived && channel.unreadCount > 0 && membership.channelInCurrent(channel.id),
+        (channel) =>
+          !channel.archived &&
+          channel.unreadCount > 0 &&
+          !mutedSet.has(channel.id) &&
+          membership.channelInCurrent(channel.id),
       ),
-    [channelsState.channels, membership],
+    [channelsState.channels, membership, mutedSet],
   );
 
   const unreadAgentsInSpace = useMemo(
-    () => activeAgents.filter((agent) => unreadAgentSet.has(agent.id) && membership.agentInCurrent(agent.id)),
-    [activeAgents, membership, unreadAgentSet],
+    () =>
+      activeAgents.filter(
+        (agent) =>
+          unreadAgentSet.has(agent.id) &&
+          !mutedSet.has(agentDmConversationId(agent.id)) &&
+          membership.agentInCurrent(agent.id),
+      ),
+    [activeAgents, membership, mutedSet, unreadAgentSet],
   );
 
   const unreadThreadsInSpace = useMemo(
     () =>
       (activity?.threads ?? []).filter(
-        (thread) => thread.unreadCount > 0 && membership.channelInCurrent(thread.channelId),
+        (thread) =>
+          thread.unreadCount > 0 && !mutedSet.has(thread.channelId) && membership.channelInCurrent(thread.channelId),
       ),
-    [activity?.threads, membership],
+    [activity?.threads, membership, mutedSet],
   );
+
+  const sectionCounts = useMemo<Record<InboxSection, number>>(() => {
+    const activityUnread = (activity?.items ?? []).filter(
+      (item) => item.unread && membership.channelInCurrent(item.channelId),
+    ).length;
+    const unreadsCount = unreadAgentsInSpace.length + unreadChannelsInSpace.length + unreadThreadsInSpace.length;
+    const threadsUnread = unreadThreadsInSpace.length;
+    const laterCount = savedOpenItems.filter((item) => membership.channelInCurrent(item.channelId)).length;
+    const draftsCount = drafts.filter((draft) =>
+      draft.kind === "agent" ? membership.agentInCurrent(draft.targetId) : membership.channelInCurrent(draft.targetId),
+    ).length;
+    const dmChannelsUnread = unreadChannelsInSpace.filter((channel) => channelKind(channel) !== "channel").length;
+    const dmsUnread = unreadAgentsInSpace.length + dmChannelsUnread;
+    return {
+      activity: activityUnread,
+      unreads: unreadsCount,
+      threads: threadsUnread,
+      later: laterCount,
+      drafts: draftsCount,
+      dms: dmsUnread,
+    };
+  }, [
+    activity?.items,
+    drafts,
+    membership,
+    savedOpenItems,
+    unreadAgentsInSpace.length,
+    unreadChannelsInSpace,
+    unreadThreadsInSpace.length,
+  ]);
 
   const handleMarkAllUnreadsRead = useCallback(async () => {
     if (markingAllRead || !online) return;
@@ -504,6 +560,9 @@ export function InboxTabScreen() {
           onPress: () => {
             void haptics.impact("soft");
             markActivityItemReadOptimistic(item);
+            if (channel && channelKind(channel) !== "channel") {
+              workspace().sidebarStore.reopenDm(serverId, item.channelId);
+            }
             mobileWorkspaceFrecencyStore.record(item.channelId);
             if (item.threadRootId) {
               router.push({
@@ -546,7 +605,10 @@ export function InboxTabScreen() {
           },
           onPress: () => {
             void haptics.impact("soft");
-            mobileWorkspaceFrecencyStore.record(agentDmConversationId(agent.id));
+            const conversationId = agentDmConversationId(agent.id);
+            workspace().sidebarStore.reopenDm(serverId, conversationId);
+            markAgentDmOpened(serverId, agent.id);
+            mobileWorkspaceFrecencyStore.record(conversationId);
             router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
           },
         };
@@ -580,6 +642,9 @@ export function InboxTabScreen() {
           },
           onPress: () => {
             void haptics.impact("soft");
+            if (channelKind(channel) !== "channel") {
+              workspace().sidebarStore.reopenDm(serverId, channel.id);
+            }
             mobileWorkspaceFrecencyStore.record(channel.id);
             router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
           },
@@ -783,7 +848,10 @@ export function InboxTabScreen() {
               onPress: () => {
                 void haptics.impact("soft");
                 if (draft.kind === "agent") {
-                  mobileWorkspaceFrecencyStore.record(agentDmConversationId(draft.targetId));
+                  const conversationId = agentDmConversationId(draft.targetId);
+                  workspace().sidebarStore.reopenDm(serverId, conversationId);
+                  markAgentDmOpened(serverId, draft.targetId);
+                  mobileWorkspaceFrecencyStore.record(conversationId);
                   router.push({ pathname: "/chat/[agentId]", params: { agentId: draft.targetId } });
                 } else if (draft.kind === "thread" && draft.threadRootId) {
                   mobileWorkspaceFrecencyStore.record(draft.targetId);
@@ -792,6 +860,10 @@ export function InboxTabScreen() {
                     params: { channelId: draft.targetId, rootId: draft.threadRootId, serverId },
                   });
                 } else {
+                  const targetChannel = channelsById.get(draft.targetId);
+                  if (targetChannel && channelKind(targetChannel) !== "channel") {
+                    workspace().sidebarStore.reopenDm(serverId, draft.targetId);
+                  }
                   mobileWorkspaceFrecencyStore.record(draft.targetId);
                   router.push({ pathname: "/channel/[channelId]", params: { channelId: draft.targetId, serverId } });
                 }
@@ -859,6 +931,9 @@ export function InboxTabScreen() {
           kind: "channel",
           onPress: () => {
             void haptics.impact("soft");
+            if (channelKind(channel) !== "channel") {
+              workspace().sidebarStore.reopenDm(serverId, channel.id);
+            }
             mobileWorkspaceFrecencyStore.record(channel.id);
             router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
           },
@@ -877,7 +952,10 @@ export function InboxTabScreen() {
         agentAvatar: { id: agent.id, serverId: agent.serverId, seed: agent.avatarSeed, hue: agent.avatarHue },
         onPress: () => {
           void haptics.impact("soft");
-          mobileWorkspaceFrecencyStore.record(agentDmConversationId(agent.id));
+          const conversationId = agentDmConversationId(agent.id);
+          workspace().sidebarStore.reopenDm(serverId, conversationId);
+          markAgentDmOpened(serverId, agent.id);
+          mobileWorkspaceFrecencyStore.record(conversationId);
           router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
         },
       }));
@@ -1077,6 +1155,7 @@ export function InboxTabScreen() {
         >
           {INBOX_SECTIONS.map((item) => {
             const active = section === item;
+            const count = sectionCounts[item];
             return (
               <Pressable
                 key={item}
@@ -1086,7 +1165,11 @@ export function InboxTabScreen() {
                   void haptics.selection();
                   setSection(item);
                 }}
-                className={active ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-control px-3.5 py-1.5"}
+                className={
+                  active
+                    ? "flex-row items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5"
+                    : "flex-row items-center gap-1.5 rounded-full bg-control px-3.5 py-1.5"
+                }
               >
                 <Typography.Paragraph
                   weight={active ? "semibold" : "medium"}
@@ -1094,6 +1177,19 @@ export function InboxTabScreen() {
                 >
                   {sectionLabel(item)}
                 </Typography.Paragraph>
+                {count > 0 ? (
+                  <View
+                    className={
+                      active
+                        ? "min-w-4 items-center justify-center rounded-full bg-background/25 px-1.5 py-0.5"
+                        : "min-w-4 items-center justify-center rounded-full bg-accent px-1.5 py-0.5"
+                    }
+                  >
+                    <Typography.Paragraph weight="semibold" style={{ fontSize: 10, lineHeight: 12, color: "#ffffff" }}>
+                      {count > 99 ? "99+" : String(count)}
+                    </Typography.Paragraph>
+                  </View>
+                ) : null}
               </Pressable>
             );
           })}

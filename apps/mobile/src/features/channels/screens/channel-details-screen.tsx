@@ -886,21 +886,32 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                 return (
                   <View key={member.agentId} className="gap-2.5 px-4 py-3">
                     <View className="flex-row items-center gap-3">
-                      <BloubAvatarThumbnail
-                        agentId={agent?.id ?? member.agentId}
-                        serverId={agent?.serverId ?? serverId}
-                        seed={agent?.avatarSeed ?? member.agentId}
-                        hue={agent?.avatarHue ?? null}
-                        size={32}
-                      />
-                      <View className="min-w-0 flex-1">
-                        <Typography.Paragraph weight="medium" numberOfLines={1}>
-                          {resolved.name}
-                        </Typography.Paragraph>
-                        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-                          {t("workspace.member.ai")}
-                        </Typography.Paragraph>
-                      </View>
+                      <Pressable
+                        accessibilityRole="link"
+                        accessibilityLabel={t("mobile.chat.exchange.openChat", { name: resolved.name })}
+                        onPress={() => {
+                          void haptics.selection();
+                          router.push({ pathname: "/chat/[agentId]", params: { agentId: member.agentId } });
+                        }}
+                        className="min-w-0 flex-1 flex-row items-center gap-3"
+                        style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                      >
+                        <BloubAvatarThumbnail
+                          agentId={agent?.id ?? member.agentId}
+                          serverId={agent?.serverId ?? serverId}
+                          seed={agent?.avatarSeed ?? member.agentId}
+                          hue={agent?.avatarHue ?? null}
+                          size={32}
+                        />
+                        <View className="min-w-0 flex-1">
+                          <Typography.Paragraph weight="medium" numberOfLines={1}>
+                            {resolved.name}
+                          </Typography.Paragraph>
+                          <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                            {t("workspace.member.ai")}
+                          </Typography.Paragraph>
+                        </View>
+                      </Pressable>
                       {isAdmin && !archived && online && kind !== "dm" ? (
                         <Pressable
                           accessibilityRole="button"
@@ -1158,10 +1169,13 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                       if (pin.threadRootId) {
                         router.replace({
                           pathname: "/channel-thread/[channelId]",
-                          params: { channelId, rootId: pin.threadRootId, serverId },
+                          params: { channelId, rootId: pin.threadRootId, serverId, messageId: pin.messageId },
                         });
                       } else {
-                        router.replace({ pathname: "/channel/[channelId]", params: { channelId, serverId } });
+                        router.replace({
+                          pathname: "/channel/[channelId]",
+                          params: { channelId, serverId, messageId: pin.messageId },
+                        });
                       }
                     }}
                     trailing={
@@ -1343,11 +1357,17 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                     }
                     supportingText={format.date(decision.createdAt, { dateStyle: "medium", timeStyle: "short" })}
                     onPress={() => {
-                      const targetRoot = decision.threadRootId ?? decision.id;
-                      router.replace({
-                        pathname: "/channel-thread/[channelId]",
-                        params: { channelId, rootId: targetRoot, serverId },
-                      });
+                      if (decision.threadRootId) {
+                        router.replace({
+                          pathname: "/channel-thread/[channelId]",
+                          params: { channelId, rootId: decision.threadRootId, serverId, messageId: decision.id },
+                        });
+                      } else {
+                        router.replace({
+                          pathname: "/channel/[channelId]",
+                          params: { channelId, serverId, messageId: decision.id },
+                        });
+                      }
                     }}
                   >
                     <Typography.Paragraph weight="medium" numberOfLines={1}>
@@ -1448,6 +1468,14 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               >
                 <Typography.Paragraph>{t("mobile.channel.form.routines")}</Typography.Paragraph>
               </SettingsRow>
+              {workspace().isForkHost(serverId) ? (
+                <SettingsRow
+                  disabled={busy}
+                  onPress={() => router.push({ pathname: "/business/artifacts", params: { serverId } })}
+                >
+                  <Typography.Paragraph>{t("workspace.view.artifacts")}</Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
             </SettingsSection>
           ) : null}
 

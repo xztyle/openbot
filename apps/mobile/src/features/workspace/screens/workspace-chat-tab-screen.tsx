@@ -1,5 +1,6 @@
 import {
   type ChannelSummary,
+  canAdministerServer,
   channelKind,
   channelVisibility,
   WORKSPACE_NOTIFY_LEVELS,
@@ -24,7 +25,7 @@ import {
   withSectionOptions,
 } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { router } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import BellOff from "lucide-react-native/icons/bell-off";
@@ -34,9 +35,10 @@ import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Hash from "lucide-react-native/icons/hash";
 import Lock from "lucide-react-native/icons/lock";
 import Moon from "lucide-react-native/icons/moon";
+import Pencil from "lucide-react-native/icons/pencil";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import Star from "lucide-react-native/icons/star";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, FlatList, Pressable, ScrollView, View, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
@@ -59,8 +61,16 @@ import { setHomeSearchUnavailable } from "@/features/search/model/home-search-re
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
-import { useAgentWaitReason, useWaitingAgentIds } from "@/features/workspace/components/use-agent-activity";
-import { useAgentFailedTurn, useUnreadAgentIds } from "@/features/workspace/components/use-live-workspace";
+import {
+  useAgentActivity,
+  useAgentWaitReason,
+  useWaitingAgentIds,
+} from "@/features/workspace/components/use-agent-activity";
+import {
+  selectLiveState,
+  useAgentFailedTurn,
+  useUnreadAgentIds,
+} from "@/features/workspace/components/use-live-workspace";
 import { useServerSidebar, useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -75,9 +85,90 @@ import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
-import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
+import { mobileWorkspaceFrecencyStore, useWorkspaceDrafts } from "@/shared/lib/workspace-local-stores";
 
-const EMPTY_DRAFTS: ReadonlySet<string> = new Set();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+const openedAgentIdsByServer = new Map<string, Set<string>>();
+const openedAgentListeners = new Set<() => void>();
+let openedAgentsVersion = 0;
+
+/** Records that the reader opened an agent DM in this session so its row stays visible in Direct messages. */
+export function markAgentDmOpened(serverId: string, agentId: string): void {
+  if (!serverId || !agentId) return;
+  let set = openedAgentIdsByServer.get(serverId);
+  if (!set) {
+    set = new Set<string>();
+    openedAgentIdsByServer.set(serverId, set);
+  }
+  if (set.has(agentId)) return;
+  set.add(agentId);
+  openedAgentsVersion += 1;
+  for (const listener of openedAgentListeners) listener();
+}
+
+function subscribeOpenedAgents(listener: () => void): () => void {
+  openedAgentListeners.add(listener);
+  return () => {
+    openedAgentListeners.delete(listener);
+  };
+}
+
+function useOpenedAgentIds(serverId: string): ReadonlySet<string> {
+  const version = useSyncExternalStore(subscribeOpenedAgents, () => openedAgentsVersion);
+  return useMemo(() => {
+    void version;
+    return openedAgentIdsByServer.get(serverId) ?? EMPTY_STRING_SET;
+  }, [serverId, version]);
+}
+
+function useUnreadCounts(): Readonly<Record<string, number>> {
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const select = useCallback(() => liveState.get().unreadCounts, [liveState]);
+  return useSyncExternalStore(liveState.subscribe, select);
+}
+
+interface ServerDmAgentsState {
+  dmAgentIds: readonly string[] | null;
+  mainChatAgentIds: readonly string[];
+  recentAgentIds: readonly string[] | null;
+}
+
+const EMPTY_DM_AGENTS: ServerDmAgentsState = {
+  dmAgentIds: null,
+  mainChatAgentIds: [],
+  recentAgentIds: null,
+};
+
+/** Rows in the reader's saved order: placed items first, then the remaining items in their existing order. */
+function inOrder<Row extends { id: string }>(rows: Row[], order: readonly string[]): Row[] {
+  if (!order.length) return rows;
+  const place = new Map(order.map((id, index) => [id, index]));
+  return rows
+    .map((row, index) => ({ row, index, at: place.get(row.id) }))
+    .sort((left, right) =>
+      left.at !== undefined && right.at !== undefined
+        ? left.at - right.at
+        : left.at !== undefined
+          ? -1
+          : right.at !== undefined
+            ? 1
+            : left.index - right.index,
+    )
+    .map((entry) => entry.row);
+}
+
+/** The agent of a DM with one agent and no other person, or null (matches Web `soleAgentOf`). */
+function soleAgentOfChannel(channel: ChannelSummary, readerMembershipId: string): string | null {
+  if (channelKind(channel) === "channel") return null;
+  const otherHumans = (channel.humanMemberIds ?? []).filter((id) => id !== readerMembershipId);
+  return otherHumans.length === 0 && channel.members.length === 1 ? (channel.members[0]?.agentId ?? null) : null;
+}
+
+/** A row that stays visible when its section is collapsed and marks the section header unread. */
+function rowNeedsReader(row: SidebarChannelRow | SidebarDirectRow): boolean {
+  return (row.unread === true && !row.muted) || (row.mentionCount ?? 0) > 0 || row.needsYou === true;
+}
 
 interface MobileChannelSidebarRow extends SidebarChannelRow {
   channel: ChannelSummary;
@@ -290,23 +381,29 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
   item,
   agentsMap,
   customSections,
+  otherSpaces,
+  forkHost,
   currentSectionId,
   starred,
   muted,
   notifyLevel,
   onMarkChannelRead,
   onMarkChannelUnread,
+  onLeaveChannel,
 }: {
   serverId: string;
   item: SidebarSectionItem<MobileChannelSidebarRow, MobileDirectSidebarRow>;
   agentsMap: ReadonlyMap<string, MobileAgent>;
   customSections: readonly { id: string; name: string }[];
+  otherSpaces: readonly { id: string; name: string }[];
+  forkHost: boolean;
   currentSectionId: string | null;
   starred: boolean;
   muted: boolean;
   notifyLevel: WorkspaceNotifyLevel | null;
   onMarkChannelRead: (channel: ChannelSummary) => void;
   onMarkChannelUnread: (channel: ChannelSummary) => void;
+  onLeaveChannel: (channel: ChannelSummary) => void;
 }) {
   const { t, format } = useText();
   const { theme } = useUniwind();
@@ -320,10 +417,14 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
   const channel = item.type === "channel" ? item.row.channel : item.row.channel;
   const conversationId = item.row.id;
   const unread = Boolean(item.row.unread);
+  const hasDraft = Boolean(item.row.draft);
   const mentionCount = item.row.mentionCount ?? 0;
 
+  const activity = useAgentActivity(agent?.id ?? "");
   const waitReason = useAgentWaitReason(agent?.id ?? "");
   const hasFailedTurn = Boolean(useAgentFailedTurn(serverId, agent?.id ?? ""));
+  const isWorking = Boolean(agent) && (activity?.phase === "working" || activity?.phase === "responding");
+  const isSleeping = Boolean(agent?.sleepingSince) && !isWorking && !waitReason;
 
   const label = agent ? agent.name : (channel?.name ?? "");
   const preview = useMemo(() => {
@@ -341,26 +442,22 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
   const isPrivateChannel = channel ? channelVisibility(channel) === "private" : false;
 
   const rowActions = useMemo<MenuAction[]>(() => {
-    const moveTargets: MenuAction[] = [
-      ...customSections.map(
-        (sec): MenuAction => ({
-          id: `move:${sec.id}`,
-          title: t("workspace.sidebar.section.moveTo", { name: sec.name }),
-          state: currentSectionId === sec.id ? "on" : "off",
+    const moveTargets: MenuAction[] = customSections.map(
+      (sec): MenuAction => ({
+        id: `move:${sec.id}`,
+        title: t("workspace.sidebar.section.moveTo", { name: sec.name }),
+        state: currentSectionId === sec.id ? "on" : "off",
+      }),
+    );
+    if (currentSectionId && currentSectionId !== "starred") {
+      moveTargets.push({
+        id: "move:none",
+        title: t("workspace.sidebar.section.removeFrom", {
+          name: customSections.find((sec) => sec.id === currentSectionId)?.name ?? "",
         }),
-      ),
-      ...(currentSectionId && currentSectionId !== "starred"
-        ? [
-            {
-              id: "move:none",
-              title: t("workspace.sidebar.section.removeFrom", {
-                name: customSections.find((sec) => sec.id === currentSectionId)?.name ?? "",
-              }),
-            },
-          ]
-        : []),
-      { id: "move:new", title: t("workspace.sidebar.section.moveToNew"), image: "folder.badge.plus" },
-    ];
+      });
+    }
+    moveTargets.push({ id: "move:new", title: t("workspace.sidebar.section.moveToNew"), image: "folder.badge.plus" });
 
     const notifySubactions: MenuAction[] = [
       {
@@ -414,6 +511,49 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
         subactions: notifySubactions,
       },
     ];
+
+    if (agent) {
+      actions.push({
+        id: "agent-settings",
+        title: t("workspace.fleet.settingsShort"),
+        image: "gearshape",
+      });
+      if (forkHost) {
+        actions.push({
+          id: "between-agents",
+          title: t("workspace.view.agents"),
+          image: "arrow.left.arrow.right",
+        });
+      }
+    } else if (channel) {
+      actions.push({
+        id: "channel-details",
+        title: t("workspace.header.details"),
+        image: "info.circle",
+      });
+    }
+
+    if (otherSpaces.length === 1) {
+      const onlySpace = otherSpaces[0];
+      if (onlySpace) {
+        actions.push({
+          id: `move-space:${onlySpace.id}`,
+          title: t("workspace.spaces.moveToSpace"),
+          image: "arrow.right.circle",
+        });
+      }
+    } else if (otherSpaces.length > 1) {
+      actions.push({
+        id: "move-space-group",
+        title: t("workspace.spaces.moveToSpace"),
+        image: "arrow.right.circle",
+        subactions: otherSpaces.map((space) => ({
+          id: `move-space:${space.id}`,
+          title: space.name,
+        })),
+      });
+    }
+
     if (item.type === "direct") {
       actions.push({
         id: "close-group",
@@ -427,9 +567,37 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
           },
         ],
       });
+    } else if (channel) {
+      actions.push({
+        id: "leave-group",
+        title: "",
+        displayInline: true,
+        subactions: [
+          {
+            id: "leave-channel",
+            title: t("workspace.details.leaveButton"),
+            image: "rectangle.portrait.and.arrow.right",
+            attributes: { destructive: true },
+          },
+        ],
+      });
     }
     return actions;
-  }, [currentSectionId, customSections, item.type, label, muted, notifyLevel, starred, t, unread]);
+  }, [
+    agent,
+    channel,
+    currentSectionId,
+    customSections,
+    forkHost,
+    item.type,
+    label,
+    muted,
+    notifyLevel,
+    otherSpaces,
+    starred,
+    t,
+    unread,
+  ]);
 
   const handleRowAction = (eventId: string) => {
     const store = workspace().sidebarStore;
@@ -446,6 +614,33 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
     if (eventId === "close-dm") {
       void haptics.impact("soft");
       store.closeDm(serverId, conversationId);
+      return;
+    }
+    if (eventId === "leave-channel" && channel) {
+      void haptics.impact("soft");
+      onLeaveChannel(channel);
+      return;
+    }
+    if (eventId === "agent-settings" && agent) {
+      void haptics.impact("soft");
+      router.push({ pathname: "/agent-info/[agentId]", params: { agentId: agent.id, serverId: agent.serverId } });
+      return;
+    }
+    if (eventId === "between-agents" && agent) {
+      void haptics.impact("soft");
+      router.push({ pathname: "/business/between-agents", params: { serverId, agentId: agent.id } });
+      return;
+    }
+    if (eventId === "channel-details" && channel) {
+      void haptics.impact("soft");
+      router.push({ pathname: "/channel-info/[channelId]", params: { channelId: channel.id, serverId } });
+      return;
+    }
+    if (eventId.startsWith("move-space:")) {
+      const targetSpaceId = eventId.slice(11);
+      if (!targetSpaceId) return;
+      void haptics.impact("soft");
+      router.push({ pathname: "/space-switcher/move", params: { serverId, spaceId: targetSpaceId } });
       return;
     }
     if (eventId === "read-toggle") {
@@ -487,6 +682,7 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
     mobileWorkspaceFrecencyStore.record(conversationId);
     if (agent) {
       workspace().sidebarStore.reopenDm(serverId, conversationId);
+      markAgentDmOpened(serverId, agent.id);
       router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
     } else if (channel) {
       if (item.type === "direct") workspace().sidebarStore.reopenDm(serverId, channel.id);
@@ -506,7 +702,7 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
         {({ pressed }) => (
           <View
             className="min-h-16 flex-row items-center gap-3 py-2 pl-4"
-            style={{ opacity: pressed ? 0.58 : muted ? 0.65 : 1 }}
+            style={{ opacity: pressed ? 0.58 : muted ? 0.65 : isSleeping ? 0.78 : 1 }}
           >
             {agent ? (
               <View className="relative">
@@ -537,14 +733,28 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
               <View className="flex-row items-center gap-1.5">
                 {unread && !muted ? <View className="size-2 rounded-full bg-accent" /> : null}
                 <Typography.Paragraph
-                  className="min-w-0 flex-1"
+                  className="min-w-0 shrink"
                   weight={unread && !muted ? "semibold" : "medium"}
                   numberOfLines={1}
                   style={typeScale.rowTitle}
                 >
                   {label}
                 </Typography.Paragraph>
-                {agent?.sleepingSince ? <Moon size={13} color={iconColor} strokeWidth={2} /> : null}
+                {agent ? (
+                  <View className="rounded bg-control px-1 py-0.5">
+                    <Typography.Paragraph
+                      weight="semibold"
+                      className="text-muted"
+                      style={{ fontSize: 10, lineHeight: 12 }}
+                    >
+                      {t("workspace.member.ai")}
+                    </Typography.Paragraph>
+                  </View>
+                ) : null}
+                {isWorking && !waitReason ? <View className="size-2 rounded-full bg-accent" /> : null}
+                <View className="flex-1" />
+                {hasDraft ? <Pencil size={12} color={iconColor} strokeWidth={2} /> : null}
+                {isSleeping ? <Moon size={13} color={iconColor} strokeWidth={2} /> : null}
                 {muted ? <BellOff size={13} color={iconColor} strokeWidth={2} /> : null}
                 {waitReason ? (
                   <AgentWaitChip reason={waitReason} />
@@ -594,6 +804,7 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
 export function WorkspaceChatTabScreen() {
   const { t } = useText();
   const insets = useSafeAreaInsets();
+  const isFocused = useIsFocused();
   const { isLoaderPresent } = useAppLoadingOverlay();
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
@@ -607,18 +818,22 @@ export function WorkspaceChatTabScreen() {
   const sidebar = useServerSidebar(serverId);
   const channelsState = useChannels(serverId);
   const unreadAgentIds = useUnreadAgentIds();
+  const unreadCounts = useUnreadCounts();
   const waitingAgentIds = useWaitingAgentIds();
+  const openedAgentIds = useOpenedAgentIds(serverId);
+  const drafts = useWorkspaceDrafts(serverId);
 
   const search = useHomeSearch();
   const searchBlurTarget = useRef<ViewInstance>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [dmAgentsByServer, setDmAgentsByServer] = useState<Record<string, ServerDmAgentsState>>({});
+  const dmAgentsRunRef = useRef(0);
 
   const hasSelectedServer = servers.some((server) => server.id === serverId);
   const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
-  const iconColor = String(foreground);
-  const mutedColor = String(muted);
+  const isAdmin = canAdministerServer(activeServer.role);
+  const mutedColor = String(useThemeColor("muted"));
   const showLoader =
     (serverDirectoryState === "loading" && servers.length === 0) ||
     (hasSelectedServer && activeServer.initialConnectionPending);
@@ -636,10 +851,35 @@ export function WorkspaceChatTabScreen() {
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsMap = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
+  const activeAgentIdsKey = useMemo(() => activeAgents.map((agent) => agent.id).join(","), [activeAgents]);
   const openChannels = useMemo(
     () => channelsState.channels.filter((channel) => !channel.archived),
     [channelsState.channels],
   );
+
+  // Fetch DM eligibility and recents per server (matches Web `workspace-controller.ts` refreshDmAgents).
+  useEffect(() => {
+    if (!forkHost || !online || !isFocused || !hasSelectedServer) return;
+    void activeAgentIdsKey;
+    const run = ++dmAgentsRunRef.current;
+    void workspace()
+      .channelsApi(serverId)
+      .workspaceDmAgents()
+      .then((result) => {
+        if (run !== dmAgentsRunRef.current) return;
+        setDmAgentsByServer((current) => ({
+          ...current,
+          [serverId]: {
+            dmAgentIds: result.agentIds,
+            mainChatAgentIds: result.mainChatAgentIds ?? [],
+            recentAgentIds: result.recentAgentIds ?? null,
+          },
+        }));
+      })
+      .catch(() => {
+        // Older hosts without the route let the reader message every agent the list shows.
+      });
+  }, [activeAgentIdsKey, forkHost, hasSelectedServer, isFocused, online, serverId, workspace]);
 
   // Notify spaces controller of newly discovered agent/channel ids so it refreshes assignments once.
   useEffect(() => {
@@ -658,6 +898,27 @@ export function WorkspaceChatTabScreen() {
   const starredSet = useMemo(() => new Set(sidebar.prefs.starred ?? []), [sidebar.prefs.starred]);
   const collapsedSet = useMemo(() => new Set(sidebar.prefs.collapsed ?? []), [sidebar.prefs.collapsed]);
 
+  const dmAgentsState = dmAgentsByServer[serverId] ?? EMPTY_DM_AGENTS;
+  const dmAgentSet = useMemo(
+    () => (dmAgentsState.dmAgentIds ? new Set(dmAgentsState.dmAgentIds) : null),
+    [dmAgentsState.dmAgentIds],
+  );
+  const mainChatAgentSet = useMemo(() => new Set(dmAgentsState.mainChatAgentIds), [dmAgentsState.mainChatAgentIds]);
+  const recentAgentSet = useMemo(
+    () => (dmAgentsState.recentAgentIds ? new Set(dmAgentsState.recentAgentIds) : null),
+    [dmAgentsState.recentAgentIds],
+  );
+
+  const draftIds = useMemo<ReadonlySet<string>>(() => {
+    if (drafts.length === 0) return EMPTY_STRING_SET;
+    const ids = new Set<string>();
+    for (const draft of drafts) {
+      if (!draft.text.trim()) continue;
+      ids.add(draft.kind === "agent" ? agentDmConversationId(draft.targetId) : draft.targetId);
+    }
+    return ids;
+  }, [drafts]);
+
   const spaceChannels = useMemo(
     () => openChannels.filter((channel) => membership.channelInCurrent(channel.id)),
     [membership, openChannels],
@@ -668,27 +929,35 @@ export function WorkspaceChatTabScreen() {
     [activeAgents, membership],
   );
 
-  const channelRows = useMemo<MobileChannelSidebarRow[]>(
-    () =>
-      spaceChannels
-        .filter((channel) => channelKind(channel) === "channel")
-        .map((channel) => ({
-          id: channel.id,
-          name: channel.name,
-          unread: channel.unreadCount > 0,
-          mentionCount: 0,
-          muted: mutedSet.has(channel.id),
-          activityAt: channelActivityAt(channel),
-          channel,
-        })),
-    [mutedSet, spaceChannels],
-  );
+  const channelRows = useMemo<MobileChannelSidebarRow[]>(() => {
+    const base: MobileChannelSidebarRow[] = spaceChannels
+      .filter((channel) => channelKind(channel) === "channel")
+      .map((channel) => ({
+        id: channel.id,
+        name: channel.name,
+        unread: channel.unreadCount > 0,
+        mentionCount: channel.unreadCount,
+        muted: mutedSet.has(channel.id),
+        activityAt: channelActivityAt(channel),
+        channel,
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+    return inOrder(base, sidebar.prefs.order.channels);
+  }, [mutedSet, sidebar.prefs.order.channels, spaceChannels]);
 
   const directRows = useMemo<MobileDirectSidebarRow[]>(() => {
-    const channelDms: MobileDirectSidebarRow[] = spaceChannels
-      .filter((channel) => channelKind(channel) !== "channel")
-      .filter((channel) => !closedSet.has(channel.id) || channel.unreadCount > 0)
-      .map((channel) => ({
+    const isOwner = activeServer.role === "owner";
+    const agentDmIsMainChat = (agentId: string) => isOwner || mainChatAgentSet.has(agentId);
+    const agentsWithChannel = new Set<string>();
+    const channelDms: MobileDirectSidebarRow[] = [];
+
+    for (const channel of spaceChannels) {
+      if (channelKind(channel) === "channel") continue;
+      if (closedSet.has(channel.id) && channel.unreadCount === 0) continue;
+      const soleAgent = soleAgentOfChannel(channel, activeServer.membershipId);
+      if (soleAgent && agentDmIsMainChat(soleAgent) && !channel.lastMessage) continue;
+      if (soleAgent && !agentDmIsMainChat(soleAgent)) agentsWithChannel.add(soleAgent);
+      channelDms.push({
         id: channel.id,
         members: [{ name: channel.name }],
         unread: channel.unreadCount > 0,
@@ -697,25 +966,57 @@ export function WorkspaceChatTabScreen() {
         activityAt: channelActivityAt(channel),
         targetKind: "channel",
         channel,
-      }));
+      });
+    }
+    channelDms.sort((left, right) => (right.activityAt ?? 0) - (left.activityAt ?? 0));
+
+    const showAgentRow = (agentId: string): boolean => {
+      if (waitingAgentIds.has(agentId) || unreadAgentSet.has(agentId)) return true;
+      if (closedSet.has(agentDmConversationId(agentId))) return false;
+      return !recentAgentSet || recentAgentSet.has(agentId) || openedAgentIds.has(agentId);
+    };
+
     const agentDms: MobileDirectSidebarRow[] = spaceAgents
+      .filter(
+        (agent) =>
+          !agentsWithChannel.has(agent.id) &&
+          (dmAgentSet === null || dmAgentSet.has(agent.id)) &&
+          showAgentRow(agent.id),
+      )
       .map((agent) => {
         const id = agentDmConversationId(agent.id);
         const isUnread = unreadAgentSet.has(agent.id);
+        const isWaiting = waitingAgentIds.has(agent.id);
+        const unreadCount = isUnread ? Math.max(1, unreadCounts[agent.id] ?? 1) : isWaiting ? 1 : 0;
         return {
           id,
           members: [{ name: agent.name }],
           unread: isUnread,
-          mentionCount: 0,
+          mentionCount: agentDmIsMainChat(agent.id) ? unreadCount : 0,
           muted: mutedSet.has(id),
-          needsYou: waitingAgentIds.has(agent.id),
+          needsYou: isWaiting,
           targetKind: "agent" as const,
           agent,
         };
-      })
-      .filter((row) => !closedSet.has(row.id) || row.unread || row.needsYou);
-    return [...agentDms, ...channelDms];
-  }, [closedSet, mutedSet, spaceAgents, spaceChannels, unreadAgentSet, waitingAgentIds]);
+      });
+
+    return inOrder([...channelDms, ...agentDms], sidebar.prefs.order.direct);
+  }, [
+    activeServer.membershipId,
+    activeServer.role,
+    closedSet,
+    dmAgentSet,
+    mainChatAgentSet,
+    mutedSet,
+    openedAgentIds,
+    recentAgentSet,
+    sidebar.prefs.order.direct,
+    spaceAgents,
+    spaceChannels,
+    unreadAgentSet,
+    unreadCounts,
+    waitingAgentIds,
+  ]);
 
   const sections = useMemo(
     () =>
@@ -724,27 +1025,24 @@ export function WorkspaceChatTabScreen() {
         direct: directRows,
         prefs: sidebar.prefs,
         activeId: undefined,
-        draftIds: EMPTY_DRAFTS,
+        draftIds,
         filtering: false,
       }),
-    [channelRows, directRows, sidebar.prefs],
+    [channelRows, directRows, draftIds, sidebar.prefs],
   );
 
   const flatRows = useMemo<FlatRow[]>(() => {
     const out: FlatRow[] = [];
     for (const section of sections) {
       const collapsed = collapsedSet.has(section.id);
-      const hasUnread = section.items.some(
-        (item) => (!item.row.muted && item.row.unread) || (item.row.mentionCount ?? 0) > 0,
-      );
+      const hasUnread = section.items.some((item) => rowNeedsReader(item.row));
       out.push({ kind: "section", id: `sec:${section.id}`, section, collapsed, hasUnread });
-      if (!collapsed) {
-        if (section.items.length === 0 && section.kind === "custom") {
-          out.push({ kind: "empty-section", id: `empty:${section.id}` });
-        } else {
-          for (const item of section.items) {
-            out.push({ kind: "item", id: `item:${section.id}:${item.row.id}`, item });
-          }
+      const visibleItems = collapsed ? section.items.filter((item) => rowNeedsReader(item.row)) : section.items;
+      if (!collapsed && section.items.length === 0 && section.kind === "custom") {
+        out.push({ kind: "empty-section", id: `empty:${section.id}` });
+      } else {
+        for (const item of visibleItems) {
+          out.push({ kind: "item", id: `item:${section.id}:${item.row.id}`, item });
         }
       }
     }
@@ -850,6 +1148,48 @@ export function WorkspaceChatTabScreen() {
     [serverId, workspace],
   );
 
+  const handleLeaveChannel = useCallback(
+    (channel: ChannelSummary) => {
+      const text = currentText();
+      const visibility = channelVisibility(channel);
+      Alert.alert(
+        text.t("workspace.confirm.leaveTitle", { name: `#${channel.name}` }),
+        visibility === "private" ? text.t("workspace.confirm.leaveDescription") : text.t("workspace.details.leaveHint"),
+        [
+          { text: text.t("common.cancel"), style: "cancel" },
+          {
+            text: text.t("workspace.details.leaveButton"),
+            style: "destructive",
+            onPress: () => {
+              void (async () => {
+                try {
+                  const ws = workspace();
+                  await ws.channelStore.command(serverId, {
+                    type: "leave",
+                    operationId: Crypto.randomUUID(),
+                    channelId: channel.id,
+                  });
+                  await ws.channelStore.refresh(serverId);
+                  void haptics.notification("success");
+                } catch (cause) {
+                  void haptics.notification("error");
+                  const errText = currentText();
+                  showFailureAlert(
+                    cause,
+                    "settings",
+                    errText.t("workspace.app.error.leave"),
+                    errText.errorMessage(cause, errText.t("workspace.app.error.leave")),
+                  );
+                }
+              })();
+            },
+          },
+        ],
+      );
+    },
+    [serverId, workspace],
+  );
+
   const handleToggleSection = useCallback(
     (sectionId: string) => {
       workspace().sidebarStore.toggleCollapsed(serverId, sectionId);
@@ -901,6 +1241,15 @@ export function WorkspaceChatTabScreen() {
   }, [channelsState.supported, forkHost, hasUnreadInSpace, markingAllRead, online, t]);
 
   const customSections = sidebar.prefs.sections ?? [];
+  const otherSpaces = useMemo(
+    () =>
+      spaces.available && isAdmin
+        ? spaces.data.spaces
+            .filter((space) => space.id !== spaces.currentSpaceId)
+            .map((space) => ({ id: space.id, name: space.name }))
+        : [],
+    [isAdmin, spaces.available, spaces.currentSpaceId, spaces.data.spaces],
+  );
   const hasAnyConversations = channelRows.length > 0 || directRows.length > 0;
 
   const renderRow = useCallback(
@@ -930,22 +1279,28 @@ export function WorkspaceChatTabScreen() {
           item={item.item}
           agentsMap={agentsMap}
           customSections={customSections}
+          otherSpaces={otherSpaces}
+          forkHost={forkHost}
           currentSectionId={sectionOf(sidebar.prefs, id)}
           starred={starredSet.has(id)}
           muted={mutedSet.has(id)}
           notifyLevel={workspaceNotifyLevel(sidebar.prefs, id)}
           onMarkChannelRead={handleMarkChannelRead}
           onMarkChannelUnread={handleMarkChannelUnread}
+          onLeaveChannel={handleLeaveChannel}
         />
       );
     },
     [
       agentsMap,
       customSections,
+      forkHost,
+      handleLeaveChannel,
       handleMarkChannelRead,
       handleMarkChannelUnread,
       handleToggleSection,
       mutedSet,
+      otherSpaces,
       serverId,
       sidebar.prefs,
       starredSet,
@@ -963,23 +1318,6 @@ export function WorkspaceChatTabScreen() {
             search.openSearch();
           }
         }}
-        trailing={
-          hasSelectedServer ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("workspace.sidebar.newMessage")}
-              onPress={() => {
-                void haptics.impact("soft");
-                router.push({ pathname: "/new-message", params: { serverId } });
-              }}
-              hitSlop={6}
-              className="size-10 items-center justify-center rounded-full bg-control/80"
-              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-            >
-              <SquarePen size={17} color={iconColor} strokeWidth={2} />
-            </Pressable>
-          ) : undefined
-        }
         overflowActions={overflowActions}
         onOverflowAction={(actionId) => {
           if (actionId === "jump-to") router.push({ pathname: "/jump-to", params: { serverId } });

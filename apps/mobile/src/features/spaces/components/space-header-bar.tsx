@@ -80,6 +80,13 @@ export function SpaceHeaderBar({
         image: "bubble.left.and.bubble.right",
       });
     }
+    if (isAdmin) {
+      actions.push({
+        id: "add-teammates",
+        title: t("workspace.sidebar.addTeammates"),
+        image: "person.badge.plus",
+      });
+    }
     if (forkHost && isAdmin) {
       actions.push({ id: "add-space", title: t("workspace.spaces.create"), image: "folder.badge.plus" });
     }
@@ -91,6 +98,8 @@ export function SpaceHeaderBar({
     if (eventId === "add-agent") router.push("/add-agent");
     else if (eventId === "add-channel")
       router.push({ pathname: "/add-channel", params: { serverId: activeServer.id } });
+    else if (eventId === "add-teammates")
+      router.push({ pathname: "/server-settings/invite", params: { serverId: activeServer.id } });
     else if (eventId === "add-space")
       router.push({ pathname: "/space-switcher/edit", params: { serverId: activeServer.id } });
   };

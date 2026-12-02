@@ -1,23 +1,39 @@
 import type { AgentExchangeSummary } from "@openbot/contracts/ipc";
 import type { MobileTranslate } from "@openbot/i18n/mobile";
-import { Link } from "expo-router";
-import { Typography } from "heroui-native";
+import * as Clipboard from "expo-clipboard";
+import { Link, router } from "expo-router";
+import { Button, Typography } from "heroui-native";
+import { useThemeColor } from "heroui-native/hooks";
+import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
-import { useState } from "react";
-import { Pressable, View, type ViewStyle } from "react-native";
+import Copy from "lucide-react-native/icons/copy";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
+import MessageCircle from "lucide-react-native/icons/message-circle";
+import Paperclip from "lucide-react-native/icons/paperclip";
+import X from "lucide-react-native/icons/x";
+import { useEffect, useRef, useState } from "react";
+import { Modal, Pressable, ScrollView, View, type ViewStyle } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { ChatLinkPressable } from "@/features/agents/components/chat-link-pressable";
+import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
 import type { ChatMessage, ExchangeGroup, ExchangeMarker } from "@/features/chat/model/chat-messages";
-import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
+import { type MobileAgent, useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
 type RoutingMarker = Extract<ChatMessage, { kind: "channel-routing" }>;
 
+const PREVIEW_CHAR_LIMIT = 280;
+
 interface MarkerContext {
   agents: MobileAgent[];
   agentsById: ReadonlyMap<string, MobileAgent>;
   muted: ViewStyle["backgroundColor"];
+  serverId?: string;
 }
 
 /**
@@ -36,15 +52,26 @@ function exchangeAgentIds(exchange: AgentExchangeSummary) {
   return exchange.direction === "incoming" ? [exchange.senderAgentId] : exchange.recipientAgentIds;
 }
 
+function truncatedPreview(body: string): { text: string; truncated: boolean } {
+  const trimmed = body.trim();
+  if (trimmed.length <= PREVIEW_CHAR_LIMIT) return { text: trimmed, truncated: false };
+  return { text: `${trimmed.slice(0, PREVIEW_CHAR_LIMIT).trimEnd()}…`, truncated: true };
+}
+
 /** One message to or from other agents, or a channel routing. */
 export function ChatExchangeMarker({
   message,
   agents,
   agentsById,
   muted,
+  serverId,
 }: MarkerContext & { message: ExchangeMarker | RoutingMarker }) {
-  const { t } = useText();
+  const { t, format } = useText();
+  const [foreground, border] = useThemeColor(["foreground", "border"]);
+  const workspace = useMobileWorkspaceReader();
   const [open, setOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+
   const label =
     message.kind === "channel-routing"
       ? message.event.action === "assigned"
@@ -52,11 +79,13 @@ export function ChatExchangeMarker({
         : t("mobile.chat.exchange.continuingWith")
       : exchangeLabel(message.exchange, t);
   const ids = message.kind === "channel-routing" ? [message.event.agentId] : exchangeAgentIds(message.exchange);
+  const resolvedParticipants: MobileAgent[] = [];
   const badges = ids.map((id) => {
     const legacyName =
       message.kind === "channel-routing" && message.event.agentId === null ? message.event.agentName : null;
     const legacyMatches = legacyName ? agents.filter((agent) => agent.name === legacyName) : [];
     const participant = id ? agentsById.get(id) : legacyMatches.length === 1 ? legacyMatches[0] : undefined;
+    if (participant) resolvedParticipants.push(participant);
     const badge = (
       <AgentBadge
         key={id ?? legacyName}
@@ -70,7 +99,7 @@ export function ChatExchangeMarker({
         muted={muted}
       />
     );
-    return message.kind === "channel-routing" && participant ? (
+    return participant ? (
       <Link key={participant.id} href={{ pathname: "/chat/[agentId]", params: { agentId: participant.id } }} asChild>
         <ChatLinkPressable
           accessibilityRole="link"
@@ -83,11 +112,49 @@ export function ChatExchangeMarker({
       <View key={id ?? legacyName}>{badge}</View>
     );
   });
+
+  const resolvedServerId = serverId ?? resolvedParticipants[0]?.serverId;
+  const forkHost = resolvedServerId ? workspace().isForkHost(resolvedServerId) : false;
+  const primaryParticipant = resolvedParticipants[0];
+
+  const previewCard =
+    message.kind === "exchange" && open ? (
+      <ExchangePreviewCard
+        message={message}
+        agents={agents}
+        foreground={foreground}
+        muted={muted}
+        border={border}
+        serverId={resolvedServerId}
+        forkHost={forkHost}
+        primaryParticipant={primaryParticipant}
+        format={format}
+        onExpand={() => {
+          void haptics.selection();
+          setModalOpen(true);
+        }}
+      />
+    ) : null;
+
+  const detailModal =
+    message.kind === "exchange" && modalOpen ? (
+      <ExchangeDetailModal
+        message={message}
+        label={label}
+        agents={agents}
+        agentsById={agentsById}
+        counterparts={resolvedParticipants}
+        serverId={resolvedServerId}
+        forkHost={forkHost}
+        onClose={() => setModalOpen(false)}
+      />
+    ) : null;
+
   // Like desktop, a message to several agents names how many, and opens to list them.
   if (badges.length > 1) {
     const agentCount = t("mobile.chat.exchange.agentCount", { count: badges.length });
     return (
-      <View className="items-center gap-2 py-2">
+      <View className="w-full items-center gap-2 py-2">
         <View className="flex-row flex-wrap items-center justify-center gap-2">
           <Typography.Paragraph type="body-sm" style={{ color: muted }}>
             {label}
@@ -102,9 +169,46 @@ export function ChatExchangeMarker({
           />
         </View>
         {open ? <View className="flex-row flex-wrap items-center justify-center gap-2">{badges}</View> : null}
+        {previewCard}
+        {detailModal}
       </View>
     );
   }
+
+  if (message.kind === "exchange") {
+    return (
+      <View className="w-full items-center gap-2 py-2">
+        <View className="flex-row flex-wrap items-center justify-center gap-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: open }}
+            accessibilityLabel={label}
+            hitSlop={8}
+            onPress={() => {
+              void haptics.selection();
+              setOpen((value) => !value);
+            }}
+            className="flex-row items-center gap-1"
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            <Typography.Paragraph type="body-sm" style={{ color: muted }}>
+              {label}
+            </Typography.Paragraph>
+            <ChevronDown
+              size={14}
+              color={String(muted)}
+              strokeWidth={2}
+              style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }}
+            />
+          </Pressable>
+          {badges}
+        </View>
+        {previewCard}
+        {detailModal}
+      </View>
+    );
+  }
+
   return (
     <View className="flex-row flex-wrap items-center justify-center gap-2 py-2">
       <Typography.Paragraph type="body-sm" style={{ color: muted }}>
@@ -119,7 +223,13 @@ export function ChatExchangeMarker({
  * Consecutive messages to and from other agents, drawn as one row as on desktop. The row names how
  * many messages and agents there are, and opens to show each message's own marker.
  */
-export function ChatExchangeGroup({ group, agents, agentsById, muted }: MarkerContext & { group: ExchangeGroup }) {
+export function ChatExchangeGroup({
+  group,
+  agents,
+  agentsById,
+  muted,
+  serverId,
+}: MarkerContext & { group: ExchangeGroup }) {
   const { t } = useText();
   const [open, setOpen] = useState(false);
   const ids = [...new Set(group.exchanges.flatMap(({ exchange }) => exchangeAgentIds(exchange)))];
@@ -130,7 +240,7 @@ export function ChatExchangeGroup({ group, agents, agentsById, muted }: MarkerCo
       ? (participants[0]?.name ?? t("mobile.chat.exchange.unknownAgent"))
       : t("mobile.chat.exchange.agentCount", { count: ids.length });
   return (
-    <View className="items-center py-2">
+    <View className="w-full items-center py-2">
       <View className="flex-row flex-wrap items-center justify-center gap-2">
         <Typography.Paragraph type="body-sm" style={{ color: muted }}>
           {t("mobile.chat.exchange.group", { count })}
@@ -149,10 +259,331 @@ export function ChatExchangeGroup({ group, agents, agentsById, muted }: MarkerCo
       </View>
       {open
         ? group.exchanges.map((item) => (
-            <ChatExchangeMarker key={item.id} message={item} agents={agents} agentsById={agentsById} muted={muted} />
+            <ChatExchangeMarker
+              key={item.id}
+              message={item}
+              agents={agents}
+              agentsById={agentsById}
+              muted={muted}
+              serverId={serverId}
+            />
           ))
         : null}
     </View>
+  );
+}
+
+function ExchangePreviewCard({
+  message,
+  agents,
+  foreground,
+  muted,
+  border,
+  serverId,
+  forkHost,
+  primaryParticipant,
+  format,
+  onExpand,
+}: {
+  message: ExchangeMarker;
+  agents: MobileAgent[];
+  foreground: ViewStyle["backgroundColor"];
+  muted: ViewStyle["backgroundColor"];
+  border: ViewStyle["backgroundColor"];
+  serverId: string | undefined;
+  forkHost: boolean;
+  primaryParticipant: MobileAgent | undefined;
+  format: ReturnType<typeof useText>["format"];
+  onExpand: () => void;
+}) {
+  const { t } = useText();
+  const preview = truncatedPreview(message.body);
+  const attachmentCount = message.attachments?.length ?? 0;
+  const timestamp = message.createdAt
+    ? format.date(new Date(message.createdAt), { dateStyle: "medium", timeStyle: "short" })
+    : null;
+
+  return (
+    <View
+      className="w-full gap-2.5 rounded-2xl border bg-control/35 p-3"
+      style={{ borderColor: border, borderCurve: "continuous" }}
+    >
+      {timestamp || attachmentCount > 0 ? (
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
+          {timestamp ? (
+            <Typography.Paragraph type="body-xs" style={{ color: muted }}>
+              {timestamp}
+            </Typography.Paragraph>
+          ) : null}
+          {attachmentCount > 0 ? (
+            <View className="flex-row items-center gap-1">
+              <Paperclip size={12} color={String(muted)} strokeWidth={2} />
+              <Typography.Paragraph type="body-xs" style={{ color: muted }}>
+                {t("workspace.agentTalk.files", { count: attachmentCount })}
+              </Typography.Paragraph>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {preview.text ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("workspace.message.showMore")}
+          onPress={onExpand}
+          style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}
+        >
+          <ChatMarkdown
+            body={preview.text}
+            color={foreground}
+            compact
+            finished
+            selectable={false}
+            animationEnabled={false}
+            agents={agents}
+            serverId={serverId}
+            agentId={message.exchange.senderAgentId}
+          />
+        </Pressable>
+      ) : null}
+
+      <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+        {preview.text ? (
+          <Button size="sm" variant="tertiary" onPress={onExpand}>
+            <Maximize2 size={13} color={String(foreground)} strokeWidth={2} />
+            <Button.Label>{t("workspace.message.showMore")}</Button.Label>
+          </Button>
+        ) : null}
+        {primaryParticipant ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            accessibilityLabel={t("mobile.chat.exchange.openChat", { name: primaryParticipant.name })}
+            onPress={() => {
+              void haptics.selection();
+              router.push({ pathname: "/chat/[agentId]", params: { agentId: primaryParticipant.id } });
+            }}
+          >
+            <MessageCircle size={13} color={String(foreground)} strokeWidth={2} />
+            <Button.Label>{t("mobile.marketplace.agent.openChat")}</Button.Label>
+          </Button>
+        ) : null}
+        {forkHost && serverId ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              void haptics.selection();
+              router.push({
+                pathname: "/business/between-agents",
+                params: primaryParticipant ? { serverId, agentId: primaryParticipant.id } : { serverId },
+              });
+            }}
+          >
+            <ArrowLeftRight size={13} color={String(muted)} strokeWidth={2} />
+            <Button.Label>{t("workspace.view.agents")}</Button.Label>
+          </Button>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function ExchangeDetailModal({
+  message,
+  label,
+  agents,
+  agentsById,
+  counterparts,
+  serverId,
+  forkHost,
+  onClose,
+}: {
+  message: ExchangeMarker;
+  label: string;
+  agents: MobileAgent[];
+  agentsById: ReadonlyMap<string, MobileAgent>;
+  counterparts: MobileAgent[];
+  serverId: string | undefined;
+  forkHost: boolean;
+  onClose: () => void;
+}) {
+  const { t, format } = useText();
+  const insets = useSafeAreaInsets();
+  const [foreground, muted, border, background] = useThemeColor(["foreground", "muted", "border", "background"]);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  const sender = agentsById.get(message.exchange.senderAgentId);
+  const recipients = message.exchange.recipientAgentIds.map((id) => agentsById.get(id));
+  const attachmentCount = message.attachments?.length ?? 0;
+  const timestamp = message.createdAt
+    ? format.date(new Date(message.createdAt), { dateStyle: "medium", timeStyle: "short" })
+    : null;
+  const bodyText = message.body.trim();
+
+  const handleCopy = () => {
+    if (!bodyText) return;
+    void Clipboard.setStringAsync(bodyText)
+      .then(() => {
+        void haptics.notification("success");
+        setCopied(true);
+        if (copyTimer.current) clearTimeout(copyTimer.current);
+        copyTimer.current = setTimeout(() => setCopied(false), 1_600);
+      })
+      .catch((error: unknown) => {
+        void haptics.notification("error");
+        showFailureAlert(error, "turn", t("mobile.chat.message.copyFailed"), t("mobile.chat.copyFailedMessage"));
+      });
+  };
+
+  return (
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View className="flex-1" style={{ backgroundColor: background, paddingBottom: Math.max(insets.bottom, 16) }}>
+        <View
+          className="flex-row items-center justify-between gap-3 border-b px-4 py-3"
+          style={{ borderBottomColor: border }}
+        >
+          <Typography.Heading type="h5" numberOfLines={1} className="min-w-0 flex-1">
+            {label}
+          </Typography.Heading>
+          <View className="flex-row items-center gap-1">
+            {bodyText ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={copied ? t("mobile.chat.message.copied") : t("mobile.chat.message.copy")}
+                hitSlop={8}
+                onPress={handleCopy}
+                className="size-9 items-center justify-center rounded-full"
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                {copied ? (
+                  <Check size={18} color={String(foreground)} strokeWidth={2} />
+                ) : (
+                  <Copy size={18} color={String(muted)} strokeWidth={2} />
+                )}
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              hitSlop={8}
+              onPress={() => {
+                void haptics.selection();
+                onClose();
+              }}
+              className="size-9 items-center justify-center rounded-full"
+              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+            >
+              <X size={20} color={String(foreground)} strokeWidth={2} />
+            </Pressable>
+          </View>
+        </View>
+
+        <ScrollView className="flex-1" contentContainerClassName="gap-4 px-4 py-4" showsVerticalScrollIndicator={false}>
+          <View className="gap-1.5 rounded-2xl bg-control/40 p-3" style={{ borderCurve: "continuous" }}>
+            <View className="flex-row flex-wrap items-center gap-2">
+              <AgentBadge
+                agent={sender}
+                name={sender?.name ?? t("mobile.chat.exchange.unknownAgent")}
+                muted={foreground}
+              />
+              <ArrowRight size={14} color={String(muted)} strokeWidth={2} />
+              {recipients.map((recipient, index) => (
+                <AgentBadge
+                  key={message.exchange.recipientAgentIds[index] ?? String(index)}
+                  agent={recipient}
+                  name={recipient?.name ?? t("mobile.chat.exchange.unknownAgent")}
+                  muted={foreground}
+                />
+              ))}
+            </View>
+            {timestamp || attachmentCount > 0 ? (
+              <View className="flex-row flex-wrap items-center gap-3">
+                {timestamp ? (
+                  <Typography.Paragraph type="body-xs" style={{ color: muted }}>
+                    {timestamp}
+                  </Typography.Paragraph>
+                ) : null}
+                {attachmentCount > 0 ? (
+                  <View className="flex-row items-center gap-1">
+                    <Paperclip size={12} color={String(muted)} strokeWidth={2} />
+                    <Typography.Paragraph type="body-xs" style={{ color: muted }}>
+                      {t("workspace.agentTalk.files", { count: attachmentCount })}
+                    </Typography.Paragraph>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          {bodyText ? (
+            <ChatMarkdown
+              body={bodyText}
+              color={foreground}
+              finished
+              selectable
+              animationEnabled={false}
+              agents={agents}
+              serverId={serverId}
+              agentId={message.exchange.senderAgentId}
+            />
+          ) : (
+            <Typography.Paragraph type="body-sm" className="text-muted">
+              {t("mobile.chat.reply.unavailable")}
+            </Typography.Paragraph>
+          )}
+        </ScrollView>
+
+        {counterparts.length > 0 || (forkHost && serverId) ? (
+          <View className="flex-row flex-wrap items-center gap-2 border-t px-4 pt-3" style={{ borderTopColor: border }}>
+            {counterparts.map((agent) => (
+              <Button
+                key={agent.id}
+                size="sm"
+                variant="secondary"
+                accessibilityLabel={t("mobile.chat.exchange.openChat", { name: agent.name })}
+                onPress={() => {
+                  void haptics.selection();
+                  onClose();
+                  router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+                }}
+              >
+                <MessageCircle size={14} color={String(foreground)} strokeWidth={2} />
+                <Button.Label>
+                  {counterparts.length > 1
+                    ? t("mobile.chat.exchange.openChat", { name: agent.name })
+                    : t("mobile.marketplace.agent.openChat")}
+                </Button.Label>
+              </Button>
+            ))}
+            {forkHost && serverId ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  void haptics.selection();
+                  onClose();
+                  router.push({
+                    pathname: "/business/between-agents",
+                    params: counterparts[0] ? { serverId, agentId: counterparts[0].id } : { serverId },
+                  });
+                }}
+              >
+                <ArrowLeftRight size={14} color={String(muted)} strokeWidth={2} />
+                <Button.Label>{t("workspace.view.agents")}</Button.Label>
+              </Button>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </Modal>
   );
 }
 

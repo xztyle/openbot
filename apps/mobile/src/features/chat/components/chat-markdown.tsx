@@ -9,8 +9,10 @@ import { chatMathStart } from "@openbot/contracts/chat-math";
 import { chatPreviewKind } from "@openbot/contracts/chat-preview";
 import { chatTagReferences } from "@openbot/contracts/chat-tag-references";
 import type { MobileTranslate } from "@openbot/i18n/mobile";
+import { hostFileCalls } from "@openbot/team-client/host-feature-clients";
 import { parseWorkspaceDeepLink, type WorkspaceLocationTarget } from "@openbot/team-client/workspace-location";
 import * as Linking from "expo-linking";
+import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Blocks from "lucide-react-native/icons/blocks";
@@ -21,6 +23,7 @@ import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo,
 import {
   type ColorValue,
   Platform,
+  Pressable,
   ScrollView,
   Text,
   type TextStyle,
@@ -32,6 +35,7 @@ import { UITextView } from "react-native-uitextview";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { shareLocalAttachment } from "@/features/chat/components/attachment-preview";
 import { ChatLinkIcon } from "@/features/chat/components/chat-link-icon";
 import {
   StreamingBlock,
@@ -118,7 +122,9 @@ interface TextPresentation {
   fontScale: number;
   t: MobileTranslate;
   linkFavicons: boolean;
+  serverId: string;
   openWorkspaceLink: (target: WorkspaceLocationTarget) => void;
+  openFileReference: (path: string) => void;
 }
 
 /** The HeroUI font size of each text type, in points, which inline math is sized against. */
@@ -205,29 +211,51 @@ const FILE_TONE_COLORS: Record<FileReferenceTone, [string, string]> = {
 
 /**
  * Inline code that names a file, drawn as the desktop file reference: a type badge and the name
- * in the colour of its file family. Mobile cannot open workspace files, so it is not a control.
+ * in the colour of its file family. Tapping resolves the file on the host and opens/shares it.
  */
 function FileReference({ text, presentation }: { text: string; presentation: TextPresentation }) {
-  const name = fileReferenceName(text.trim());
+  const filePath = text.trim();
+  const name = fileReferenceName(filePath);
   const [color, soft] = useCSSVariable(FILE_TONE_COLORS[fileReferenceTone(name)]);
   const small = presentation.type === "body-sm";
+  const open = () => presentation.openFileReference(filePath);
+  const label = presentation.t("mobile.chat.attachment.openOrSave", { name });
   if (Platform.OS === "android") {
     // Android does not move a view that is wider than the rest of the line to the next line, so a long
     // path was cut at the edge of the message. Only the small badge is a view; the name is text of the
     // paragraph and wraps as text does.
     return (
       <>
-        <View collapsable={false} className="pl-0.5 pr-1" style={inlineChipStyle(presentation)}>
+        <Pressable
+          collapsable={false}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={open}
+          className="pl-0.5 pr-1"
+          style={inlineChipStyle(presentation)}
+        >
           <FileBadge name={name} color={String(color)} soft={String(soft)} />
-        </View>
-        <Text style={{ color: String(color), fontWeight: "600", ...(small ? { fontSize: 12 } : null) }}>
-          {`${WORD_JOINER}${text.trim()}`}
+        </Pressable>
+        <Text
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={open}
+          style={{ color: String(color), fontWeight: "600", ...(small ? { fontSize: 12 } : null) }}
+        >
+          {`${WORD_JOINER}${filePath}`}
         </Text>
       </>
     );
   }
   return (
-    <View collapsable={false} className="max-w-full shrink flex-row items-center gap-1 self-start px-0.5">
+    <Pressable
+      collapsable={false}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={open}
+      className="max-w-full shrink flex-row items-center gap-1 self-start px-0.5"
+      style={({ pressed }) => (pressed ? { opacity: 0.65 } : undefined)}
+    >
       <FileBadge name={name} color={String(color)} soft={String(soft)} />
       <Typography
         selectable={presentation.selectable}
@@ -236,9 +264,9 @@ function FileReference({ text, presentation }: { text: string; presentation: Tex
         className="shrink"
         style={{ ...presentation.style, color: String(color), fontWeight: "600" }}
       >
-        {text.trim()}
+        {filePath}
       </Typography>
-    </View>
+    </Pressable>
   );
 }
 
@@ -322,10 +350,16 @@ function mentionChip(presentation: TextPresentation) {
 function AgentMention({ agent, presentation }: { agent: MobileAgent; presentation: TextPresentation }) {
   const chip = mentionChip(presentation);
   return (
-    <View
+    <Pressable
       collapsable={false}
+      accessibilityRole="link"
+      accessibilityLabel={presentation.t("mobile.chat.exchange.openChat", { name: agent.name })}
+      onPress={() => {
+        void haptics.selection();
+        router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+      }}
       className="max-w-full flex-row items-center gap-1 rounded-full bg-control/30 pr-1.5 pl-1"
-      style={chip.style}
+      style={({ pressed }) => [chip.style, pressed ? { opacity: 0.65 } : undefined]}
     >
       <BloubAvatarThumbnail
         agentId={agent.id}
@@ -337,7 +371,7 @@ function AgentMention({ agent, presentation }: { agent: MobileAgent; presentatio
       <Typography type={presentation.type} style={chip.label} className="shrink">
         {agent.name}
       </Typography>
-    </View>
+    </Pressable>
   );
 }
 
@@ -370,13 +404,34 @@ function SkillMention({ name, app, presentation }: { name: string; app: boolean;
 function TagReferenceMention({
   prefix,
   name,
+  channelId,
   presentation,
 }: {
   prefix: "@" | "#";
   name: string;
+  channelId?: string;
   presentation: TextPresentation;
 }) {
   const chip = mentionChip(presentation);
+  if (channelId && presentation.serverId) {
+    return (
+      <Pressable
+        collapsable={false}
+        accessibilityRole="link"
+        accessibilityLabel={presentation.t("workspace.sidebar.publicChannel", { name })}
+        onPress={() => {
+          void haptics.selection();
+          router.push({ pathname: "/channel/[channelId]", params: { channelId, serverId: presentation.serverId } });
+        }}
+        className="max-w-full flex-row items-center rounded-full bg-control/30 px-1.5"
+        style={({ pressed }) => [chip.style, pressed ? { opacity: 0.65 } : undefined]}
+      >
+        <Typography type={presentation.type} style={chip.label} className="shrink">
+          {`${prefix}${name}`}
+        </Typography>
+      </Pressable>
+    );
+  }
   return (
     <View
       collapsable={false}
@@ -442,6 +497,7 @@ function inline(tokens: Token[], parentPresentation: TextPresentation): ReactNod
           key={offset}
           prefix={token.type === "channelMention" ? "#" : "@"}
           name={reference?.name ?? ""}
+          channelId={reference?.kind === "channel" ? reference.id : undefined}
           presentation={presentation}
         />
       );
@@ -608,7 +664,13 @@ function selectableInline(tokens: Token[], presentation: TextPresentation, segme
       const name = reference?.name ?? "";
       const prefix = token.type === "channelMention" ? "#" : "@";
       inlineView(
-        <TagReferenceMention key={offset} prefix={prefix} name={name} presentation={presentation} />,
+        <TagReferenceMention
+          key={offset}
+          prefix={prefix}
+          name={name}
+          channelId={reference?.kind === "channel" ? reference.id : undefined}
+          presentation={presentation}
+        />,
         `${prefix}${name}`,
       );
     } else if (token.type === "br") {
@@ -1001,6 +1063,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   playback,
   selectable = true,
   agents = NO_AGENTS,
+  serverId,
+  agentId = null,
   nativeSelection,
   finished = false,
   linkFavicons = true,
@@ -1015,6 +1079,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   playback?: ReplyPlayback;
   selectable?: boolean;
   agents?: readonly MobileAgent[];
+  /** Server owning this conversation, used for `#channel` navigation and opening referenced files. */
+  serverId?: string;
+  /** Agent whose message this is, used to resolve relative workspace file references. */
+  agentId?: string | null;
   /**
    * Draws the text as native selectable text views, and reports the text selected in the message,
    * or an empty string when the selection ends. A new `generation` ends a selection from outside.
@@ -1038,15 +1106,61 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   );
   const { tokens: visibleTokens, flushed } = useReplyPlayback(reveal, playback);
   const codeColor = useThemeColor("foreground");
-  const { t } = useText();
+  const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
+  const resolvedServerId = serverId ?? agents[0]?.serverId ?? workspace().activeServer.id;
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
   const openWorkspaceLink = useCallback(
     (target: WorkspaceLocationTarget) => {
-      const serverId = applyWorkspaceTargetContext(target, workspace());
-      navigateToWorkspaceTarget(target, serverId, "in-app");
+      const targetServerId = applyWorkspaceTargetContext(target, workspace());
+      navigateToWorkspaceTarget(target, targetServerId, "in-app");
     },
     [workspace],
+  );
+  const openingFilesRef = useRef(new Set<string>());
+  const openFileReference = useCallback(
+    (path: string) => {
+      if (!resolvedServerId || openingFilesRef.current.has(path)) return;
+      openingFilesRef.current.add(path);
+      void haptics.selection();
+      void (async () => {
+        try {
+          const target = await hostFileCalls(() => workspace().teamApi(resolvedServerId)).openFileReference({
+            agentId: agentId ?? null,
+            path,
+          });
+          if (target.kind === "folder") {
+            if (agentId) {
+              router.push({
+                pathname: "/agent-info/[agentId]/files",
+                params: { agentId, serverId: resolvedServerId },
+              });
+              return;
+            }
+            showFailureAlert(
+              new Error(target.path),
+              "turn",
+              t("mobile.chat.attachment.openFailed"),
+              t("mobile.chat.tryAgain"),
+            );
+            return;
+          }
+          const downloaded = await workspace().downloadAttachment(resolvedServerId, target.attachment.id);
+          await shareLocalAttachment(downloaded);
+        } catch (error: unknown) {
+          void haptics.notification("error");
+          showFailureAlert(
+            error,
+            "turn",
+            t("mobile.chat.attachment.openFailed"),
+            errorMessage(error, t("mobile.chat.tryAgain")),
+          );
+        } finally {
+          openingFilesRef.current.delete(path);
+        }
+      })();
+    },
+    [agentId, errorMessage, resolvedServerId, t, workspace],
   );
   // A reply turns into native text views once it has stopped streaming and its words have all
   // shown, so the reveal keeps its fading words. The views then hold the same text in place.
@@ -1096,11 +1210,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       animateTail,
       nativeSelection: nativeSelectionTarget,
       linkFavicons,
+      serverId: resolvedServerId,
       openWorkspaceLink,
+      openFileReference,
     }),
     [
       linkFavicons,
+      resolvedServerId,
       openWorkspaceLink,
+      openFileReference,
       selectable,
       compact,
       color,

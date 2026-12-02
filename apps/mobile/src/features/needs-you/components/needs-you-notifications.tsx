@@ -195,8 +195,9 @@ function useNeedsYouActions(activeServerId: string) {
     const openChat = () =>
       whenUnlocked(() => router.navigate({ pathname: "/chat/[agentId]", params: { agentId: data.agentId } }));
     if (action === NEEDS_YOU_ACTIONS.sendBack) {
-      // A send-back needs a note: the Needs you list asks for it.
-      whenUnlocked(() => router.navigate("/needs-you"));
+      // A send-back needs a note: Today (fork hosts) or the legacy Needs you list asks for it.
+      const route = readRef.current().isForkHost(data.serverId) ? "/(app)/(tabs)/today" : "/needs-you";
+      whenUnlocked(() => router.navigate(route));
       return;
     }
     void (async () => {

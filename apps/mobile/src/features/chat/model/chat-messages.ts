@@ -73,6 +73,12 @@ export type ChatMessage =
       id: string;
       kind: "exchange";
       exchange: AgentExchangeSummary;
+      /** The message text sent between agents, shown when the reader peeks into the marker. */
+      body: string;
+      /** When the host stored the exchange message. */
+      createdAt?: string;
+      /** Files carried by this exchange message. */
+      attachments?: AttachmentSummary[];
       /** Incoming files show under the marker, so the marker keeps a row of its own. */
       standalone: boolean;
     }
@@ -83,7 +89,14 @@ export type ChatMessage =
   /** A system notice or lifecycle marker in an agent chat (model switch, mail, Motion, memory, etc.). */
   | { id: string; kind: "system-marker"; marker: SystemChatMarker }
   /** A routine created, changed, deleted, or run by the agent. The label matches the desktop marker. */
-  | { id: string; kind: "routine"; event: RoutineMarkerEvent; label: MobileTextKey; routineName: string }
+  | {
+      id: string;
+      kind: "routine";
+      routineId: string;
+      event: RoutineMarkerEvent;
+      label: MobileTextKey;
+      routineName: string;
+    }
   | {
       id: string;
       kind: "question";
@@ -277,6 +290,7 @@ function routineMarker(message: ConversationMessage) {
   if (lifecycle) {
     return {
       runId: null,
+      routineId: lifecycle.routineId,
       event: lifecycle.action,
       label: ROUTINE_ACTION_LABELS[lifecycle.action],
       routineName: lifecycle.routineName,
@@ -284,10 +298,17 @@ function routineMarker(message: ConversationMessage) {
   }
   const run = routineRunConversationEvent(message);
   if (run)
-    return { runId: run.runId, event: run.status, label: ROUTINE_RUN_LABELS[run.status], routineName: run.routineName };
+    return {
+      runId: run.runId,
+      routineId: run.routineId,
+      event: run.status,
+      label: ROUTINE_RUN_LABELS[run.status],
+      routineName: run.routineName,
+    };
   if (message.routine)
     return {
       runId: message.routine.runId,
+      routineId: message.routine.routineId,
       event: "queued" as const,
       label: ROUTINE_RUN_LABELS.queued,
       routineName: message.routine.name,
@@ -311,6 +332,7 @@ function projectRoutineMarker(message: ConversationMessage, latestRuns: Readonly
   return projectedMarker(projectedRoutines, message, () => ({
     id: `routine:${message.id}`,
     kind: "routine",
+    routineId: marker.routineId,
     event: marker.event,
     label: marker.label,
     routineName: marker.routineName,
@@ -458,6 +480,9 @@ export function projectChatMessages(
           id: `exchange:${message.id}`,
           kind: "exchange",
           exchange,
+          body: message.text,
+          createdAt: message.createdAt,
+          attachments: message.attachments,
           standalone: exchange.direction === "incoming" && Boolean(message.attachments?.length),
         })),
       );
@@ -682,6 +707,7 @@ function projectChannelMessage(
     return {
       id: entry.id,
       kind: "routine",
+      routineId: routine.routineId,
       event: routine.event,
       label: routine.label,
       routineName: routine.routineName,

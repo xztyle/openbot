@@ -1,4 +1,6 @@
 import type { MobileTextKey } from "@openbot/i18n/mobile";
+import * as Linking from "expo-linking";
+import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import Bell from "lucide-react-native/icons/bell";
 import Blocks from "lucide-react-native/icons/blocks";
@@ -13,10 +15,11 @@ import Mail from "lucide-react-native/icons/mail";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Ticket from "lucide-react-native/icons/ticket";
-import { View, type ViewStyle } from "react-native";
+import { Alert, Pressable, View, type ViewStyle } from "react-native";
 import { useCSSVariable } from "uniwind";
 import type { SystemChatMarker } from "@/features/chat/model/chat-messages";
-import { useText } from "@/shared/lib/text";
+import { haptics } from "@/shared/lib/haptics";
+import { currentText, useText } from "@/shared/lib/text";
 
 const NOTICE_KEYS = {
   "restart-resume": "mobile.chat.marker.notice.restartResume",
@@ -34,9 +37,13 @@ const SKILL_KEYS = {
 export function ChatSystemMarkerRow({
   marker,
   muted,
+  agentId,
+  serverId,
 }: {
   marker: SystemChatMarker;
   muted: ViewStyle["backgroundColor"];
+  agentId?: string;
+  serverId?: string;
 }) {
   const { t, sourceText } = useText();
   const [success, danger] = useCSSVariable(["--openbot-success-text", "--openbot-danger-text"]);
@@ -103,12 +110,9 @@ export function ChatSystemMarkerRow({
 
   const { Icon, label, detail, tint } = describe();
   const color = tint ?? String(muted);
-  return (
-    <View
-      accessible
-      accessibilityLabel={detail ? `${label}, ${detail}` : label}
-      className="flex-row flex-wrap items-center justify-center gap-1.5 px-3 py-1.5"
-    >
+  const accessibilityLabel = detail ? `${label}, ${detail}` : label;
+  const content = (
+    <>
       <Icon size={15} color={color} strokeWidth={1.75} />
       <Typography.Paragraph type="body-xs" align="center" style={{ color: muted }}>
         {label}
@@ -118,6 +122,63 @@ export function ChatSystemMarkerRow({
           {detail}
         </Typography.Paragraph>
       ) : null}
+    </>
+  );
+
+  if (marker.kind === "hosted-site" && marker.url) {
+    const siteUrl = marker.url;
+    return (
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={accessibilityLabel}
+        hitSlop={6}
+        onPress={() => {
+          void haptics.selection();
+          void Linking.openURL(siteUrl).catch(() => {
+            void haptics.notification("error");
+            const text = currentText();
+            Alert.alert(
+              text.t("mobile.chat.markdown.linkFailedTitle"),
+              text.t("mobile.chat.markdown.linkFailedMessage"),
+            );
+          });
+        }}
+        className="flex-row flex-wrap items-center justify-center gap-1.5 px-3 py-1.5"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+
+  if (marker.kind === "skill-lifecycle" && agentId) {
+    return (
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={accessibilityLabel}
+        hitSlop={6}
+        onPress={() => {
+          void haptics.selection();
+          router.push({
+            pathname: "/agent-info/[agentId]/skills",
+            params: serverId ? { agentId, serverId } : { agentId },
+          });
+        }}
+        className="flex-row flex-wrap items-center justify-center gap-1.5 px-3 py-1.5"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+
+  return (
+    <View
+      accessible
+      accessibilityLabel={accessibilityLabel}
+      className="flex-row flex-wrap items-center justify-center gap-1.5 px-3 py-1.5"
+    >
+      {content}
     </View>
   );
 }

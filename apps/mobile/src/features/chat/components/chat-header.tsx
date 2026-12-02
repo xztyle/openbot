@@ -1,5 +1,6 @@
-import { workspaceNotifyLevel } from "@openbot/contracts/ipc";
+import { type WorkspaceFleetTicket, workspaceNotifyLevel } from "@openbot/contracts/ipc";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
+import { useQuery } from "@tanstack/react-query";
 import { GlassView } from "expo-glass-effect";
 import { Link, router } from "expo-router";
 import { Typography } from "heroui-native";
@@ -18,6 +19,7 @@ import { useBrowserFeature } from "@/features/browser/components/use-browser-fea
 import { ChannelAvatar } from "@/features/channels/components/channel-avatar";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import { TicketChip } from "@/features/workspace/components/ticket-chip";
 import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceActions,
@@ -54,6 +56,8 @@ interface ChatHeaderProps {
   kicker?: string;
   /** Takes the place of the browser button, such as the actions of a task. */
   trailing?: ReactNode;
+  /** Optional active Motion ticket for this agent; fetched from workspace fleet when omitted on agent DMs. */
+  ticket?: WorkspaceFleetTicket | null;
 }
 
 export function ChatHeader({
@@ -69,17 +73,29 @@ export function ChatHeader({
   title,
   kicker,
   trailing,
+  ticket,
 }: ChatHeaderProps) {
   const { t } = useText();
   const { theme } = useUniwind();
   const [warning, muted] = useThemeColor(["warning", "muted"]);
   const read = useMobileWorkspaceReader();
-  const { sidebarStore } = useMobileWorkspaceActions();
+  const { sidebarStore, channelsApi } = useMobileWorkspaceActions();
   const sidebar = useServerSidebar(target.serverId);
   const disconnected = useMobileWorkspaceSelector(
     (current) => !current.servers.some((server) => server.id === target.serverId && showsOnline(server)),
   );
   const forkHost = read().isForkHost(target.serverId);
+  const fleetQuery = useQuery({
+    queryKey: ["workspace-fleet", target.serverId],
+    queryFn: () => channelsApi(target.serverId).workspaceFleet({}),
+    enabled: target.kind === "agent" && forkHost && !disconnected && ticket === undefined,
+    staleTime: 15_000,
+    retry: false,
+  });
+  const activeTicket =
+    target.kind === "agent"
+      ? (ticket ?? fleetQuery.data?.agents.find((entry) => entry.agentId === target.id)?.currentTicket ?? null)
+      : null;
   const conversationId = target.kind === "channel" ? target.id : agentDmConversationId(target.id);
   const notifyLevel = workspaceNotifyLevel(sidebar.prefs, conversationId);
   const bellShown = trailing === undefined && forkHost && !disconnected;
@@ -135,180 +151,198 @@ export function ChatHeader({
   return (
     <>
       <View
-        className="absolute inset-x-0 z-20 flex-row items-center gap-2 px-4"
+        className="absolute inset-x-0 z-20 gap-1.5 px-4"
         pointerEvents="box-none"
         accessibilityElementsHidden={accessibilityHidden}
         importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}
         style={{ top: topInset + 8 }}
       >
-        <ChatGlassIconButton
-          accessibilityLabel={t("common.back")}
-          fallbackBackground={fallbackBackground}
-          liquidGlassAvailable={liquidGlassAvailable}
-          onPress={() => {
-            void haptics.impact("soft");
-            onBack();
-          }}
-        >
-          <ArrowLeft color={iconColor} size={24} strokeWidth={2} />
-        </ChatGlassIconButton>
-
-        <GlassView
-          glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
-          style={{
-            alignItems: "center",
-            alignSelf: "stretch",
-            backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
-            borderCurve: "continuous",
-            borderRadius: 24,
-            flexDirection: "row",
-            // A kicker and a title need the width up to the trailing button.
-            maxWidth: kicker ? undefined : 220,
-            flexShrink: 1,
-            overflow: "hidden",
-          }}
-        >
-          <Pressable
-            className="min-w-0 shrink flex-row items-center gap-2 self-stretch pr-4 pl-2.5"
-            accessibilityRole="button"
-            accessibilityLabel={t("mobile.chat.header.info", { name: target.name })}
-            hitSlop={8}
+        <View className="flex-row items-center gap-2" pointerEvents="box-none">
+          <ChatGlassIconButton
+            accessibilityLabel={t("common.back")}
+            fallbackBackground={fallbackBackground}
+            liquidGlassAvailable={liquidGlassAvailable}
             onPress={() => {
               void haptics.impact("soft");
-              if (target.kind === "channel")
-                router.push({
-                  pathname: "/channel-info/[channelId]",
-                  params: { channelId: target.id, serverId: target.serverId },
-                });
-              else
-                router.push({
-                  pathname: "/agent-info/[agentId]",
-                  params: { agentId: target.id, serverId: target.serverId },
-                });
+              onBack();
             }}
           >
-            <Link.AppleZoomTarget>
-              {target.kind === "channel" ? (
-                <View collapsable={false}>
-                  <ChannelAvatar
-                    channel={{ members: target.members.map((member) => ({ agentId: member.id })) }}
-                    agents={members}
-                    size={28}
-                    disconnected={disconnected}
-                  />
-                </View>
-              ) : (
-                <AgentPinAvatar agentId={target.id} location="chat" size={28}>
-                  <BloubAvatar
-                    agentId={target.id}
-                    serverId={target.serverId}
-                    hue={target.avatarHue}
-                    seed={target.avatarSeed}
-                    size={28}
-                  />
-                </AgentPinAvatar>
-              )}
-            </Link.AppleZoomTarget>
-            {kicker ? (
-              <>
-                <Typography.Paragraph className="font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
-                  {kicker}
-                </Typography.Paragraph>
-                <View className="size-1 rounded-full bg-muted" />
-              </>
-            ) : null}
-            <Typography.Paragraph className="font-semibold min-w-0 shrink" numberOfLines={1} style={typeScale.rowTitle}>
-              {title ?? target.name}
-            </Typography.Paragraph>
-          </Pressable>
-        </GlassView>
+            <ArrowLeft color={iconColor} size={24} strokeWidth={2} />
+          </ChatGlassIconButton>
 
-        <View className="flex-1" />
-        {trailing !== undefined ? (
-          trailing
-        ) : (
-          <View className="flex-row items-center gap-2">
-            {target.kind === "channel" && needsAction ? (
-              <ChatGlassIconButton
-                accessibilityLabel={t("mobile.chat.header.actionsNeeded")}
-                fallbackBackground={fallbackBackground}
-                liquidGlassAvailable={liquidGlassAvailable}
-                onPress={() => {
-                  void haptics.impact("soft");
+          <GlassView
+            glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
+            style={{
+              alignItems: "center",
+              alignSelf: "stretch",
+              backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
+              borderCurve: "continuous",
+              borderRadius: 24,
+              flexDirection: "row",
+              // A kicker and a title need the width up to the trailing button.
+              maxWidth: kicker ? undefined : 220,
+              flexShrink: 1,
+              overflow: "hidden",
+            }}
+          >
+            <Pressable
+              className="min-w-0 shrink flex-row items-center gap-2 self-stretch pr-4 pl-2.5"
+              accessibilityRole="button"
+              accessibilityLabel={t("mobile.chat.header.info", { name: target.name })}
+              hitSlop={8}
+              onPress={() => {
+                void haptics.impact("soft");
+                if (target.kind === "channel")
                   router.push({
-                    pathname: "/channel-actions/[channelId]",
+                    pathname: "/channel-info/[channelId]",
                     params: { channelId: target.id, serverId: target.serverId },
                   });
-                }}
+                else
+                  router.push({
+                    pathname: "/agent-info/[agentId]",
+                    params: { agentId: target.id, serverId: target.serverId },
+                  });
+              }}
+            >
+              <Link.AppleZoomTarget>
+                {target.kind === "channel" ? (
+                  <View collapsable={false}>
+                    <ChannelAvatar
+                      channel={{ members: target.members.map((member) => ({ agentId: member.id })) }}
+                      agents={members}
+                      size={28}
+                      disconnected={disconnected}
+                    />
+                  </View>
+                ) : (
+                  <AgentPinAvatar agentId={target.id} location="chat" size={28}>
+                    <BloubAvatar
+                      agentId={target.id}
+                      serverId={target.serverId}
+                      hue={target.avatarHue}
+                      seed={target.avatarSeed}
+                      size={28}
+                    />
+                  </AgentPinAvatar>
+                )}
+              </Link.AppleZoomTarget>
+              {kicker ? (
+                <>
+                  <Typography.Paragraph className="font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
+                    {kicker}
+                  </Typography.Paragraph>
+                  <View className="size-1 rounded-full bg-muted" />
+                </>
+              ) : null}
+              <Typography.Paragraph
+                className="font-semibold min-w-0 shrink"
+                numberOfLines={1}
+                style={typeScale.rowTitle}
               >
-                <TriangleAlert color={String(warning)} size={24} strokeWidth={2.5} />
-              </ChatGlassIconButton>
-            ) : null}
-            {bellShown ? (
-              <MenuView
-                colorScheme={isDarkTheme(theme) ? "dark" : "light"}
-                actions={bellActions}
-                onPressAction={({ nativeEvent }) => handleBellAction(nativeEvent.event)}
-              >
-                <GlassView
-                  glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
-                  style={{
-                    alignItems: "center",
-                    backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
-                    borderCurve: "continuous",
-                    borderRadius: 24,
-                    height: 48,
-                    justifyContent: "center",
-                    overflow: "hidden",
-                    width: 48,
+                {title ?? target.name}
+              </Typography.Paragraph>
+            </Pressable>
+          </GlassView>
+
+          <View className="flex-1" />
+          {trailing !== undefined ? (
+            trailing
+          ) : (
+            <View className="flex-row items-center gap-2">
+              {target.kind === "channel" && needsAction ? (
+                <ChatGlassIconButton
+                  accessibilityLabel={t("mobile.chat.header.actionsNeeded")}
+                  fallbackBackground={fallbackBackground}
+                  liquidGlassAvailable={liquidGlassAvailable}
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    router.push({
+                      pathname: "/channel-actions/[channelId]",
+                      params: { channelId: target.id, serverId: target.serverId },
+                    });
                   }}
                 >
-                  <View
-                    accessible
-                    accessibilityRole="button"
-                    accessibilityLabel={t("workspace.header.notifications", { name: target.name })}
-                    className="size-12 items-center justify-center"
+                  <TriangleAlert color={String(warning)} size={24} strokeWidth={2.5} />
+                </ChatGlassIconButton>
+              ) : null}
+              {bellShown ? (
+                <MenuView
+                  colorScheme={isDarkTheme(theme) ? "dark" : "light"}
+                  actions={bellActions}
+                  onPressAction={({ nativeEvent }) => handleBellAction(nativeEvent.event)}
+                >
+                  <GlassView
+                    glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
+                    style={{
+                      alignItems: "center",
+                      backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
+                      borderCurve: "continuous",
+                      borderRadius: 24,
+                      height: 48,
+                      justifyContent: "center",
+                      overflow: "hidden",
+                      width: 48,
+                    }}
                   >
-                    {notifyLevel === "nothing" ? (
-                      <BellOff color={String(muted)} size={21} strokeWidth={2} />
-                    ) : (
-                      <Bell color={iconColor} size={21} strokeWidth={2} />
-                    )}
-                  </View>
-                </GlassView>
-              </MenuView>
-            ) : null}
-            {/* Not in a BlurReveal: glass stops rendering under an ancestor with zero opacity, so the
+                    <View
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={t("workspace.header.notifications", { name: target.name })}
+                      className="size-12 items-center justify-center"
+                    >
+                      {notifyLevel === "nothing" ? (
+                        <BellOff color={String(muted)} size={21} strokeWidth={2} />
+                      ) : (
+                        <Bell color={iconColor} size={21} strokeWidth={2} />
+                      )}
+                    </View>
+                  </GlassView>
+                </MenuView>
+              ) : null}
+              {/* Not in a BlurReveal: glass stops rendering under an ancestor with zero opacity, so the
                 button hides itself, and its glass turns off with the native animation. The agent's
                 browser on the host, live. The button shows when the agent has no tab yet too: the
                 browser screen opens a new one. A host that cannot stream a tab, or an app version
                 the account server has the browser off for, shows no button. */}
-            <ChatGlassIconButton
-              accessibilityLabel={t("mobile.browser.open")}
-              fallbackBackground={fallbackBackground}
-              hidden={!browserShown}
-              liquidGlassAvailable={liquidGlassAvailable}
-              onPress={() => {
-                if (!browserAgent) return;
-                void haptics.impact("soft");
-                router.push({
-                  pathname: "/browser/[agentId]",
-                  params: {
-                    agentId: browserAgent.agentId,
-                    serverId: target.serverId,
-                    ...(browserAgent.tabId ? { tabId: browserAgent.tabId } : {}),
-                    ...(browserAgent.agentIds.length > 1 ? { agentIds: browserAgent.agentIds.join(",") } : {}),
-                  },
-                });
-              }}
-            >
-              <Globe color={iconColor} size={24} strokeWidth={2} />
-            </ChatGlassIconButton>
+              <ChatGlassIconButton
+                accessibilityLabel={t("mobile.browser.open")}
+                fallbackBackground={fallbackBackground}
+                hidden={!browserShown}
+                liquidGlassAvailable={liquidGlassAvailable}
+                onPress={() => {
+                  if (!browserAgent) return;
+                  void haptics.impact("soft");
+                  router.push({
+                    pathname: "/browser/[agentId]",
+                    params: {
+                      agentId: browserAgent.agentId,
+                      serverId: target.serverId,
+                      ...(browserAgent.tabId ? { tabId: browserAgent.tabId } : {}),
+                      ...(browserAgent.agentIds.length > 1 ? { agentIds: browserAgent.agentIds.join(",") } : {}),
+                    },
+                  });
+                }}
+              >
+                <Globe color={iconColor} size={24} strokeWidth={2} />
+              </ChatGlassIconButton>
+            </View>
+          )}
+        </View>
+        {activeTicket ? (
+          <View className="pl-14" pointerEvents="box-none">
+            <TicketChip ticket={activeTicket} />
           </View>
-        )}
+        ) : null}
       </View>
       <SheetScrollEdgeEffect
-        style={{ height: topInset + 82, left: 0, position: "absolute", right: 0, top: 0, zIndex: 10 }}
+        style={{
+          height: topInset + (activeTicket ? 112 : 82),
+          left: 0,
+          position: "absolute",
+          right: 0,
+          top: 0,
+          zIndex: 10,
+        }}
       />
     </>
   );

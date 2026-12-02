@@ -1,7 +1,15 @@
 import { NativeTabs } from "expo-router/native-tabs";
+import { useEffect, useMemo, useState } from "react";
 import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
+import { createSpaceMembership } from "@/features/spaces/model/space-filter";
+import { useWorkspaceReadRevision } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
-import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useIsForkHost,
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
+import { showsOnline } from "@/features/workspace/model/server-status";
 import { useText } from "@/shared/lib/text";
 
 export const unstable_settings = {
@@ -10,10 +18,49 @@ export const unstable_settings = {
 
 export default function WorkspaceTabsLayout() {
   const { t } = useText();
+  const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const spaces = useServerSpaces(activeServer.id);
   const decisionQueue = useDecisionQueue(activeServer.id, { poll: false });
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
+  const forkHost = useIsForkHost(activeServer.id);
+  const online = showsOnline(activeServer);
+  const readRevision = useWorkspaceReadRevision(activeServer.id);
+
+  const [activityUnreadChannelIds, setActivityUnreadChannelIds] = useState<readonly string[]>([]);
+
+  useEffect(() => {
+    if (!forkHost || !online) {
+      setActivityUnreadChannelIds([]);
+      return;
+    }
+    void readRevision;
+    let cancelled = false;
+    void workspace()
+      .channelsApi(activeServer.id)
+      .workspaceActivity({ limit: 30 })
+      .then((activity) => {
+        if (cancelled) return;
+        const channelIds = new Set<string>();
+        for (const item of activity.items) {
+          if (item.unread) channelIds.add(item.channelId);
+        }
+        for (const thread of activity.threads) {
+          if (thread.unreadCount > 0) channelIds.add(thread.channelId);
+        }
+        setActivityUnreadChannelIds([...channelIds]);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeServer.id, forkHost, online, readRevision, workspace]);
+
+  const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
+  const hasUnreadActivity = useMemo(
+    () => activityUnreadChannelIds.some((channelId) => membership.channelInCurrent(channelId)),
+    [activityUnreadChannelIds, membership],
+  );
 
   const needsYouCount = decisionQueue.all.length;
 
@@ -28,6 +75,7 @@ export default function WorkspaceTabsLayout() {
         : undefined;
 
   const todayBadge = needsYouCount > 0 ? (needsYouCount > 99 ? "99+" : String(needsYouCount)) : undefined;
+  const inboxBadge = currentUnread?.unread || (currentUnread?.mentions ?? 0) > 0 || hasUnreadActivity ? "•" : undefined;
 
   return (
     <NativeTabs>
@@ -63,6 +111,7 @@ export default function WorkspaceTabsLayout() {
           md={{ default: "inbox", selected: "inbox" }}
         />
         <NativeTabs.Trigger.Label>{t("workspace.phone.inbox")}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Badge hidden={!inboxBadge}>{inboxBadge}</NativeTabs.Trigger.Badge>
       </NativeTabs.Trigger>
 
       <NativeTabs.Trigger name="more">

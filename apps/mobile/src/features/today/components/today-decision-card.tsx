@@ -60,6 +60,7 @@ interface TodayDecisionCardProps {
     | "approveOrDeny"
     | "chooseOption"
     | "answerLoop"
+    | "answerText"
     | "decideProposal"
     | "resumePause"
     | "allowInjectionOnce"
@@ -75,18 +76,25 @@ interface TodayDecisionCardProps {
  */
 export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionCardProps) {
   const { t, format, errorMessage } = useText();
-  const [muted, warning] = useThemeColor(["muted", "warning"]);
+  const [muted, warning, accentForeground] = useThemeColor(["muted", "warning", "accent-foreground"]);
   const mutedColor = String(muted);
   const warningColor = String(warning);
+  const accentForegroundColor = String(accentForeground);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
   const [showTechnical, setShowTechnical] = useState(false);
   const [notingReject, setNotingReject] = useState(false);
   const [rejectNote, setRejectNote] = useState("");
   const [answerText, setAnswerText] = useState("");
 
-  const canOpen = Boolean(item.channelId || item.agentId);
+  const canOpen = item.source.kind !== "attention" || Boolean(item.channelId || item.agentId);
+  const hasLongDetails =
+    (item.summary?.length ?? 0) > 140 ||
+    (item.summary?.split("\n").length ?? 0) > 3 ||
+    (item.detail?.length ?? 0) > 160 ||
+    (item.detail?.split("\n").length ?? 0) > 3;
 
   const runAction = async (action: () => Promise<void>) => {
     if (busy || !online) return;
@@ -154,13 +162,19 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
     }
   };
 
-  const handleLoopQuestionSubmit = () => {
+  const handleWrittenAnswerSubmit = () => {
     const trimmed = answerText.trim();
     if (!trimmed) return;
-    void runAction(() => queue.answerLoop(item, "approve", trimmed));
+    void runAction(async () => {
+      await queue.answerText(item, trimmed);
+      setAnswerText("");
+    });
   };
 
-  const isLoopQuestion = item.source.kind === "loop-decision" && item.canAnswer;
+  const canAnswerInline = item.canAnswer;
+  const hasOptions = Boolean(item.options?.length);
+  const showApprove = !hasOptions && !canAnswerInline && item.canApprove;
+  const showReject = !hasOptions && item.canReject && !notingReject;
 
   return (
     <View
@@ -221,17 +235,41 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
           </View>
 
           {item.summary ? (
-            <Typography.Paragraph className="text-foreground" numberOfLines={3} style={typeScale.small}>
+            <Typography.Paragraph
+              className="text-foreground"
+              numberOfLines={showDetails ? undefined : 3}
+              style={typeScale.small}
+            >
               {item.summary}
             </Typography.Paragraph>
           ) : null}
           {item.detail ? (
-            <Typography.Paragraph className="text-text-secondary" numberOfLines={4} style={typeScale.caption}>
+            <Typography.Paragraph
+              className="text-text-secondary"
+              numberOfLines={showDetails ? undefined : 4}
+              style={typeScale.caption}
+            >
               {item.detail}
             </Typography.Paragraph>
           ) : null}
         </View>
       </Pressable>
+
+      {hasLongDetails ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showDetails }}
+          onPress={() => {
+            void haptics.selection();
+            setShowDetails((current) => !current);
+          }}
+          className="self-start py-0.5"
+        >
+          <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+            {t(showDetails ? "workspace.today.lessDetail" : "workspace.today.moreDetail")}
+          </Typography.Paragraph>
+        </Pressable>
+      ) : null}
 
       {item.technical ? (
         <View className="gap-1.5">
@@ -274,21 +312,34 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
               onPress={() => void runAction(() => queue.chooseOption(item, option.label))}
             >
               <Button.Label>{option.label}</Button.Label>
+              {option.recommended ? (
+                <View className="rounded-full px-1.5 py-0.5" style={{ backgroundColor: `${accentForegroundColor}24` }}>
+                  <Typography.Paragraph weight="semibold" style={[typeScale.caption, { color: accentForegroundColor }]}>
+                    {t("uiBlock.decision.recommended")}
+                  </Typography.Paragraph>
+                </View>
+              ) : null}
             </Button>
           ))}
         </View>
-      ) : isLoopQuestion ? (
+      ) : null}
+
+      {canAnswerInline ? (
         <View className="flex-row items-center gap-2">
           <View className="min-w-0 flex-1">
             <Input
               value={answerText}
               maxLength={2000}
               editable={!busy && online}
-              placeholder={t("workspace.loops.answerPlaceholder")}
+              placeholder={t(
+                item.source.kind === "loop-decision"
+                  ? "workspace.loops.answerPlaceholder"
+                  : "workspace.today.answerPlaceholder",
+              )}
               accessibilityLabel={t("workspace.today.answerLabel", { name: item.actor.name })}
               returnKeyType="send"
               onChangeText={setAnswerText}
-              onSubmitEditing={handleLoopQuestionSubmit}
+              onSubmitEditing={handleWrittenAnswerSubmit}
               className="min-h-10 rounded-xl bg-background px-3 font-sans text-body"
             />
           </View>
@@ -298,20 +349,22 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
             isIconOnly
             isDisabled={busy || !online || !answerText.trim()}
             accessibilityLabel={t("workspace.today.send")}
-            onPress={handleLoopQuestionSubmit}
+            onPress={handleWrittenAnswerSubmit}
           >
-            <Send size={15} color="#ffffff" strokeWidth={2} />
+            <Send size={15} color={accentForegroundColor} strokeWidth={2} />
           </Button>
         </View>
-      ) : (
+      ) : null}
+
+      {showApprove || showReject || canOpen ? (
         <View className="flex-row flex-wrap items-center gap-2">
-          {item.canApprove ? (
+          {showApprove ? (
             <Button variant="primary" size="sm" isDisabled={busy || !online} onPress={handlePrimaryApprove}>
               <Button.Label>{item.approveLabel ?? t("workspace.today.approve")}</Button.Label>
             </Button>
           ) : null}
 
-          {item.canReject && !notingReject ? (
+          {showReject ? (
             <Button variant="secondary" size="sm" isDisabled={busy || !online} onPress={handleReject}>
               <Button.Label>{item.rejectLabel ?? t("workspace.today.decline")}</Button.Label>
             </Button>
@@ -323,7 +376,7 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
             </Button>
           ) : null}
         </View>
-      )}
+      ) : null}
 
       {notingReject ? (
         <View className="gap-2">
@@ -372,7 +425,7 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
         </Typography.Paragraph>
       ) : null}
 
-      {!online && (item.canApprove || item.canReject || Boolean(item.options?.length) || isLoopQuestion) ? (
+      {!online && (item.canApprove || item.canReject || hasOptions || canAnswerInline) ? (
         <Typography.Paragraph className="text-muted" style={typeScale.caption}>
           {t("mobile.workspace.error.approvalOffline")}
         </Typography.Paragraph>

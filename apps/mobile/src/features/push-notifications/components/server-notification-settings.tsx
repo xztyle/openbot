@@ -1,5 +1,6 @@
 import { SERVER_MUTE_DURATIONS_MS, type ServerNotificationLevel } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
+import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useState } from "react";
 import { useUniwind } from "uniwind";
@@ -14,7 +15,7 @@ import {
   serverNotificationSetting,
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
-import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import { useIsForkHost, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
@@ -52,6 +53,7 @@ export function ServerNotificationSettings({
   const { t, format } = useText();
   const { theme } = useUniwind();
   const { canSendNotifications } = useMobileWorkspace();
+  const forkHost = useIsForkHost(server.id);
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +137,17 @@ export function ServerNotificationSettings({
       >
         <Typography.Paragraph>{t("mobile.settings.notifications.mute")}</Typography.Paragraph>
       </SettingsRow>
+      {forkHost ? (
+        <SettingsRow
+          supportingText={t("workspace.away.settingsDescription")}
+          onPress={() => {
+            void haptics.impact("soft");
+            router.push({ pathname: "/owner-away-settings", params: { serverId: server.id } });
+          }}
+        >
+          <Typography.Paragraph>{t("workspace.away.settingsTitle")}</Typography.Paragraph>
+        </SettingsRow>
+      ) : null}
     </SettingsSection>
   );
 }

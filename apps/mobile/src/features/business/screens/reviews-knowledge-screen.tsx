@@ -24,7 +24,7 @@ import {
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostEfficiencyCalls, type RemoveSpaceKnowledgeInput } from "@openbot/team-client/efficiency-port";
-import { useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { HeaderHeightContext } from "expo-router/react-navigation";
 import { Button, Input, Spinner, TextArea, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -49,6 +49,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { mobileDeviceSeenStore, useDeviceSeenIds } from "@/shared/lib/device-seen-storage";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { type MobileText, useText } from "@/shared/lib/text";
@@ -211,11 +212,13 @@ function MobileReviewCard({
   review,
   agentName,
   busy,
+  onOpenAgent,
   onDecide,
 }: {
   review: PerformanceReview;
   agentName: string;
   busy: boolean;
+  onOpenAgent: () => void;
   onDecide: (reviewId: string, decision: "approve" | "dismiss", editedText?: string) => Promise<void>;
 }) {
   const { t, format } = useText();
@@ -229,9 +232,22 @@ function MobileReviewCard({
     <View className="gap-2.5 rounded-2xl bg-grouped p-4">
       <View className="flex-row flex-wrap items-center justify-between gap-2">
         <View className="min-w-0 flex-1 flex-row items-center gap-2">
-          <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.rowTitle}>
-            {agentName}
-          </Typography.Paragraph>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName })}
+            onPress={onOpenAgent}
+            className="min-w-0 shrink"
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          >
+            <Typography.Paragraph
+              weight="semibold"
+              numberOfLines={1}
+              className="text-accent-text"
+              style={typeScale.rowTitle}
+            >
+              {agentName}
+            </Typography.Paragraph>
+          </Pressable>
           <View className={badge.container}>
             <Typography.Paragraph className={badge.text} weight="medium" style={typeScale.small}>
               {t(GRADE_LABEL[review.grade])}
@@ -352,7 +368,8 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const [playbooks, setPlaybooks] = useState<RolePlaybooksSnapshot | null>(null);
   const [learningItems, setLearningItems] = useState<LearningReviewItem[] | null>(null);
   const [learningSettings, setLearningSettings] = useState<LearningSettings | null>(null);
-  const [keptIds, setKeptIds] = useState<ReadonlySet<string>>(() => new Set());
+  const keptList = useDeviceSeenIds("learned-ok", serverId);
+  const keptIds = useMemo(() => new Set(keptList), [keptList]);
   const [loadingEfficiency, setLoadingEfficiency] = useState(false);
   const [efficiencyError, setEfficiencyError] = useState<string | null>(null);
 
@@ -381,6 +398,14 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const calls = useCallback(() => hostEfficiencyCalls(() => actions.teamApi(serverId)), [actions, serverId]);
+  const openAgentChat = useCallback(
+    (agentId: string) => {
+      void haptics.impact("soft");
+      actions.spacesStore.followConversation(serverId, { agentId });
+      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+    },
+    [actions.spacesStore, serverId],
+  );
 
   const loadEfficiency = useCallback(async () => {
     if (!canAccess) return;
@@ -727,6 +752,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               review={review}
               agentName={agentName(review.agentId)}
               busy={busyId === review.id}
+              onOpenAgent={() => openAgentChat(review.agentId)}
               onDecide={handleDecideReview}
             />
           ))}
@@ -763,12 +789,22 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                   const isBusy = busyId === proposal.id;
                   return (
                     <View key={proposal.id} className="gap-2.5 rounded-2xl bg-grouped p-4">
-                      <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
-                        {t("efficiency.playbooks.proposalBy", {
-                          agent: agentName(proposal.agentId),
-                          slug: target?.slug ?? "",
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("mobile.workspace.needsYou.openChat", {
+                          name: agentName(proposal.agentId),
                         })}
-                      </Typography.Paragraph>
+                        onPress={() => openAgentChat(proposal.agentId)}
+                        className="self-start"
+                        style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                      >
+                        <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.rowTitle}>
+                          {t("efficiency.playbooks.proposalBy", {
+                            agent: agentName(proposal.agentId),
+                            slug: target?.slug ?? "",
+                          })}
+                        </Typography.Paragraph>
+                      </Pressable>
                       {proposal.note ? (
                         <Typography.Paragraph style={typeScale.preview}>{proposal.note}</Typography.Paragraph>
                       ) : null}
@@ -828,7 +864,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                   {t("efficiency.playbooks.title")}
                 </Typography.Paragraph>
                 {books.map((book) => (
-                  <View key={book.id} className="gap-1 rounded-2xl bg-grouped p-4">
+                  <View key={book.id} className="gap-1.5 rounded-2xl bg-grouped p-4">
                     <View className="flex-row items-center justify-between gap-2">
                       <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
                         {book.slug}
@@ -840,6 +876,24 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                     <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
                       {book.roles.join(", ")}
                     </Typography.Paragraph>
+                    {book.agentIds.length > 0 ? (
+                      <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                        {book.agentIds.map((id) => (
+                          <Pressable
+                            key={id}
+                            accessibilityRole="button"
+                            accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(id) })}
+                            onPress={() => openAgentChat(id)}
+                            className="rounded-full bg-control px-2.5 py-0.5"
+                            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                          >
+                            <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
+                              {agentName(id)}
+                            </Typography.Paragraph>
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                 ))}
               </View>
@@ -872,9 +926,30 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
             return (
               <View key={item.id} className="gap-2 rounded-2xl bg-grouped p-4">
                 <View className="flex-row items-center justify-between gap-2">
-                  <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.rowTitle}>
-                    {agentName(item.agentId)}
-                  </Typography.Paragraph>
+                  {item.agentId ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(item.agentId) })}
+                      onPress={() => {
+                        if (item.agentId) openAgentChat(item.agentId);
+                      }}
+                      className="min-w-0 flex-1"
+                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                    >
+                      <Typography.Paragraph
+                        weight="semibold"
+                        numberOfLines={1}
+                        className="text-accent-text"
+                        style={typeScale.rowTitle}
+                      >
+                        {agentName(item.agentId)}
+                      </Typography.Paragraph>
+                    </Pressable>
+                  ) : (
+                    <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.rowTitle}>
+                      {agentName(item.agentId)}
+                    </Typography.Paragraph>
+                  )}
                   <Typography.Paragraph className="text-muted" style={typeScale.small}>
                     {format.date(Date.parse(item.createdAt), { dateStyle: "medium" })}
                   </Typography.Paragraph>
@@ -926,7 +1001,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                         isDisabled={isBusy}
                         onPress={() => {
                           void haptics.selection();
-                          setKeptIds((current) => new Set([...current, item.id]));
+                          mobileDeviceSeenStore.add("learned-ok", serverId, item.id);
                         }}
                       >
                         <Button.Label>{t("workspace.learned.keep")}</Button.Label>
@@ -960,9 +1035,18 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         <View className="flex-row flex-wrap items-center justify-between gap-2">
           <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
             {item.agentId ? (
-              <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
-                {agentName(item.agentId)}
-              </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(item.agentId) })}
+                onPress={() => {
+                  if (item.agentId) openAgentChat(item.agentId);
+                }}
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.rowTitle}>
+                  {agentName(item.agentId)}
+                </Typography.Paragraph>
+              </Pressable>
             ) : null}
             <Typography.Paragraph className="text-muted" style={typeScale.small}>
               {t(SOURCE_LABEL[item.source])}
@@ -1229,12 +1313,31 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                   </Typography.Paragraph>
                 ) : null}
 
-                <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                  {t("workspace.knowledge.decidedBy", {
-                    name: agentName(decision.agentId),
-                    date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
-                  })}
-                </Typography.Paragraph>
+                {decision.agentId ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(decision.agentId) })}
+                    onPress={() => {
+                      if (decision.agentId) openAgentChat(decision.agentId);
+                    }}
+                    className="self-start"
+                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                  >
+                    <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
+                      {t("workspace.knowledge.decidedBy", {
+                        name: agentName(decision.agentId),
+                        date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
+                      })}
+                    </Typography.Paragraph>
+                  </Pressable>
+                ) : (
+                  <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                    {t("workspace.knowledge.decidedBy", {
+                      name: agentName(decision.agentId),
+                      date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
+                    })}
+                  </Typography.Paragraph>
+                )}
               </View>
             ))}
           </View>
@@ -1316,9 +1419,30 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                         key={fact.id}
                         className="flex-row items-start justify-between gap-2 rounded-xl bg-background/60 px-3 py-2"
                       >
-                        <Typography.Paragraph className="min-w-0 flex-1" style={typeScale.preview}>
-                          {fact.text}
-                        </Typography.Paragraph>
+                        <View className="min-w-0 flex-1 gap-0.5">
+                          <Typography.Paragraph style={typeScale.preview}>{fact.text}</Typography.Paragraph>
+                          {fact.agentId ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t("mobile.workspace.needsYou.openChat", {
+                                name: agentName(fact.agentId),
+                              })}
+                              onPress={() => {
+                                if (fact.agentId) openAgentChat(fact.agentId);
+                              }}
+                              className="self-start"
+                              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                            >
+                              <Typography.Paragraph
+                                weight="medium"
+                                className="text-accent-text"
+                                style={typeScale.small}
+                              >
+                                {agentName(fact.agentId)}
+                              </Typography.Paragraph>
+                            </Pressable>
+                          ) : null}
+                        </View>
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={t("workspace.knowledge.removeFact")}

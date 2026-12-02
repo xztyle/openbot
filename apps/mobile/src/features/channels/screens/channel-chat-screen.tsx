@@ -1,5 +1,6 @@
 import {
   CHANNEL_TYPING_INTERVAL_MS,
+  canAdministerServer,
   channelKind,
   channelMembersAnswer,
   type RespondToPromptInput,
@@ -28,7 +29,7 @@ import { ChatView } from "@/features/chat/components/chat-view";
 import type { ChatAttachment } from "@/features/chat/components/use-chat-attachments";
 import { useLeaveChat } from "@/features/chat/components/use-leave-chat";
 import { useQuestionPrompt } from "@/features/chat/components/use-question-prompt";
-import { type ChatBubbleMessage, projectChannelMessages } from "@/features/chat/model/chat-messages";
+import { type ChatBubbleMessage, chatRowIndex, projectChannelMessages } from "@/features/chat/model/chat-messages";
 import type { MentionChannel, MentionMember } from "@/features/chat/model/composer-mentions";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import {
@@ -142,6 +143,7 @@ function ChannelChat({
   const summary = state.channels.find((item) => item.id === channelId);
   const channel = summary ?? page?.channel;
   const online = server?.state === "online";
+  const isAdmin = canAdministerServer(server?.role);
   const archived = Boolean(channel?.archived);
   const forkHost = readWorkspace().isForkHost(serverId);
 
@@ -203,6 +205,12 @@ function ChannelChat({
     [state.channels],
   );
 
+  const [activeFocusMessageId, setActiveFocusMessageId] = useState<string | null>(focusMessageId);
+  const clearFocus = useCallback(() => setActiveFocusMessageId(null), []);
+  useEffect(() => {
+    setActiveFocusMessageId(focusMessageId);
+  }, [focusMessageId]);
+
   const membersAnswer = channel ? channelMembersAnswer(channel) : true;
   const messages = useMemo(
     () =>
@@ -210,10 +218,53 @@ function ChannelChat({
         directory,
         tasks: page?.tasks,
         membersAnswer,
-        keepId: focusMessageId ?? undefined,
+        keepId: activeFocusMessageId ?? undefined,
       }),
-    [page?.messages, page?.tasks, server?.membershipId, directory, membersAnswer, focusMessageId],
+    [page?.messages, page?.tasks, server?.membershipId, directory, membersAnswer, activeFocusMessageId],
   );
+
+  // When opening at a focused message not present in the initial page, walk up to 6 older pages.
+  const hasPage = Boolean(page);
+  const hasFocusInPage = Boolean(
+    activeFocusMessageId && page?.messages.some((item) => item.id === activeFocusMessageId),
+  );
+  const hasFocusInMessages = Boolean(activeFocusMessageId && chatRowIndex(messages, activeFocusMessageId) >= 0);
+  useEffect(() => {
+    if (!activeFocusMessageId || !hasPage || !online || hasFocusInMessages) return;
+    if (hasFocusInPage) {
+      // The message is in the page but produces no visible row (e.g. a filtered step entry).
+      setActiveFocusMessageId(null);
+      return;
+    }
+    let active = true;
+    void (async () => {
+      let pagesLoaded = 0;
+      while (active && pagesLoaded < 6) {
+        const currentState = store.get(serverId);
+        const currentPage = rootId
+          ? currentState.threads.get(threadKey(channelId, rootId))
+          : currentState.pages.get(channelId);
+        if (!currentPage) break;
+        if (currentPage.messages.some((item) => item.id === activeFocusMessageId)) return;
+        if (currentPage.olderCursor == null) break;
+        pagesLoaded += 1;
+        try {
+          await (rootId ? store.olderThread(serverId, channelId, rootId) : store.older(serverId, channelId));
+        } catch {
+          break;
+        }
+      }
+      if (!active) return;
+      const finalState = store.get(serverId);
+      const finalPage = rootId ? finalState.threads.get(threadKey(channelId, rootId)) : finalState.pages.get(channelId);
+      if (!finalPage?.messages.some((item) => item.id === activeFocusMessageId)) {
+        setActiveFocusMessageId(null);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [activeFocusMessageId, hasPage, hasFocusInPage, online, hasFocusInMessages, store, serverId, channelId, rootId]);
 
   // Saved items state for this channel (refreshes when `workspace-saved-changed` arrives).
   const savedRevision = useWorkspaceSavedRevision(serverId);
@@ -234,26 +285,52 @@ function ChannelChat({
     };
   }, [online, forkHost, serverId, channelId, savedRevision, channelsApi]);
 
-  // Thread follow state (when viewing a thread).
+  // Thread follow state (when viewing a thread, or for root messages with replies in the channel).
   const readRevision = useWorkspaceReadRevision(serverId);
   const [threadFollowed, setThreadFollowed] = useState<boolean | null>(null);
   const [followPending, setFollowPending] = useState(false);
+  const [followedThreadIds, setFollowedThreadIds] = useState<ReadonlySet<string>>(() => new Set());
+  const channelThreadRootKey = useMemo(() => {
+    if (rootId) return "";
+    return messages
+      .flatMap((item) => (item.kind === "message" && item.thread ? [item.id] : []))
+      .sort()
+      .join("\n");
+  }, [messages, rootId]);
   useEffect(() => {
     void readRevision;
-    if (!rootId || !online || !forkHost) return;
+    if (!online || !forkHost) return;
+    if (rootId) {
+      let active = true;
+      void channelsApi(serverId)
+        .workspaceThreadStates({ channelId, rootIds: [rootId] })
+        .then((result) => {
+          if (!active) return;
+          const found = result.threads.find((item) => item.rootId === rootId);
+          setThreadFollowed(found ? found.followed : false);
+        })
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
+    }
+    if (!channelThreadRootKey) {
+      setFollowedThreadIds((current) => (current.size === 0 ? current : new Set()));
+      return;
+    }
+    const rootIds = channelThreadRootKey.split("\n");
     let active = true;
     void channelsApi(serverId)
-      .workspaceThreadStates({ channelId, rootIds: [rootId] })
+      .workspaceThreadStates({ channelId, rootIds })
       .then((result) => {
         if (!active) return;
-        const found = result.threads.find((item) => item.rootId === rootId);
-        setThreadFollowed(found ? found.followed : false);
+        setFollowedThreadIds(new Set(result.threads.filter((item) => item.followed).map((item) => item.rootId)));
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [rootId, online, forkHost, serverId, channelId, readRevision, channelsApi]);
+  }, [rootId, channelThreadRootKey, online, forkHost, serverId, channelId, readRevision, channelsApi]);
 
   const toggleFollowThread = useCallback(() => {
     if (!rootId || !online || !forkHost || followPending) return;
@@ -546,6 +623,8 @@ function ChannelChat({
     const canMutate = forkHost && online && !archived;
     return {
       savedMessageIds: savedIds,
+      followedThreadIds,
+      canDeleteAny: isAdmin,
       isDirectConversation: channel ? channelKind(channel) !== "channel" : false,
       showSteps: forkHost && online,
       onOpenThreadRoot: rootId ? undefined : openThread,
@@ -664,6 +743,45 @@ function ChannelChat({
               });
           }
         : undefined,
+      onToggleFollowThread:
+        !rootId && forkHost && online
+          ? (message: ChatBubbleMessage) => {
+              const wasFollowed = followedThreadIds.has(message.id);
+              const nextFollowed = !wasFollowed;
+              setFollowedThreadIds((current) => {
+                const next = new Set(current);
+                if (nextFollowed) next.add(message.id);
+                else next.delete(message.id);
+                return next;
+              });
+              void channelsApi(serverId)
+                .workspaceFollowThread({
+                  operationId: Crypto.randomUUID(),
+                  channelId,
+                  threadRootId: message.id,
+                  followed: nextFollowed,
+                })
+                .then((updated) => {
+                  setFollowedThreadIds((current) => {
+                    const next = new Set(current);
+                    if (updated.followed) next.add(message.id);
+                    else next.delete(message.id);
+                    return next;
+                  });
+                  void haptics.notification("success");
+                })
+                .catch((error: unknown) => {
+                  setFollowedThreadIds((current) => {
+                    const next = new Set(current);
+                    if (wasFollowed) next.add(message.id);
+                    else next.delete(message.id);
+                    return next;
+                  });
+                  void haptics.notification("error");
+                  showFailureAlert(error, "turn", t("workspace.message.actionFailed"), t("mobile.chat.tryAgain"));
+                });
+            }
+          : undefined,
       onToggleSave:
         forkHost && online
           ? (message: ChatBubbleMessage) => {
@@ -699,7 +817,9 @@ function ChannelChat({
     forkHost,
     online,
     archived,
+    isAdmin,
     savedIds,
+    followedThreadIds,
     channel,
     rootId,
     openThread,
@@ -927,7 +1047,9 @@ function ChannelChat({
       olderLoading={olderLoading}
       olderError={olderError}
       loadOlder={loadOlder}
-      focusMessageId={focusMessageId}
+      focusMessageId={activeFocusMessageId}
+      holdOpening={Boolean(activeFocusMessageId) && online}
+      onFocusPlaced={clearFocus}
       needsAction={channelTasksNeedingAction(page?.tasks ?? []).length > 0}
       channelLeadAgentId={channel?.leadAgentId ?? null}
       onLeave={leaveChat}

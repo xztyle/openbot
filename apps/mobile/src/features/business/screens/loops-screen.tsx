@@ -564,27 +564,31 @@ export function LoopsScreen() {
                 <Typography.Heading type="h4" className="px-1">
                   {t("workspace.loops.decisions")}
                 </Typography.Heading>
-                {pendingDecisions.map((decision) => (
-                  <LoopDecisionCard
-                    key={decision.id}
-                    decision={decision}
-                    requester={decision.requestedBy ? agentsById.get(decision.requestedBy) : undefined}
-                    canEdit={canEdit}
-                    busy={busy}
-                    highlighted={decision.id === params.decisionId}
-                    warningColor={warning}
-                    onOpenItem={() => openItemDetail(decision.itemId)}
-                    onDecide={(approve, note) => {
-                      void haptics.impact("medium");
-                      void runAction({
-                        kind: "decide",
-                        decisionId: decision.id,
-                        approve,
-                        ...(note ? { note } : {}),
-                      });
-                    }}
-                  />
-                ))}
+                {pendingDecisions.map((decision) => {
+                  const requester = decision.requestedBy ? agentsById.get(decision.requestedBy) : undefined;
+                  return (
+                    <LoopDecisionCard
+                      key={decision.id}
+                      decision={decision}
+                      requester={requester}
+                      canEdit={canEdit}
+                      busy={busy}
+                      highlighted={decision.id === params.decisionId}
+                      warningColor={warning}
+                      onOpenItem={() => openItemDetail(decision.itemId)}
+                      onOpenRequester={requester ? () => openAgentChat(requester.id) : undefined}
+                      onDecide={(approve, note) => {
+                        void haptics.impact("medium");
+                        void runAction({
+                          kind: "decide",
+                          decisionId: decision.id,
+                          approve,
+                          ...(note ? { note } : {}),
+                        });
+                      }}
+                    />
+                  );
+                })}
               </View>
             ) : null}
 
@@ -668,24 +672,47 @@ export function LoopsScreen() {
                       </Typography.Paragraph>
                     ) : null}
                     <View className="flex-row flex-wrap items-center gap-2">
-                      {activeStage.ownerAgentId && agentsById.get(activeStage.ownerAgentId) ? (
-                        <View className="flex-row items-center gap-1.5">
-                          <BloubAvatarThumbnail
-                            agentId={activeStage.ownerAgentId}
-                            serverId={serverId}
-                            hue={agentsById.get(activeStage.ownerAgentId)?.avatarHue ?? null}
-                            seed={agentsById.get(activeStage.ownerAgentId)?.avatarSeed ?? activeStage.ownerAgentId}
-                            size={18}
-                          />
-                          <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                            {agentsById.get(activeStage.ownerAgentId)?.name}
-                          </Typography.Paragraph>
-                        </View>
-                      ) : activeStage.ownerRole ? (
-                        <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                          {activeStage.ownerRole}
-                        </Typography.Paragraph>
-                      ) : null}
+                      {(() => {
+                        const stageOwnerAgent = activeStage.ownerAgentId
+                          ? agentsById.get(activeStage.ownerAgentId)
+                          : undefined;
+                        if (stageOwnerAgent) {
+                          return (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t("mobile.workspace.needsYou.openChat", {
+                                name: stageOwnerAgent.name,
+                              })}
+                              onPress={() => openAgentChat(stageOwnerAgent.id)}
+                              className="flex-row items-center gap-1.5"
+                              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                            >
+                              <BloubAvatarThumbnail
+                                agentId={stageOwnerAgent.id}
+                                serverId={serverId}
+                                hue={stageOwnerAgent.avatarHue}
+                                seed={stageOwnerAgent.avatarSeed}
+                                size={18}
+                              />
+                              <Typography.Paragraph
+                                weight="medium"
+                                className="text-accent-text"
+                                style={typeScale.small}
+                              >
+                                {stageOwnerAgent.name}
+                              </Typography.Paragraph>
+                            </Pressable>
+                          );
+                        }
+                        if (activeStage.ownerRole) {
+                          return (
+                            <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                              {activeStage.ownerRole}
+                            </Typography.Paragraph>
+                          );
+                        }
+                        return null;
+                      })()}
                       {activeStage.gate ? (
                         <Typography.Paragraph className="text-warning-text" style={typeScale.small}>
                           {t(GATE_LABEL[activeStage.gate.kind])}
@@ -810,7 +837,8 @@ export function LoopsScreen() {
               </SettingsRow>
               {showRules
                 ? activeLoop.stages.map((stage) => {
-                    const stageOwner = stage.ownerAgentId ? agentsById.get(stage.ownerAgentId)?.name : stage.ownerRole;
+                    const stageOwnerAgent = stage.ownerAgentId ? agentsById.get(stage.ownerAgentId) : undefined;
+                    const stageOwner = stageOwnerAgent?.name ?? stage.ownerRole;
                     const parts = [
                       stageOwner,
                       stage.gate ? `${t("workspace.loops.editor.gate")}: ${t(GATE_LABEL[stage.gate.kind])}` : null,
@@ -830,7 +858,12 @@ export function LoopsScreen() {
                       stage.outcome ? t(OUTCOME_LABEL[stage.outcome]) : null,
                     ].filter(Boolean);
                     return (
-                      <SettingsRow key={stage.id} disclosure={false} supportingText={parts.join(" · ") || undefined}>
+                      <SettingsRow
+                        key={stage.id}
+                        disclosure={Boolean(stageOwnerAgent)}
+                        supportingText={parts.join(" · ") || undefined}
+                        onPress={stageOwnerAgent ? () => openAgentChat(stageOwnerAgent.id) : undefined}
+                      >
                         <Typography.Paragraph>{stage.name}</Typography.Paragraph>
                       </SettingsRow>
                     );
@@ -1030,6 +1063,7 @@ function LoopDecisionCard({
   highlighted,
   warningColor,
   onOpenItem,
+  onOpenRequester,
   onDecide,
 }: {
   decision: LoopDecision;
@@ -1039,6 +1073,7 @@ function LoopDecisionCard({
   highlighted: boolean;
   warningColor: string;
   onOpenItem: () => void;
+  onOpenRequester?: (() => void) | undefined;
   onDecide: (approve: boolean, note: string) => void;
 }) {
   const { t, format } = useText();
@@ -1054,35 +1089,53 @@ function LoopDecisionCard({
       }
       style={{ borderCurve: "continuous" }}
     >
-      <Pressable
-        accessibilityRole="button"
-        onPress={onOpenItem}
-        className="flex-row items-start gap-2.5"
-        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-      >
-        <View className="pt-0.5">
-          <GateGlyph kind={decision.kind} color={warningColor} size={16} />
-        </View>
-        <View className="min-w-0 flex-1 gap-0.5">
-          <Typography.Paragraph weight="semibold" style={typeScale.body}>
+      <View className="gap-1">
+        <Pressable
+          accessibilityRole="button"
+          onPress={onOpenItem}
+          className="flex-row items-start gap-2.5"
+          style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+        >
+          <View className="pt-0.5">
+            <GateGlyph kind={decision.kind} color={warningColor} size={16} />
+          </View>
+          <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.body}>
             {decision.title}
           </Typography.Paragraph>
+          {decision.amountUsd !== undefined ? (
+            <Typography.Paragraph weight="semibold" style={typeScale.body}>
+              {format.currencyUsd(decision.amountUsd)}
+            </Typography.Paragraph>
+          ) : null}
+        </Pressable>
+
+        <View className="flex-row flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-6">
           <Typography.Paragraph className="text-muted" style={typeScale.small}>
-            {[
-              t(isQuestion ? "workspace.loops.question" : GATE_LABEL[decision.kind]),
-              requester?.name,
-              format.date(decision.createdAt, { dateStyle: "medium", timeStyle: "short" }),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            {t(isQuestion ? "workspace.loops.question" : GATE_LABEL[decision.kind])}
+          </Typography.Paragraph>
+          {requester ? (
+            <>
+              <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                ·
+              </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: requester.name })}
+                disabled={!onOpenRequester}
+                onPress={onOpenRequester}
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
+                  {requester.name}
+                </Typography.Paragraph>
+              </Pressable>
+            </>
+          ) : null}
+          <Typography.Paragraph className="text-muted" style={typeScale.small}>
+            {`· ${format.date(decision.createdAt, { dateStyle: "medium", timeStyle: "short" })}`}
           </Typography.Paragraph>
         </View>
-        {decision.amountUsd !== undefined ? (
-          <Typography.Paragraph weight="semibold" style={typeScale.body}>
-            {format.currencyUsd(decision.amountUsd)}
-          </Typography.Paragraph>
-        ) : null}
-      </Pressable>
+      </View>
 
       {decision.detail ? (
         <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>

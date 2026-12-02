@@ -11,10 +11,10 @@ import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Keyboard, useColorScheme, View } from "react-native";
+import { AppState, Keyboard, type LayoutChangeEvent, useColorScheme, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardGestureArea } from "react-native-keyboard-controller";
-import Animated, { useSharedValue } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
@@ -571,6 +571,23 @@ export function ChatView({
     catchingUp,
   );
   const atLatest = motion.atLatest;
+  const composerBoxHeight = useSharedValue(0);
+  const onComposerLayout = motion.onComposerLayout;
+  const handleComposerLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      composerBoxHeight.set(event.nativeEvent.layout.height);
+      onComposerLayout(event);
+    },
+    [composerBoxHeight, onComposerLayout],
+  );
+  const scrollToLatestStyle = useAnimatedStyle(() => {
+    const height = composerBoxHeight.get();
+    return {
+      bottom: height + 12,
+      opacity: height > 0 ? 1 : 0,
+      transform: [{ translateY: -Math.max(0, motion.keyboardHeight.get() - keyboardOffset) }],
+    };
+  });
   // The end of a window around a searched message is not the latest message.
   const showLatest = () => {
     if (!detached || !showLatestMessages) {
@@ -1068,27 +1085,38 @@ export function ChatView({
                 reducedTransparency={reducedTransparency}
               />
             ) : null}
+            {!voiceOpen &&
+            !suggestionsOpen &&
+            !attachments.menuOpen &&
+            (detached || !atLatest) &&
+            motion.historyVisible &&
+            messages.length > 0 ? (
+              <Animated.View
+                pointerEvents="box-none"
+                style={[
+                  { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 15 },
+                  scrollToLatestStyle,
+                ]}
+              >
+                <ChatGlassIconButton
+                  accessibilityLabel={t("mobile.chat.scrollToLatest")}
+                  fallbackBackground={fieldBackground}
+                  liquidGlassAvailable={liquidGlassAvailable}
+                  onPress={showLatest}
+                >
+                  <ArrowDown color={String(foreground)} size={22} />
+                </ChatGlassIconButton>
+              </Animated.View>
+            ) : null}
             <Animated.View
               style={[
                 // Above the voice overlay, which covers the header, while the voice mode is open.
-                { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: voiceOpen ? 31 : undefined },
+                { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: voiceOpen ? 31 : 20 },
                 motion.composerStyle,
               ]}
               pointerEvents="box-none"
-              onLayout={motion.onComposerLayout}
+              onLayout={handleComposerLayout}
             >
-              {!voiceOpen && (detached || !atLatest) && motion.historyVisible && messages.length > 0 ? (
-                <View className="absolute -top-14 self-center">
-                  <ChatGlassIconButton
-                    accessibilityLabel={t("mobile.chat.scrollToLatest")}
-                    fallbackBackground={fieldBackground}
-                    liquidGlassAvailable={liquidGlassAvailable}
-                    onPress={showLatest}
-                  >
-                    <ArrowDown color={String(foreground)} size={22} />
-                  </ChatGlassIconButton>
-                </View>
-              ) : null}
               <ConnectionStatus
                 server={server}
                 // The history waits for the server: the chat says so under the reconnect status.

@@ -658,12 +658,17 @@ export function WorkspaceSearchScreen() {
                       if (hit.threadRootId) {
                         router.replace({
                           pathname: "/channel-thread/[channelId]",
-                          params: { channelId: hit.channelId, rootId: hit.threadRootId, serverId },
+                          params: {
+                            channelId: hit.channelId,
+                            rootId: hit.threadRootId,
+                            serverId,
+                            messageId: hit.messageId,
+                          },
                         });
                       } else {
                         router.replace({
                           pathname: "/channel/[channelId]",
-                          params: { channelId: hit.channelId, serverId },
+                          params: { channelId: hit.channelId, serverId, messageId: hit.messageId },
                         });
                       }
                     }}

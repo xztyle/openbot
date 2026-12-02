@@ -11,9 +11,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { createChannelReaderMatcher, isChannelReader } from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -35,18 +38,27 @@ export function NewMessageScreen() {
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
   const workspace = useMobileWorkspaceReader();
+  const { session } = useMobileSession();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
 
   const serverId = params.serverId ?? activeServer.id;
+  const hiddenAgents = useMobileWorkspaceSelector((current) =>
+    current.activeServer.id === serverId ? current.hiddenAgents : null,
+  );
   const server = servers.find((item) => item.id === serverId);
   const online = server?.state === "online";
   const forkHost = workspace().isForkHost(serverId);
-  const readerId = server?.membershipId ?? null;
+  const isReader = useMemo(
+    () => createChannelReaderMatcher(server?.membershipId, session?.user.id),
+    [server?.membershipId, session?.user.id],
+  );
+  const hiddenAgentSet = useMemo(() => new Set((hiddenAgents ?? []).map((agent) => agent.id)), [hiddenAgents]);
 
   const spaces = useServerSpaces(serverId);
+  const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const channelsState = useChannels(serverId);
   const { activeMembers } = useServerMembers(serverId);
 
@@ -82,24 +94,30 @@ export function NewMessageScreen() {
   const people = useMemo(
     () =>
       (activeMembers ?? [])
-        .filter((member) => member.membershipId !== readerId)
+        .filter((member) => !isReader(member.membershipId))
         .map((member) => ({
           id: member.membershipId,
           name: workspacePersonName({ name: member.name, email: member.email }),
           role: member.role,
         }))
         .sort((left, right) => left.name.localeCompare(right.name)),
-    [activeMembers, readerId],
+    [activeMembers, isReader],
   );
 
   const selectableAgents = useMemo(() => {
-    const serverAgents = agents.filter((agent) => agent.serverId === serverId);
+    const visibleServerAgents =
+      activeServer.id === serverId
+        ? activeAgents
+        : agents.filter((agent) => agent.serverId === serverId && !hiddenAgentSet.has(agent.id));
     const allowedSet = dmAgentIds ? new Set(dmAgentIds) : null;
-    const base = allowedSet
-      ? serverAgents.filter((agent) => allowedSet.has(agent.id))
-      : activeAgents.filter((agent) => agent.serverId === serverId);
+    const base = visibleServerAgents.filter(
+      (agent) =>
+        !hiddenAgentSet.has(agent.id) &&
+        (!allowedSet || allowedSet.has(agent.id)) &&
+        (!spaces.available || membership.agentInCurrent(agent.id)),
+    );
     return [...base].sort((left, right) => left.name.localeCompare(right.name));
-  }, [activeAgents, agents, dmAgentIds, serverId]);
+  }, [activeAgents, activeServer.id, agents, dmAgentIds, hiddenAgentSet, membership, serverId, spaces.available]);
 
   const filteredPeople = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
@@ -173,16 +191,17 @@ export function NewMessageScreen() {
       }
 
       // Check for an existing matching DM/group channel first.
-      const desiredPeople = new Set([...(readerId ? [readerId] : []), ...selectedPeopleIds]);
+      const desiredOtherPeople = new Set(selectedPeopleIds);
       const desiredAgents = new Set(selectedAgentIds);
       const existing = channelsState.channels.find((channel) => {
         if (channel.archived || channelKind(channel) === "channel") return false;
-        const peopleIds = channel.humanMemberIds ?? [];
+        if (!isChannelReader(null, server?.membershipId, session?.user.id, channel)) return false;
+        const otherPeopleIds = (channel.humanMemberIds ?? []).filter((id) => !isReader(id));
         const agentIds = channel.members.map((member) => member.agentId);
         return (
-          peopleIds.length === desiredPeople.size &&
+          otherPeopleIds.length === desiredOtherPeople.size &&
           agentIds.length === desiredAgents.size &&
-          peopleIds.every((id) => desiredPeople.has(id)) &&
+          otherPeopleIds.every((id) => desiredOtherPeople.has(id)) &&
           agentIds.every((id) => desiredAgents.has(id))
         );
       });
@@ -225,14 +244,16 @@ export function NewMessageScreen() {
     channelsState.store,
     errorMessage,
     forkHost,
+    isReader,
     mainChatSet,
     online,
-    readerId,
     selectedAgentIds,
     selectedCount,
     selectedPeopleIds,
+    server?.membershipId,
     server?.role,
     serverId,
+    session?.user.id,
     spaces.available,
     spaces.currentSpaceId,
     t,

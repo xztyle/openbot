@@ -27,7 +27,7 @@ import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import Settings from "lucide-react-native/icons/settings";
 import Square from "lucide-react-native/icons/square";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Alert, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
@@ -40,15 +40,19 @@ import { selectLiveState } from "@/features/workspace/components/use-live-worksp
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import type { MobileAgentActivities } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
+
+const NO_ACTIVITIES: MobileAgentActivities = {};
 
 type FleetCategory = "working" | "waiting" | "idle" | "sleeping";
 type FleetFilter = "all" | FleetCategory;
@@ -124,7 +128,6 @@ export function FleetScreen() {
   const { t, format, errorMessage } = useText();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ serverId?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
@@ -139,9 +142,15 @@ export function FleetScreen() {
     spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId)?.name ?? spaces.data.spaces[0]?.name;
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost;
+
+  const selectActivities = useCallback(
+    () => (online ? (liveState.get().activityByServer[serverId] ?? NO_ACTIVITIES) : NO_ACTIVITIES),
+    [liveState, online, serverId],
+  );
+  const serverActivities = useSyncExternalStore(liveState.subscribe, selectActivities);
 
   const [fleetState, setFleetState] = useState<{
     serverId: string;
@@ -341,7 +350,7 @@ export function FleetScreen() {
 
   const stopWorker = useCallback(
     async (row: FleetRowModel) => {
-      const liveTurnId = liveState.get().activityByServer[serverId]?.[row.agentId]?.turnId ?? null;
+      const liveTurnId = serverActivities[row.agentId]?.turnId ?? null;
       const canChannelStop = Boolean(row.channelId && row.taskId);
       if (!canChannelStop && !liveTurnId) return;
 
@@ -373,7 +382,7 @@ export function FleetScreen() {
         });
       }
     },
-    [actions, liveState, poller, serverId],
+    [actions, poller, serverActivities, serverId],
   );
 
   const loadWhySlow = useCallback(
@@ -504,7 +513,7 @@ export function FleetScreen() {
       >
         {/* Top bar: Space pill + Today's total + "Why is this slow?" button */}
         <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-          <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-row flex-wrap items-center justify-between gap-2">
             {spaces.available && currentSpaceName ? (
               <Pressable
                 accessibilityRole="button"
@@ -513,24 +522,24 @@ export function FleetScreen() {
                   void haptics.impact("soft");
                   router.push("/space-switcher");
                 }}
-                className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1"
+                className="min-w-0 shrink flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1"
                 style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
               >
                 <FolderKanban size={13} color={muted} strokeWidth={2} />
-                <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                <Typography.Paragraph weight="medium" numberOfLines={1} className="shrink" style={typeScale.caption}>
                   {currentSpaceName}
                 </Typography.Paragraph>
               </Pressable>
             ) : (
-              <View className="flex-row items-center gap-1.5">
+              <View className="min-w-0 shrink flex-row items-center gap-1.5">
                 <Activity size={15} color={muted} strokeWidth={2} />
-                <Typography.Paragraph weight="semibold" style={typeScale.body}>
+                <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
                   {t("workspace.view.fleet")}
                 </Typography.Paragraph>
               </View>
             )}
 
-            <View className="flex-row items-center gap-2">
+            <View className="flex-row flex-wrap items-center gap-2">
               <Button
                 size="sm"
                 variant="secondary"
@@ -540,7 +549,7 @@ export function FleetScreen() {
                 <Clock size={14} color={fgColor} strokeWidth={2} />
                 <Button.Label>{t("insight.slow.button")}</Button.Label>
               </Button>
-              {available && !unsupported ? (
+              {isAdmin && available && !unsupported ? (
                 <Button size="sm" variant="primary" onPress={openAddAgent}>
                   <Plus size={14} color={accentFgColor} strokeWidth={2} />
                   <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
@@ -549,24 +558,33 @@ export function FleetScreen() {
             </View>
           </View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("workspace.today.openMoney")}
-            onPress={() => {
-              void haptics.impact("soft");
-              router.push({ pathname: "/business/money", params: { serverId, tab: "costs" } });
-            }}
-            className="flex-row items-center justify-between gap-2 py-0.5"
-            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-          >
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+          {isAdmin ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.today.openMoney")}
+              onPress={() => {
+                void haptics.impact("soft");
+                router.push({ pathname: "/business/money", params: { serverId, tab: "costs" } });
+              }}
+              className="flex-row items-center justify-between gap-2 py-0.5"
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
+                {t("workspace.fleet.today", {
+                  cost: costText(totals.cost),
+                  time: formatDurationMs(totals.duration, t),
+                })}
+              </Typography.Paragraph>
+              <ChevronRight size={14} color={muted} strokeWidth={2} />
+            </Pressable>
+          ) : (
+            <Typography.Paragraph className="py-0.5 text-text-secondary" style={typeScale.caption}>
               {t("workspace.fleet.today", {
                 cost: costText(totals.cost),
                 time: formatDurationMs(totals.duration, t),
               })}
             </Typography.Paragraph>
-            <ChevronRight size={14} color={muted} strokeWidth={2} />
-          </Pressable>
+          )}
         </View>
 
         {/* Filter pills: All | Working | Waiting | Idle | Sleeping */}
@@ -587,7 +605,8 @@ export function FleetScreen() {
               >
                 <Typography.Paragraph
                   weight={active ? "semibold" : "medium"}
-                  style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                  className={active ? "text-accent-foreground" : "text-foreground"}
+                  style={typeScale.caption}
                 >
                   {pill.label}
                 </Typography.Paragraph>
@@ -596,9 +615,36 @@ export function FleetScreen() {
           })}
         </ScrollView>
 
+        {loadError && available && !unsupported && rows.length > 0 ? (
+          <View
+            className="flex-row items-center justify-between gap-2 rounded-grouped bg-grouped px-4 py-3"
+            style={{ borderCurve: "continuous" }}
+          >
+            <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+              {loadError}
+            </Typography.Paragraph>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                setFleetState((current) => ({ ...current, loadError: null }));
+                void poller.trigger();
+              }}
+            >
+              <Button.Label>{t("common.retry")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+
         {!server ? (
           <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
-        ) : !available || unsupported ? (
+        ) : !online ? (
+          <View className="rounded-grouped bg-grouped px-4 py-6">
+            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+              {t("mobile.browser.status.offline")}
+            </Typography.Paragraph>
+          </View>
+        ) : !forkHost || unsupported ? (
           <View className="rounded-grouped bg-grouped px-4 py-6">
             <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
               {t("error.team.workspaceUnsupported")}
@@ -631,10 +677,12 @@ export function FleetScreen() {
             <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
               {t("workspace.fleet.noAgentsHint")}
             </Typography.Paragraph>
-            <Button size="sm" variant="primary" onPress={openAddAgent}>
-              <Plus size={14} color={accentFgColor} strokeWidth={2} />
-              <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
-            </Button>
+            {isAdmin ? (
+              <Button size="sm" variant="primary" onPress={openAddAgent}>
+                <Plus size={14} color={accentFgColor} strokeWidth={2} />
+                <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
+              </Button>
+            ) : null}
           </View>
         ) : visibleRows.length === 0 ? (
           <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-7">
@@ -658,7 +706,7 @@ export function FleetScreen() {
         ) : (
           <View className="gap-3">
             {visibleRows.map((row) => {
-              const liveTurnId = liveState.get().activityByServer[serverId]?.[row.agentId]?.turnId ?? null;
+              const liveTurnId = serverActivities[row.agentId]?.turnId ?? null;
               const isWorking = row.category === "working";
               const canStop = online && isWorking && Boolean((row.channelId && row.taskId) || liveTurnId);
               const stopping = stoppingIds.has(row.agentId);
@@ -703,10 +751,15 @@ export function FleetScreen() {
                       )}
                       <View className="min-w-0 flex-1 gap-0.5">
                         <View className="flex-row items-center gap-2">
-                          <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
+                          <Typography.Paragraph
+                            weight="semibold"
+                            numberOfLines={1}
+                            className="min-w-0 shrink"
+                            style={typeScale.body}
+                          >
                             {row.name}
                           </Typography.Paragraph>
-                          <View className="flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
+                          <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
                             {row.category === "sleeping" ? (
                               <Moon size={10} color={badgeColor} strokeWidth={2} />
                             ) : (
@@ -810,10 +863,10 @@ export function FleetScreen() {
       <Modal
         visible={slowModalOpen}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => setSlowModalOpen(false)}
       >
-        <View className="flex-1 bg-sheet">
+        <View className="flex-1 bg-sheet" style={{ paddingTop: isIOS ? 0 : insets.top }}>
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <Button variant="ghost" size="sm" onPress={() => setSlowModalOpen(false)}>
               <Button.Label>{t("common.close")}</Button.Label>
@@ -861,7 +914,8 @@ export function FleetScreen() {
                     >
                       <Typography.Paragraph
                         weight={selected ? "semibold" : "medium"}
-                        style={{ ...typeScale.caption, ...(selected ? { color: "#ffffff" } : undefined) }}
+                        className={selected ? "text-accent-foreground" : "text-foreground"}
+                        style={typeScale.caption}
                       >
                         {row.name}
                       </Typography.Paragraph>
@@ -1028,7 +1082,7 @@ export function FleetScreen() {
                   openAgent(selectedSlowRow);
                 }}
               >
-                <MessageSquare size={15} color="#ffffff" strokeWidth={2} />
+                <MessageSquare size={15} color={accentFgColor} strokeWidth={2} />
                 <Button.Label>{`${t("workspace.org.openChat")} · ${selectedSlowRow.name}`}</Button.Label>
               </Button>
             ) : null}

@@ -113,6 +113,13 @@ export function AppLockOverlay() {
     return () => clearTimeout(timer);
   }, [leaving]);
 
+  // Track the route while locked so a new sheet opened under the lock raises the overlay above it,
+  // but keep the key frozen during unlock exit so held navigation does not remount the lock screen.
+  const [overlayPath, setOverlayPath] = useState(pathname);
+  if (mode === "lock" && overlayPath !== pathname) {
+    setOverlayPath(pathname);
+  }
+
   if (!session || (mode === null && !leaving)) return null;
   const lockShown = mode === "lock" || leaving;
   // The privacy cover fills the screen, as the splash does; the lock moves the block up to a header.
@@ -135,7 +142,7 @@ export function AppLockOverlay() {
   if (isIOS) {
     // A sheet that opens while the app is locked goes above this layer. A new key adds the layer
     // again, on top of it.
-    return <FullWindowOverlay key={lockShown ? pathname : "cover"}>{content}</FullWindowOverlay>;
+    return <FullWindowOverlay key={lockShown ? overlayPath : "cover"}>{content}</FullWindowOverlay>;
   }
   return (
     <Modal

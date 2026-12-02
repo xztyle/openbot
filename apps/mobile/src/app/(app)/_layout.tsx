@@ -1,3 +1,4 @@
+import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { router, useGlobalSearchParams, useSegments } from "expo-router";
 import { Stack } from "expo-router/stack";
@@ -14,6 +15,7 @@ import { AudioWaveformHost } from "@/features/chat/components/audio-waveform-hos
 import { MermaidRendererHost } from "@/features/chat/components/mermaid-renderer-host";
 import { OutboxProvider } from "@/features/chat/context/outbox-context";
 import { QueuedMessagesProvider } from "@/features/chat/context/queued-messages-context";
+import { registerWorkspaceLinkBridge } from "@/features/links/model/incoming-links";
 import { setLiveActivityNavigator } from "@/features/live-activity/model/live-activity-link";
 import { AgentsWorkingNotification } from "@/features/needs-you/components/agents-working-notification";
 import { NeedsYouNotifications } from "@/features/needs-you/components/needs-you-notifications";
@@ -38,6 +40,15 @@ import { useText } from "@/shared/lib/text";
 /** How long a notification tap waits for the channel list of its server before it opens the agent chat. */
 const NOTIFICATION_CHANNEL_WAIT_MS = 8_000;
 
+function readNotificationField(
+  target: NotificationTarget,
+  key: "channelId" | "messageId" | "requestId" | "kind",
+): string | null {
+  if (!isDynamicRecord(target)) return null;
+  const value = target[key];
+  return isString(value) && value ? value : null;
+}
+
 export const unstable_settings = {
   anchor: "(tabs)",
 };
@@ -60,27 +71,51 @@ function AuthenticatedStack() {
   const [navigationGate] = useState(createChatNavigationGate);
   const { closeDrawer } = useAppDrawer();
   const workspace = useMobileWorkspaceReader();
-  const { agentId: openAgentId } = useGlobalSearchParams<{ agentId?: string }>();
+  const { agentId: openAgentId, channelId: openChannelId } = useGlobalSearchParams<{
+    agentId?: string;
+    channelId?: string;
+  }>();
   const openChat = useRef<string | null>(null);
-  openChat.current = segments.at(-2) === "chat" && typeof openAgentId === "string" ? openAgentId : null;
+  openChat.current =
+    segments.at(-2) === "chat" && typeof openAgentId === "string"
+      ? openAgentId
+      : (segments.at(-2) === "channel" || segments.at(-2) === "channel-thread") && typeof openChannelId === "string"
+        ? openChannelId
+        : null;
   const onChatList = useRef(false);
   onChatList.current = segments.at(-1) === "connected" || segments.some((segment) => segment === "(tabs)");
+  /** Selects `serverId` when it is a known non-active server, returning the resolved server id. */
+  const focusServer = useCallback(
+    (serverId?: string | null): string => {
+      const ws = workspace();
+      const targetServerId =
+        serverId && ws.servers.some((server) => server.id === serverId) ? serverId : ws.activeServer.id;
+      if (targetServerId !== ws.activeServer.id) {
+        ws.selectServer(targetServerId);
+      }
+      return targetServerId;
+    },
+    [workspace],
+  );
   /** Opens a chat, or the chat list for `null`, from a Live Activity or a notification. */
   const openFromOutside = useCallback(
     (agentId: string | null, serverId?: string) =>
       // A locked app opens the chat after the user unlocks it.
       whenUnlocked(() => {
         closeDrawer();
+        const ws = workspace();
+        const targetServerId =
+          serverId ??
+          (agentId ? ws.agents.find((agent) => agent.id === agentId)?.serverId : undefined) ??
+          ws.activeServer.id;
+        const resolvedServerId = focusServer(targetServerId);
         // Opening the chat that shows already would mount it again and load it again.
         if (agentId !== null && openChat.current === agentId) return;
         // The chat opens on top of the main screen, so Back returns there and not to an earlier chat.
         if (router.canDismiss()) router.dismissAll();
         if (agentId === null) return;
-        const ws = workspace();
-        const targetServerId =
-          serverId ?? ws.agents.find((agent) => agent.id === agentId)?.serverId ?? ws.activeServer.id;
-        ws.spacesStore.followConversation(targetServerId, { agentId });
-        ws.sidebarStore.reopenDm(targetServerId, agentDmConversationId(agentId));
+        ws.spacesStore.followConversation(resolvedServerId, { agentId });
+        ws.sidebarStore.reopenDm(resolvedServerId, agentDmConversationId(agentId));
         // The home row opens the chat, as it does for search, so the chat zooms from the row avatar
         // and back. The gate waits until the list shows. A chat without a row opens without zoom.
         navigationGate.request(
@@ -91,7 +126,7 @@ function AuthenticatedStack() {
           () => onChatList.current,
         );
       }),
-    [closeDrawer, navigationGate, workspace],
+    [closeDrawer, focusServer, navigationGate, workspace],
   );
   /** Opens the screen of a quick action of the app icon, on top of the main screen. */
   const openQuickAction = useCallback(
@@ -114,15 +149,89 @@ function AuthenticatedStack() {
     },
     [closeDrawer, navigationGate, openFromOutside],
   );
+  useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
   useEffect(() => setLiveActivityNavigator(openFromOutside), [openFromOutside]);
   useEffect(() => setQuickActionNavigator(openQuickAction), [openQuickAction]);
-  useEffect(() => setShareSheetOpener(() => whenUnlocked(() => router.push("/share"))), []);
+  useEffect(
+    () =>
+      setShareSheetOpener(() =>
+        whenUnlocked(() => {
+          closeDrawer();
+          router.push("/share");
+        }),
+      ),
+    [closeDrawer],
+  );
+  /** Opens a channel or a channel thread from a notification tap, switching servers first when needed. */
+  const openChannelFromNotification = useCallback(
+    (targetServerId: string | null, channelId: string, rootId: string | null, messageId: string | null) => {
+      whenUnlocked(() => {
+        closeDrawer();
+        if (router.canDismiss()) router.dismissAll();
+        const ws = workspace();
+        const resolvedServerId = focusServer(targetServerId);
+        ws.spacesStore.followConversation(resolvedServerId, { channelId });
+        ws.sidebarStore.reopenDm(resolvedServerId, channelId);
+        navigationGate.request(
+          () => {
+            if (rootId) {
+              router.push({
+                pathname: "/channel-thread/[channelId]",
+                params: {
+                  channelId,
+                  rootId,
+                  serverId: resolvedServerId,
+                  ...(messageId ? { messageId } : {}),
+                },
+              });
+              return;
+            }
+            if (!messageId && navigationGate.openFromHome(channelId)) return;
+            router.push({
+              pathname: "/channel/[channelId]",
+              params: {
+                channelId,
+                serverId: resolvedServerId,
+                ...(messageId ? { messageId } : {}),
+              },
+            });
+          },
+          () => onChatList.current,
+        );
+      });
+    },
+    [closeDrawer, focusServer, navigationGate, workspace],
+  );
   /**
-   * A prompt, an approval or a takeover on a channel thread opens the channel, as on desktop. A tap
-   * at a cold start comes before the server connects, so it waits a short time for the channel list.
+   * Routes a notification tap to its channel, channel thread, agent chat, or digest inbox.
+   * Switches to the notification's server first so non-active-server taps and replies target it.
    */
   const openFromNotification = useCallback(
-    ({ agentId, serverId, threadId }: NotificationTarget) => {
+    (target: NotificationTarget) => {
+      const { agentId, serverId, threadId } = target;
+      const channelId = readNotificationField(target, "channelId");
+      const messageId = readNotificationField(target, "messageId");
+      const kind = readNotificationField(target, "kind");
+      if (kind === "resolved") return;
+      if (channelId) {
+        // Channel message notifications carry `messageId` and use `threadId` for the thread root id.
+        const rootId = messageId && threadId ? threadId : null;
+        openChannelFromNotification(serverId, channelId, rootId, messageId);
+        return;
+      }
+      if (!agentId) {
+        if (kind === "summary") {
+          whenUnlocked(() => {
+            closeDrawer();
+            if (router.canDismiss()) router.dismissAll();
+            focusServer(serverId);
+            router.navigate({ pathname: "/(app)/(tabs)/inbox", params: { section: "activity" } });
+          });
+          return;
+        }
+        openFromOutside(null, serverId ?? undefined);
+        return;
+      }
       if (!serverId || !threadId) {
         openFromOutside(agentId, serverId ?? undefined);
         return;
@@ -137,23 +246,10 @@ function AuthenticatedStack() {
             openFromOutside(agentId, serverId);
             return;
           }
-          whenUnlocked(() => {
-            closeDrawer();
-            if (router.canDismiss()) router.dismissAll();
-            const ws = workspace();
-            ws.spacesStore.followConversation(serverId, { channelId: channel.id });
-            ws.sidebarStore.reopenDm(serverId, channel.id);
-            navigationGate.request(
-              () => {
-                if (!navigationGate.openFromHome(channel.id))
-                  router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
-              },
-              () => onChatList.current,
-            );
-          });
+          openChannelFromNotification(serverId, channel.id, null, null);
         });
     },
-    [workspace, openFromOutside, closeDrawer, navigationGate],
+    [closeDrawer, focusServer, openChannelFromNotification, openFromOutside, workspace],
   );
   useNotificationTaps(openFromNotification, () => openChat.current);
 

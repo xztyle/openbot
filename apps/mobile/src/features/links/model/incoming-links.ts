@@ -27,50 +27,57 @@ export type IncomingLink =
   | { kind: "workspace"; target: WorkspaceLocationTarget; rawUrl: string }
   | { kind: "invalid" };
 
+/** Normalizes `atelier://` links to the canonical `openbot://` scheme expected by contract parsers. */
+function normalizeAppScheme(value: string): string {
+  return /^atelier:\/\//iu.test(value) ? `openbot://${value.slice("atelier://".length)}` : value;
+}
+
 export function isWorkspaceIncomingLink(value: string): boolean {
-  return parseWorkspaceDeepLink(value) !== null;
+  return parseWorkspaceDeepLink(normalizeAppScheme(value)) !== null;
 }
 
 function parseIncomingLink(value: string): IncomingLink {
+  const normalized = normalizeAppScheme(value);
   // The other link kinds have separate parsers and cannot weaken invitation validation.
-  if (isInviteLink(value)) return { kind: "invite", url: value };
+  if (isInviteLink(normalized)) return { kind: "invite", url: normalized };
   try {
-    const templateId = parseAgentTemplateUrl(value);
+    const templateId = parseAgentTemplateUrl(normalized);
     return { kind: "template", url: createAgentTemplateShareUrl(templateId), templateId };
   } catch {
     // Not an agent link.
   }
   try {
-    const url = new URL(value);
-    const pairing = parseMobileConnectUrl(value);
+    const url = new URL(normalized);
+    const pairing = parseMobileConnectUrl(normalized);
     if (pairing && url.username === "" && url.password === "" && url.port === "") {
-      return { kind: "pairing", url: value };
+      return { kind: "pairing", url: normalized };
     }
-    return { kind: "plugin", url: createPluginShareUrl(parsePluginUrl(value)) };
+    return { kind: "plugin", url: createPluginShareUrl(parsePluginUrl(normalized)) };
   } catch {
     // Not a pairing or plugin URL; try workspace deep links next.
   }
-  const workspaceTarget = parseWorkspaceDeepLink(value);
+  const workspaceTarget = parseWorkspaceDeepLink(normalized);
   if (workspaceTarget) return { kind: "workspace", target: workspaceTarget, rawUrl: value };
   return { kind: "invalid" };
 }
 
 /**
- * The session is not loaded when the system opens a link, so an `openbot://join` link for any
- * self-hosted account service counts as an invitation here. The add-server screen checks it again
- * with the service of the session, and refuses a link for another service.
+ * The session is not loaded when the system opens a link, so an `atelier://join` or `openbot://join`
+ * link for any self-hosted account service counts as an invitation here. The add-server screen checks
+ * it again with the service of the session, and refuses a link for another service.
  */
 function isInviteLink(value: string): boolean {
+  const normalized = normalizeAppScheme(value);
   try {
-    parseInviteUrl(value);
+    parseInviteUrl(normalized);
     return true;
   } catch {
     // Not an invitation for our service.
   }
   try {
-    const url = new URL(value);
+    const url = new URL(normalized);
     if (url.protocol !== "openbot:") return false;
-    parseInviteUrl(value, { selfHostedApiOrigin: selfHostedApiOrigin(url.searchParams.get("api") ?? undefined) });
+    parseInviteUrl(normalized, { selfHostedApiOrigin: selfHostedApiOrigin(url.searchParams.get("api") ?? undefined) });
     return true;
   } catch {
     return false;
@@ -148,17 +155,19 @@ export function redirectIncomingLink(path: string): string {
  * Live workspace reader registered by mounted `(app)` screens so root-level `/incoming-link`
  * can switch servers and spaces before navigating into the authenticated stack.
  */
-let workspaceLinkBridge: (() => MobileWorkspaceContextValue) | null = null;
+const workspaceLinkBridges: Array<() => MobileWorkspaceContextValue> = [];
 
 export function registerWorkspaceLinkBridge(reader: () => MobileWorkspaceContextValue): () => void {
-  workspaceLinkBridge = reader;
+  workspaceLinkBridges.push(reader);
   return () => {
-    if (workspaceLinkBridge === reader) workspaceLinkBridge = null;
+    const index = workspaceLinkBridges.lastIndexOf(reader);
+    if (index >= 0) workspaceLinkBridges.splice(index, 1);
   };
 }
 
 export function readWorkspaceLinkBridge(): MobileWorkspaceContextValue | null {
-  return workspaceLinkBridge ? workspaceLinkBridge() : null;
+  const reader = workspaceLinkBridges.at(-1);
+  return reader ? reader() : null;
 }
 
 /** Selects the target server and space in `workspace`, returning the resolved `serverId`. */
@@ -343,18 +352,185 @@ export function navigateToWorkspaceTarget(
         },
       });
       return;
-    case "settings":
+    case "settings": {
+      const serverParams = serverId ? { serverId } : undefined;
       if (target.scope === "server") {
-        openStack(serverId ? { pathname: "/(app)/server-settings", params: { serverId } } : "/(app)/server-settings");
-      } else {
-        openStack("/(app)/settings");
+        switch (target.section) {
+          case "members":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/members", params: serverParams }
+                : "/(app)/server-settings/members",
+            );
+            return;
+          case "roles":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/roles", params: serverParams }
+                : "/(app)/server-settings/roles",
+            );
+            return;
+          case "workspace":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/workspace-settings", params: serverParams }
+                : "/(app)/server-settings/workspace-settings",
+            );
+            return;
+          case "mcp":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/mcp", params: serverParams }
+                : "/(app)/server-settings/mcp",
+            );
+            return;
+          case "storage":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/storage", params: serverParams }
+                : "/(app)/server-settings/storage",
+            );
+            return;
+          case "sites":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/sites", params: serverParams }
+                : "/(app)/server-settings/sites",
+            );
+            return;
+          case "providers":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/providers", params: serverParams }
+                : "/(app)/server-settings/providers",
+            );
+            return;
+          case "updates":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/updates", params: serverParams }
+                : "/(app)/server-settings/updates",
+            );
+            return;
+          case "backups":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/backups", params: serverParams }
+                : "/(app)/server-settings/backups",
+            );
+            return;
+          case "browser-profiles":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/browser-profiles", params: serverParams }
+                : "/(app)/server-settings/browser-profiles",
+            );
+            return;
+          case "connectors":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/connectors", params: serverParams }
+                : "/(app)/server-settings/connectors",
+            );
+            return;
+          case "mailboxes":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/mailboxes", params: serverParams }
+                : "/(app)/server-settings/mailboxes",
+            );
+            return;
+          case "billing":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/billing", params: serverParams }
+                : "/(app)/server-settings/billing",
+            );
+            return;
+          case "timezone":
+            openStack(
+              serverParams
+                ? { pathname: "/(app)/server-settings/timezone", params: serverParams }
+                : "/(app)/server-settings/timezone",
+            );
+            return;
+          case "routines":
+            openStack(
+              serverParams ? { pathname: "/(app)/server-routines", params: serverParams } : "/(app)/server-routines",
+            );
+            return;
+          case "vault":
+          case "secrets":
+            openStack(
+              serverParams ? { pathname: "/(app)/business/secrets", params: serverParams } : "/(app)/business/secrets",
+            );
+            return;
+          default:
+            openStack(
+              serverParams ? { pathname: "/(app)/server-settings", params: serverParams } : "/(app)/server-settings",
+            );
+            return;
+        }
       }
-      return;
+      switch (target.section) {
+        case "profile":
+          openStack("/(app)/settings/profile");
+          return;
+        case "appearance":
+          openStack("/(app)/settings/appearance");
+          return;
+        case "notifications":
+          openStack("/(app)/settings/notifications");
+          return;
+        case "privacy":
+          openStack("/(app)/settings/privacy");
+          return;
+        case "language":
+          openStack("/(app)/settings/language");
+          return;
+        case "animations":
+          openStack("/(app)/settings/animations");
+          return;
+        case "haptics":
+          openStack("/(app)/settings/haptics");
+          return;
+        case "app-lock":
+          openStack("/(app)/settings/app-lock");
+          return;
+        case "sessions":
+          openStack("/(app)/settings/sessions");
+          return;
+        case "about":
+          openStack("/(app)/settings/about");
+          return;
+        case "support":
+          openStack("/(app)/settings/support");
+          return;
+        case "hidden-chats":
+          openStack("/(app)/settings/hidden-chats");
+          return;
+        default:
+          openStack("/(app)/settings");
+          return;
+      }
+    }
     case "space":
       openTab("/(app)/(tabs)/chat");
       return;
     case "more": {
       const params = serverId ? { serverId } : undefined;
+      if (target.page === "usage") {
+        openStack(params ? { pathname: "/(app)/server-usage", params } : "/(app)/server-usage");
+        return;
+      }
+      if (target.page === "schedule") {
+        openStack(params ? { pathname: "/(app)/server-routines", params } : "/(app)/server-routines");
+        return;
+      }
+      if (target.page === "tasks") {
+        openStack(params ? { pathname: "/(app)/server-tasks", params } : "/(app)/server-tasks");
+        return;
+      }
       switch (target.view) {
         case "money":
         case "insights":
@@ -378,8 +554,20 @@ export function navigateToWorkspaceTarget(
         case "artifacts":
           openStack(params ? { pathname: "/(app)/business/artifacts", params } : "/(app)/business/artifacts");
           return;
-        case "agents":
-          openStack(params ? { pathname: "/(app)/business/between-agents", params } : "/(app)/business/between-agents");
+        case "agents": {
+          const betweenParams = {
+            ...(serverId ? { serverId } : {}),
+            ...(target.agentId ? { agentId: target.agentId } : {}),
+          };
+          openStack(
+            Object.keys(betweenParams).length > 0
+              ? { pathname: "/(app)/business/between-agents", params: betweenParams }
+              : "/(app)/business/between-agents",
+          );
+          return;
+        }
+        case "space-agents":
+          openTab("/(app)/(tabs)/agents");
           return;
         case "portfolio":
           openStack(params ? { pathname: "/(app)/business/portfolio", params } : "/(app)/business/portfolio");

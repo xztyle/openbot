@@ -2,18 +2,19 @@ import type { AgentApproval, AgentApprovalsView } from "@openbot/contracts/agent
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import { agentDecisionRowKey, filterAgentDecisions } from "@openbot/team-client/today-helpers";
 import { hostTrustCalls } from "@openbot/team-client/trust-port";
+import { useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -40,7 +41,7 @@ interface AgentDecisionsSectionProps {
  */
 export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecisionsSectionProps) {
   const { t, format } = useText();
-  const read = useMobileWorkspaceReader();
+  const isFocused = useIsFocused();
   const actions = useMobileWorkspaceActions();
   const server = useMobileWorkspaceSelector((workspace) =>
     workspace.servers.find((candidate) => candidate.id === serverId),
@@ -50,9 +51,9 @@ export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecis
   const seenKeys = useDeviceSeenIds("decided-by-agents-ok", serverId);
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
-  const eligible = online && forkHost && isAdmin;
+  const eligible = isFocused && online && forkHost && isAdmin;
 
   const [viewState, setViewState] = useState<{ serverId: string; view: AgentApprovalsView | null }>({
     serverId,
@@ -60,23 +61,26 @@ export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecis
   });
   const view = viewState.serverId === serverId ? viewState.view : null;
   const [busyId, setBusyId] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    if (!eligible) return;
-    try {
-      const next = await hostTrustCalls(() => actions.teamApi(serverId)).approvals();
-      setViewState({ serverId, view: next });
-    } catch (error: unknown) {
-      if (isExpectedUnsupportedError(error)) {
-        setViewState({ serverId, view: null });
-      }
-    }
-  }, [actions, eligible, serverId]);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     void refreshToken;
-    void load();
-  }, [load, refreshToken]);
+    if (!eligible) return;
+    let cancelled = false;
+    void hostTrustCalls(() => actions.teamApi(serverId))
+      .approvals()
+      .then((next) => {
+        if (!cancelled) setViewState({ serverId, view: next });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled && isExpectedUnsupportedError(error)) {
+          setViewState({ serverId, view: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [actions, eligible, refreshToken, serverId]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
@@ -105,7 +109,8 @@ export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecis
 
   const reopenItem = useCallback(
     async (item: AgentApproval) => {
-      if (busyId) return;
+      if (busyRef.current || busyId) return;
+      busyRef.current = true;
       setBusyId(item.id);
       void haptics.impact("light");
       try {
@@ -119,6 +124,7 @@ export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecis
         const text = currentText();
         Alert.alert(text.t("workspace.agentDecisions.title"), text.t("workspace.agentDecisions.reopenFailed"));
       } finally {
+        busyRef.current = false;
         setBusyId(null);
       }
     },
@@ -212,8 +218,8 @@ function AgentDecisionRow({
   const muted = String(useThemeColor("muted"));
   const [showTechnical, setShowTechnical] = useState(false);
 
-  const managerName = manager?.name ?? item.approverId ?? t("mobile.workspace.needsYou.unknownAgent");
-  const askerName = asker?.name ?? item.askerId;
+  const managerName = manager?.name ?? t("mobile.workspace.needsYou.unknownAgent");
+  const askerName = asker?.name ?? t("mobile.workspace.needsYou.unknownAgent");
   const heading =
     item.verdict === "approve"
       ? t("workspace.agentDecisions.approved", { manager: managerName, agent: askerName })

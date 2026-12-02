@@ -28,7 +28,7 @@ import {
 } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostTurnLimitsCalls, hostWorkspaceSettingsCalls } from "@openbot/team-client/host-feature-clients";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
 import { Typography } from "heroui-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -45,8 +45,8 @@ import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/s
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { notifyWorkspaceThemeChanged } from "@/features/workspace/components/workspace-theme-sync";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -183,7 +183,6 @@ export function ServerWorkspaceSettingsScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
   const params = useLocalSearchParams<{ serverId?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServerId;
@@ -192,7 +191,7 @@ export function ServerWorkspaceSettingsScreen() {
   );
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost && isAdmin;
 
@@ -209,6 +208,8 @@ export function ServerWorkspaceSettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pendingRef = useRef(false);
+  const hasLoadedRef = useRef(false);
+  const workspaceDirtyRef = useRef(false);
 
   const load = useCallback(async () => {
     if (!available) {
@@ -231,6 +232,7 @@ export function ServerWorkspaceSettingsScreen() {
         setFullSettings(ws);
         setSavedWorkspace(initial);
         setDraftWorkspace(draftFromSettings(ws));
+        hasLoadedRef.current = true;
       } else {
         setError(errorMessage(wsResult.reason, t("mobile.server.settings.updateFailed")));
       }
@@ -256,10 +258,34 @@ export function ServerWorkspaceSettingsScreen() {
     void load();
   }, [load]);
 
+  // Refresh latest workspace settings when returning from nested screens (e.g. Motion Events)
+  // so displayed status stays current without clobbering unsaved draft edits.
+  useFocusEffect(
+    useCallback(() => {
+      if (!available || !hasLoadedRef.current) return;
+      let active = true;
+      void hostWorkspaceSettingsCalls(() => actions.teamApi(serverId))
+        .getWorkspaceSettings()
+        .then((ws) => {
+          if (!active) return;
+          setFullSettings(ws);
+          if (!workspaceDirtyRef.current) {
+            setSavedWorkspace(draftFromSettings(ws));
+            setDraftWorkspace(draftFromSettings(ws));
+          }
+        })
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
+    }, [actions, available, serverId]),
+  );
+
   const workspaceDirty = useMemo(
     () => Boolean(savedWorkspace && draftWorkspace && !sameWorkspaceDraft(savedWorkspace, draftWorkspace)),
     [draftWorkspace, savedWorkspace],
   );
+  workspaceDirtyRef.current = workspaceDirty;
 
   const turnLimitsDirty = useMemo(
     () => Boolean(savedTurnLimits && draftTurnLimits && !sameTurnLimits(savedTurnLimits, draftTurnLimits)),
@@ -300,7 +326,7 @@ export function ServerWorkspaceSettingsScreen() {
     setTurnLimitsError(null);
     const request = () => actions.teamApi(serverId);
     try {
-      if (workspaceDirty && draftWorkspace && fullSettings) {
+      if (workspaceDirty && draftWorkspace) {
         const effort = draftWorkspace.gateEffort.trim();
         const payload: WorkspaceSettings = {
           gate: {
@@ -309,15 +335,14 @@ export function ServerWorkspaceSettingsScreen() {
             ...(effort ? { effort } : {}),
             timeoutMs: draftWorkspace.gateTimeoutMs,
           },
-          // Omit `defaults.agents` so per-agent channel overrides stay intact on the host.
+          // Omit `defaults.agents`, `handsOffChannelIds`, and `motionEvents` so the host preserves
+          // per-agent channel overrides, hands-off channels, and Motion Events rules without stale overwrites.
           defaults: {
             agentAnswerMode: draftWorkspace.agentAnswerMode,
           },
           appearance: { ...draftWorkspace.appearance },
           condense: { ...draftWorkspace.condense },
           learning: { ...draftWorkspace.learning },
-          ...(fullSettings.handsOffChannelIds ? { handsOffChannelIds: fullSettings.handsOffChannelIds } : {}),
-          ...(fullSettings.motionEvents ? { motionEvents: fullSettings.motionEvents } : {}),
         };
         const updated = await hostWorkspaceSettingsCalls(request).setWorkspaceSettings(payload);
         notifyWorkspaceThemeChanged(serverId, updated.appearance?.theme ?? null);
@@ -351,7 +376,9 @@ export function ServerWorkspaceSettingsScreen() {
   if (!available) {
     return (
       <SettingsContent>
-        <SettingsNote>{t("mobile.server.motion.unavailable")}</SettingsNote>
+        <SettingsNote>
+          {!online || !isAdmin ? t("mobile.server.unavailable") : t("error.team.workspaceUnsupported")}
+        </SettingsNote>
       </SettingsContent>
     );
   }
@@ -395,7 +422,7 @@ export function ServerWorkspaceSettingsScreen() {
 
   const skinOptions = WORKSPACE_SKIN_DEFAULTS.map((value) => ({
     value,
-    label: value === "varied" ? t("mobile.agent.appearance.automatic") : value,
+    label: value === "varied" ? t("mobile.agent.appearance.automatic") : format.number(Number(value)),
   }));
 
   const answerModeOptions = CHANNEL_ANSWER_MODES.map((mode) => ({
@@ -665,22 +692,6 @@ export function ServerWorkspaceSettingsScreen() {
           </SettingsSection>
 
           <SettingsSection title={t("workspace.today.learning")} footer={t("efficiency.learning.hint")}>
-            <SettingsRow disclosure={false}>
-              <SettingsSwitch
-                value={draftWorkspace.learning.skillLearning === "automatic"}
-                disabled={saving}
-                label={t("efficiency.learning.taskLearning")}
-                dark={dark}
-                onValueChange={(next) => {
-                  void haptics.selection();
-                  updateWorkspace((current) => ({
-                    ...current,
-                    learning: { ...current.learning, skillLearning: next ? "automatic" : "off" },
-                  }));
-                }}
-              />
-            </SettingsRow>
-
             <SettingsRow
               disclosure={false}
               trailing={
@@ -703,13 +714,29 @@ export function ServerWorkspaceSettingsScreen() {
               <Typography.Paragraph>{t("efficiency.learning.dreaming")}</Typography.Paragraph>
             </SettingsRow>
 
+            <SettingsRow disclosure={false}>
+              <SettingsSwitch
+                value={draftWorkspace.learning.skillLearning === "automatic"}
+                disabled={saving || draftWorkspace.learning.memoryReviewTurns === 0}
+                label={t("efficiency.learning.taskLearning")}
+                dark={dark}
+                onValueChange={(next) => {
+                  void haptics.selection();
+                  updateWorkspace((current) => ({
+                    ...current,
+                    learning: { ...current.learning, skillLearning: next ? "automatic" : "off" },
+                  }));
+                }}
+              />
+            </SettingsRow>
+
             <SettingsRow
               disclosure={false}
               trailing={
                 <SettingsPicker
                   value={draftWorkspace.learning.dailyReviewLimit}
                   options={dailyLimitOptions}
-                  enabled={!saving}
+                  enabled={!saving && draftWorkspace.learning.memoryReviewTurns !== 0}
                   dark={dark}
                   label={t("mobile.server.planLimits.window.daily")}
                   onChange={(next: number) => {

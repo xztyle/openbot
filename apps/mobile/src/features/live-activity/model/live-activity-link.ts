@@ -59,7 +59,7 @@ export function setLiveActivityNavigator(open: (agentId: string | null) => void)
 export function isLiveActivityLink(path: string): boolean {
   try {
     const url = new URL(path);
-    return url.protocol === "openbot:" && url.host === "live-activity";
+    return (url.protocol === "atelier:" || url.protocol === "openbot:") && url.host === "live-activity";
   } catch {
     return false;
   }

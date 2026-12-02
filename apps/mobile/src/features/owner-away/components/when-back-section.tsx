@@ -6,15 +6,20 @@ import { useThemeColor } from "heroui-native/hooks";
 import Clock3 from "lucide-react-native/icons/clock-3";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Send from "lucide-react-native/icons/send";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Alert, Linking, View } from "react-native";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
-import { navigateToWorkspaceTarget } from "@/features/links/model/incoming-links";
+import { applyWorkspaceTargetContext, navigateToWorkspaceTarget } from "@/features/links/model/incoming-links";
 import type { OwnerAwayHandle } from "@/features/owner-away/model/use-owner-away";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
-import { type MobileAgent, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  type MobileAgent,
+  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
+import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
@@ -97,14 +102,17 @@ function WhenBackCard({
   onRefresh: () => Promise<unknown>;
 }) {
   const { t, format } = useText();
+  const readWorkspace = useMobileWorkspaceReader();
   const foreground = String(useThemeColor("foreground"));
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [replyText, setReplyText] = useState("");
 
   const agentName = agent?.name ?? t("mobile.workspace.needsYou.unknownAgent");
 
   const submitAnswer = (value: OwnerAwayHeldAnswerInput) => {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     void haptics.impact("light");
     void onAnswer(item.id, value)
@@ -118,7 +126,10 @@ function WhenBackCard({
         Alert.alert(text.t("workspace.away.title"), text.t("workspace.away.answerFailed"));
         void onRefresh().catch(() => undefined);
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        busyRef.current = false;
+        setBusy(false);
+      });
   };
 
   const submitReply = () => {
@@ -131,7 +142,14 @@ function WhenBackCard({
     void haptics.impact("soft");
     const target = parseWorkspaceDeepLink(url);
     if (target) {
-      navigateToWorkspaceTarget(target, serverId, "in-app");
+      const targetWithHost = target.hostId ? target : { ...target, hostId: serverId };
+      const resolvedServerId = applyWorkspaceTargetContext(targetWithHost, readWorkspace());
+      if (targetWithHost.kind === "agent") {
+        markAgentDmOpened(resolvedServerId, targetWithHost.agentId);
+      } else if (targetWithHost.kind === "dm" && targetWithHost.agentId) {
+        markAgentDmOpened(resolvedServerId, targetWithHost.agentId);
+      }
+      navigateToWorkspaceTarget(targetWithHost, resolvedServerId, "in-app");
       return;
     }
     void Linking.openURL(url).catch(() => {

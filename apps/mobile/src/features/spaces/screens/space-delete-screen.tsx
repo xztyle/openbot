@@ -5,8 +5,10 @@ import Check from "lucide-react-native/icons/check";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCSSVariable } from "uniwind";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { isSoleAgentDmChannel } from "@/features/channels/model/channel-reader";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
+import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -45,16 +47,21 @@ export function SpaceDeleteScreen() {
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
 
-  const controller = workspace().spacesStore.controller(serverId);
   const agentCount = useMemo(
-    () => agents.filter((agent) => agent.serverId === serverId && controller.agentSpace(agent.id) === spaceId).length,
-    [agents, controller, serverId, spaceId],
+    () =>
+      agents.filter((agent) => agent.serverId === serverId && agentSpaceFromSnapshot(spaces, agent.id) === spaceId)
+        .length,
+    [agents, serverId, spaceId, spaces],
   );
   const channelCount = useMemo(
     () =>
-      channelsState.channels.filter((channel) => !channel.archived && controller.channelSpace(channel.id) === spaceId)
-        .length,
-    [channelsState.channels, controller, spaceId],
+      channelsState.channels.filter(
+        (channel) =>
+          !channel.archived &&
+          !isSoleAgentDmChannel(channel) &&
+          channelSpaceFromSnapshot(spaces, channel.id) === spaceId,
+      ).length,
+    [channelsState.channels, spaceId, spaces],
   );
 
   useEffect(() => {

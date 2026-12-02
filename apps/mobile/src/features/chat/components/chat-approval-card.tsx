@@ -5,7 +5,7 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Folder from "lucide-react-native/icons/folder";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { showWarningAlert } from "@/features/analytics/failure-reports";
@@ -78,8 +78,8 @@ function shortPath(path: string) {
 
 /**
  * An approval that an agent waits on, answered from the phone. It shows what the desktop card shows
- * and says what each answer does on the host. A request that the phone has only in part offers Deny
- * only: Allow must not cover text the user cannot see.
+ * and says what each answer does on the host. When an older host sends a truncated snapshot copy, it
+ * notes that only the start is shown and keeps Allow available.
  */
 export function ChatApprovalCard({
   approval,
@@ -109,6 +109,7 @@ export function ChatApprovalCard({
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [technical, setTechnical] = useState(false);
+  const busyRef = useRef(false);
   // A trust card: the agent's purpose, the fixed action line, the amount, and the raw call behind
   // the technical details, as on the desktop and the web.
   const trust = approval.kind === "permissions" ? parseTrustApprovalCard(approval.command) : null;
@@ -126,13 +127,12 @@ export function ChatApprovalCard({
   const adminSettings = useQuery({
     queryKey: adminKey,
     queryFn: () => workspace.loadAgentAdminSettings(approval.agentId, serverId),
-    enabled: canManageAccess && canAnswer && !partial,
+    enabled: canManageAccess && canAnswer,
     retry: false,
     staleTime: 0,
   });
   const canAlwaysAllow =
     canManageAccess &&
-    !partial &&
     adminSettings.data !== null &&
     adminSettings.data !== undefined &&
     agentPermissionLevel(adminSettings.data) === "ask";
@@ -145,9 +145,8 @@ export function ChatApprovalCard({
       ]
     : [];
   const names = { name: agentName, server: serverName };
-  const effect = partial
-    ? t("mobile.chat.approval.partial", names)
-    : approval.kind === "command"
+  const effect =
+    approval.kind === "command"
       ? t("mobile.chat.approval.effect.command", names)
       : approval.kind === "file-change"
         ? t("mobile.chat.approval.effect.fileChange", names)
@@ -158,7 +157,8 @@ export function ChatApprovalCard({
     permissionDetails.length > 0;
 
   async function answer(decision: ApprovalDecision) {
-    if (disabled) return;
+    if (disabled || busyRef.current) return;
+    busyRef.current = true;
     void haptics.selection();
     setPending(decision);
     setFailed(null);
@@ -174,12 +174,14 @@ export function ChatApprovalCard({
       }
       setFailed(errorMessage(error, t("mobile.chat.approval.sendFailed")));
     } finally {
+      busyRef.current = false;
       setPending(null);
     }
   }
 
   async function grantAlwaysAllow() {
-    if (disabled) return;
+    if (disabled || busyRef.current) return;
+    busyRef.current = true;
     void haptics.selection();
     setPending("always");
     setFailed(null);
@@ -198,12 +200,13 @@ export function ChatApprovalCard({
       }
       setFailed(errorMessage(error, t("mobile.chat.approval.grantFailed")));
     } finally {
+      busyRef.current = false;
       setPending(null);
     }
   }
 
   function confirmAlwaysAllow() {
-    if (disabled) return;
+    if (disabled || busyRef.current) return;
     void haptics.selection();
     Alert.alert(
       t("mobile.chat.approval.alwaysAllowTitle", { name: agentName }),
@@ -379,6 +382,12 @@ export function ChatApprovalCard({
           </View>
         ) : null}
 
+        {partial ? (
+          <Typography.Paragraph type="body-xs" className="text-text-secondary">
+            {t("workspace.agentTalk.truncated")}
+          </Typography.Paragraph>
+        ) : null}
+
         <Typography.Paragraph type="body-xs" className="text-text-secondary">
           {effect}
         </Typography.Paragraph>
@@ -386,19 +395,17 @@ export function ChatApprovalCard({
 
       {/* Answer pills under the bubble, as the quick replies of the chat design. */}
       <View className="flex-row flex-wrap gap-2">
-        {partial ? null : (
-          <Button
-            size="sm"
-            variant="tertiary"
-            className="rounded-full"
-            isDisabled={disabled}
-            onPress={() => void answer("accept")}
-          >
-            <Button.Label className="font-sans font-semibold">
-              {pending === "accept" ? t("common.sending") : t("mobile.chat.approval.allow")}
-            </Button.Label>
-          </Button>
-        )}
+        <Button
+          size="sm"
+          variant="tertiary"
+          className="rounded-full"
+          isDisabled={disabled}
+          onPress={() => void answer("accept")}
+        >
+          <Button.Label className="font-sans font-semibold">
+            {pending === "accept" ? t("common.sending") : t("mobile.chat.approval.allow")}
+          </Button.Label>
+        </Button>
         {canAlwaysAllow ? (
           <Button
             size="sm"

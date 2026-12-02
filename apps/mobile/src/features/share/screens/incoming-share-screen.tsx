@@ -21,11 +21,10 @@ export function IncomingShareScreen() {
   useEffect(() => {
     if (!signedIn || opened.current) return;
     opened.current = true;
-    // Return to the running workspace, then open the sheet in its stack. A replace from this root
-    // screen would mount a second workspace, which opens a second connection to each host. With no
-    // workspace under this screen, `dismissTo` replaces this screen with one, and the sheet opens
-    // after that workspace mounts.
-    router.dismissTo("/connected");
+    // Return directly to the chat tab, then open the sheet in its stack. Dismissing to `/connected`
+    // would race its `<Redirect>` with `openShareSheet()`, and a replace from this root screen would
+    // mount a second workspace and open a second connection to each host.
+    router.dismissTo("/(app)/(tabs)/chat");
     if (waiting) openShareSheet();
   }, [signedIn, waiting]);
 

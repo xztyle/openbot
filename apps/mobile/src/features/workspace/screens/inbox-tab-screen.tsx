@@ -1,4 +1,5 @@
 import {
+  type ChannelSummary,
   channelKind,
   type WorkspaceActivity,
   type WorkspaceActivityItem,
@@ -10,7 +11,7 @@ import {
 import { activityGroupKey } from "@openbot/team-client/workspace-channel-model";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bookmark from "lucide-react-native/icons/bookmark";
@@ -23,7 +24,7 @@ import MessageSquare from "lucide-react-native/icons/message-square";
 import Send from "lucide-react-native/icons/send";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import Trash2 from "lucide-react-native/icons/trash";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -33,7 +34,11 @@ import { registerWorkspaceLinkBridge } from "@/features/links/model/incoming-lin
 import { AgentDecisionsSection } from "@/features/needs-you/components/agent-decisions-section";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
-import { useUnreadAgentIds } from "@/features/workspace/components/use-live-workspace";
+import {
+  useUnreadAgentIds,
+  useWorkspaceReadRevision,
+  useWorkspaceSavedRevision,
+} from "@/features/workspace/components/use-live-workspace";
 import { useServerSidebar, useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useIsForkHost,
@@ -61,6 +66,21 @@ const INBOX_SECTIONS: readonly InboxSection[] = ["activity", "unreads", "threads
 const ACTIVITY_FILTERS: readonly ActivityFilter[] = ["all", "mention", "reply", "dm", "reaction"];
 const LATER_FILTERS: readonly WorkspaceSavedState[] = ["saved", "done"];
 const DRAFTS_FILTERS: readonly DraftsFilter[] = ["drafts", "sent"];
+const EMPTY_FOLLOWED: Record<string, boolean> = {};
+
+function isChannelReader(
+  channel: { humanMemberIds?: readonly string[] },
+  readerMembershipId: string | undefined,
+): boolean {
+  const ids = channel.humanMemberIds ?? [];
+  return ids.length === 0 || Boolean(readerMembershipId && ids.includes(readerMembershipId));
+}
+
+function soleAgentOfChannel(channel: ChannelSummary, readerMembershipId: string | undefined): string | null {
+  if (channelKind(channel) === "channel") return null;
+  const otherHumans = (channel.humanMemberIds ?? []).filter((id) => id !== readerMembershipId);
+  return otherHumans.length === 0 && channel.members.length === 1 ? (channel.members[0]?.agentId ?? null) : null;
+}
 
 function isInboxSection(value: string | undefined): value is InboxSection {
   return (
@@ -102,8 +122,15 @@ interface InboxListEntry {
 export function InboxTabScreen() {
   const { t, format, errorMessage } = useText();
   const insets = useSafeAreaInsets();
-  const muted = String(useThemeColor("muted"));
-  const accent = String(useThemeColor("accent"));
+  const isFocused = useIsFocused();
+  const [mutedColorValue, accentColorValue, accentForegroundColorValue] = useThemeColor([
+    "muted",
+    "accent",
+    "accent-foreground",
+  ]);
+  const muted = String(mutedColorValue);
+  const accent = String(accentColorValue);
+  const accentForeground = String(accentForegroundColorValue);
   const params = useLocalSearchParams<{ section?: string }>();
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
@@ -114,9 +141,14 @@ export function InboxTabScreen() {
   const unreadAgentIds = useUnreadAgentIds();
 
   const serverId = activeServer.id;
+  const readerMembershipId = activeServer.membershipId;
   const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
+  const readRevision = useWorkspaceReadRevision(serverId);
+  const savedRevision = useWorkspaceSavedRevision(serverId);
   const drafts = useWorkspaceDrafts(serverId);
+  const activeServerIdRef = useRef(serverId);
+  activeServerIdRef.current = serverId;
 
   const requestedSection = Array.isArray(params.section) ? params.section[0] : params.section;
   const [section, setSection] = useState<InboxSection>(() =>
@@ -126,15 +158,62 @@ export function InboxTabScreen() {
   const [laterFilter, setLaterFilter] = useState<WorkspaceSavedState>("saved");
   const [draftsFilter, setDraftsFilter] = useState<DraftsFilter>("drafts");
 
-  const [activity, setActivity] = useState<WorkspaceActivity | null>(null);
-  const [savedItems, setSavedItems] = useState<WorkspaceSavedItem[]>([]);
-  const [savedOpenItems, setSavedOpenItems] = useState<WorkspaceSavedItem[]>([]);
-  const [sentHits, setSentHits] = useState<WorkspaceSearchHit[]>([]);
-  const [followedOverrides, setFollowedOverrides] = useState<Record<string, boolean>>({});
-  const [loading, setLoading] = useState(false);
+  const [activityState, setActivityState] = useState<{ serverId: string; data: WorkspaceActivity | null }>({
+    serverId,
+    data: null,
+  });
+  const [savedState, setSavedState] = useState<{
+    serverId: string;
+    filter: WorkspaceSavedState;
+    items: WorkspaceSavedItem[];
+  }>({ serverId, filter: laterFilter, items: [] });
+  const [savedOpenState, setSavedOpenState] = useState<{ serverId: string; items: WorkspaceSavedItem[] }>({
+    serverId,
+    items: [],
+  });
+  const [sentState, setSentState] = useState<{
+    serverId: string;
+    spaceId: string | undefined;
+    hits: WorkspaceSearchHit[];
+  }>({ serverId, spaceId: undefined, hits: [] });
+  const [followedOverridesState, setFollowedOverridesState] = useState<{
+    serverId: string;
+    map: Record<string, boolean>;
+  }>({ serverId, map: {} });
+  const [errorBySection, setErrorBySection] = useState<{
+    serverId: string;
+    activity: string | null;
+    saved: string | null;
+    sent: string | null;
+  }>({ serverId, activity: null, saved: null, sent: null });
+
+  const [loadingActivity, setLoadingActivity] = useState(false);
+  const [loadingSaved, setLoadingSaved] = useState(false);
+  const [loadingSent, setLoadingSent] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+
+  const activitySeqRef = useRef(0);
+  const savedSeqRef = useRef(0);
+  const sentSeqRef = useRef(0);
+
+  const currentSpaceId = spaces.available ? spaces.currentSpaceId : undefined;
+  const activity = activityState.serverId === serverId ? activityState.data : null;
+  const savedItems = savedState.serverId === serverId && savedState.filter === laterFilter ? savedState.items : [];
+  const savedOpenItems = savedOpenState.serverId === serverId ? savedOpenState.items : [];
+  const sentHits = sentState.serverId === serverId && sentState.spaceId === currentSpaceId ? sentState.hits : [];
+  const followedOverrides = followedOverridesState.serverId === serverId ? followedOverridesState.map : EMPTY_FOLLOWED;
+  const loading = loadingActivity || loadingSaved || loadingSent;
+  const error =
+    errorBySection.serverId !== serverId
+      ? null
+      : section === "activity" || section === "threads"
+        ? errorBySection.activity
+        : section === "later"
+          ? errorBySection.saved
+          : section === "drafts" && draftsFilter === "sent"
+            ? errorBySection.sent
+            : null;
 
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
 
@@ -151,70 +230,119 @@ export function InboxTabScreen() {
   const unreadAgentSet = useMemo(() => new Set(unreadAgentIds), [unreadAgentIds]);
   const mutedSet = useMemo(() => new Set(sidebar.prefs.muted), [sidebar.prefs.muted]);
 
+  const loadActivity = useCallback(async () => {
+    if (!online || !forkHost) return;
+    const seq = ++activitySeqRef.current;
+    setLoadingActivity(true);
+    setErrorBySection((current) =>
+      current.serverId === serverId
+        ? { ...current, activity: null }
+        : { serverId, activity: null, saved: null, sent: null },
+    );
+    try {
+      const value = await workspace().channelsApi(serverId).workspaceActivity({ limit: 80 });
+      if (seq !== activitySeqRef.current || activeServerIdRef.current !== serverId) return;
+      setActivityState({ serverId, data: value });
+      setFollowedOverridesState({ serverId, map: {} });
+    } catch (reason: unknown) {
+      if (seq !== activitySeqRef.current || activeServerIdRef.current !== serverId) return;
+      setErrorBySection((current) =>
+        current.serverId === serverId
+          ? { ...current, activity: errorMessage(reason, t("workspace.activity.loadFailed")) }
+          : { serverId, activity: errorMessage(reason, t("workspace.activity.loadFailed")), saved: null, sent: null },
+      );
+    } finally {
+      if (seq === activitySeqRef.current) setLoadingActivity(false);
+    }
+  }, [errorMessage, forkHost, online, serverId, t, workspace]);
+
+  const loadSaved = useCallback(async () => {
+    if (!online || !forkHost) return;
+    const seq = ++savedSeqRef.current;
+    const targetFilter = laterFilter;
+    setLoadingSaved(true);
+    setErrorBySection((current) =>
+      current.serverId === serverId
+        ? { ...current, saved: null }
+        : { serverId, activity: null, saved: null, sent: null },
+    );
+    try {
+      const result = await workspace().channelsApi(serverId).workspaceSaved({ state: targetFilter, limit: 50 });
+      if (seq !== savedSeqRef.current || activeServerIdRef.current !== serverId) return;
+      setSavedState({ serverId, filter: targetFilter, items: result.items });
+      if (targetFilter === "saved") {
+        setSavedOpenState({ serverId, items: result.items });
+      }
+    } catch (reason: unknown) {
+      if (seq !== savedSeqRef.current || activeServerIdRef.current !== serverId) return;
+      setErrorBySection((current) =>
+        current.serverId === serverId
+          ? { ...current, saved: errorMessage(reason, t("workspace.later.loadFailed")) }
+          : { serverId, activity: null, saved: errorMessage(reason, t("workspace.later.loadFailed")), sent: null },
+      );
+    } finally {
+      if (seq === savedSeqRef.current) setLoadingSaved(false);
+    }
+  }, [errorMessage, forkHost, laterFilter, online, serverId, t, workspace]);
+
+  const loadSent = useCallback(async () => {
+    if (!online || !forkHost || !readerMembershipId) return;
+    const seq = ++sentSeqRef.current;
+    const targetSpaceId = currentSpaceId;
+    setLoadingSent(true);
+    setErrorBySection((current) =>
+      current.serverId === serverId
+        ? { ...current, sent: null }
+        : { serverId, activity: null, saved: null, sent: null },
+    );
+    try {
+      const result = await workspace()
+        .channelsApi(serverId)
+        .workspaceSearch({
+          query: "",
+          authorIds: [readerMembershipId],
+          ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
+          sort: "recent",
+          limit: 30,
+        });
+      if (seq !== sentSeqRef.current || activeServerIdRef.current !== serverId) return;
+      setSentState({ serverId, spaceId: targetSpaceId, hits: result.hits });
+    } catch (reason: unknown) {
+      if (seq !== sentSeqRef.current || activeServerIdRef.current !== serverId) return;
+      setErrorBySection((current) =>
+        current.serverId === serverId
+          ? { ...current, sent: errorMessage(reason, t("workspace.drafts.sentFailed")) }
+          : { serverId, activity: null, saved: null, sent: errorMessage(reason, t("workspace.drafts.sentFailed")) },
+      );
+    } finally {
+      if (seq === sentSeqRef.current) setLoadingSent(false);
+    }
+  }, [currentSpaceId, errorMessage, forkHost, online, readerMembershipId, serverId, t, workspace]);
+
   const loadRemote = useCallback(async () => {
     if (!online || !forkHost) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const api = workspace().channelsApi(serverId);
-      const authorIds = activeServer.membershipId ? [activeServer.membershipId] : [];
-      const spaceId = spaces.available ? spaces.currentSpaceId : undefined;
-      const shouldLoadSent = section === "drafts" && draftsFilter === "sent" && authorIds.length > 0;
+    const shouldLoadSent = section === "drafts" && draftsFilter === "sent" && Boolean(readerMembershipId);
+    await Promise.allSettled([loadActivity(), loadSaved(), ...(shouldLoadSent ? [loadSent()] : [])]);
+  }, [draftsFilter, forkHost, loadActivity, loadSaved, loadSent, online, readerMembershipId, section]);
 
-      const [activityResult, savedResult, sentResult] = await Promise.allSettled([
-        api.workspaceActivity({ limit: 80 }),
-        api.workspaceSaved({ state: laterFilter, limit: 50 }),
-        shouldLoadSent
-          ? api.workspaceSearch({
-              query: "",
-              authorIds,
-              ...(spaceId ? { spaceId } : {}),
-              sort: "recent",
-              limit: 30,
-            })
-          : Promise.resolve(null),
-      ]);
-
-      if (activityResult.status === "fulfilled") {
-        setActivity(activityResult.value);
-        setFollowedOverrides({});
-      }
-      if (savedResult.status === "fulfilled") {
-        setSavedItems(savedResult.value.items);
-        if (laterFilter === "saved") setSavedOpenItems(savedResult.value.items);
-      }
-      if (sentResult.status === "fulfilled" && sentResult.value !== null) {
-        setSentHits(sentResult.value.hits);
-      }
-
-      if (activityResult.status === "rejected" && (section === "activity" || section === "threads")) {
-        setError(errorMessage(activityResult.reason, t("workspace.activity.loadFailed")));
-      } else if (savedResult.status === "rejected" && section === "later") {
-        setError(errorMessage(savedResult.reason, t("workspace.later.loadFailed")));
-      } else if (sentResult.status === "rejected" && section === "drafts" && draftsFilter === "sent") {
-        setError(errorMessage(sentResult.reason, t("workspace.drafts.sentFailed")));
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    activeServer.membershipId,
-    draftsFilter,
-    errorMessage,
-    forkHost,
-    laterFilter,
-    online,
-    section,
-    serverId,
-    spaces.available,
-    spaces.currentSpaceId,
-    t,
-    workspace,
-  ]);
+  // Only fetch activity/saved while Inbox is focused; do not refetch on space switches.
+  useEffect(() => {
+    if (!isFocused || !online || !forkHost) return;
+    void readRevision;
+    void loadActivity();
+  }, [forkHost, isFocused, loadActivity, online, readRevision]);
 
   useEffect(() => {
-    void loadRemote();
-  }, [loadRemote]);
+    if (!isFocused || !online || !forkHost) return;
+    void savedRevision;
+    void loadSaved();
+  }, [forkHost, isFocused, loadSaved, online, savedRevision]);
+
+  useEffect(() => {
+    if (!isFocused || !online || !forkHost) return;
+    if (section !== "drafts" || draftsFilter !== "sent" || !readerMembershipId) return;
+    void loadSent();
+  }, [draftsFilter, forkHost, isFocused, loadSent, online, readerMembershipId, section]);
 
   const markChannelRead = useCallback(
     async (channelId: string) => {
@@ -244,29 +372,55 @@ export function InboxTabScreen() {
     [serverId, workspace],
   );
 
+  const markThreadReadOptimistic = useCallback(
+    (channelId: string, threadRootId: string) => {
+      setActivityState((current) => {
+        if (current.serverId !== serverId || !current.data) return current;
+        return {
+          serverId,
+          data: {
+            ...current.data,
+            items: current.data.items.map((candidate) =>
+              candidate.channelId === channelId && candidate.threadRootId === threadRootId
+                ? { ...candidate, unread: false }
+                : candidate,
+            ),
+            threads: current.data.threads.map((thread) =>
+              thread.channelId === channelId && thread.rootId === threadRootId ? { ...thread, unreadCount: 0 } : thread,
+            ),
+          },
+        };
+      });
+      void markThreadRead(channelId, threadRootId).catch(() => undefined);
+    },
+    [markThreadRead, serverId],
+  );
+
   const markActivityItemReadOptimistic = useCallback(
     (item: WorkspaceActivityItem) => {
       if (!item.unread) return;
-      setActivity((current) =>
-        current
-          ? {
-              ...current,
-              items: current.items.map((candidate) =>
-                candidate.channelId === item.channelId &&
-                (item.threadRootId ? candidate.threadRootId === item.threadRootId : true)
-                  ? { ...candidate, unread: false }
-                  : candidate,
-              ),
-              threads: item.threadRootId
-                ? current.threads.map((thread) =>
-                    thread.channelId === item.channelId && thread.rootId === item.threadRootId
-                      ? { ...thread, unreadCount: 0 }
-                      : thread,
-                  )
-                : current.threads,
-            }
-          : current,
-      );
+      setActivityState((current) => {
+        if (current.serverId !== serverId || !current.data) return current;
+        return {
+          serverId,
+          data: {
+            ...current.data,
+            items: current.data.items.map((candidate) =>
+              candidate.channelId === item.channelId &&
+              (item.threadRootId ? candidate.threadRootId === item.threadRootId : true)
+                ? { ...candidate, unread: false }
+                : candidate,
+            ),
+            threads: item.threadRootId
+              ? current.data.threads.map((thread) =>
+                  thread.channelId === item.channelId && thread.rootId === item.threadRootId
+                    ? { ...thread, unreadCount: 0 }
+                    : thread,
+                )
+              : current.data.threads,
+          },
+        };
+      });
       if (item.threadRootId) {
         void markThreadRead(item.channelId, item.threadRootId).catch(() => undefined);
       } else {
@@ -282,7 +436,10 @@ export function InboxTabScreen() {
     (thread: WorkspaceThreadActivity, nextFollowed: boolean) => {
       const key = `${thread.channelId}:${thread.rootId}`;
       const previous = followedOverrides[key] ?? true;
-      setFollowedOverrides((current) => ({ ...current, [key]: nextFollowed }));
+      setFollowedOverridesState((current) => ({
+        serverId,
+        map: { ...(current.serverId === serverId ? current.map : {}), [key]: nextFollowed },
+      }));
       void haptics.selection();
       void workspace()
         .channelsApi(serverId)
@@ -293,10 +450,13 @@ export function InboxTabScreen() {
           followed: nextFollowed,
         })
         .then(() => {
-          void loadRemote();
+          void loadActivity();
         })
         .catch((cause: unknown) => {
-          setFollowedOverrides((current) => ({ ...current, [key]: previous }));
+          setFollowedOverridesState((current) => ({
+            serverId,
+            map: { ...(current.serverId === serverId ? current.map : {}), [key]: previous },
+          }));
           void haptics.notification("error");
           const text = currentText();
           showFailureAlert(
@@ -307,24 +467,35 @@ export function InboxTabScreen() {
           );
         });
     },
-    [followedOverrides, loadRemote, serverId, workspace],
+    [followedOverrides, loadActivity, serverId, workspace],
   );
 
   const handleSetSavedState = useCallback(
     (item: WorkspaceSavedItem, nextState: WorkspaceSavedState | null) => {
       void haptics.impact("soft");
+      const targetFilter = laterFilter;
       const previous = savedItems;
       const previousOpen = savedOpenItems;
-      setSavedItems((current) =>
-        current.filter(
-          (candidate) => !(candidate.channelId === item.channelId && candidate.messageId === item.messageId),
-        ),
+      setSavedState((current) =>
+        current.serverId === serverId && current.filter === targetFilter
+          ? {
+              serverId,
+              filter: targetFilter,
+              items: current.items.filter(
+                (candidate) => !(candidate.channelId === item.channelId && candidate.messageId === item.messageId),
+              ),
+            }
+          : current,
       );
-      setSavedOpenItems((current) => {
-        const without = current.filter(
+      setSavedOpenState((current) => {
+        if (current.serverId !== serverId) return current;
+        const without = current.items.filter(
           (candidate) => !(candidate.channelId === item.channelId && candidate.messageId === item.messageId),
         );
-        return nextState === "saved" ? [{ ...item, state: "saved" }, ...without] : without;
+        return {
+          serverId,
+          items: nextState === "saved" ? [{ ...item, state: "saved" }, ...without] : without,
+        };
       });
       void workspace()
         .channelsApi(serverId)
@@ -338,8 +509,10 @@ export function InboxTabScreen() {
           void haptics.notification("success");
         })
         .catch((cause: unknown) => {
-          setSavedItems(previous);
-          setSavedOpenItems(previousOpen);
+          if (activeServerIdRef.current === serverId) {
+            setSavedState({ serverId, filter: targetFilter, items: previous });
+            setSavedOpenState({ serverId, items: previousOpen });
+          }
           void haptics.notification("error");
           const text = currentText();
           showFailureAlert(
@@ -350,7 +523,7 @@ export function InboxTabScreen() {
           );
         });
     },
-    [savedItems, savedOpenItems, serverId, workspace],
+    [laterFilter, savedItems, savedOpenItems, serverId, workspace],
   );
 
   const unreadChannelsInSpace = useMemo(
@@ -360,9 +533,10 @@ export function InboxTabScreen() {
           !channel.archived &&
           channel.unreadCount > 0 &&
           !mutedSet.has(channel.id) &&
+          isChannelReader(channel, readerMembershipId) &&
           membership.channelInCurrent(channel.id),
       ),
-    [channelsState.channels, membership, mutedSet],
+    [channelsState.channels, membership, mutedSet, readerMembershipId],
   );
 
   const unreadAgentsInSpace = useMemo(
@@ -668,7 +842,7 @@ export function InboxTabScreen() {
             if (eventId !== "mark-read") return;
             void haptics.selection();
             void markThreadRead(thread.channelId, thread.rootId)
-              .then(() => loadRemote())
+              .then(() => loadActivity())
               .catch((cause: unknown) => {
                 const text = currentText();
                 showFailureAlert(
@@ -681,7 +855,7 @@ export function InboxTabScreen() {
           },
           onPress: () => {
             void haptics.impact("soft");
-            void markThreadRead(thread.channelId, thread.rootId).catch(() => undefined);
+            markThreadReadOptimistic(thread.channelId, thread.rootId);
             mobileWorkspaceFrecencyStore.record(thread.channelId);
             router.push({
               pathname: "/channel-thread/[channelId]",
@@ -731,15 +905,13 @@ export function InboxTabScreen() {
             else if (eventId === "unfollow") handleToggleFollowThread(thread, false);
             else if (eventId === "mark-read") {
               void haptics.selection();
-              void markThreadRead(thread.channelId, thread.rootId)
-                .then(() => loadRemote())
-                .catch(() => undefined);
+              markThreadReadOptimistic(thread.channelId, thread.rootId);
             }
           },
           onPress: () => {
             void haptics.impact("soft");
             if (thread.unreadCount > 0) {
-              void markThreadRead(thread.channelId, thread.rootId).catch(() => undefined);
+              markThreadReadOptimistic(thread.channelId, thread.rootId);
             }
             mobileWorkspaceFrecencyStore.record(thread.channelId);
             router.push({
@@ -907,42 +1079,50 @@ export function InboxTabScreen() {
         });
     }
 
-    // DMs
-    const dmChannels: InboxListEntry[] = channelsState.channels
-      .filter(
-        (channel) => !channel.archived && channelKind(channel) !== "channel" && membership.channelInCurrent(channel.id),
-      )
-      .map((channel) => {
-        const last = channel.lastMessage;
-        const preview = last
-          ? last.author?.id === activeServer.membershipId
-            ? t("workspace.dms.fromYou", { text: last.text })
-            : last.authorName
-              ? t("workspace.dms.fromName", { name: last.authorName, text: last.text })
-              : last.text
-          : t("mobile.channel.list.noMessages");
-        return {
-          id: `dm:${channel.id}`,
-          title: channel.name,
-          badge: channel.unreadCount > 0 ? t("workspace.unreads.count", { count: channel.unreadCount }) : undefined,
-          preview,
-          timeLabel: formatUpdatedAt(last?.at ?? channel.createdAt, format),
-          unread: channel.unreadCount > 0,
-          kind: "channel",
-          onPress: () => {
-            void haptics.impact("soft");
-            if (channelKind(channel) !== "channel") {
-              workspace().sidebarStore.reopenDm(serverId, channel.id);
-            }
-            mobileWorkspaceFrecencyStore.record(channel.id);
-            router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
-          },
-        };
+    // DMs — deduplicate sole-agent DM channels against the agent list and filter unjoined channels.
+    const isOwner = activeServer.role === "owner";
+    const agentsWithChannel = new Set<string>();
+    const dmChannels: InboxListEntry[] = [];
+    for (const channel of channelsState.channels) {
+      if (channel.archived || channelKind(channel) === "channel") continue;
+      if (!isChannelReader(channel, readerMembershipId)) continue;
+      if (!membership.channelInCurrent(channel.id)) continue;
+      const soleAgent = soleAgentOfChannel(channel, readerMembershipId);
+      if (soleAgent && isOwner && !channel.lastMessage) continue;
+      if (soleAgent) agentsWithChannel.add(soleAgent);
+      const last = channel.lastMessage;
+      const preview = last
+        ? last.author?.id === readerMembershipId
+          ? t("workspace.dms.fromYou", { text: last.text })
+          : last.authorName
+            ? t("workspace.dms.fromName", { name: last.authorName, text: last.text })
+            : last.text
+        : t("mobile.channel.list.noMessages");
+      dmChannels.push({
+        id: `dm:${channel.id}`,
+        title: channel.name,
+        badge: channel.unreadCount > 0 ? t("workspace.unreads.count", { count: channel.unreadCount }) : undefined,
+        preview,
+        timeLabel: formatUpdatedAt(last?.at ?? channel.createdAt, format),
+        unread: channel.unreadCount > 0,
+        kind: "channel",
+        onPress: () => {
+          void haptics.impact("soft");
+          workspace().sidebarStore.reopenDm(serverId, channel.id);
+          mobileWorkspaceFrecencyStore.record(channel.id);
+          router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+        },
       });
+    }
 
-    const agentDms: InboxListEntry[] = activeAgents
-      .filter((agent) => membership.agentInCurrent(agent.id))
-      .map((agent) => ({
+    const seenAgentIds = new Set<string>();
+    const agentDms: InboxListEntry[] = [];
+    for (const agent of activeAgents) {
+      if (agent.serverId !== serverId) continue;
+      if (seenAgentIds.has(agent.id) || agentsWithChannel.has(agent.id)) continue;
+      if (!membership.agentInCurrent(agent.id)) continue;
+      seenAgentIds.add(agent.id);
+      agentDms.push({
         id: `agent-dm:${agent.id}`,
         title: agent.name,
         preview: agent.preview,
@@ -958,12 +1138,13 @@ export function InboxTabScreen() {
           mobileWorkspaceFrecencyStore.record(conversationId);
           router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
         },
-      }));
+      });
+    }
 
     return [...agentDms, ...dmChannels];
   }, [
     activeAgents,
-    activeServer.membershipId,
+    activeServer.role,
     activity?.items,
     activity?.threads,
     activityFilter,
@@ -979,11 +1160,13 @@ export function InboxTabScreen() {
     handleSetSavedState,
     handleToggleFollowThread,
     laterFilter,
-    loadRemote,
+    loadActivity,
     markActivityItemReadOptimistic,
     markChannelRead,
     markThreadRead,
+    markThreadReadOptimistic,
     membership,
+    readerMembershipId,
     savedItems,
     section,
     sentHits,
@@ -1173,7 +1356,7 @@ export function InboxTabScreen() {
               >
                 <Typography.Paragraph
                   weight={active ? "semibold" : "medium"}
-                  style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                  style={{ ...typeScale.caption, ...(active ? { color: accentForeground } : undefined) }}
                 >
                   {sectionLabel(item)}
                 </Typography.Paragraph>
@@ -1185,7 +1368,10 @@ export function InboxTabScreen() {
                         : "min-w-4 items-center justify-center rounded-full bg-accent px-1.5 py-0.5"
                     }
                   >
-                    <Typography.Paragraph weight="semibold" style={{ fontSize: 10, lineHeight: 12, color: "#ffffff" }}>
+                    <Typography.Paragraph
+                      weight="semibold"
+                      style={{ fontSize: 10, lineHeight: 12, color: accentForeground }}
+                    >
                       {count > 99 ? "99+" : String(count)}
                     </Typography.Paragraph>
                   </View>

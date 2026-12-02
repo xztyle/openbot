@@ -12,12 +12,14 @@ import {
 } from "react";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { loadAnalyticsPreference } from "@/features/analytics/preference";
+import { forgetAppLockAndSignOut } from "@/features/app-lock/model/app-lock";
 import {
   logoutMobileSession,
   type MobileProfileChange,
   type MobileSession,
   MobileSessionExpiredError,
   readMobileSession,
+  registerMobileSessionExpiredHandler,
   retryMobileSessionRevocations,
   updateMobileProfile,
   validateMobileSession,
@@ -76,6 +78,19 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
       )
         setCurrentSession(null);
     },
+    [setCurrentSession],
+  );
+
+  useEffect(
+    () =>
+      registerMobileSessionExpiredHandler((expiredSession) => {
+        if (
+          sessionRef.current?.sessionToken === expiredSession.sessionToken &&
+          sessionRef.current?.apiUrl === expiredSession.apiUrl
+        ) {
+          setCurrentSession(null);
+        }
+      }),
     [setCurrentSession],
   );
 
@@ -138,6 +153,8 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     const current = sessionRef.current;
     if (!current) return;
     await mobileAnalytics.operation("account_sign_out", {}, () => logoutMobileSession(current));
+    // Clear App Lock PIN and config so the next account on this device does not inherit the old lock.
+    await forgetAppLockAndSignOut(async () => undefined);
     deleteAgentAvatars();
     // A signed-out phone has no Needs you items: their reminders go with the session.
     void cancelNeedsYouReminders().catch(() => undefined);

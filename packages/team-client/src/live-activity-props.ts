@@ -353,7 +353,6 @@ export function liveActivityButtons(presentation: DynamicIslandPresentation, t: 
     });
     const command = item.approval.command;
     const approvable =
-      !item.truncated &&
       item.approval.kind === "command" &&
       command !== null &&
       Array.from(command.replace(/\s+/gu, " ").trim()).length <= APPROVAL_COMMAND_LIMIT;

@@ -1014,9 +1014,10 @@ export class AttentionRegistry {
   }
 
   /**
-   * The approvals and browser takeovers that the snapshot's attention limit left out, whole, as the
-   * events that announced them. A Team client that connects after they were asked learns them only
-   * from the snapshot, so without these it showed the agent as waiting with no card to answer.
+   * The approvals and browser takeovers that the snapshot's attention limit left out, plus any
+   * approvals that the snapshot truncated, whole, as the events that announced them. A Team client
+   * that connects after they were asked learns them only from the snapshot, so without these it
+   * showed the agent as waiting with no card or only a truncated copy to answer.
    * Questions are not here: a client reads them from the agent's page.
    */
   attentionOverflowEvents(
@@ -1024,13 +1025,18 @@ export class AttentionRegistry {
   ): AgentEvent[] {
     const sent = snapshot ?? this.runtimeAttention();
     const key = (agentId: string, requestId: RequestId) => `${agentId}\n${String(requestId)}`;
-    const sentApprovals = new Set(sent.pendingApprovals.map((approval) => key(approval.agentId, approval.requestId)));
+    const sentCompleteApprovals = new Set(
+      sent.pendingApprovals
+        .filter((approval) => !approval.truncated)
+        .map((approval) => key(approval.agentId, approval.requestId)),
+    );
     const sentTakeovers = new Set(
       sent.pendingBrowserTakeovers.map((request) => key(request.agentId, request.requestId)),
     );
-    // A size cut can leave out a request that fits the count, so each request is checked by its key.
+    // A size cut can leave out a request that fits the count, or truncate an approval that stayed in
+    // the snapshot, so each pending approval is checked against complete snapshot entries by its key.
     const approvalEvents = [...this.#approvals.values()]
-      .filter(({ approval }) => !sentApprovals.has(key(approval.agentId, approval.requestId)))
+      .filter(({ approval }) => !sentCompleteApprovals.has(key(approval.agentId, approval.requestId)))
       .map((pending): AgentEvent => ({ type: "approval", approval: structuredClone(pending.approval) }));
     const takeoverEvents = [...this.#takeovers.values()]
       .filter(({ request }) => !sentTakeovers.has(key(request.agentId, request.requestId)))

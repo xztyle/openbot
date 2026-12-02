@@ -43,23 +43,35 @@ import Search from "lucide-react-native/icons/search";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  AppState,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  TextInput,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
-import { authenticateWithDevice } from "@/features/app-lock/model/device-unlock";
+import { checkDeviceUnlock } from "@/features/app-lock/model/app-lock";
 import { HeaderAddAction } from "@/features/servers/components/header-add-action";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -67,6 +79,53 @@ type VaultTab = "secrets" | "requests" | "trash";
 type ScopeFilter = "all" | "shared" | "space" | "agent";
 
 const REVEAL_SECONDS = 10;
+const CLIPBOARD_CLEAR_MS = 60_000;
+
+let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
+let clipboardAppStateSub: ReturnType<typeof AppState.addEventListener> | null = null;
+let pendingClipboardSecret: { value: string; expiresAt: number } | null = null;
+
+function clearScheduledClipboardSecret(): void {
+  if (clipboardClearTimer) {
+    clearTimeout(clipboardClearTimer);
+    clipboardClearTimer = null;
+  }
+  if (clipboardAppStateSub) {
+    clipboardAppStateSub.remove();
+    clipboardAppStateSub = null;
+  }
+  const entry = pendingClipboardSecret;
+  pendingClipboardSecret = null;
+  if (!entry) return;
+  void Clipboard.getStringAsync()
+    .then((current) => {
+      if (current === entry.value) return Clipboard.setStringAsync("");
+    })
+    .catch(() => undefined);
+}
+
+/**
+ * Copies a secret with platform-native privacy flags and automatic expiration after 60 seconds:
+ * - iOS: `localOnly` (blocks Universal Clipboard) + native `expiresAt`.
+ * - Android: `isSensitive` (blocks clipboard previews) + JS timer/foreground expiration fallback.
+ */
+async function copySecretToClipboard(value: string): Promise<void> {
+  const expiresAt = Date.now() + CLIPBOARD_CLEAR_MS;
+  await Clipboard.setStringAsync(value, {
+    android: { isSensitive: true },
+    ios: { localOnly: true, expiresAt: new Date(expiresAt) },
+  });
+  if (!isAndroid) return;
+  if (clipboardClearTimer) clearTimeout(clipboardClearTimer);
+  if (clipboardAppStateSub) clipboardAppStateSub.remove();
+  pendingClipboardSecret = { value, expiresAt };
+  clipboardClearTimer = setTimeout(clearScheduledClipboardSecret, CLIPBOARD_CLEAR_MS);
+  clipboardAppStateSub = AppState.addEventListener("change", (nextState) => {
+    if (nextState === "active" && pendingClipboardSecret && Date.now() >= pendingClipboardSecret.expiresAt) {
+      clearScheduledClipboardSecret();
+    }
+  });
+}
 
 const SCOPE_FILTER_LABELS = {
   all: "secrets.filter.all",
@@ -194,7 +253,6 @@ export function SecretsVaultScreen() {
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ serverId?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
   const servers = useMobileWorkspaceSelector((state) => state.servers);
@@ -203,7 +261,7 @@ export function SecretsVaultScreen() {
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
   const server = servers.find((item) => item.id === serverId) ?? activeServer;
   const online = showsOnline(server);
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isOwner = server.role === "owner";
   const isAdmin = canAdministerServer(server.role);
   const available = online && forkHost && isAdmin;
@@ -367,9 +425,14 @@ export function SecretsVaultScreen() {
   const filtersActive = search.trim() !== "" || scopeFilter !== "all" || folderFilter !== "";
 
   if (!available) {
+    const unavailableText = !online
+      ? t("mobile.server.unavailable")
+      : !forkHost
+        ? t("error.team.workspaceUnsupported")
+        : t("secrets.value.ownerOnly");
     return (
       <View className="flex-1 bg-background px-4 pt-6">
-        <Typography.Paragraph className="text-muted">{t("mobile.server.motion.unavailable")}</Typography.Paragraph>
+        <Typography.Paragraph className="text-muted">{unavailableText}</Typography.Paragraph>
       </View>
     );
   }
@@ -381,7 +444,7 @@ export function SecretsVaultScreen() {
   ];
 
   return (
-    <View className="flex-1 bg-background">
+    <KeyboardAvoidingView className="flex-1 bg-background" behavior={isIOS ? "padding" : undefined}>
       <HeaderAddAction label={t("secrets.new")} onPress={() => setCreateOpen(true)} />
 
       <ScrollView
@@ -687,7 +750,7 @@ export function SecretsVaultScreen() {
           onChanged={() => void loadOverview(true)}
         />
       ) : null}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -1042,6 +1105,14 @@ function CreateSecretModal({
     if (!visible) resetForm();
   }, [resetForm, visible]);
 
+  useEffect(() => {
+    if (!visible) return;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") setShowValue(false);
+    });
+    return () => subscription.remove();
+  }, [visible]);
+
   const scopeActions = useMemo<MenuAction[]>(() => {
     const items: MenuAction[] = [{ id: "shared", title: t("secrets.create.scopeShared") }];
     for (const space of spaces) {
@@ -1113,7 +1184,11 @@ function CreateSecretModal({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1 bg-background" style={{ paddingTop: insets.top > 0 ? 12 : 16 }}>
+      <KeyboardAvoidingView
+        className="flex-1 bg-background"
+        behavior={isIOS ? "padding" : "height"}
+        style={{ paddingTop: isAndroid ? insets.top + 12 : insets.top > 0 ? 12 : 16 }}
+      >
         <View className="flex-row items-center justify-between border-b border-grouped-border px-4 pb-3">
           <Button variant="ghost" size="sm" onPress={onClose}>
             <Button.Label>{t("common.cancel")}</Button.Label>
@@ -1319,7 +1394,7 @@ function CreateSecretModal({
             />
           </View>
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -1392,32 +1467,42 @@ function SecretDetailModal({
   }, []);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") clearRevealed();
+    });
     return () => {
+      subscription.remove();
       clearRevealed();
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     };
   }, [clearRevealed]);
 
-  const loadDetail = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const result = await callVault({ kind: "detail", scope, name });
-      if (result.kind === "detail") {
-        setDetail(result.detail);
-        const s = result.detail.secret;
-        setEditLabel(s.label ?? "");
-        setEditType(s.type);
-        setEditFolder(s.folder ?? "");
-        setEditTags(s.tags.join(", "));
-        setEditNote(s.note ?? "");
+  const loadDetail = useCallback(
+    async (options?: { preserveEdits?: boolean }) => {
+      const preserveEdits = options?.preserveEdits === true;
+      if (!preserveEdits) setLoading(true);
+      setLoadError(null);
+      try {
+        const result = await callVault({ kind: "detail", scope, name });
+        if (result.kind === "detail") {
+          setDetail(result.detail);
+          if (!preserveEdits) {
+            const s = result.detail.secret;
+            setEditLabel(s.label ?? "");
+            setEditType(s.type);
+            setEditFolder(s.folder ?? "");
+            setEditTags(s.tags.join(", "));
+            setEditNote(s.note ?? "");
+          }
+        }
+      } catch (caught: unknown) {
+        if (!preserveEdits) setLoadError(errorMessage(caught, t("secrets.detail.loadFailed")));
+      } finally {
+        if (!preserveEdits) setLoading(false);
       }
-    } catch (caught: unknown) {
-      setLoadError(errorMessage(caught, t("secrets.detail.loadFailed")));
-    } finally {
-      setLoading(false);
-    }
-  }, [callVault, errorMessage, name, scope, t]);
+    },
+    [callVault, errorMessage, name, scope, t],
+  );
 
   useEffect(() => {
     void loadDetail();
@@ -1431,11 +1516,11 @@ function SecretDetailModal({
 
   /**
    * Biometric/passcode verification gate required before EVERY Reveal or Copy operation.
-   * Uses `expo-local-authentication` (`LocalAuthentication.authenticateAsync`) via `authenticateWithDevice`.
+   * Uses `checkDeviceUnlock` from App Lock so Face ID / Touch ID transitions do not trigger lockout.
    */
   const requireDeviceAuth = useCallback(
     async (promptMessage: string): Promise<boolean> => {
-      const result = await authenticateWithDevice(promptMessage, currentText().t("common.cancel"));
+      const result = await checkDeviceUnlock(promptMessage, currentText().t("common.cancel"));
       if (result === "success") return true;
       if (result === "cancel") return false;
       void haptics.notification("error");
@@ -1481,7 +1566,7 @@ function SecretDetailModal({
           });
         }, 1000);
         void haptics.notification("success");
-        void loadDetail();
+        void loadDetail({ preserveEdits: true });
       } catch (caught: unknown) {
         void haptics.notification("error");
         setActionError(errorMessage(caught, t("secrets.failed")));
@@ -1509,12 +1594,12 @@ function SecretDetailModal({
           ...(version !== undefined ? { version } : {}),
         });
         if (result.kind !== "value") return;
-        await Clipboard.setStringAsync(result.value);
+        await copySecretToClipboard(result.value);
         setCopiedBanner(true);
         if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = setTimeout(() => setCopiedBanner(false), 2500);
         void haptics.notification("success");
-        void loadDetail();
+        void loadDetail({ preserveEdits: true });
       } catch (caught: unknown) {
         void haptics.notification("error");
         setActionError(errorMessage(caught, t("secrets.failed")));
@@ -1536,7 +1621,7 @@ function SecretDetailModal({
       clearRevealed();
       void haptics.notification("success");
       onChanged();
-      await loadDetail();
+      await loadDetail({ preserveEdits: true });
     } catch (caught: unknown) {
       void haptics.notification("error");
       setActionError(errorMessage(caught, t("secrets.failed")));
@@ -1589,7 +1674,7 @@ function SecretDetailModal({
       await callVault({ kind: "update", scope, name, access: nextAccess });
       void haptics.notification("success");
       onChanged();
-      await loadDetail();
+      await loadDetail({ preserveEdits: true });
     } catch (caught: unknown) {
       void haptics.notification("error");
       setActionError(errorMessage(caught, t("secrets.failed")));
@@ -1612,7 +1697,7 @@ function SecretDetailModal({
               clearRevealed();
               void haptics.notification("success");
               onChanged();
-              await loadDetail();
+              await loadDetail({ preserveEdits: true });
             })
             .catch((caught: unknown) => {
               void haptics.notification("error");
@@ -1699,7 +1784,11 @@ function SecretDetailModal({
 
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
-      <View className="flex-1 bg-background" style={{ paddingTop: insets.top > 0 ? 12 : 16 }}>
+      <KeyboardAvoidingView
+        className="flex-1 bg-background"
+        behavior={isIOS ? "padding" : "height"}
+        style={{ paddingTop: isAndroid ? insets.top + 12 : insets.top > 0 ? 12 : 16 }}
+      >
         <View className="flex-row items-center justify-between border-b border-grouped-border px-4 pb-3">
           <Button variant="ghost" size="sm" onPress={handleClose}>
             <Button.Label>{t("secrets.detail.close")}</Button.Label>
@@ -2241,7 +2330,7 @@ function SecretDetailModal({
             </>
           ) : null}
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

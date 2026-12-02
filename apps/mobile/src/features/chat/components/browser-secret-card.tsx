@@ -7,7 +7,7 @@ import Globe from "lucide-react-native/icons/globe";
 import KeyRound from "lucide-react-native/icons/key-round";
 import LogIn from "lucide-react-native/icons/log-in";
 import X from "lucide-react-native/icons/x";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Pressable, TextInput, View, type ViewStyle } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { browserTabHost } from "@/features/browser/model/browser-tabs";
@@ -100,18 +100,25 @@ export function BrowserTakeoverCard({
   const [warningText] = useCSSVariable(["--openbot-warning-text"]);
   const tab = useAgentBrowserTab(serverId, request.agentId, request.tabId, request.threadId);
   const [pending, setPending] = useState(false);
+  const [submittedRequestId, setSubmittedRequestId] = useState<string | number | null>(null);
   const [error, setError] = useState(false);
+  const busyRef = useRef(false);
+  const submitted = submittedRequestId === request.requestId;
+  const locked = pending || submitted;
   const finish = async (decision: "complete" | "cancel") => {
-    if (pending) return;
+    if (locked || busyRef.current) return;
+    busyRef.current = true;
     setPending(true);
     setError(false);
     try {
       await respondToTakeover(decision);
+      setSubmittedRequestId(request.requestId);
       void haptics.notification("success");
     } catch {
       void haptics.notification("error");
       setError(true);
     } finally {
+      busyRef.current = false;
       setPending(false);
     }
   };
@@ -137,7 +144,7 @@ export function BrowserTakeoverCard({
       }
       title={title}
       body={body}
-      busy={pending}
+      busy={locked}
       onCancel={() => void finish("cancel")}
     >
       <View className="flex-row gap-2">
@@ -145,7 +152,7 @@ export function BrowserTakeoverCard({
           <Button
             size="sm"
             className="flex-1 bg-action"
-            isDisabled={pending}
+            isDisabled={locked}
             onPress={() => {
               void haptics.impact("soft");
               openBrowser();
@@ -158,7 +165,7 @@ export function BrowserTakeoverCard({
           size="sm"
           variant={openBrowser ? "ghost" : "primary"}
           className={openBrowser ? "flex-1" : "flex-1 bg-action"}
-          isDisabled={pending}
+          isDisabled={locked}
           onPress={() => void finish("complete")}
         >
           <Button.Label className={openBrowser ? undefined : "text-action-foreground"}>
@@ -213,7 +220,19 @@ export function BrowserSecretComposer({
   const { t } = useText();
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
+  const [submittedRequestId, setSubmittedRequestId] = useState<string | number | null>(null);
   const [error, setError] = useState(false);
+  const busyRef = useRef(false);
+  const prevRequestIdRef = useRef(request.requestId);
+  useEffect(() => {
+    if (prevRequestIdRef.current !== request.requestId) {
+      prevRequestIdRef.current = request.requestId;
+      setValue("");
+      setError(false);
+    }
+  }, [request.requestId]);
+  const submitted = submittedRequestId === request.requestId;
+  const locked = pending || submitted;
   const password = request.secret?.method === "password";
   const digits = request.secret?.digits ?? 6;
   const title = password
@@ -221,23 +240,26 @@ export function BrowserSecretComposer({
     : request.secret?.method === "authenticator"
       ? t("mobile.chat.browserSecret.authenticatorCode")
       : t("mobile.chat.browserSecret.oneTimeCode");
-  const ready = !pending && (password ? Boolean(value) : value.length === digits);
+  const ready = !locked && (password ? Boolean(value) : value.length === digits);
   const send = async (decision: "submit" | "cancel" | "takeover") => {
-    if (pending) return;
+    if (locked || busyRef.current) return;
+    busyRef.current = true;
     setPending(true);
     setError(false);
     const identity = { agentId: request.agentId, requestId: request.requestId };
     const input: RespondToBrowserSecretInput =
       decision === "submit" ? { ...identity, decision, secret: value } : { ...identity, decision };
-    setValue("");
     try {
       await respond(input);
+      setSubmittedRequestId(request.requestId);
+      setValue("");
       void haptics.notification("success");
     } catch {
       void haptics.notification("error");
       setError(true);
     } finally {
       if (input.decision === "submit") input.secret = "";
+      busyRef.current = false;
       setPending(false);
     }
   };
@@ -247,14 +269,14 @@ export function BrowserSecretComposer({
         icon={<KeyRound color={String(muted)} size={14} strokeWidth={2.2} />}
         title={title}
         body={t("mobile.chat.browserSecret.submitOnce", { origin: request.secret?.origin ?? "" })}
-        busy={pending}
+        busy={locked}
         onCancel={() => void send("cancel")}
       >
         <Button
           size="sm"
           variant="ghost"
           className="self-start px-0"
-          isDisabled={pending}
+          isDisabled={locked}
           onPress={() => void send("takeover")}
         >
           <Button.Label className="text-text-secondary">{t("mobile.chat.browserSecret.takeOver")}</Button.Label>
@@ -296,7 +318,7 @@ export function BrowserSecretComposer({
             autoComplete={password ? "off" : "one-time-code"}
             maxLength={password ? 4096 : digits}
             value={value}
-            editable={!pending}
+            editable={!locked}
             returnKeyType="send"
             onSubmitEditing={() => {
               if (ready) void send("submit");
@@ -306,13 +328,13 @@ export function BrowserSecretComposer({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("mobile.chat.browserSecret.submit")}
-            accessibilityState={{ disabled: !ready, busy: pending }}
+            accessibilityState={{ disabled: !ready, busy: locked }}
             disabled={!ready}
             className="size-10 items-center justify-center rounded-full"
             style={{ backgroundColor: ready ? action : "transparent" }}
             onPress={() => void send("submit")}
           >
-            {pending ? (
+            {locked ? (
               <Spinner size="sm" color={String(foreground)} />
             ) : (
               <ArrowUp color={String(ready ? actionForeground : muted)} size={21} strokeWidth={2.2} />

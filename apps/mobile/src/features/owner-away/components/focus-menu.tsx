@@ -15,7 +15,7 @@ import { typeScale } from "@/shared/lib/type-scale";
 interface FocusMenuProps {
   serverId: string;
   ownerAway: OwnerAwayHandle;
-  /** Compact header pill (icon only unless quiet/focus is active). Defaults to `true`. */
+  /** Compact header icon button (stays icon-only with an active accent indicator). Defaults to `true`. */
   compact?: boolean;
 }
 
@@ -77,7 +77,7 @@ export function FocusMenu({ serverId, ownerAway, compact = true }: FocusMenuProp
       });
   };
 
-  const showText = !compact || Boolean(quiet);
+  const showText = !compact;
 
   return (
     <MenuView
@@ -92,10 +92,13 @@ export function FocusMenu({ serverId, ownerAway, compact = true }: FocusMenuProp
         className={
           showText
             ? "min-h-10 flex-row items-center gap-1.5 rounded-full bg-control/80 px-3 py-1.5"
-            : "size-10 items-center justify-center rounded-full bg-control/80"
+            : quiet
+              ? "relative size-10 items-center justify-center rounded-full border border-accent/60 bg-accent/15"
+              : "size-10 items-center justify-center rounded-full bg-control/80"
         }
       >
         <Moon size={17} color={quiet ? accentColor : iconColor} strokeWidth={2} />
+        {!showText && quiet ? <View className="absolute top-1.5 right-1.5 size-2 rounded-full bg-accent" /> : null}
         {showText ? (
           <Typography.Paragraph
             weight="medium"

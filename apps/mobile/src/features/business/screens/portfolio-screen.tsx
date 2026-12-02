@@ -1,3 +1,4 @@
+import { canAdministerServer } from "@openbot/contracts/ipc";
 import type {
   AgentQuality,
   QualityPage,
@@ -21,15 +22,17 @@ import ShieldCheck from "lucide-react-native/icons/shield-check";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Square from "lucide-react-native/icons/square";
 import Star from "lucide-react-native/icons/star";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useUniwind } from "uniwind";
+import { useUniwind, withUniwind } from "uniwind";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -37,6 +40,8 @@ import { showsOnline } from "@/features/workspace/model/server-status";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+
+const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
 
 const PERIOD_DAYS = [7, 30, 90] as const;
 
@@ -87,8 +92,11 @@ export function PortfolioScreen() {
   const agents = useMobileWorkspaceSelector((state) => state.agents);
 
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
-  const server = servers.find((item) => item.id === serverId) ?? activeServer;
-  const online = showsOnline(server);
+  const server = servers.find((item) => item.id === serverId);
+  const online = Boolean(server && showsOnline(server));
+  const forkHost = useIsForkHost(serverId);
+  const isAdmin = Boolean(server && canAdministerServer(server.role));
+  const canAccess = online && forkHost && isAdmin;
 
   const spaces = useServerSpaces(serverId);
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
@@ -96,9 +104,10 @@ export function PortfolioScreen() {
 
   const calls = useMemo(() => hostPortfolioCalls(() => actions.teamApi(serverId)), [actions, serverId]);
 
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
+  const accentFgColor = String(accentForeground);
   const dark = isDarkTheme(theme);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
@@ -157,23 +166,32 @@ export function PortfolioScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const daysRef = useRef(days);
+  daysRef.current = days;
+  const loadSeqRef = useRef(0);
+  const valueSeqRef = useRef(0);
+
   const loadAll = useCallback(
-    async (targetDays = days) => {
-      if (!online) {
+    async (targetDays?: number) => {
+      if (!canAccess) {
         setLoading(false);
         return;
       }
+      const seq = ++loadSeqRef.current;
+      const valSeq = ++valueSeqRef.current;
+      const resolvedDays = targetDays ?? daysRef.current;
       setLoadError(null);
       const [valueRes, realityRes, qualityRes, templatesRes] = await Promise.allSettled([
-        calls.value(targetDays),
+        calls.value(resolvedDays),
         calls.reality({ spaceId: currentSpaceId }),
         calls.quality(),
         calls.templates(),
       ]);
+      if (seq !== loadSeqRef.current) return;
 
       let anySucceeded = false;
       if (valueRes.status === "fulfilled") {
-        setValueReport(valueRes.value);
+        if (valSeq === valueSeqRef.current) setValueReport(valueRes.value);
         anySucceeded = true;
       }
       if (realityRes.status === "fulfilled") {
@@ -198,35 +216,56 @@ export function PortfolioScreen() {
       }
       setLoading(false);
     },
-    [calls, currentSpaceId, days, errorMessage, online, t],
+    [calls, canAccess, currentSpaceId, errorMessage, t],
   );
+
+  // Reset server-scoped state when switching servers.
+  useEffect(() => {
+    void serverId;
+    loadSeqRef.current += 1;
+    valueSeqRef.current += 1;
+    setValueReport(null);
+    setRealityPage(null);
+    setQualityPage(null);
+    setStarters([]);
+    setImports([]);
+    setLatestSuiteRuns({});
+    setLoadError(null);
+    setLoading(canAccess);
+  }, [canAccess, serverId]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
   const onRefresh = useCallback(async () => {
-    if (!online) return;
+    if (!canAccess) return;
     setRefreshing(true);
     try {
-      await loadAll(days);
+      await loadAll(daysRef.current);
     } finally {
       setRefreshing(false);
     }
-  }, [days, loadAll, online]);
+  }, [canAccess, loadAll]);
 
   const changeDays = useCallback(
     async (nextDays: number) => {
+      if (nextDays === daysRef.current) return;
       void haptics.selection();
       setDays(nextDays);
-      if (!online) return;
+      daysRef.current = nextDays;
+      if (!canAccess) return;
+      const valSeq = ++valueSeqRef.current;
       try {
-        setValueReport(await calls.value(nextDays));
+        const next = await calls.value(nextDays);
+        if (valSeq === valueSeqRef.current) setValueReport(next);
       } catch (failure) {
-        Alert.alert(t("portfolio.title"), errorMessage(failure, t("portfolio.loadFailed")));
+        if (valSeq === valueSeqRef.current) {
+          Alert.alert(t("portfolio.title"), errorMessage(failure, t("portfolio.loadFailed")));
+        }
       }
     },
-    [calls, errorMessage, online, t],
+    [calls, canAccess, errorMessage, t],
   );
 
   const submitRating = useCallback(async () => {
@@ -396,17 +435,37 @@ export function PortfolioScreen() {
     return map;
   }, [qualityPage?.agents]);
 
+  const unavailableMessage = !server
+    ? t("mobile.server.unavailable")
+    : !online
+      ? t("mobile.browser.status.offline")
+      : !forkHost
+        ? t("error.team.workspaceUnsupported")
+        : !isAdmin
+          ? t("error.team.adminRequired")
+          : null;
+
   return (
     <View className="flex-1 bg-background">
-      <ScrollView
+      <StyledKeyboardAwareScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-5 px-4 pt-3"
         contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+        bottomOffset={24}
+        refreshControl={
+          canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+        }
       >
-        {loading ? (
+        {unavailableMessage ? (
+          <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+              {unavailableMessage}
+            </Typography.Paragraph>
+          </View>
+        ) : loading ? (
           <View className="items-center justify-center py-12">
             <ActivityIndicator />
           </View>
@@ -720,7 +779,7 @@ export function PortfolioScreen() {
                   isDisabled={runningReality || !online}
                   onPress={() => void runRealityNow()}
                 >
-                  <Play size={14} color={fgColor} strokeWidth={2} />
+                  <Play size={14} color={accentFgColor} strokeWidth={2} />
                   <Button.Label>
                     {runningReality ? t("portfolio.reality.running") : t("portfolio.reality.run")}
                   </Button.Label>
@@ -989,7 +1048,7 @@ export function PortfolioScreen() {
                               isDisabled={templateBusyId !== null || !online}
                               onPress={() => decideTemplateImport(record, "build")}
                             >
-                              <Play size={12} color={fgColor} strokeWidth={2} />
+                              <Play size={12} color={accentFgColor} strokeWidth={2} />
                               <Button.Label>{busy ? t("common.loading") : t("portfolio.templates.build")}</Button.Label>
                             </Button>
                             <Button
@@ -1049,7 +1108,7 @@ export function PortfolioScreen() {
             </View>
           </>
         )}
-      </ScrollView>
+      </StyledKeyboardAwareScrollView>
     </View>
   );
 }

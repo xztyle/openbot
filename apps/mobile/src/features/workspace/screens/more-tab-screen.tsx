@@ -1,3 +1,4 @@
+import { canAdministerServer } from "@openbot/contracts/ipc";
 import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -58,6 +59,7 @@ export function MoreTabScreen() {
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
+  const isAdmin = canAdministerServer(activeServer.role);
   const tasksSupported = canUseTasks(serverId);
   const statusText = serverStatusLabel(activeServer, t);
   const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];
@@ -112,12 +114,14 @@ export function MoreTabScreen() {
 
         {forkHost ? (
           <SettingsSection title={t("workspace.phone.agentViews")}>
-            <SettingsRow
-              leading={<CircleDollarSign size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/money", params: { serverId } })}
-            >
-              <Typography.Paragraph>{t("workspace.view.money")}</Typography.Paragraph>
-            </SettingsRow>
+            {isAdmin ? (
+              <SettingsRow
+                leading={<CircleDollarSign size={19} color={muted} strokeWidth={1.8} />}
+                onPress={() => router.push({ pathname: "/business/money", params: { serverId } })}
+              >
+                <Typography.Paragraph>{t("workspace.view.money")}</Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
             <SettingsRow
               leading={<RefreshCw size={19} color={muted} strokeWidth={1.8} />}
               onPress={() => router.push({ pathname: "/business/loops", params: { serverId } })}
@@ -139,18 +143,22 @@ export function MoreTabScreen() {
             >
               <Typography.Paragraph>{t("workspace.view.org")}</Typography.Paragraph>
             </SettingsRow>
-            <SettingsRow
-              leading={<ClipboardCheck size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/reviews", params: { serverId } })}
-            >
-              <Typography.Paragraph>{t("efficiency.view.weekly")}</Typography.Paragraph>
-            </SettingsRow>
-            <SettingsRow
-              leading={<BookOpen size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/knowledge", params: { serverId } })}
-            >
-              <Typography.Paragraph>{t("workspace.knowledge.title")}</Typography.Paragraph>
-            </SettingsRow>
+            {isAdmin ? (
+              <>
+                <SettingsRow
+                  leading={<ClipboardCheck size={19} color={muted} strokeWidth={1.8} />}
+                  onPress={() => router.push({ pathname: "/business/reviews", params: { serverId } })}
+                >
+                  <Typography.Paragraph>{t("efficiency.view.weekly")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow
+                  leading={<BookOpen size={19} color={muted} strokeWidth={1.8} />}
+                  onPress={() => router.push({ pathname: "/business/knowledge", params: { serverId } })}
+                >
+                  <Typography.Paragraph>{t("workspace.knowledge.title")}</Typography.Paragraph>
+                </SettingsRow>
+              </>
+            ) : null}
             <SettingsRow
               leading={<FileStack size={19} color={muted} strokeWidth={1.8} />}
               onPress={() => router.push({ pathname: "/business/artifacts", params: { serverId } })}
@@ -163,18 +171,22 @@ export function MoreTabScreen() {
             >
               <Typography.Paragraph>{t("workspace.view.agents")}</Typography.Paragraph>
             </SettingsRow>
-            <SettingsRow
-              leading={<Briefcase size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/portfolio", params: { serverId } })}
-            >
-              <Typography.Paragraph>{t("portfolio.title")}</Typography.Paragraph>
-            </SettingsRow>
-            <SettingsRow
-              leading={<ShieldCheck size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/trust", params: { serverId } })}
-            >
-              <Typography.Paragraph>{t("trust.title")}</Typography.Paragraph>
-            </SettingsRow>
+            {isAdmin ? (
+              <>
+                <SettingsRow
+                  leading={<Briefcase size={19} color={muted} strokeWidth={1.8} />}
+                  onPress={() => router.push({ pathname: "/business/portfolio", params: { serverId } })}
+                >
+                  <Typography.Paragraph>{t("portfolio.title")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow
+                  leading={<ShieldCheck size={19} color={muted} strokeWidth={1.8} />}
+                  onPress={() => router.push({ pathname: "/business/trust", params: { serverId } })}
+                >
+                  <Typography.Paragraph>{t("trust.title")}</Typography.Paragraph>
+                </SettingsRow>
+              </>
+            ) : null}
             <SettingsRow
               leading={<ShieldAlert size={19} color={muted} strokeWidth={1.8} />}
               onPress={() => router.push({ pathname: "/business/untrusted", params: { serverId } })}

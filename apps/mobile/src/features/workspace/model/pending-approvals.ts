@@ -14,7 +14,19 @@ function sameRequest(left: string | number, right: string | number) {
   return String(left) === String(right);
 }
 
-/** True when the phone shows less than the host asks about, so it must not offer Allow. */
+function sameScopedRequest(
+  item: Pick<PendingApproval, "agentId" | "requestId">,
+  requestId: string | number,
+  agentId?: string,
+) {
+  return sameRequest(item.requestId, requestId) && (!agentId || item.agentId === agentId);
+}
+
+function approvalKey(agentId: string, requestId: string | number) {
+  return `${agentId}\n${String(requestId)}`;
+}
+
+/** True when the snapshot cut part of the request text. */
 export function approvalIsPartial(approval: PendingApproval): boolean {
   return "truncated" in approval && approval.truncated;
 }
@@ -53,8 +65,16 @@ export function reducePendingApprovals(
 ): readonly PendingApproval[] {
   switch (event.type) {
     case "runtime-snapshot": {
+      const completeInSnapshot = new Set(
+        event.snapshot.pendingApprovals
+          .filter((approval) => !approval.truncated)
+          .map((approval) => approvalKey(approval.agentId, approval.requestId)),
+      );
+      const base = current.filter(
+        (item) => !approvalIsPartial(item) || !completeInSnapshot.has(approvalKey(item.agentId, item.requestId)),
+      );
       const next = reconcilePendingRequests<PendingApproval>(
-        current,
+        base,
         event.snapshot.pendingApprovals.map((approval) =>
           approval.truncated ? (current.find((item) => isWholeCopyOf(item, approval)) ?? approval) : approval,
         ),
@@ -63,9 +83,12 @@ export function reducePendingApprovals(
       return next.length === current.length && next.every((item, index) => item === current[index]) ? current : next;
     }
     case "approval":
-      return [...current.filter((item) => !sameRequest(item.requestId, event.approval.requestId)), event.approval];
+      return [
+        ...current.filter((item) => !sameScopedRequest(item, event.approval.requestId, event.approval.agentId)),
+        event.approval,
+      ];
     case "agent-input-resolved":
-      return event.kind === "approval" ? withoutRequest(current, event.requestId) : current;
+      return event.kind === "approval" ? withoutRequest(current, event.requestId, event.agentId) : current;
     case "turn-completed": {
       const next = current.filter((item) => item.agentId !== event.agentId || item.turnId !== event.turnId);
       return next.length === current.length ? current : next;
@@ -75,8 +98,8 @@ export function reducePendingApprovals(
   }
 }
 
-function withoutRequest(current: readonly PendingApproval[], requestId: string | number) {
-  const next = current.filter((item) => !sameRequest(item.requestId, requestId));
+function withoutRequest(current: readonly PendingApproval[], requestId: string | number, agentId?: string) {
+  const next = current.filter((item) => !sameScopedRequest(item, requestId, agentId));
   return next.length === current.length ? current : next;
 }
 
@@ -85,9 +108,10 @@ export function dropApproval(
   byServer: Record<string, readonly PendingApproval[]>,
   serverId: string,
   requestId: string | number,
+  agentId?: string,
 ): Record<string, readonly PendingApproval[]> {
   const current = byServer[serverId];
   if (!current) return byServer;
-  const next = withoutRequest(current, requestId);
+  const next = withoutRequest(current, requestId, agentId);
   return next === current ? byServer : { ...byServer, [serverId]: next };
 }

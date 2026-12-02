@@ -173,8 +173,9 @@ async function download(folder: Directory, image: LinkedImage): Promise<SharedFi
 }
 
 /**
- * Reads the waiting share, moves its files into a folder of this share, and clears it, so a later
- * launch does not open it again. The folder of an earlier share goes first: its receiver has read it.
+ * Reads the waiting share, moves its files into a unique folder for this share, and clears the
+ * native share store so a later launch does not open it again. Earlier share folders stay in cache
+ * so unsent attachments waiting in a composer are not deleted.
  */
 export async function takeIncomingShare(): Promise<IncomingShare> {
   const payloads = sharedPayloads();
@@ -183,7 +184,6 @@ export async function takeIncomingShare(): Promise<IncomingShare> {
   const images = await linkedImages(payloads);
   clearShare();
   const root = new Directory(Paths.cache, SHARE_FOLDER);
-  if (root.exists) root.delete();
   const folder = new Directory(root, Crypto.randomUUID());
   folder.create({ intermediates: true });
   const files: SharedFile[] = [];

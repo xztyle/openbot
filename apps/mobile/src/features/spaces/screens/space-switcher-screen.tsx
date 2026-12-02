@@ -11,9 +11,11 @@ import { Alert, View } from "react-native";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { isSoleAgentDmChannel } from "@/features/channels/model/channel-reader";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
+import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -47,10 +49,9 @@ export function SpaceSwitcherScreen() {
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const openChannels = useMemo(
-    () => channelsState.channels.filter((channel) => !channel.archived),
+    () => channelsState.channels.filter((channel) => !channel.archived && !isSoleAgentDmChannel(channel)),
     [channelsState.channels],
   );
-  const controller = workspace().spacesStore.controller(serverId);
 
   const spaceStats = useMemo(() => {
     const map = new Map<string, { agents: number; sleeping: number; channels: number }>();
@@ -58,7 +59,7 @@ export function SpaceSwitcherScreen() {
       map.set(space.id, { agents: 0, sleeping: 0, channels: 0 });
     }
     for (const agent of serverAgents) {
-      const spaceId = controller.agentSpace(agent.id);
+      const spaceId = agentSpaceFromSnapshot(spaces, agent.id);
       const entry = map.get(spaceId);
       if (entry) {
         entry.agents += 1;
@@ -66,12 +67,12 @@ export function SpaceSwitcherScreen() {
       }
     }
     for (const channel of openChannels) {
-      const spaceId = controller.channelSpace(channel.id);
+      const spaceId = channelSpaceFromSnapshot(spaces, channel.id);
       const entry = map.get(spaceId);
       if (entry) entry.channels += 1;
     }
     return map;
-  }, [controller, openChannels, serverAgents, spaces.data.spaces]);
+  }, [openChannels, serverAgents, spaces]);
 
   const handleSelectSpace = useCallback(
     (spaceId: string) => {
@@ -271,7 +272,8 @@ export function SpaceSwitcherScreen() {
                     <View className="min-w-5 items-center justify-center rounded-full bg-accent px-1.5 py-0.5">
                       <Typography.Paragraph
                         weight="semibold"
-                        style={{ fontSize: 11, lineHeight: 13, color: "#ffffff" }}
+                        className="text-accent-foreground"
+                        style={{ fontSize: 11, lineHeight: 13 }}
                       >
                         {summary.mentions > 99 ? "99+" : String(summary.mentions)}
                       </Typography.Paragraph>

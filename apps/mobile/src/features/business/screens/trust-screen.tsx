@@ -11,6 +11,7 @@ import {
   type GuardrailsView,
   type SubscriptionWindowMeter,
 } from "@openbot/contracts/guardrails";
+import { canAdministerServer } from "@openbot/contracts/ipc";
 import {
   resolveTrustRule,
   TRUST_ACTIONS,
@@ -45,10 +46,12 @@ import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Share,
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -61,6 +64,10 @@ import { typeScale } from "@/shared/lib/type-scale";
 type TrustTab = "permissions" | "audit" | "guardrails" | "failover";
 
 const AUDIT_PAGE_SIZE = 100;
+
+function isTrustTab(value: string | undefined): value is TrustTab {
+  return value === "permissions" || value === "audit" || value === "guardrails" || value === "failover";
+}
 
 const ACTION_LABEL = {
   pay: "trust.action.pay",
@@ -168,22 +175,27 @@ export function TrustScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ serverId?: string }>();
+  const params = useLocalSearchParams<{ serverId?: string; tab?: string }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
   const servers = useMobileWorkspaceSelector((state) => state.servers);
   const agents = useMobileWorkspaceSelector((state) => state.agents);
 
-  const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
-  const server = servers.find((item) => item.id === serverId) ?? activeServer;
-  const online = showsOnline(server);
+  const serverId = (Array.isArray(params.serverId) ? params.serverId[0] : params.serverId) || activeServer.id;
+  const paramTab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
+  const server = servers.find((item) => item.id === serverId);
+  const online = Boolean(server && showsOnline(server));
+  const forkHost = useIsForkHost(serverId);
+  const isAdmin = Boolean(server && canAdministerServer(server.role));
+  const canAccess = online && forkHost && isAdmin;
 
   const spaces = useServerSpaces(serverId);
   const calls = useMemo(() => hostTrustCalls(() => actions.teamApi(serverId)), [actions, serverId]);
 
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
+  const accentFgColor = String(accentForeground);
   const colorScheme = isDarkTheme(theme) ? "dark" : "light";
 
   const serverAgents = useMemo(
@@ -201,7 +213,10 @@ export function TrustScreen() {
     [actions.spacesStore, serverId],
   );
 
-  const [tab, setTab] = useState<TrustTab>("permissions");
+  const [tab, setTab] = useState<TrustTab>(() => (isTrustTab(paramTab) ? paramTab : "permissions"));
+  useEffect(() => {
+    if (isTrustTab(paramTab)) setTab(paramTab);
+  }, [paramTab]);
   const [refreshing, setRefreshing] = useState(false);
 
   // --- Permissions state ---
@@ -210,16 +225,19 @@ export function TrustScreen() {
   const [policyError, setPolicyError] = useState<string | null>(null);
   const [policyLoading, setPolicyLoading] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const policyRunRef = useRef(0);
 
   const effectiveAgentId =
     selectedAgentId && agentsById.has(selectedAgentId) ? selectedAgentId : (serverAgents[0]?.id ?? "");
 
   const loadPolicy = useCallback(async () => {
-    if (!online) return;
+    if (!canAccess) return;
+    const run = ++policyRunRef.current;
     setPolicyLoading(true);
     setPolicyError(null);
     try {
       const [nextPolicy, nextApprovals] = await Promise.allSettled([calls.policy(), calls.approvals()]);
+      if (run !== policyRunRef.current) return;
       if (nextPolicy.status === "fulfilled") {
         setPolicyView(nextPolicy.value);
       } else {
@@ -232,9 +250,9 @@ export function TrustScreen() {
         });
       }
     } finally {
-      setPolicyLoading(false);
+      if (run === policyRunRef.current) setPolicyLoading(false);
     }
-  }, [calls, errorMessage, online, t]);
+  }, [calls, canAccess, errorMessage, t]);
 
   // --- Audit state ---
   const [auditAgentId, setAuditAgentId] = useState<string>("");
@@ -269,7 +287,7 @@ export function TrustScreen() {
 
   const loadAudit = useCallback(
     async (append = false) => {
-      if (!online) return;
+      if (!canAccess) return;
       const run = append ? auditRunRef.current : ++auditRunRef.current;
       setAuditLoading(true);
       setAuditError(null);
@@ -287,11 +305,11 @@ export function TrustScreen() {
         if (run === auditRunRef.current) setAuditLoading(false);
       }
     },
-    [buildAuditQuery, calls, errorMessage, online, t],
+    [buildAuditQuery, calls, canAccess, errorMessage, t],
   );
 
   const exportCsv = useCallback(async () => {
-    if (exportingCsv || !online) return;
+    if (exportingCsv || !canAccess) return;
     void haptics.impact("soft");
     setExportingCsv(true);
     let tempFile: File | null = null;
@@ -318,26 +336,51 @@ export function TrustScreen() {
       if (tempFile?.exists) tempFile.delete();
       setExportingCsv(false);
     }
-  }, [buildAuditQuery, calls, exportingCsv, online, t]);
+  }, [buildAuditQuery, calls, canAccess, exportingCsv, t]);
 
   // --- Guardrails & Failover state ---
   const [guardrailsView, setGuardrailsView] = useState<GuardrailsView | null>(null);
   const [guardrailsError, setGuardrailsError] = useState<string | null>(null);
   const [guardrailsLoading, setGuardrailsLoading] = useState(false);
   const [resumingKey, setResumingKey] = useState<string | null>(null);
+  const guardrailsRunRef = useRef(0);
 
   const loadGuardrails = useCallback(async () => {
-    if (!online) return;
+    if (!canAccess) return;
+    const run = ++guardrailsRunRef.current;
     setGuardrailsLoading(true);
     setGuardrailsError(null);
     try {
-      setGuardrailsView(await calls.guardrails.view());
+      const next = await calls.guardrails.view();
+      if (run !== guardrailsRunRef.current) return;
+      setGuardrailsView(next);
     } catch (failure) {
-      setGuardrailsError(errorMessage(failure, t("trust.guardrails.loadFailed")));
+      if (run === guardrailsRunRef.current) {
+        setGuardrailsError(errorMessage(failure, t("trust.guardrails.loadFailed")));
+      }
     } finally {
-      setGuardrailsLoading(false);
+      if (run === guardrailsRunRef.current) setGuardrailsLoading(false);
     }
-  }, [calls, errorMessage, online, t]);
+  }, [calls, canAccess, errorMessage, t]);
+
+  // Reset server-scoped state when switching servers.
+  useEffect(() => {
+    void serverId;
+    policyRunRef.current += 1;
+    auditRunRef.current += 1;
+    guardrailsRunRef.current += 1;
+    setPolicyView(null);
+    setApprovalsView(null);
+    setPolicyError(null);
+    setPolicyLoading(false);
+    setAuditEntries(null);
+    setAuditHasMore(false);
+    setAuditError(null);
+    setAuditLoading(false);
+    setGuardrailsView(null);
+    setGuardrailsError(null);
+    setGuardrailsLoading(false);
+  }, [serverId]);
 
   const confirmResumePause = useCallback(
     (scope: "agent" | "space", id: string, label: string) => {
@@ -352,6 +395,7 @@ export function TrustScreen() {
               void haptics.impact("medium");
               try {
                 setGuardrailsView(await calls.guardrails.resume(scope, id));
+                void refreshDecisionQueue(serverId);
                 void haptics.notification("success");
               } catch (failure) {
                 void haptics.notification("error");
@@ -368,11 +412,12 @@ export function TrustScreen() {
         },
       ]);
     },
-    [calls, t],
+    [calls, serverId, t],
   );
 
   // Lazy load per tab
   useEffect(() => {
+    if (!canAccess) return;
     if (tab === "permissions" && policyView === null && !policyLoading && !policyError) {
       void loadPolicy();
     } else if (
@@ -384,6 +429,7 @@ export function TrustScreen() {
       void loadGuardrails();
     }
   }, [
+    canAccess,
     guardrailsError,
     guardrailsLoading,
     guardrailsView,
@@ -397,12 +443,12 @@ export function TrustScreen() {
 
   // Reload audit when filters change while on audit tab
   useEffect(() => {
-    if (tab !== "audit") return;
+    if (!canAccess || tab !== "audit") return;
     void loadAudit(false);
-  }, [tab, loadAudit]);
+  }, [canAccess, tab, loadAudit]);
 
   const onRefresh = useCallback(async () => {
-    if (!online) return;
+    if (!canAccess) return;
     setRefreshing(true);
     try {
       if (tab === "permissions") await loadPolicy();
@@ -411,7 +457,7 @@ export function TrustScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [loadAudit, loadGuardrails, loadPolicy, online, tab]);
+  }, [canAccess, loadAudit, loadGuardrails, loadPolicy, tab]);
 
   const tabItems = useMemo(
     () => [
@@ -474,6 +520,16 @@ export function TrustScreen() {
     [actions.spacesStore, serverId],
   );
 
+  const unavailableMessage = !server
+    ? t("mobile.server.unavailable")
+    : !online
+      ? t("mobile.browser.status.offline")
+      : !forkHost
+        ? t("trust.unsupported")
+        : !isAdmin
+          ? t("error.team.adminRequired")
+          : null;
+
   return (
     <View className="flex-1 bg-background">
       <ScrollView
@@ -482,271 +538,288 @@ export function TrustScreen() {
         contentContainerClassName="gap-4 px-4 pt-3"
         contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+        refreshControl={
+          canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+        }
       >
-        {/* 4-tab horizontal segmented selector */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerClassName="flex-row items-center gap-2"
-        >
-          {tabItems.map((item) => {
-            const active = tab === item.id;
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  if (active) return;
-                  void haptics.selection();
-                  setTab(item.id);
-                }}
-                className={active ? "rounded-full bg-accent px-3.5 py-2" : "rounded-full bg-grouped px-3.5 py-2"}
-                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-              >
-                <Typography.Paragraph
-                  weight={active ? "semibold" : "medium"}
-                  className={active ? "text-accent-foreground" : "text-foreground"}
-                  style={typeScale.small}
-                >
-                  {item.label}
-                </Typography.Paragraph>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {tab === "permissions" ? (
-          <PermissionsSection
-            policyView={policyView}
-            approvalsView={approvalsView}
-            loading={policyLoading}
-            error={policyError}
-            agents={serverAgents}
-            selectedAgentId={effectiveAgentId}
-            onSelectAgent={(id) => {
-              void haptics.selection();
-              setSelectedAgentId(id);
-            }}
-            agentName={agentName}
-            spaceName={spaceName}
-            spaceOf={spaceOf}
-            onRetry={() => void loadPolicy()}
-          />
-        ) : null}
-
-        {tab === "audit" ? (
-          <View className="gap-3">
-            {/* Search & Export row */}
-            <View className="flex-row items-center gap-2">
-              <View className="min-w-0 flex-1 flex-row items-center gap-2 rounded-xl bg-grouped px-3 py-2">
-                <Search size={15} color={mutedColor} strokeWidth={2} />
-                <TextInput
-                  value={auditSearch}
-                  onChangeText={setAuditSearch}
-                  onSubmitEditing={() => void loadAudit(false)}
-                  returnKeyType="search"
-                  placeholder={t("trust.audit.search")}
-                  placeholderTextColor={mutedColor}
-                  className="min-w-0 flex-1 text-foreground"
-                />
-              </View>
-              <Button
-                variant="secondary"
-                size="sm"
-                isDisabled={exportingCsv || !online}
-                onPress={() => void exportCsv()}
-              >
-                <Download size={14} color={fgColor} strokeWidth={2} />
-                <Button.Label>{exportingCsv ? t("common.loading") : t("trust.audit.export")}</Button.Label>
-              </Button>
-            </View>
-
-            {/* Filter dropdown menus */}
+        {unavailableMessage ? (
+          <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+              {unavailableMessage}
+            </Typography.Paragraph>
+          </View>
+        ) : (
+          <>
+            {/* 4-tab horizontal segmented selector */}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerClassName="flex-row items-center gap-2"
             >
-              <MenuView
-                colorScheme={colorScheme}
-                actions={agentFilterActions}
-                onPressAction={({ nativeEvent }) => {
-                  void haptics.selection();
-                  setAuditAgentId(nativeEvent.event === "__all__" ? "" : nativeEvent.event);
-                }}
-              >
-                <FilterChip
-                  label={auditAgentId ? agentName(auditAgentId) : t("trust.audit.allAgents")}
-                  active={Boolean(auditAgentId)}
-                  iconColor={mutedColor}
-                />
-              </MenuView>
-
-              <MenuView
-                colorScheme={colorScheme}
-                actions={categoryFilterActions}
-                onPressAction={({ nativeEvent }) => {
-                  void haptics.selection();
-                  const next = TRUST_AUDIT_CATEGORIES.find((item) => item === nativeEvent.event) ?? "";
-                  setAuditCategory(next);
-                }}
-              >
-                <FilterChip
-                  label={auditCategory ? t(CATEGORY_LABEL[auditCategory]) : t("trust.audit.allCategories")}
-                  active={Boolean(auditCategory)}
-                  iconColor={mutedColor}
-                />
-              </MenuView>
-
-              <MenuView
-                colorScheme={colorScheme}
-                actions={outcomeFilterActions}
-                onPressAction={({ nativeEvent }) => {
-                  void haptics.selection();
-                  const next = TRUST_AUDIT_OUTCOMES.find((item) => item === nativeEvent.event) ?? "";
-                  setAuditOutcome(next);
-                }}
-              >
-                <FilterChip
-                  label={auditOutcome ? t(OUTCOME_LABEL[auditOutcome]) : t("trust.audit.allOutcomes")}
-                  active={Boolean(auditOutcome)}
-                  iconColor={mutedColor}
-                />
-              </MenuView>
+              {tabItems.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      if (active) return;
+                      void haptics.selection();
+                      setTab(item.id);
+                    }}
+                    className={active ? "rounded-full bg-accent px-3.5 py-2" : "rounded-full bg-grouped px-3.5 py-2"}
+                    style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                  >
+                    <Typography.Paragraph
+                      weight={active ? "semibold" : "medium"}
+                      className={active ? "text-accent-foreground" : "text-foreground"}
+                      style={typeScale.small}
+                    >
+                      {item.label}
+                    </Typography.Paragraph>
+                  </Pressable>
+                );
+              })}
             </ScrollView>
 
-            {auditError ? (
-              <ErrorCard message={auditError} onRetry={() => void loadAudit(false)} />
-            ) : auditEntries === null && auditLoading ? (
-              <LoadingBlock />
-            ) : (auditEntries ?? []).length === 0 ? (
-              <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
-                <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
-                  {t("trust.audit.empty")}
-                </Typography.Paragraph>
-              </View>
-            ) : (
-              <View className="gap-2.5">
-                {(auditEntries ?? []).map((entry) => {
-                  const actorName =
-                    entry.actor.kind === "agent"
-                      ? (entry.actor.name ?? agentName(entry.actor.id ?? ""))
-                      : (entry.actor.name ?? t("trust.audit.person"));
-                  const dateMs = Date.parse(entry.at);
-                  return (
-                    <View
-                      key={entry.id}
-                      className="gap-1.5 rounded-grouped bg-grouped p-3.5"
-                      style={{ borderCurve: "continuous" }}
-                    >
-                      <View className="flex-row flex-wrap items-center justify-between gap-2">
-                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                          {Number.isFinite(dateMs)
-                            ? format.date(dateMs, { dateStyle: "medium", timeStyle: "short" })
-                            : entry.at}
-                        </Typography.Paragraph>
-                        <View className="flex-row items-center gap-2">
-                          <Typography.Paragraph weight="medium" className="text-muted" style={typeScale.caption}>
-                            {t(CATEGORY_LABEL[entry.category])}
-                          </Typography.Paragraph>
-                          <Typography.Paragraph
-                            weight="semibold"
-                            className={outcomeToneClass(entry.outcome)}
-                            style={typeScale.caption}
-                          >
-                            {t(OUTCOME_LABEL[entry.outcome])}
-                          </Typography.Paragraph>
-                        </View>
-                      </View>
+            {tab === "permissions" ? (
+              <PermissionsSection
+                policyView={policyView}
+                approvalsView={approvalsView}
+                loading={policyLoading}
+                error={policyError}
+                agents={serverAgents}
+                selectedAgentId={effectiveAgentId}
+                onSelectAgent={(id) => {
+                  void haptics.selection();
+                  setSelectedAgentId(id);
+                }}
+                agentName={agentName}
+                spaceName={spaceName}
+                spaceOf={spaceOf}
+                onRetry={() => void loadPolicy()}
+              />
+            ) : null}
 
-                      <View className="flex-row flex-wrap items-baseline gap-2">
-                        <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                          {actorName}
-                        </Typography.Paragraph>
-                        {entry.amount !== undefined ? (
-                          <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                            {entry.currency
-                              ? format.currency(entry.amount, entry.currency)
-                              : format.number(entry.amount)}
-                          </Typography.Paragraph>
-                        ) : null}
-                        {entry.platform ? (
-                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                            {entry.platform}
-                          </Typography.Paragraph>
-                        ) : null}
-                      </View>
-
-                      <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                        {entry.summary}
-                      </Typography.Paragraph>
-
-                      <View className="flex-row flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <View className="flex-row flex-wrap items-center gap-2">
-                          {entry.answeredBy ? (
-                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                              {t("trust.audit.answeredBy", { name: entry.answeredBy })}
-                            </Typography.Paragraph>
-                          ) : null}
-                          {entry.ticket ? (
-                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                              {`#${entry.ticket}`}
-                            </Typography.Paragraph>
-                          ) : null}
-                        </View>
-                        {entry.agentId ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onPress={() => {
-                              if (entry.agentId) openAgentChat(entry.agentId);
-                            }}
-                          >
-                            <Button.Label>{t("trust.audit.openChat")}</Button.Label>
-                          </Button>
-                        ) : null}
-                      </View>
-                    </View>
-                  );
-                })}
-                {auditHasMore ? (
-                  <Button variant="secondary" size="sm" isDisabled={auditLoading} onPress={() => void loadAudit(true)}>
-                    <Button.Label>{auditLoading ? t("trust.audit.loading") : t("trust.audit.more")}</Button.Label>
+            {tab === "audit" ? (
+              <View className="gap-3">
+                {/* Search & Export row */}
+                <View className="flex-row items-center gap-2">
+                  <View className="min-w-0 flex-1 flex-row items-center gap-2 rounded-xl bg-grouped px-3 py-2">
+                    <Search size={15} color={mutedColor} strokeWidth={2} />
+                    <TextInput
+                      value={auditSearch}
+                      onChangeText={setAuditSearch}
+                      onSubmitEditing={() => void loadAudit(false)}
+                      returnKeyType="search"
+                      placeholder={t("trust.audit.search")}
+                      placeholderTextColor={mutedColor}
+                      className="min-w-0 flex-1 text-foreground"
+                    />
+                  </View>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    isDisabled={exportingCsv || !online}
+                    onPress={() => void exportCsv()}
+                  >
+                    <Download size={14} color={fgColor} strokeWidth={2} />
+                    <Button.Label>{exportingCsv ? t("common.loading") : t("trust.audit.export")}</Button.Label>
                   </Button>
-                ) : null}
+                </View>
+
+                {/* Filter dropdown menus */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerClassName="flex-row items-center gap-2"
+                >
+                  <MenuView
+                    colorScheme={colorScheme}
+                    actions={agentFilterActions}
+                    onPressAction={({ nativeEvent }) => {
+                      void haptics.selection();
+                      setAuditAgentId(nativeEvent.event === "__all__" ? "" : nativeEvent.event);
+                    }}
+                  >
+                    <FilterChip
+                      label={auditAgentId ? agentName(auditAgentId) : t("trust.audit.allAgents")}
+                      active={Boolean(auditAgentId)}
+                      iconColor={auditAgentId ? accentFgColor : mutedColor}
+                    />
+                  </MenuView>
+
+                  <MenuView
+                    colorScheme={colorScheme}
+                    actions={categoryFilterActions}
+                    onPressAction={({ nativeEvent }) => {
+                      void haptics.selection();
+                      const next = TRUST_AUDIT_CATEGORIES.find((item) => item === nativeEvent.event) ?? "";
+                      setAuditCategory(next);
+                    }}
+                  >
+                    <FilterChip
+                      label={auditCategory ? t(CATEGORY_LABEL[auditCategory]) : t("trust.audit.allCategories")}
+                      active={Boolean(auditCategory)}
+                      iconColor={auditCategory ? accentFgColor : mutedColor}
+                    />
+                  </MenuView>
+
+                  <MenuView
+                    colorScheme={colorScheme}
+                    actions={outcomeFilterActions}
+                    onPressAction={({ nativeEvent }) => {
+                      void haptics.selection();
+                      const next = TRUST_AUDIT_OUTCOMES.find((item) => item === nativeEvent.event) ?? "";
+                      setAuditOutcome(next);
+                    }}
+                  >
+                    <FilterChip
+                      label={auditOutcome ? t(OUTCOME_LABEL[auditOutcome]) : t("trust.audit.allOutcomes")}
+                      active={Boolean(auditOutcome)}
+                      iconColor={auditOutcome ? accentFgColor : mutedColor}
+                    />
+                  </MenuView>
+                </ScrollView>
+
+                {auditError ? (
+                  <ErrorCard message={auditError} onRetry={() => void loadAudit(false)} />
+                ) : auditEntries === null && auditLoading ? (
+                  <LoadingBlock />
+                ) : (auditEntries ?? []).length === 0 ? (
+                  <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+                    <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
+                      {t("trust.audit.empty")}
+                    </Typography.Paragraph>
+                  </View>
+                ) : (
+                  <View className="gap-2.5">
+                    {(auditEntries ?? []).map((entry) => {
+                      const actorName =
+                        entry.actor.kind === "agent"
+                          ? (entry.actor.name ?? agentName(entry.actor.id ?? ""))
+                          : (entry.actor.name ?? t("trust.audit.person"));
+                      const dateMs = Date.parse(entry.at);
+                      return (
+                        <View
+                          key={entry.id}
+                          className="gap-1.5 rounded-grouped bg-grouped p-3.5"
+                          style={{ borderCurve: "continuous" }}
+                        >
+                          <View className="flex-row flex-wrap items-center justify-between gap-2">
+                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                              {Number.isFinite(dateMs)
+                                ? format.date(dateMs, { dateStyle: "medium", timeStyle: "short" })
+                                : entry.at}
+                            </Typography.Paragraph>
+                            <View className="flex-row items-center gap-2">
+                              <Typography.Paragraph weight="medium" className="text-muted" style={typeScale.caption}>
+                                {t(CATEGORY_LABEL[entry.category])}
+                              </Typography.Paragraph>
+                              <Typography.Paragraph
+                                weight="semibold"
+                                className={outcomeToneClass(entry.outcome)}
+                                style={typeScale.caption}
+                              >
+                                {t(OUTCOME_LABEL[entry.outcome])}
+                              </Typography.Paragraph>
+                            </View>
+                          </View>
+
+                          <View className="flex-row flex-wrap items-baseline gap-2">
+                            <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                              {actorName}
+                            </Typography.Paragraph>
+                            {entry.amount !== undefined ? (
+                              <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                                {entry.currency
+                                  ? format.currency(entry.amount, entry.currency)
+                                  : format.number(entry.amount)}
+                              </Typography.Paragraph>
+                            ) : null}
+                            {entry.platform ? (
+                              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                                {entry.platform}
+                              </Typography.Paragraph>
+                            ) : null}
+                          </View>
+
+                          <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                            {entry.summary}
+                          </Typography.Paragraph>
+
+                          <View className="flex-row flex-wrap items-center justify-between gap-2 pt-0.5">
+                            <View className="flex-row flex-wrap items-center gap-2">
+                              {entry.answeredBy ? (
+                                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                                  {t("trust.audit.answeredBy", { name: entry.answeredBy })}
+                                </Typography.Paragraph>
+                              ) : null}
+                              {entry.ticket ? (
+                                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                                  {`#${entry.ticket}`}
+                                </Typography.Paragraph>
+                              ) : null}
+                            </View>
+                            {entry.agentId ? (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onPress={() => {
+                                  if (entry.agentId) openAgentChat(entry.agentId);
+                                }}
+                              >
+                                <Button.Label>{t("trust.audit.openChat")}</Button.Label>
+                              </Button>
+                            ) : null}
+                          </View>
+                        </View>
+                      );
+                    })}
+                    {auditHasMore ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        isDisabled={auditLoading}
+                        onPress={() => void loadAudit(true)}
+                      >
+                        <Button.Label>{auditLoading ? t("trust.audit.loading") : t("trust.audit.more")}</Button.Label>
+                      </Button>
+                    ) : null}
+                  </View>
+                )}
               </View>
-            )}
-          </View>
-        ) : null}
+            ) : null}
 
-        {tab === "guardrails" ? (
-          <GuardrailsSection
-            view={guardrailsView}
-            loading={guardrailsLoading}
-            error={guardrailsError}
-            online={online}
-            resumingKey={resumingKey}
-            nameOf={(scope, id) => (scope === "agent" ? agentName(id) : spaceName(id))}
-            formatClock={formatClock}
-            windowLabel={windowLabel}
-            onResume={confirmResumePause}
-            onRetry={() => void loadGuardrails()}
-          />
-        ) : null}
+            {tab === "guardrails" ? (
+              <GuardrailsSection
+                view={guardrailsView}
+                loading={guardrailsLoading}
+                error={guardrailsError}
+                online={online}
+                resumingKey={resumingKey}
+                nameOf={(scope, id) => (scope === "agent" ? agentName(id) : spaceName(id))}
+                formatClock={formatClock}
+                windowLabel={windowLabel}
+                onResume={confirmResumePause}
+                onRetry={() => void loadGuardrails()}
+              />
+            ) : null}
 
-        {tab === "failover" ? (
-          <FailoverSection
-            view={guardrailsView}
-            loading={guardrailsLoading}
-            error={guardrailsError}
-            agentName={agentName}
-            formatClock={formatClock}
-            onOpenAgent={openAgentChat}
-            onRetry={() => void loadGuardrails()}
-          />
-        ) : null}
+            {tab === "failover" ? (
+              <FailoverSection
+                view={guardrailsView}
+                loading={guardrailsLoading}
+                error={guardrailsError}
+                agentName={agentName}
+                formatClock={formatClock}
+                onOpenAgent={openAgentChat}
+                onRetry={() => void loadGuardrails()}
+              />
+            ) : null}
+          </>
+        )}
       </ScrollView>
     </View>
   );

@@ -80,10 +80,16 @@ export function McpSignInChatCard({
 
   const [sent, setSent] = useState(false);
   const [relayedSignedIn, setRelayedSignedIn] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [submittingPaste, setSubmittingPaste] = useState(false);
   const [relayState, setRelayState] = useState<RelayState>({ phase: "idle" });
   const [pasteAddress, setPasteAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
   const activeFlow = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const cancelledStartRef = useRef(false);
+  const pasteBusyRef = useRef(false);
+  const sentRef = useRef(false);
   const mounted = useRef(true);
 
   useEffect(
@@ -128,23 +134,40 @@ export function McpSignInChatCard({
     (config.transport === "http" &&
       Boolean(signIns.data?.some((state) => state.mcpServerId === config.id && state.signedIn)));
   const canRelayConfig = canRelay && config.transport === "http";
-  const working = relayState.phase === "waiting";
+  const working = starting || relayState.phase === "waiting";
   const signingIn = relayState.phase === "signIn" ? relayState : null;
 
   async function startSignIn(target: McpServerConfig) {
-    if (relayState.phase !== "idle") return;
+    if (busyRef.current || activeFlow.current !== null || relayState.phase !== "idle") return;
+    busyRef.current = true;
+    cancelledStartRef.current = false;
+    setStarting(true);
     void haptics.selection();
     setError(null);
     setPasteAddress("");
     const relay = mcpSignInRelay(serverId);
+    let flowId: string;
     try {
-      const flowId = await relay.start(target);
-      if (!mounted.current) {
-        await relay.cancel(flowId).catch(() => undefined);
-        return;
-      }
-      activeFlow.current = flowId;
-      setRelayState({ phase: "waiting", flowId });
+      flowId = await relay.start(target);
+    } catch (cause) {
+      busyRef.current = false;
+      if (!mounted.current) return;
+      setStarting(false);
+      void haptics.notification("error");
+      setRelayState({ phase: "idle" });
+      setError(errorMessage(cause, t("mobile.chat.mcpSignIn.signInFailed")));
+      return;
+    }
+    busyRef.current = false;
+    if (!mounted.current || cancelledStartRef.current) {
+      if (mounted.current) setStarting(false);
+      await relay.cancel(flowId).catch(() => undefined);
+      return;
+    }
+    activeFlow.current = flowId;
+    setStarting(false);
+    setRelayState({ phase: "waiting", flowId });
+    try {
       let opened = false;
       while (mounted.current && activeFlow.current === flowId) {
         const status = await relay.status(flowId);
@@ -168,8 +191,7 @@ export function McpSignInChatCard({
         await pause();
       }
     } catch (cause) {
-      const flowId = activeFlow.current;
-      if (flowId) {
+      if (activeFlow.current === flowId) {
         activeFlow.current = null;
         await relay.cancel(flowId).catch(() => undefined);
       }
@@ -181,8 +203,10 @@ export function McpSignInChatCard({
   }
 
   async function cancelSignIn() {
+    cancelledStartRef.current = true;
     const flowId = activeFlow.current;
     activeFlow.current = null;
+    setStarting(false);
     setRelayState({ phase: "idle" });
     setPasteAddress("");
     setError(null);
@@ -194,20 +218,25 @@ export function McpSignInChatCard({
   }
 
   async function submitPaste() {
-    if (relayState.phase !== "signIn") return;
+    if (pasteBusyRef.current || relayState.phase !== "signIn") return;
     const query = relayCallbackQuery(pasteAddress, relayState.state);
     if (query === null) {
       setError(t("mobile.marketplace.app.pasteInvalid"));
       return;
     }
+    pasteBusyRef.current = true;
+    setSubmittingPaste(true);
     setError(null);
     void haptics.selection();
-    await mcpSignInRelay(serverId)
-      .complete(relayState.flowId, query)
-      .catch((cause: unknown) => {
-        void haptics.notification("error");
-        setError(errorMessage(cause, t("mobile.chat.mcpSignIn.signInFailed")));
-      });
+    try {
+      await mcpSignInRelay(serverId).complete(relayState.flowId, query);
+    } catch (cause: unknown) {
+      void haptics.notification("error");
+      if (mounted.current) setError(errorMessage(cause, t("mobile.chat.mcpSignIn.signInFailed")));
+    } finally {
+      pasteBusyRef.current = false;
+      if (mounted.current) setSubmittingPaste(false);
+    }
   }
 
   return (
@@ -242,9 +271,11 @@ export function McpSignInChatCard({
           {onSendMessage ? (
             <Button
               size="sm"
-              isDisabled={!canSend}
+              isDisabled={!canSend || sent}
               accessibilityLabel={t("mobile.chat.mcpSignIn.continueNamed", { name: config.name })}
               onPress={() => {
+                if (sentRef.current || !canSend) return;
+                sentRef.current = true;
                 void haptics.selection();
                 onSendMessage(t("mobile.chat.mcpSignIn.message", { name: config.name }));
                 setSent(true);
@@ -278,7 +309,7 @@ export function McpSignInChatCard({
           ) : null}
           <View className="flex-row flex-wrap gap-2">
             {signingIn.paste ? (
-              <Button size="sm" isDisabled={!pasteAddress.trim()} onPress={() => void submitPaste()}>
+              <Button size="sm" isDisabled={submittingPaste || !pasteAddress.trim()} onPress={() => void submitPaste()}>
                 <Button.Label>{t("mcp.signIn.relaySend")}</Button.Label>
               </Button>
             ) : (

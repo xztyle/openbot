@@ -36,7 +36,7 @@ import Trash2 from "lucide-react-native/icons/trash";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -47,13 +47,14 @@ import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
@@ -118,6 +119,11 @@ interface MoneyTotals {
   sales: number;
 }
 
+interface BriefingFormDraft extends InsightBriefingSettings {
+  alertMinSpendText: string;
+  alertDaysText: string;
+}
+
 function summarizeMoney(entries: readonly InsightMoneyEntry[]): MoneyTotals {
   const result: MoneyTotals = { spend: new Map(), revenue: new Map(), sales: 0 };
   for (const entry of entries) {
@@ -158,7 +164,6 @@ export function MoneyInsightScreen() {
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ serverId?: string; tab?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
@@ -168,7 +173,7 @@ export function MoneyInsightScreen() {
   const server = servers.find((candidate) => candidate.id === serverId);
   const spaces = useServerSpaces(serverId);
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost && isAdmin;
 
@@ -231,7 +236,7 @@ export function MoneyInsightScreen() {
   const [costSpace, setCostSpace] = useState<string>("all");
 
   // Briefing settings draft
-  const [briefingDraft, setBriefingDraft] = useState<InsightBriefingSettings | null>(null);
+  const [briefingDraft, setBriefingDraft] = useState<BriefingFormDraft | null>(null);
   const [briefingSaving, setBriefingSaving] = useState(false);
   const [briefingSending, setBriefingSending] = useState(false);
   const [briefingNotice, setBriefingNotice] = useState<string | null>(null);
@@ -269,6 +274,8 @@ export function MoneyInsightScreen() {
         ...next.briefing.settings,
         timeZone: next.briefing.settings.timeZone || next.timeZone || deviceTimeZone(),
         ...(fresh && !format.locale.toLowerCase().startsWith("es") ? { language: "en" as const } : {}),
+        alertMinSpendText: String(next.briefing.settings.alertMinSpend),
+        alertDaysText: String(next.briefing.settings.alertDays),
       });
     },
     [format.locale],
@@ -693,8 +700,12 @@ export function MoneyInsightScreen() {
 
   const saveGoalProgress = useCallback(async () => {
     if (!progressEdit || progressSaving) return;
-    const value = Number(progressEdit.valueText.replace(",", "."));
-    if (!Number.isFinite(value)) return;
+    const raw = progressEdit.valueText.trim();
+    const value = Number(raw.replace(",", "."));
+    if (!raw || !Number.isFinite(value)) {
+      setActionError(t("insight.failed"));
+      return;
+    }
     setProgressSaving(true);
     setActionError(null);
     try {
@@ -722,18 +733,34 @@ export function MoneyInsightScreen() {
     [errorMessage, runAction, t],
   );
 
-  const updateBriefingDraft = useCallback((patch: Partial<InsightBriefingSettings>) => {
+  const updateBriefingDraft = useCallback((patch: Partial<BriefingFormDraft>) => {
     briefingDirtyRef.current = true;
     setBriefingNotice(null);
+    setActionError(null);
     setBriefingDraft((current) => (current ? { ...current, ...patch } : current));
   }, []);
 
   const saveBriefing = useCallback(async () => {
     if (!briefingDraft || briefingSaving) return;
-    if (!TIME_PATTERN.test(briefingDraft.time.trim())) {
+    const trimmedTime = briefingDraft.time.trim();
+    const rawMinSpend = briefingDraft.alertMinSpendText.trim();
+    const parsedMinSpend = Number(rawMinSpend.replace(",", "."));
+    const rawAlertDays = briefingDraft.alertDaysText.trim();
+    const parsedAlertDays = Number(rawAlertDays);
+    if (
+      !TIME_PATTERN.test(trimmedTime) ||
+      !rawMinSpend ||
+      !Number.isFinite(parsedMinSpend) ||
+      parsedMinSpend < 0 ||
+      !rawAlertDays ||
+      !Number.isInteger(parsedAlertDays) ||
+      parsedAlertDays < 1 ||
+      parsedAlertDays > 14
+    ) {
       setActionError(t("insight.failed"));
       return;
     }
+    const { alertMinSpendText: _minText, alertDaysText: _daysText, ...baseSettings } = briefingDraft;
     setBriefingSaving(true);
     setActionError(null);
     setBriefingNotice(null);
@@ -741,8 +768,10 @@ export function MoneyInsightScreen() {
       await runAction({
         kind: "briefing-save",
         settings: {
-          ...briefingDraft,
-          time: briefingDraft.time.trim(),
+          ...baseSettings,
+          alertMinSpend: parsedMinSpend,
+          alertDays: parsedAlertDays,
+          time: trimmedTime,
           timeZone: briefingDraft.timeZone.trim(),
         },
       });
@@ -855,7 +884,8 @@ export function MoneyInsightScreen() {
                 >
                   <Typography.Paragraph
                     weight={selected ? "semibold" : "medium"}
-                    style={{ ...typeScale.caption, ...(selected ? { color: "#ffffff" } : undefined) }}
+                    className={selected ? "text-accent-foreground" : "text-foreground"}
+                    style={typeScale.caption}
                   >
                     {t("insight.lastDays", { days: option })}
                   </Typography.Paragraph>
@@ -871,12 +901,45 @@ export function MoneyInsightScreen() {
           </Typography.Paragraph>
         ) : null}
 
+        {loadError && report && available && !unsupported ? (
+          <View
+            className="flex-row items-center justify-between gap-2 rounded-grouped bg-grouped px-4 py-3"
+            style={{ borderCurve: "continuous" }}
+          >
+            <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+              {loadError}
+            </Typography.Paragraph>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                setServerData((current) => ({ ...current, loadError: null }));
+                void loadAll(days);
+              }}
+            >
+              <Button.Label>{t("common.retry")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+
         {!server ? (
           <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
-        ) : !available || unsupported ? (
+        ) : !online ? (
+          <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
+            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+              {t("mobile.browser.status.offline")}
+            </Typography.Paragraph>
+          </View>
+        ) : !forkHost || unsupported ? (
           <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
             <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
               {t("error.team.workspaceUnsupported")}
+            </Typography.Paragraph>
+          </View>
+        ) : !isAdmin ? (
+          <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
+            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+              {t("error.team.adminRequired")}
             </Typography.Paragraph>
           </View>
         ) : loading && !report ? (
@@ -1000,7 +1063,7 @@ export function MoneyInsightScreen() {
       <Modal
         visible={moneyModalOpen && moneyDraft !== null}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
           if (!moneySaving) {
             setMoneyModalOpen(false);
@@ -1009,7 +1072,11 @@ export function MoneyInsightScreen() {
         }}
       >
         {moneyDraft ? (
-          <View className="flex-1 bg-sheet">
+          <KeyboardAvoidingView
+            behavior={isIOS ? "padding" : "height"}
+            className="flex-1 bg-sheet"
+            style={{ paddingTop: isIOS ? 0 : insets.top }}
+          >
             <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
               <Button
                 variant="ghost"
@@ -1141,7 +1208,7 @@ export function MoneyInsightScreen() {
                 </Typography.Paragraph>
               ) : null}
             </ScrollView>
-          </View>
+          </KeyboardAvoidingView>
         ) : null}
       </Modal>
 
@@ -1149,13 +1216,17 @@ export function MoneyInsightScreen() {
       <Modal
         visible={goalDraft !== null}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
           if (!goalSaving) setGoalDraft(null);
         }}
       >
         {goalDraft ? (
-          <View className="flex-1 bg-sheet">
+          <KeyboardAvoidingView
+            behavior={isIOS ? "padding" : "height"}
+            className="flex-1 bg-sheet"
+            style={{ paddingTop: isIOS ? 0 : insets.top }}
+          >
             <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
               <Button variant="ghost" size="sm" isDisabled={goalSaving} onPress={() => setGoalDraft(null)}>
                 <Button.Label>{t("common.cancel")}</Button.Label>
@@ -1289,7 +1360,7 @@ export function MoneyInsightScreen() {
                 </Typography.Paragraph>
               ) : null}
             </ScrollView>
-          </View>
+          </KeyboardAvoidingView>
         ) : null}
       </Modal>
     </View>
@@ -1333,9 +1404,10 @@ function MoneyTabContent({
   onRemoveMoney: (entry: InsightMoneyEntry) => void;
 }) {
   const { t, format } = useText();
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
+  const accentFgColor = String(accentForeground);
   const overallNet = formatNet(overallMoney);
 
   return (
@@ -1419,7 +1491,7 @@ function MoneyTabContent({
           <Button.Label>{t("insight.money.sync")}</Button.Label>
         </Button>
         <Button className="flex-1" variant="primary" size="sm" onPress={onAddMoney}>
-          <Plus size={15} color="#ffffff" strokeWidth={2} />
+          <Plus size={15} color={accentFgColor} strokeWidth={2} />
           <Button.Label>{t("insight.money.add")}</Button.Label>
         </Button>
       </View>
@@ -1590,12 +1662,14 @@ function GoalsTabContent({
   onSaveProgress: () => void;
 }) {
   const { t, format } = useText();
-  const muted = String(useThemeColor("muted"));
+  const [mutedColor, accentForeground] = useThemeColor(["muted", "accent-foreground"]);
+  const muted = String(mutedColor);
+  const accentFgColor = String(accentForeground);
 
   return (
     <View className="gap-4">
       <Button variant="primary" size="sm" onPress={onAddGoal}>
-        <Plus size={15} color="#ffffff" strokeWidth={2} />
+        <Plus size={15} color={accentFgColor} strokeWidth={2} />
         <Button.Label>{t("insight.goal.add")}</Button.Label>
       </Button>
 
@@ -1865,7 +1939,8 @@ function CostsTabContent({
             >
               <Typography.Paragraph
                 weight={active ? "semibold" : "medium"}
-                style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                className={active ? "text-accent-foreground" : "text-foreground"}
+                style={typeScale.caption}
               >
                 {t(SORT_KEY[option])}
               </Typography.Paragraph>
@@ -1889,7 +1964,8 @@ function CostsTabContent({
               >
                 <Typography.Paragraph
                   weight={active ? "semibold" : "medium"}
-                  style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                  className={active ? "text-accent-foreground" : "text-foreground"}
+                  style={typeScale.caption}
                 >
                   {option.name}
                 </Typography.Paragraph>
@@ -1995,7 +2071,7 @@ function BriefingAlertsTabContent({
   onOpenChannel,
 }: {
   report: WorkspaceInsight;
-  draft: InsightBriefingSettings | null;
+  draft: BriefingFormDraft | null;
   spaceList: readonly { id: string; name: string }[];
   agentsById: ReadonlyMap<string, MobileAgent>;
   dark: boolean;
@@ -2007,7 +2083,7 @@ function BriefingAlertsTabContent({
   successTextColor: string;
   spaceName: (spaceId: string) => string;
   onDismissAlert: (alertId: string) => void;
-  onUpdateDraft: (patch: Partial<InsightBriefingSettings>) => void;
+  onUpdateDraft: (patch: Partial<BriefingFormDraft>) => void;
   onSave: () => void;
   onSendNow: () => void;
   onOpenChannel: (channelId: string) => void;
@@ -2168,25 +2244,19 @@ function BriefingAlertsTabContent({
               <View className="flex-1">
                 <SheetFormField
                   label={t("insight.briefing.alertMinSpend")}
-                  value={String(draft.alertMinSpend)}
+                  value={draft.alertMinSpendText}
                   editable={!saving}
                   keyboardType="decimal-pad"
-                  onChangeText={(value) => {
-                    const parsed = Number(value.replace(",", "."));
-                    onUpdateDraft({ alertMinSpend: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0 });
-                  }}
+                  onChangeText={(alertMinSpendText) => onUpdateDraft({ alertMinSpendText })}
                 />
               </View>
               <View className="flex-1">
                 <SheetFormField
                   label={t("insight.briefing.alertDays")}
-                  value={String(draft.alertDays)}
+                  value={draft.alertDaysText}
                   editable={!saving}
                   keyboardType="number-pad"
-                  onChangeText={(value) => {
-                    const parsed = Math.round(Number(value));
-                    onUpdateDraft({ alertDays: Number.isFinite(parsed) ? Math.min(14, Math.max(1, parsed)) : 1 });
-                  }}
+                  onChangeText={(alertDaysText) => onUpdateDraft({ alertDaysText })}
                 />
               </View>
             </View>

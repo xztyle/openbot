@@ -1,8 +1,7 @@
-import { channelKind, channelVisibility } from "@openbot/contracts/ipc";
+import { type ChannelSummary, channelKind, channelVisibility } from "@openbot/contracts/ipc";
 import {
   type ChannelDirectory,
   channelMembers,
-  readerJoined,
   workspacePersonName,
 } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
@@ -13,10 +12,15 @@ import Hash from "lucide-react-native/icons/hash";
 import Lock from "lucide-react-native/icons/lock";
 import Plus from "lucide-react-native/icons/plus";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Alert, Pressable, ScrollView, View } from "react-native";
 import { useUniwind } from "uniwind";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
+import {
+  createChannelReaderMatcher,
+  isChannelReader,
+  resolveChannelReaderId,
+} from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
@@ -30,7 +34,7 @@ import {
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { haptics } from "@/shared/lib/haptics";
-import { useText } from "@/shared/lib/text";
+import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 
@@ -69,8 +73,9 @@ export function BrowseChannelsScreen() {
   }, [channelsState.store, serverId]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
-  const readerId = server?.membershipId ?? null;
+  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id);
   const directory = useMemo<ChannelDirectory>(() => {
+    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -79,7 +84,7 @@ export function BrowseChannelsScreen() {
     }));
     const readerName =
       workspacePersonName({ name: session?.user.name, email: session?.user.email }) ||
-      people.find((person) => person.id === readerId)?.name ||
+      people.find((person) => isReader(person.id))?.name ||
       "";
     return {
       agents: serverAgents.map((agent) => ({
@@ -91,10 +96,19 @@ export function BrowseChannelsScreen() {
         sleepingSince: agent.sleepingSince ?? null,
       })),
       people,
-      isReader: (id) => Boolean(readerId && id === readerId),
+      isReader,
       reader: { id: readerId, name: readerName, avatarUrl: session?.user.avatarUrl ?? null },
     };
-  }, [activeMembers, readerId, serverAgents, session?.user.avatarUrl, session?.user.email, session?.user.name]);
+  }, [
+    activeMembers,
+    readerId,
+    server?.membershipId,
+    serverAgents,
+    session?.user.avatarUrl,
+    session?.user.email,
+    session?.user.id,
+    session?.user.name,
+  ]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
 
@@ -104,7 +118,7 @@ export function BrowseChannelsScreen() {
       .filter((channel) => {
         if (channel.archived || channelKind(channel) !== "channel") return false;
         if (spaces.available && !membership.channelInCurrent(channel.id)) return false;
-        const joined = readerJoined(directory, channel);
+        const joined = isChannelReader(directory, server?.membershipId, session?.user.id, channel);
         const visibility = channelVisibility(channel);
         if (visibility === "private" && !joined) return false;
         if (typeFilter !== "all" && visibility !== typeFilter) return false;
@@ -117,9 +131,19 @@ export function BrowseChannelsScreen() {
         );
       })
       .sort((left, right) => left.name.localeCompare(right.name));
-  }, [channelsState.channels, directory, hideMine, membership, query, spaces.available, typeFilter]);
+  }, [
+    channelsState.channels,
+    directory,
+    hideMine,
+    membership,
+    query,
+    server?.membershipId,
+    session?.user.id,
+    spaces.available,
+    typeFilter,
+  ]);
 
-  const handleToggleMembership = useCallback(
+  const runToggleMembership = useCallback(
     async (channelId: string, joined: boolean) => {
       if (busyId || !online) return;
       setBusyId(channelId);
@@ -139,6 +163,30 @@ export function BrowseChannelsScreen() {
       }
     },
     [busyId, channelsState.store, errorMessage, online, serverId, t],
+  );
+
+  const handleToggleMembership = useCallback(
+    (channel: ChannelSummary, joined: boolean) => {
+      if (busyId || !online) return;
+      if (joined && channelVisibility(channel) === "private") {
+        const text = currentText();
+        Alert.alert(
+          text.t("workspace.confirm.leaveTitle", { name: `#${channel.name}` }),
+          text.t("workspace.confirm.leaveDescription"),
+          [
+            { text: text.t("common.cancel"), style: "cancel" },
+            {
+              text: text.t("workspace.details.leaveButton"),
+              style: "destructive",
+              onPress: () => void runToggleMembership(channel.id, true),
+            },
+          ],
+        );
+        return;
+      }
+      void runToggleMembership(channel.id, joined);
+    },
+    [busyId, online, runToggleMembership],
   );
 
   const filterLabel = (filter: BrowseTypeFilter): string => {
@@ -185,7 +233,8 @@ export function BrowseChannelsScreen() {
             >
               <Typography.Paragraph
                 weight={active ? "semibold" : "medium"}
-                style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                className={active ? "text-accent-foreground" : "text-foreground"}
+                style={typeScale.caption}
               >
                 {filterLabel(filter)}
               </Typography.Paragraph>
@@ -228,7 +277,7 @@ export function BrowseChannelsScreen() {
       ) : (
         <SettingsSection>
           {filteredChannels.map((channel) => {
-            const joined = readerJoined(directory, channel);
+            const joined = isChannelReader(directory, server?.membershipId, session?.user.id, channel);
             const isPrivate = channelVisibility(channel) === "private";
             const count = channelMembers(directory, channel).length;
             const detailParts = [
@@ -261,7 +310,7 @@ export function BrowseChannelsScreen() {
                     size="sm"
                     variant={joined ? "secondary" : "primary"}
                     isDisabled={!online || Boolean(busyId)}
-                    onPress={() => void handleToggleMembership(channel.id, joined)}
+                    onPress={() => handleToggleMembership(channel, joined)}
                   >
                     <Button.Label>
                       {isRowBusy

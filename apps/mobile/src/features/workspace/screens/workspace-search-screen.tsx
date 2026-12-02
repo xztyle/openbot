@@ -40,9 +40,11 @@ import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
@@ -84,10 +86,11 @@ function highlightSegments(
 export function WorkspaceSearchScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
-  const params = useLocalSearchParams<{ serverId?: string; query?: string }>();
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const params = useLocalSearchParams<{ serverId?: string; query?: string; q?: string }>();
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const iconColor = String(foreground);
   const mutedColor = String(muted);
+  const accentForegroundColor = String(accentForeground);
 
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
@@ -98,12 +101,12 @@ export function WorkspaceSearchScreen() {
   const serverId = params.serverId ?? activeServer.id;
   const server = servers.find((item) => item.id === serverId);
   const online = server?.state === "online";
-  const forkHost = workspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const spaces = useServerSpaces(serverId);
   const channelsState = useChannels(serverId);
   const { activeMembers } = useServerMembers(serverId);
 
-  const [query, setQuery] = useState(params.query ?? "");
+  const [query, setQuery] = useState(params.query ?? params.q ?? "");
   const [tab, setTab] = useState<SearchTab>("messages");
   const [everywhere, setEverywhere] = useState(false);
   const [sort, setSort] = useState<WorkspaceSearchSort>("relevance");
@@ -148,7 +151,10 @@ export function WorkspaceSearchScreen() {
     () => channelsState.channels.filter((channel) => !channel.archived),
     [channelsState.channels],
   );
-  const channelsById = useMemo(() => new Map(openChannels.map((channel) => [channel.id, channel])), [openChannels]);
+  const allChannelsById = useMemo(
+    () => new Map(channelsState.channels.map((channel) => [channel.id, channel])),
+    [channelsState.channels],
+  );
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
 
   const parsed = useMemo(() => parseSearchQuery(query), [query]);
@@ -157,18 +163,26 @@ export function WorkspaceSearchScreen() {
     () =>
       resolveSearchInput(parsed, {
         directory,
-        channels: openChannels,
+        channels: channelsState.channels,
         spaceId: spaces.available ? spaces.currentSpaceId : undefined,
         everywhere,
         sort,
       }),
-    [directory, everywhere, openChannels, parsed, sort, spaces.available, spaces.currentSpaceId],
+    [channelsState.channels, directory, everywhere, parsed, sort, spaces.available, spaces.currentSpaceId],
   );
+
+  // Key message search by serialized input so live channel/agent events do not wipe or reset results.
+  const searchInputKey = useMemo(() => (resolved.input ? JSON.stringify(resolved.input) : null), [resolved.input]);
+  const resolvedInputRef = useRef(resolved.input);
+  resolvedInputRef.current = resolved.input;
+  const hasTrimmedQuery = query.trim().length > 0;
 
   // Execute workspace message search with a brief debounce.
   useEffect(() => {
     const seq = ++requestSeq.current;
-    if (!query.trim() || !resolved.input || resolved.noTerms || !forkHost || !online) {
+    setLoadingMore(false);
+    const input = resolvedInputRef.current;
+    if (!hasTrimmedQuery || !searchInputKey || !input || resolved.noTerms || !forkHost || !online) {
       setHits([]);
       setTotalHits(0);
       setNextCursor(null);
@@ -176,7 +190,6 @@ export function WorkspaceSearchScreen() {
       setSearchError(null);
       return;
     }
-    const input = resolved.input;
     setLoading(true);
     setSearchError(null);
     const timer = setTimeout(() => {
@@ -203,16 +216,17 @@ export function WorkspaceSearchScreen() {
     return () => {
       clearTimeout(timer);
     };
-  }, [errorMessage, forkHost, online, query, resolved.input, resolved.noTerms, serverId, t, workspace]);
+  }, [errorMessage, forkHost, hasTrimmedQuery, online, resolved.noTerms, searchInputKey, serverId, t, workspace]);
 
   const handleLoadMore = useCallback(async () => {
-    if (!nextCursor || !resolved.input || loadingMore || !online) return;
+    const input = resolvedInputRef.current;
+    if (!nextCursor || !input || loadingMore || !online) return;
     const seq = requestSeq.current;
     setLoadingMore(true);
     try {
       const page = await workspace()
         .channelsApi(serverId)
-        .workspaceSearch({ ...resolved.input, cursor: nextCursor });
+        .workspaceSearch({ ...input, cursor: nextCursor });
       if (seq !== requestSeq.current) return;
       setHits((prev) => [...prev, ...page.hits]);
       setTotalHits(page.total);
@@ -222,7 +236,7 @@ export function WorkspaceSearchScreen() {
     } finally {
       if (seq === requestSeq.current) setLoadingMore(false);
     }
-  }, [errorMessage, loadingMore, nextCursor, online, resolved.input, serverId, t, workspace]);
+  }, [errorMessage, loadingMore, nextCursor, online, serverId, t, workspace]);
 
   // Local channel matches for Channels tab.
   const matchedChannels = useMemo(() => {
@@ -288,7 +302,7 @@ export function WorkspaceSearchScreen() {
         state: parsed.in.length === 0 ? "on" : "off",
       },
     ];
-    for (const channel of openChannels.slice(0, 25)) {
+    for (const channel of openChannels.filter((candidate) => readerJoined(directory, candidate)).slice(0, 25)) {
       const value = searchInValue(directory, channel);
       actions.push({
         id: `in:${value}`,
@@ -440,7 +454,7 @@ export function WorkspaceSearchScreen() {
           >
             <Typography.Paragraph
               weight="medium"
-              style={{ ...typeScale.caption, ...(parsed.in.length > 0 ? { color: "#ffffff" } : undefined) }}
+              style={{ ...typeScale.caption, ...(parsed.in.length > 0 ? { color: accentForegroundColor } : undefined) }}
             >
               {parsed.in.length > 0 ? `${t("workspace.search.in")}: ${parsed.in[0]}` : `${t("workspace.search.in")}:`}
             </Typography.Paragraph>
@@ -465,7 +479,10 @@ export function WorkspaceSearchScreen() {
           >
             <Typography.Paragraph
               weight="medium"
-              style={{ ...typeScale.caption, ...(parsed.from.length > 0 ? { color: "#ffffff" } : undefined) }}
+              style={{
+                ...typeScale.caption,
+                ...(parsed.from.length > 0 ? { color: accentForegroundColor } : undefined),
+              }}
             >
               {parsed.from.length > 0
                 ? `${t("workspace.search.from")}: ${parsed.from[0]}`
@@ -485,7 +502,7 @@ export function WorkspaceSearchScreen() {
         >
           <Typography.Paragraph
             weight="medium"
-            style={{ ...typeScale.caption, ...(parsed.threads ? { color: "#ffffff" } : undefined) }}
+            style={{ ...typeScale.caption, ...(parsed.threads ? { color: accentForegroundColor } : undefined) }}
           >
             {t("workspace.search.threadsOnly")}
           </Typography.Paragraph>
@@ -513,7 +530,7 @@ export function WorkspaceSearchScreen() {
               weight="medium"
               style={{
                 ...typeScale.caption,
-                ...(dateRange.after || dateRange.before ? { color: "#ffffff" } : undefined),
+                ...(dateRange.after || dateRange.before ? { color: accentForegroundColor } : undefined),
               }}
             >
               {dateChipLabel}
@@ -532,7 +549,7 @@ export function WorkspaceSearchScreen() {
           >
             <Typography.Paragraph
               weight="medium"
-              style={{ ...typeScale.caption, ...(everywhere ? { color: "#ffffff" } : undefined) }}
+              style={{ ...typeScale.caption, ...(everywhere ? { color: accentForegroundColor } : undefined) }}
             >
               {t(everywhere ? "workspace.search.allSpaces" : "workspace.search.thisSpace")}
             </Typography.Paragraph>
@@ -580,7 +597,7 @@ export function WorkspaceSearchScreen() {
             >
               <Typography.Paragraph
                 weight={active ? "semibold" : "medium"}
-                style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                style={{ ...typeScale.caption, ...(active ? { color: accentForegroundColor } : undefined) }}
               >
                 {item.label}
               </Typography.Paragraph>
@@ -636,14 +653,16 @@ export function WorkspaceSearchScreen() {
           <View className="gap-3">
             <SettingsSection>
               {hits.map((hit) => {
-                const channel = channelsById.get(hit.channelId);
+                const channel = allChannelsById.get(hit.channelId);
                 const channelTitle = channel
                   ? channelKind(channel) === "channel"
                     ? `#${channel.name}`
                     : conversationName(directory, channel)
                   : "";
                 const whereLabel = hit.threadRootId
-                  ? t("workspace.search.inThread", { where: channelTitle || hit.channelId })
+                  ? channelTitle
+                    ? t("workspace.search.inThread", { where: channelTitle })
+                    : ""
                   : channelTitle;
                 const segments = highlightSegments(hit.snippet, hit.highlights);
                 return (
@@ -756,6 +775,7 @@ export function WorkspaceSearchScreen() {
                   mobileWorkspaceFrecencyStore.record(convId);
                   workspace().spacesStore.followConversation(serverId, { agentId: entry.id });
                   workspace().sidebarStore.reopenDm(serverId, convId);
+                  markAgentDmOpened(serverId, entry.id);
                   router.replace({ pathname: "/chat/[agentId]", params: { agentId: entry.id } });
                 }}
               >

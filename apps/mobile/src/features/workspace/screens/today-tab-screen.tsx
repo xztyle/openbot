@@ -9,7 +9,7 @@ import {
 } from "@openbot/contracts/ipc";
 import { goalGap, greetingKey } from "@openbot/team-client/today-helpers";
 import * as Crypto from "expo-crypto";
-import { router } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -22,10 +22,11 @@ import Sunrise from "lucide-react-native/icons/sunrise";
 import Target from "lucide-react-native/icons/target";
 import X from "lucide-react-native/icons/x";
 import Zap from "lucide-react-native/icons/zap";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Linking, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Linking, Pressable, RefreshControl, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useCSSVariable } from "uniwind";
+import { useCSSVariable, withUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -50,7 +51,18 @@ import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
+
+const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
+
+interface CachedInsightEntry {
+  data: WorkspaceInsight;
+  fetchedAt: number;
+}
+
+const insightCacheByServer = new Map<string, CachedInsightEntry>();
+const insightInFlightByServer = new Map<string, Promise<WorkspaceInsight>>();
 
 const PACE_KEY: Record<
   InsightGoalPace,
@@ -117,31 +129,50 @@ export function TodayTabScreen() {
   const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
+  const isFocused = useIsFocused();
+  const appForeground = useAppForeground();
+  const activeServerIdRef = useRef(serverId);
+  activeServerIdRef.current = serverId;
 
-  // Clock ticks every minute so greeting and date stay current across days.
+  // Clock ticks every minute only while Today is focused and the app is foregrounded.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!isFocused || !appForeground) return;
+    setNow(Date.now());
     const handle = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(handle);
-  }, []);
+  }, [appForeground, isFocused]);
 
-  const ownerAway = useOwnerAway(serverId);
-  const queue = useDecisionQueue(serverId, { poll: true, requireFocus: true });
+  // `(tabs)/_layout.tsx` owns the single foreground pollers for owner-away and decision queue.
+  const ownerAway = useOwnerAway(serverId, { poll: false });
+  const queue = useDecisionQueue(serverId, { poll: false });
 
   const [fleetState, setFleetState] = useState<{ serverId: string; data: WorkspaceFleet | null }>({
     serverId,
     data: null,
   });
-  const [insightState, setInsightState] = useState<{ serverId: string; data: WorkspaceInsight | null }>({
+  const [insightState, setInsightState] = useState<{ serverId: string; data: WorkspaceInsight | null }>(() => ({
     serverId,
-    data: null,
-  });
+    data: insightCacheByServer.get(serverId)?.data ?? null,
+  }));
   const [artifactsState, setArtifactsState] = useState<{
     serverId: string;
     data: WorkspaceArtifactRecord[];
   }>({ serverId, data: [] });
+  const [unsupported, setUnsupported] = useState<{
+    serverId: string;
+    fleet: boolean;
+    insight: boolean;
+    artifacts: boolean;
+  }>({ serverId, fleet: false, insight: false, artifacts: false });
+
+  const fleetUnsupported = unsupported.serverId === serverId && unsupported.fleet;
+  const insightUnsupported = unsupported.serverId === serverId && unsupported.insight;
+  const artifactsUnsupported = unsupported.serverId === serverId && unsupported.artifacts;
+
   const fleet = fleetState.serverId === serverId ? fleetState.data : null;
-  const insight = insightState.serverId === serverId ? insightState.data : null;
+  const insight =
+    insightState.serverId === serverId ? insightState.data : (insightCacheByServer.get(serverId)?.data ?? null);
   const artifacts = artifactsState.serverId === serverId ? artifactsState.data : [];
   const [refreshing, setRefreshing] = useState(false);
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -149,9 +180,16 @@ export function TodayTabScreen() {
   const pollFleet = useCallback(async () => {
     try {
       const next = await actions.channelsApi(serverId).workspaceFleet({ timeZone: deviceTimeZone() });
+      if (activeServerIdRef.current !== serverId) return;
       setFleetState({ serverId, data: next });
     } catch (error: unknown) {
       if (isExpectedUnsupportedError(error)) {
+        if (activeServerIdRef.current !== serverId) return;
+        setUnsupported((current) =>
+          current.serverId === serverId
+            ? { ...current, fleet: true }
+            : { serverId, fleet: true, insight: false, artifacts: false },
+        );
         setFleetState({ serverId, data: null });
         return;
       }
@@ -159,28 +197,70 @@ export function TodayTabScreen() {
     }
   }, [actions, serverId]);
 
-  const pollBriefing = useCallback(async () => {
-    try {
-      const report = await actions.channelsApi(serverId).workspaceInsight({
-        days: 7,
-        timeZone: deviceTimeZone(),
-      });
-      setInsightState({ serverId, data: report });
-    } catch (error: unknown) {
-      if (isExpectedUnsupportedError(error)) {
-        setInsightState({ serverId, data: null });
-        return;
+  const fetchBriefing = useCallback(
+    async (force = false) => {
+      if (!force) {
+        const cached = insightCacheByServer.get(serverId);
+        if (cached && Date.now() - cached.fetchedAt < POLL_INTERVALS_MS.insight) {
+          if (activeServerIdRef.current === serverId) {
+            setInsightState({ serverId, data: cached.data });
+          }
+          return;
+        }
       }
-      throw error;
-    }
-  }, [actions, serverId]);
+      try {
+        let pending = insightInFlightByServer.get(serverId);
+        if (!pending) {
+          pending = actions
+            .channelsApi(serverId)
+            .workspaceInsight({
+              days: 7,
+              timeZone: deviceTimeZone(),
+            })
+            .finally(() => {
+              if (insightInFlightByServer.get(serverId) === pending) {
+                insightInFlightByServer.delete(serverId);
+              }
+            });
+          insightInFlightByServer.set(serverId, pending);
+        }
+        const report = await pending;
+        insightCacheByServer.set(serverId, { data: report, fetchedAt: Date.now() });
+        if (activeServerIdRef.current !== serverId) return;
+        setInsightState({ serverId, data: report });
+      } catch (error: unknown) {
+        if (isExpectedUnsupportedError(error)) {
+          insightCacheByServer.delete(serverId);
+          if (activeServerIdRef.current !== serverId) return;
+          setUnsupported((current) =>
+            current.serverId === serverId
+              ? { ...current, insight: true }
+              : { serverId, fleet: false, insight: true, artifacts: false },
+          );
+          setInsightState({ serverId, data: null });
+          return;
+        }
+        throw error;
+      }
+    },
+    [actions, serverId],
+  );
+
+  const pollBriefing = useCallback(() => fetchBriefing(false), [fetchBriefing]);
 
   const pollArtifacts = useCallback(async () => {
     try {
       const next = await actions.channelsApi(serverId).workspaceArtifacts({ limit: 20 });
+      if (activeServerIdRef.current !== serverId) return;
       setArtifactsState({ serverId, data: next.artifacts });
     } catch (error: unknown) {
       if (isExpectedUnsupportedError(error)) {
+        if (activeServerIdRef.current !== serverId) return;
+        setUnsupported((current) =>
+          current.serverId === serverId
+            ? { ...current, artifacts: true }
+            : { serverId, fleet: false, insight: false, artifacts: true },
+        );
         setArtifactsState({ serverId, data: [] });
         return;
       }
@@ -189,24 +269,27 @@ export function TodayTabScreen() {
   }, [actions, serverId]);
 
   const fleetPoller = useForegroundPoll({
-    enabled: online && forkHost,
+    enabled: online && forkHost && !fleetUnsupported,
     intervalMs: POLL_INTERVALS_MS.loops,
     run: pollFleet,
     tag: "today-fleet",
+    key: serverId,
     requireFocus: true,
   });
-  const briefingPoller = useForegroundPoll({
-    enabled: online && forkHost && isAdmin,
+  useForegroundPoll({
+    enabled: online && forkHost && isAdmin && !insightUnsupported,
     intervalMs: POLL_INTERVALS_MS.insight,
     run: pollBriefing,
     tag: "today-insight",
+    key: serverId,
     requireFocus: true,
   });
   const artifactsPoller = useForegroundPoll({
-    enabled: online && forkHost,
+    enabled: online && forkHost && !artifactsUnsupported,
     intervalMs: POLL_INTERVALS_MS.insight,
     run: pollArtifacts,
     tag: "today-artifacts",
+    key: serverId,
     requireFocus: true,
   });
 
@@ -217,13 +300,26 @@ export function TodayTabScreen() {
       await Promise.allSettled([
         queue.refresh(),
         ownerAway.refresh(),
-        ...(forkHost ? [fleetPoller.trigger(), artifactsPoller.trigger()] : []),
-        ...(forkHost && isAdmin ? [briefingPoller.trigger()] : []),
+        ...(forkHost && !fleetUnsupported ? [fleetPoller.trigger()] : []),
+        ...(forkHost && !artifactsUnsupported ? [artifactsPoller.trigger()] : []),
+        ...(forkHost && isAdmin && !insightUnsupported ? [fetchBriefing(true)] : []),
       ]);
     } finally {
       setRefreshing(false);
     }
-  }, [artifactsPoller, briefingPoller, fleetPoller, forkHost, isAdmin, online, ownerAway, queue]);
+  }, [
+    artifactsPoller,
+    artifactsUnsupported,
+    fetchBriefing,
+    fleetPoller,
+    fleetUnsupported,
+    forkHost,
+    insightUnsupported,
+    isAdmin,
+    online,
+    ownerAway,
+    queue,
+  ]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
@@ -353,423 +449,473 @@ export function TodayTabScreen() {
       : null;
 
   const briefingSentAt = insight?.briefing.lastSentAt ? Date.parse(insight.briefing.lastSentAt) : Number.NaN;
+  const canConfigureBriefing = forkHost && isAdmin && !insightUnsupported;
   const hasBriefingContent =
     todayCostUsd !== undefined || weekUsd !== undefined || spaceGoals.length > 0 || Boolean(insight?.briefing.lastText);
+  const showBriefingSection = hasBriefingContent || canConfigureBriefing;
+
+  const openBriefingSettings = () => {
+    void haptics.impact("soft");
+    router.push({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
+  };
 
   return (
     <View className="flex-1 bg-background">
       <SpaceHeaderBar trailing={<FocusMenu serverId={serverId} ownerAway={ownerAway} />} />
 
-      <ScrollView
+      <StyledKeyboardAwareScrollView
         className="flex-1"
-        contentContainerClassName="gap-5 px-4 pt-4"
+        bottomOffset={16}
+        disableScrollOnKeyboardHide
+        mode="insets"
+        automaticallyAdjustKeyboardInsets={false}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
       >
-        {/* Dynamic greeting and date */}
-        <View className="gap-0.5 px-1">
-          <Typography.Heading type="h3">{greeting}</Typography.Heading>
-          <Typography.Paragraph type="body-sm" className="text-muted">
-            {dateSubtitle}
-          </Typography.Paragraph>
-        </View>
-
-        {/* One-shot welcome-back banner */}
-        {ownerAway.welcomeText ? (
-          <View
-            className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
-            style={{ borderCurve: "continuous" }}
-          >
-            <View className="min-w-0 flex-1">
-              <Typography.Paragraph weight="medium" style={typeScale.small}>
-                {ownerAway.welcomeText}
-              </Typography.Paragraph>
-            </View>
-            <Button
-              variant="ghost"
-              size="sm"
-              isIconOnly
-              accessibilityLabel={t("common.close")}
-              onPress={() => {
-                void haptics.selection();
-                ownerAway.dismissWelcome();
-              }}
-            >
-              <X size={16} color={mutedColor} strokeWidth={2} />
-            </Button>
-          </View>
-        ) : null}
-
-        {/* When you're back held requests */}
-        <WhenBackSection serverId={serverId} ownerAway={ownerAway} />
-
-        {/* Waiting on you (unified decision queue) */}
-        <View className="gap-3">
-          <View className="flex-row items-center gap-2 px-1">
-            <Hand size={16} color={queue.here.length > 0 ? warningColor : mutedColor} strokeWidth={2} />
-            <Typography.Heading type="h4">
-              {t("workspace.today.waiting", { count: queue.here.length })}
-            </Typography.Heading>
+        <View className="gap-5 px-4 pt-4">
+          {/* Dynamic greeting and date */}
+          <View className="gap-0.5 px-1">
+            <Typography.Heading type="h3">{greeting}</Typography.Heading>
+            <Typography.Paragraph type="body-sm" className="text-muted">
+              {dateSubtitle}
+            </Typography.Paragraph>
           </View>
 
-          {queue.here.length === 0 ? (
-            <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
-              <CheckCircle2 size={28} color={successColor} strokeWidth={1.8} />
-              <Typography.Paragraph align="center" className="text-text-secondary">
-                {t("workspace.today.nothingWaits")}
-              </Typography.Paragraph>
-            </View>
-          ) : (
-            <View className="gap-3">
-              {queue.here.map((item) => (
-                <TodayDecisionCard
-                  key={item.key}
-                  item={item}
-                  agent={item.agentId ? agentsById.get(item.agentId) : undefined}
-                  online={online}
-                  queue={queue}
-                />
-              ))}
-            </View>
-          )}
-
-          {queue.elsewhere.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                void haptics.impact("soft");
-                router.push("/space-switcher");
-              }}
-              className="items-center rounded-grouped bg-grouped px-4 py-3"
-              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          {/* One-shot welcome-back banner */}
+          {ownerAway.welcomeText ? (
+            <View
+              className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
+              style={{ borderCurve: "continuous" }}
             >
-              <Typography.Paragraph type="body-sm" className="font-medium text-accent-text">
-                {t("workspace.needsYou.otherSpaces", { count: queue.elsewhere.length })}
-              </Typography.Paragraph>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {/* Working now */}
-        {forkHost ? (
-          <View className="gap-3">
-            <View className="flex-row items-center justify-between gap-2 px-1">
-              <View className="flex-row items-center gap-2">
-                <Zap size={16} color={mutedColor} strokeWidth={2} />
-                <Typography.Heading type="h4">
-                  {t("workspace.today.working", { count: workingAgents.length })}
-                </Typography.Heading>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  void haptics.impact("soft");
-                  router.push({ pathname: "/business/fleet", params: { serverId } });
-                }}
-                className="flex-row items-center gap-0.5 py-0.5"
-                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-              >
-                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                  {t("workspace.view.fleet")}
+              <View className="min-w-0 flex-1">
+                <Typography.Paragraph weight="medium" style={typeScale.small}>
+                  {ownerAway.welcomeText}
                 </Typography.Paragraph>
-                <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-              </Pressable>
+              </View>
+              <Button
+                variant="ghost"
+                size="sm"
+                isIconOnly
+                accessibilityLabel={t("common.close")}
+                onPress={() => {
+                  void haptics.selection();
+                  ownerAway.dismissWelcome();
+                }}
+              >
+                <X size={16} color={mutedColor} strokeWidth={2} />
+              </Button>
+            </View>
+          ) : null}
+
+          {/* When you're back held requests */}
+          <WhenBackSection serverId={serverId} ownerAway={ownerAway} />
+
+          {/* Waiting on you (unified decision queue) */}
+          <View className="gap-3">
+            <View className="flex-row items-center gap-2 px-1">
+              <Hand size={16} color={queue.here.length > 0 ? warningColor : mutedColor} strokeWidth={2} />
+              <Typography.Heading type="h4">
+                {t("workspace.today.waiting", { count: queue.here.length })}
+              </Typography.Heading>
             </View>
 
-            {workingAgents.length === 0 ? (
-              <View className="rounded-grouped bg-grouped px-4 py-4">
-                <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                  {t("workspace.today.nobodyWorking")}
+            {queue.here.length === 0 ? (
+              <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
+                <CheckCircle2 size={28} color={successColor} strokeWidth={1.8} />
+                <Typography.Paragraph align="center" className="text-text-secondary">
+                  {t("workspace.today.nothingWaits")}
                 </Typography.Paragraph>
               </View>
             ) : (
-              <View className="gap-2.5">
-                {workingAgents.map((entry) => {
-                  const agent = agentsById.get(entry.agentId);
-                  const status = entry.status;
-                  if (status.kind !== "working") return null;
-                  const liveTurnId = liveState.get().activityByServer[serverId]?.[entry.agentId]?.turnId ?? null;
-                  const canStop = Boolean((status.channelId && status.taskId) || liveTurnId);
-                  const workerSpaceId = spaces.available ? agentSpaceFromSnapshot(spaces, entry.agentId) : null;
-                  const workerSpaceName = workerSpaceId ? spaceNamesById.get(workerSpaceId) : undefined;
-                  const workerChannelName = status.channelId ? channelsById.get(status.channelId) : undefined;
-                  const workerWhere =
-                    [
-                      workerSpaceName,
-                      workerChannelName ? t("workspace.activity.in", { channel: workerChannelName }) : undefined,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || undefined;
-                  const elapsed =
-                    status.startedAt > 0 ? formatElapsedMs(Math.max(0, now - status.startedAt), t) : undefined;
-                  return (
-                    <TodayWorkerRow
-                      key={entry.agentId}
-                      entry={entry}
-                      agent={agent}
-                      what={status.what}
-                      where={workerWhere}
-                      elapsed={elapsed}
-                      canStop={canStop && online}
-                      stopping={stoppingIds.has(entry.agentId)}
-                      onStop={() => void stopWorker(entry)}
-                      onOpen={() => {
-                        void haptics.impact("soft");
-                        if (status.channelId) {
-                          actions.spacesStore.followConversation(serverId, { channelId: status.channelId });
-                          router.push({
-                            pathname: "/channel/[channelId]",
-                            params: { channelId: status.channelId, serverId },
-                          });
-                        } else {
-                          actions.spacesStore.followConversation(serverId, { agentId: entry.agentId });
-                          router.push({ pathname: "/chat/[agentId]", params: { agentId: entry.agentId } });
-                        }
-                      }}
-                    />
-                  );
-                })}
+              <View className="gap-3">
+                {queue.here.map((item) => (
+                  <TodayDecisionCard
+                    key={item.key}
+                    item={item}
+                    agent={item.agentId ? agentsById.get(item.agentId) : undefined}
+                    online={online}
+                    queue={queue}
+                  />
+                ))}
               </View>
             )}
-          </View>
-        ) : null}
 
-        {/* Briefing: spend, goals, latest briefing */}
-        {hasBriefingContent ? (
-          <View className="gap-3">
-            <View className="flex-row items-center gap-2 px-1">
-              <Sunrise size={16} color={mutedColor} strokeWidth={2} />
-              <Typography.Heading type="h4">{t("workspace.today.briefing")}</Typography.Heading>
-            </View>
-
-            {todayCostUsd !== undefined || weekUsd !== undefined ? (
+            {queue.elsewhere.length > 0 ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t("workspace.today.openMoney")}
                 onPress={() => {
                   void haptics.impact("soft");
-                  router.push({ pathname: "/business/money", params: { serverId, tab: "money" } });
+                  router.push("/space-switcher");
                 }}
-                className="gap-2.5 rounded-grouped bg-grouped p-3.5"
-                style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+                className="items-center rounded-grouped bg-grouped px-4 py-3"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
               >
-                <View className="flex-row items-center justify-between gap-2">
-                  <View className="flex-row items-center gap-1.5">
-                    <Coins size={15} color={mutedColor} strokeWidth={2} />
-                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                      {t("workspace.today.spend")}
-                    </Typography.Paragraph>
-                  </View>
-                  <View className="flex-row items-center gap-0.5">
-                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                      {t("workspace.today.openMoney")}
-                    </Typography.Paragraph>
-                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-                  </View>
-                </View>
-                <View className="flex-row gap-4">
-                  {todayCostUsd !== undefined ? (
-                    <View className="flex-1 gap-0.5">
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("workspace.today.spendToday")}
-                      </Typography.Paragraph>
-                      <Typography.Heading type="h4">{format.currencyUsd(todayCostUsd)}</Typography.Heading>
-                    </View>
-                  ) : null}
-                  {weekUsd !== undefined ? (
-                    <View className="flex-1 gap-0.5">
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("workspace.today.spendWeek")}
-                      </Typography.Paragraph>
-                      <Typography.Heading type="h4">{format.currencyUsd(weekUsd)}</Typography.Heading>
-                      {weekDelta !== null ? (
-                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                          {t("workspace.today.vsLastWeek", {
-                            change: `${weekDelta > 0 ? "+" : ""}${weekDelta}%`,
-                          })}
-                        </Typography.Paragraph>
-                      ) : null}
-                    </View>
-                  ) : null}
-                </View>
+                <Typography.Paragraph type="body-sm" className="font-medium text-accent-text">
+                  {t("workspace.needsYou.otherSpaces", { count: queue.elsewhere.length })}
+                </Typography.Paragraph>
               </Pressable>
             ) : null}
+          </View>
 
-            {spaceGoals.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("workspace.today.openGoals")}
-                onPress={() => {
-                  void haptics.impact("soft");
-                  router.push({ pathname: "/business/money", params: { serverId, tab: "goals" } });
-                }}
-                className="gap-3 rounded-grouped bg-grouped p-3.5"
-                style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
-              >
-                <View className="flex-row items-center justify-between gap-2">
-                  <View className="flex-row items-center gap-1.5">
-                    <Target size={15} color={mutedColor} strokeWidth={2} />
-                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                      {t("workspace.today.goals")}
-                    </Typography.Paragraph>
-                  </View>
-                  <View className="flex-row items-center gap-0.5">
-                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                      {t("workspace.today.openGoals")}
-                    </Typography.Paragraph>
-                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-                  </View>
+          {/* Working now */}
+          {forkHost ? (
+            <View className="gap-3">
+              <View className="flex-row items-center justify-between gap-2 px-1">
+                <View className="flex-row items-center gap-2">
+                  <Zap size={16} color={mutedColor} strokeWidth={2} />
+                  <Typography.Heading type="h4">
+                    {t("workspace.today.working", { count: workingAgents.length })}
+                  </Typography.Heading>
                 </View>
-                <View className="gap-3">
-                  {spaceGoals.map((goal) => {
-                    const pace = insightGoalPace(goal, now);
-                    const share = goal.target > 0 ? Math.min(1, Math.max(0, goal.current / goal.target)) : 0;
-                    const gap = pace === "behind" ? goalGap(goal, now, deviceTimeZone()) : null;
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    router.push({ pathname: "/business/fleet", params: { serverId } });
+                  }}
+                  className="flex-row items-center gap-0.5 py-0.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                >
+                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                    {t("workspace.view.fleet")}
+                  </Typography.Paragraph>
+                  <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                </Pressable>
+              </View>
+
+              {workingAgents.length === 0 ? (
+                <View className="rounded-grouped bg-grouped px-4 py-4">
+                  <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                    {t("workspace.today.nobodyWorking")}
+                  </Typography.Paragraph>
+                </View>
+              ) : (
+                <View className="gap-2.5">
+                  {workingAgents.map((entry) => {
+                    const agent = agentsById.get(entry.agentId);
+                    const status = entry.status;
+                    if (status.kind !== "working") return null;
+                    const liveTurnId = liveState.get().activityByServer[serverId]?.[entry.agentId]?.turnId ?? null;
+                    const canStop = Boolean((status.channelId && status.taskId) || liveTurnId);
+                    const workerSpaceId = spaces.available ? agentSpaceFromSnapshot(spaces, entry.agentId) : null;
+                    const workerSpaceName = workerSpaceId ? spaceNamesById.get(workerSpaceId) : undefined;
+                    const workerChannelName = status.channelId ? channelsById.get(status.channelId) : undefined;
+                    const workerWhere =
+                      [
+                        workerSpaceName,
+                        workerChannelName ? t("workspace.activity.in", { channel: workerChannelName }) : undefined,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || undefined;
+                    const elapsed =
+                      status.startedAt > 0 ? formatElapsedMs(Math.max(0, now - status.startedAt), t) : undefined;
                     return (
-                      <View key={goal.id} className="gap-1.5">
-                        <View className="flex-row items-baseline justify-between gap-2">
-                          <Typography.Paragraph
-                            weight="medium"
-                            numberOfLines={1}
-                            className="min-w-0 flex-1"
-                            style={typeScale.small}
-                          >
-                            {goal.title}
-                          </Typography.Paragraph>
-                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                            {`${format.number(goal.current)}/${format.number(goal.target)}`}
-                          </Typography.Paragraph>
-                        </View>
-                        <View className="h-1.5 overflow-hidden rounded-full bg-control">
-                          <View
-                            className={
-                              pace === "behind"
-                                ? "h-full rounded-full bg-warning"
-                                : pace === "done" || pace === "ahead"
-                                  ? "h-full rounded-full bg-success"
-                                  : "h-full rounded-full bg-accent"
-                            }
-                            style={{ width: `${Math.round(share * 100)}%` }}
-                          />
-                        </View>
-                        <Typography.Paragraph
-                          className={pace === "behind" ? "text-warning-text" : "text-muted"}
-                          style={typeScale.caption}
-                        >
-                          {gap
-                            ? `${t(PACE_KEY[pace])} · ${
-                                gap.days === null
-                                  ? t("workspace.today.goalNeeds", { count: gap.needed })
-                                  : t("workspace.today.goalNeedsBy", { count: gap.needed, days: gap.days })
-                              }`
-                            : t(PACE_KEY[pace])}
-                        </Typography.Paragraph>
-                      </View>
+                      <TodayWorkerRow
+                        key={entry.agentId}
+                        entry={entry}
+                        agent={agent}
+                        what={status.what}
+                        where={workerWhere}
+                        elapsed={elapsed}
+                        canStop={canStop && online}
+                        stopping={stoppingIds.has(entry.agentId)}
+                        onStop={() => void stopWorker(entry)}
+                        onOpen={() => {
+                          void haptics.impact("soft");
+                          if (status.channelId) {
+                            actions.spacesStore.followConversation(serverId, { channelId: status.channelId });
+                            router.push({
+                              pathname: "/channel/[channelId]",
+                              params: { channelId: status.channelId, serverId },
+                            });
+                          } else {
+                            actions.spacesStore.followConversation(serverId, { agentId: entry.agentId });
+                            router.push({ pathname: "/chat/[agentId]", params: { agentId: entry.agentId } });
+                          }
+                        }}
+                      />
                     );
                   })}
                 </View>
-              </Pressable>
-            ) : null}
+              )}
+            </View>
+          ) : null}
 
-            {insight?.briefing.lastText ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("workspace.today.lastBriefing")}
-                onPress={() => {
-                  void haptics.impact("soft");
-                  router.push({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
-                }}
-                className="gap-2 rounded-grouped bg-grouped p-3.5"
-                style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
-              >
-                <View className="flex-row items-center justify-between gap-2">
-                  <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                    {t("workspace.today.lastBriefing")}
-                  </Typography.Paragraph>
-                  <View className="flex-row items-center gap-1">
-                    {Number.isFinite(briefingSentAt) ? (
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {format.date(briefingSentAt, { weekday: "short", hour: "numeric", minute: "2-digit" })}
-                      </Typography.Paragraph>
-                    ) : null}
-                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-                  </View>
+          {/* Briefing: spend, goals, latest briefing, and settings */}
+          {showBriefingSection ? (
+            <View className="gap-3">
+              <View className="flex-row items-center justify-between gap-2 px-1">
+                <View className="flex-row items-center gap-2">
+                  <Sunrise size={16} color={mutedColor} strokeWidth={2} />
+                  <Typography.Heading type="h4">{t("workspace.today.briefing")}</Typography.Heading>
                 </View>
-                <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                  {insight.briefing.lastText}
-                </Typography.Paragraph>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* Shipped (recent artifacts) */}
-        {shippedItems.length > 0 ? (
-          <View className="gap-3">
-            <View className="flex-row items-center justify-between gap-2 px-1">
-              <View className="flex-row items-center gap-2">
-                <LayoutDashboard size={16} color={mutedColor} strokeWidth={2} />
-                <Typography.Heading type="h4">{t("workspace.today.shipped")}</Typography.Heading>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("workspace.today.openShipped")}
-                onPress={() => {
-                  void haptics.impact("soft");
-                  router.push({ pathname: "/business/artifacts", params: { serverId } });
-                }}
-                className="flex-row items-center gap-0.5 py-0.5"
-                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-              >
-                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                  {t("workspace.needsYou.stack.showAll")}
-                </Typography.Paragraph>
-                <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-              </Pressable>
-            </View>
-            <View className="gap-2">
-              {shippedItems.map((artifact) => {
-                const agent = artifact.agentId ? agentsById.get(artifact.agentId) : undefined;
-                return (
+                {canConfigureBriefing ? (
                   <Pressable
-                    key={artifact.id}
                     accessibilityRole="button"
-                    onPress={() => openArtifact(artifact)}
-                    className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
-                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
+                    accessibilityLabel={t("workspace.today.briefingSettings")}
+                    onPress={openBriefingSettings}
+                    className="flex-row items-center gap-0.5 py-0.5"
+                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                   >
-                    {agent ? (
-                      <BloubAvatar
-                        agentId={agent.id}
-                        serverId={agent.serverId}
-                        hue={agent.avatarHue}
-                        seed={agent.avatarSeed}
-                        size={28}
-                        animateIdle={false}
-                      />
-                    ) : (
-                      <View className="size-7 items-center justify-center rounded-lg bg-control">
-                        <LayoutDashboard size={15} color={fgColor} strokeWidth={2} />
-                      </View>
-                    )}
-                    <Typography.Paragraph
-                      weight="medium"
-                      numberOfLines={1}
-                      className="min-w-0 flex-1"
-                      style={typeScale.small}
-                    >
-                      {artifact.title}
+                    <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                      {t("workspace.today.briefingSettings")}
                     </Typography.Paragraph>
-                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                      {formatUpdatedAt(new Date(artifact.updatedAt).toISOString(), format)}
-                    </Typography.Paragraph>
+                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
                   </Pressable>
-                );
-              })}
+                ) : null}
+              </View>
+
+              {todayCostUsd !== undefined || weekUsd !== undefined ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workspace.today.openMoney")}
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    router.push({ pathname: "/business/money", params: { serverId, tab: "money" } });
+                  }}
+                  className="gap-2.5 rounded-grouped bg-grouped p-3.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+                >
+                  <View className="flex-row items-center justify-between gap-2">
+                    <View className="flex-row items-center gap-1.5">
+                      <Coins size={15} color={mutedColor} strokeWidth={2} />
+                      <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                        {t("workspace.today.spend")}
+                      </Typography.Paragraph>
+                    </View>
+                    <View className="flex-row items-center gap-0.5">
+                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                        {t("workspace.today.openMoney")}
+                      </Typography.Paragraph>
+                      <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                    </View>
+                  </View>
+                  <View className="flex-row gap-4">
+                    {todayCostUsd !== undefined ? (
+                      <View className="flex-1 gap-0.5">
+                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                          {t("workspace.today.spendToday")}
+                        </Typography.Paragraph>
+                        <Typography.Heading type="h4">{format.currencyUsd(todayCostUsd)}</Typography.Heading>
+                      </View>
+                    ) : null}
+                    {weekUsd !== undefined ? (
+                      <View className="flex-1 gap-0.5">
+                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                          {t("workspace.today.spendWeek")}
+                        </Typography.Paragraph>
+                        <Typography.Heading type="h4">{format.currencyUsd(weekUsd)}</Typography.Heading>
+                        {weekDelta !== null ? (
+                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                            {t("workspace.today.vsLastWeek", {
+                              change: `${weekDelta > 0 ? "+" : ""}${weekDelta}%`,
+                            })}
+                          </Typography.Paragraph>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                </Pressable>
+              ) : null}
+
+              {spaceGoals.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workspace.today.openGoals")}
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    router.push({ pathname: "/business/money", params: { serverId, tab: "goals" } });
+                  }}
+                  className="gap-3 rounded-grouped bg-grouped p-3.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+                >
+                  <View className="flex-row items-center justify-between gap-2">
+                    <View className="flex-row items-center gap-1.5">
+                      <Target size={15} color={mutedColor} strokeWidth={2} />
+                      <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                        {t("workspace.today.goals")}
+                      </Typography.Paragraph>
+                    </View>
+                    <View className="flex-row items-center gap-0.5">
+                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                        {t("workspace.today.openGoals")}
+                      </Typography.Paragraph>
+                      <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                    </View>
+                  </View>
+                  <View className="gap-3">
+                    {spaceGoals.map((goal) => {
+                      const pace = insightGoalPace(goal, now);
+                      const share = goal.target > 0 ? Math.min(1, Math.max(0, goal.current / goal.target)) : 0;
+                      const gap = pace === "behind" ? goalGap(goal, now, deviceTimeZone()) : null;
+                      return (
+                        <View key={goal.id} className="gap-1.5">
+                          <View className="flex-row items-baseline justify-between gap-2">
+                            <Typography.Paragraph
+                              weight="medium"
+                              numberOfLines={1}
+                              className="min-w-0 flex-1"
+                              style={typeScale.small}
+                            >
+                              {goal.title}
+                            </Typography.Paragraph>
+                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                              {`${format.number(goal.current)}/${format.number(goal.target)}`}
+                            </Typography.Paragraph>
+                          </View>
+                          <View className="h-1.5 overflow-hidden rounded-full bg-control">
+                            <View
+                              className={
+                                pace === "behind"
+                                  ? "h-full rounded-full bg-warning"
+                                  : pace === "done" || pace === "ahead"
+                                    ? "h-full rounded-full bg-success"
+                                    : "h-full rounded-full bg-accent"
+                              }
+                              style={{ width: `${Math.round(share * 100)}%` }}
+                            />
+                          </View>
+                          <Typography.Paragraph
+                            className={pace === "behind" ? "text-warning-text" : "text-muted"}
+                            style={typeScale.caption}
+                          >
+                            {gap
+                              ? `${t(PACE_KEY[pace])} · ${
+                                  gap.days === null
+                                    ? t("workspace.today.goalNeeds", { count: gap.needed })
+                                    : t("workspace.today.goalNeedsBy", { count: gap.needed, days: gap.days })
+                                }`
+                              : t(PACE_KEY[pace])}
+                          </Typography.Paragraph>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </Pressable>
+              ) : null}
+
+              {insight?.briefing.lastText ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workspace.today.lastBriefing")}
+                  onPress={openBriefingSettings}
+                  className="gap-2 rounded-grouped bg-grouped p-3.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+                >
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                      {t("workspace.today.lastBriefing")}
+                    </Typography.Paragraph>
+                    <View className="flex-row items-center gap-1">
+                      {Number.isFinite(briefingSentAt) ? (
+                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                          {format.date(briefingSentAt, { weekday: "short", hour: "numeric", minute: "2-digit" })}
+                        </Typography.Paragraph>
+                      ) : null}
+                      <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                    </View>
+                  </View>
+                  <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                    {insight.briefing.lastText}
+                  </Typography.Paragraph>
+                </Pressable>
+              ) : canConfigureBriefing ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workspace.today.guide.briefing")}
+                  onPress={openBriefingSettings}
+                  className="gap-1.5 rounded-grouped bg-grouped p-3.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+                >
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.small}>
+                      {t("workspace.today.guide.briefing")}
+                    </Typography.Paragraph>
+                    <View className="flex-row items-center gap-0.5">
+                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                        {t("workspace.today.briefingSettings")}
+                      </Typography.Paragraph>
+                      <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                    </View>
+                  </View>
+                  <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                    {t("workspace.today.guide.briefingHint")}
+                  </Typography.Paragraph>
+                </Pressable>
+              ) : null}
             </View>
-          </View>
-        ) : null}
-      </ScrollView>
+          ) : null}
+
+          {/* Shipped (recent artifacts) */}
+          {shippedItems.length > 0 ? (
+            <View className="gap-3">
+              <View className="flex-row items-center justify-between gap-2 px-1">
+                <View className="flex-row items-center gap-2">
+                  <LayoutDashboard size={16} color={mutedColor} strokeWidth={2} />
+                  <Typography.Heading type="h4">{t("workspace.today.shipped")}</Typography.Heading>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workspace.today.openShipped")}
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    router.push({ pathname: "/business/artifacts", params: { serverId } });
+                  }}
+                  className="flex-row items-center gap-0.5 py-0.5"
+                  style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                >
+                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                    {t("workspace.needsYou.stack.showAll")}
+                  </Typography.Paragraph>
+                  <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                </Pressable>
+              </View>
+              <View className="gap-2">
+                {shippedItems.map((artifact) => {
+                  const agent = artifact.agentId ? agentsById.get(artifact.agentId) : undefined;
+                  return (
+                    <Pressable
+                      key={artifact.id}
+                      accessibilityRole="button"
+                      onPress={() => openArtifact(artifact)}
+                      className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
+                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
+                    >
+                      {agent ? (
+                        <BloubAvatar
+                          agentId={agent.id}
+                          serverId={agent.serverId}
+                          hue={agent.avatarHue}
+                          seed={agent.avatarSeed}
+                          size={28}
+                          animateIdle={false}
+                        />
+                      ) : (
+                        <View className="size-7 items-center justify-center rounded-lg bg-control">
+                          <LayoutDashboard size={15} color={fgColor} strokeWidth={2} />
+                        </View>
+                      )}
+                      <Typography.Paragraph
+                        weight="medium"
+                        numberOfLines={1}
+                        className="min-w-0 flex-1"
+                        style={typeScale.small}
+                      >
+                        {artifact.title}
+                      </Typography.Paragraph>
+                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                        {formatUpdatedAt(new Date(artifact.updatedAt).toISOString(), format)}
+                      </Typography.Paragraph>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </StyledKeyboardAwareScrollView>
     </View>
   );
 }

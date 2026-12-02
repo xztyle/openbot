@@ -6,7 +6,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { isSoleAgentDmChannel } from "@/features/channels/model/channel-reader";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -33,16 +35,20 @@ export function SpaceMoveScreen() {
   const muted = String(useCSSVariable("--openbot-text-grouped-secondary"));
 
   const targetSpace = spaces.data.spaces.find((space) => space.id === spaceId);
-  const controller = workspace().spacesStore.controller(serverId);
 
   const movableAgents = useMemo(
-    () => agents.filter((agent) => agent.serverId === serverId && controller.agentSpace(agent.id) !== spaceId),
-    [agents, controller, serverId, spaceId],
+    () => agents.filter((agent) => agent.serverId === serverId && agentSpaceFromSnapshot(spaces, agent.id) !== spaceId),
+    [agents, serverId, spaceId, spaces],
   );
   const movableChannels = useMemo(
     () =>
-      channelsState.channels.filter((channel) => !channel.archived && controller.channelSpace(channel.id) !== spaceId),
-    [channelsState.channels, controller, spaceId],
+      channelsState.channels.filter(
+        (channel) =>
+          !channel.archived &&
+          !isSoleAgentDmChannel(channel) &&
+          channelSpaceFromSnapshot(spaces, channel.id) !== spaceId,
+      ),
+    [channelsState.channels, spaceId, spaces],
   );
 
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
@@ -134,7 +140,7 @@ export function SpaceMoveScreen() {
                     size={30}
                   />
                 }
-                supportingText={spaceName(controller.agentSpace(agent.id))}
+                supportingText={spaceName(agentSpaceFromSnapshot(spaces, agent.id))}
                 trailing={checked ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
               >
                 <Typography.Paragraph numberOfLines={1}>{agent.name}</Typography.Paragraph>
@@ -156,7 +162,7 @@ export function SpaceMoveScreen() {
                 disabled={saving}
                 onPress={() => toggleChannel(channel.id)}
                 leading={<Hash size={18} color={muted} strokeWidth={2} />}
-                supportingText={spaceName(controller.channelSpace(channel.id))}
+                supportingText={spaceName(channelSpaceFromSnapshot(spaces, channel.id))}
                 trailing={checked ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
               >
                 <Typography.Paragraph numberOfLines={1}>{channel.name}</Typography.Paragraph>

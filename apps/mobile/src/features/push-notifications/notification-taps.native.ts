@@ -35,8 +35,12 @@ export function useNotificationTaps(open: (target: NotificationTarget) => void, 
         if (notification.request.content.data?.[SOUND_PREVIEW_KEY] === true) {
           return { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: true, shouldSetBadge: false };
         }
-        const agentId = notificationTarget(notification)?.agentId ?? null;
-        const shown = agentId !== null && agentId === openChatRef.current();
+        const target = notificationTarget(notification);
+        if (target?.kind === "resolved") {
+          return { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
+        }
+        const shownId = target?.channelId || target?.agentId || null;
+        const shown = shownId !== null && shownId === openChatRef.current();
         return { shouldShowBanner: !shown, shouldShowList: !shown, shouldPlaySound: !shown, shouldSetBadge: false };
       },
     });
@@ -59,16 +63,35 @@ export function useNotificationTaps(open: (target: NotificationTarget) => void, 
   }, [response]);
 }
 
-function notificationTarget(notification: Notifications.Notification): NotificationTarget | null {
+interface ExtendedNotificationTarget extends NotificationTarget {
+  channelId: string | null;
+  messageId: string | null;
+  requestId: string | null;
+  kind: string | null;
+}
+
+function optionalString(value: unknown): string | null {
+  return isString(value) && value ? value : null;
+}
+
+function notificationTarget(notification: Notifications.Notification): ExtendedNotificationTarget | null {
   // A notification that the extension could not open has no data.
   const data = notification.request.content.data;
-  const agentId = data?.agentId;
-  if (!isString(agentId) || !agentId) return null;
-  const serverId = data?.serverId;
-  const threadId = data?.threadId;
+  const agentId = isString(data?.agentId) ? data.agentId : "";
+  const serverId = optionalString(data?.serverId);
+  const threadId = optionalString(data?.threadId);
+  const channelId = optionalString(data?.channelId);
+  const messageId = optionalString(data?.messageId);
+  const requestId = optionalString(data?.requestId);
+  const kind = optionalString(data?.kind);
+  if (!agentId && !channelId && !serverId && !kind) return null;
   return {
     agentId,
-    serverId: isString(serverId) && serverId ? serverId : null,
-    threadId: isString(threadId) && threadId ? threadId : null,
+    serverId,
+    threadId,
+    channelId,
+    messageId,
+    requestId,
+    kind,
   };
 }

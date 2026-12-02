@@ -4,7 +4,7 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Ticket from "lucide-react-native/icons/ticket";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, TextInput, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { useTicketAnswerPort } from "@/features/needs-you/model/use-ticket-answer-port";
@@ -44,6 +44,9 @@ export function PinnedCard({
   const [muted, foreground] = useThemeColor(["muted", "foreground"]);
   const [warning] = useCSSVariable(["--openbot-warning"]);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const sentRef = useRef(false);
+  const dismissedRef = useRef(false);
   const [dismissed, setDismissed] = useState(false);
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState("");
@@ -79,12 +82,14 @@ export function PinnedCard({
 
   async function send(answer: string, verdict?: "accept" | "send-back", decision?: "approve" | "decline") {
     const trimmed = answer.trim();
-    if (!trimmed || busy || !canAnswer) return;
+    if (!trimmed || busyRef.current || sentRef.current || dismissedRef.current || busy || sent || !canAnswer) return;
+    busyRef.current = true;
     setBusy(true);
     setFailure(null);
     void haptics.selection();
     try {
       const { commented } = await answerTicket(port, item, ticketMessage(item, trimmed, t), trimmed, verdict, decision);
+      sentRef.current = true;
       setSent(true);
       setNoting(false);
       setNote("");
@@ -96,13 +101,15 @@ export function PinnedCard({
       void haptics.notification("error");
       setFailure(errorMessage(error, t("mobile.workspace.needsYou.answerFailed")));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function ask(question: string) {
     const trimmed = question.trim();
-    if (!trimmed || busy || !canAnswer) return;
+    if (!trimmed || busyRef.current || sentRef.current || dismissedRef.current || busy || sent || !canAnswer) return;
+    busyRef.current = true;
     setBusy(true);
     setFailure(null);
     void haptics.selection();
@@ -120,12 +127,16 @@ export function PinnedCard({
       void haptics.notification("error");
       setFailure(errorMessage(error, t("mobile.workspace.needsYou.answerFailed")));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function dismiss() {
-    if (busy || !canAnswer) return;
+    if (busyRef.current || sentRef.current || dismissedRef.current || busy || dismissed || sent || !canAnswer) return;
+    busyRef.current = true;
+    dismissedRef.current = true;
+    setBusy(true);
     setFailure(null);
     setDismissed(true);
     void haptics.selection();
@@ -133,9 +144,13 @@ export function PinnedCard({
       await port.agent.respondToPrompt({ requestId: item.requestId, answers: {} });
       void haptics.notification("success");
     } catch (error) {
+      dismissedRef.current = false;
       setDismissed(false);
       void haptics.notification("error");
       setFailure(errorMessage(error, t("mobile.workspace.needsYou.answerFailed")));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   }
 

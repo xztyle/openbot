@@ -30,6 +30,15 @@ const MOBILE_AUTH_REQUEST_TIMEOUT_MS = 10_000;
 let mobileSessionStorageTail = Promise.resolve();
 let mobileProfileTail = Promise.resolve();
 let mobileConnectInFlight = false;
+let onMobileSessionExpired: ((session: MobileSession) => void) | null = null;
+
+/** Registers a listener notified whenever an authenticated account request receives HTTP 401. */
+export function registerMobileSessionExpiredHandler(handler: (session: MobileSession) => void): () => void {
+  onMobileSessionExpired = handler;
+  return () => {
+    if (onMobileSessionExpired === handler) onMobileSessionExpired = null;
+  };
+}
 
 export class MobileSessionExpiredError extends Error {
   constructor() {
@@ -608,6 +617,7 @@ export async function requestMobileAccount<T>(
 async function checkMobileAuthorization(response: Response, session: MobileSession): Promise<void> {
   if (response.status !== 401) return;
   await deleteMobileSessionIfCurrent(session.sessionToken);
+  onMobileSessionExpired?.(session);
   throw new MobileSessionExpiredError();
 }
 

@@ -5,6 +5,7 @@ import { useThemeColor } from "heroui-native/hooks";
 import Activity from "lucide-react-native/icons/activity";
 import BookOpen from "lucide-react-native/icons/book-open";
 import CircleDollarSign from "lucide-react-native/icons/circle-dollar-sign";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FileStack from "lucide-react-native/icons/file-stack";
 import Moon from "lucide-react-native/icons/moon";
 import Network from "lucide-react-native/icons/network";
@@ -15,8 +16,10 @@ import X from "lucide-react-native/icons/x";
 import { type ComponentRef, memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import {
@@ -32,19 +35,25 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
-import type { MobileAgentActivities } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
+import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
-type AgentStatusFilter = "all" | "working" | "waiting" | "idle";
-const AGENT_STATUS_FILTERS: readonly AgentStatusFilter[] = ["all", "working", "waiting", "idle"];
-const NO_ACTIVITIES: MobileAgentActivities = {};
+type AgentStatusFilter = "all" | "working" | "waiting" | "idle" | "sleeping";
+const AGENT_STATUS_FILTERS: readonly AgentStatusFilter[] = ["all", "working", "waiting", "idle", "sleeping"];
 
-const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: MobileAgent }) {
+const AgentDirectoryRow = memo(function AgentDirectoryRow({
+  agent,
+  forkHost,
+}: {
+  agent: MobileAgent;
+  forkHost: boolean;
+}) {
   const { t } = useText();
+  const { theme } = useUniwind();
   const workspace = useMobileWorkspaceReader();
   const muted = String(useThemeColor("muted"));
   const activity = useAgentActivity(agent.id);
@@ -53,82 +62,131 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: Mo
   const isWorking = activity?.phase === "working" || activity?.phase === "responding";
   const isSleeping = Boolean(agent.sleepingSince) && !isWorking && !waitReason;
 
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={agent.name}
-      onPress={() => {
-        void haptics.impact("soft");
-        workspace().sidebarStore.reopenDm(agent.serverId, agentDmConversationId(agent.id));
-        markAgentDmOpened(agent.serverId, agent.id);
-        router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
-      }}
-      className="flex-row items-center gap-3 px-4 py-3"
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : isSleeping ? 0.72 : 1 })}
-    >
-      <View className="relative">
-        <BloubAvatar
-          agentId={agent.id}
-          serverId={agent.serverId}
-          hue={agent.avatarHue}
-          seed={agent.avatarSeed}
-          size={48}
-          animateIdle={false}
-          rings
-        />
-        {waitReason ? <AgentWaitBadge reason={waitReason} /> : null}
-      </View>
+  const menuActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [
+      { id: "info", title: t("mobile.agent.menu.info"), image: "info.circle" },
+      { id: "settings", title: t("workspace.fleet.settingsShort"), image: "gearshape" },
+    ];
+    if (forkHost) {
+      actions.push({
+        id: "between-agents",
+        title: t("workspace.view.agents"),
+        image: "arrow.left.arrow.right",
+      });
+    }
+    actions.push({ id: "hide", title: t("mobile.agent.menu.hide"), image: "eye.slash" });
+    return actions;
+  }, [forkHost, t]);
 
-      <View className="min-w-0 flex-1 gap-0.5">
-        <View className="flex-row items-center gap-1.5">
-          <Typography.Paragraph className="min-w-0 shrink font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
-            {agent.name}
-          </Typography.Paragraph>
-          <View className="rounded bg-control px-1 py-0.5">
-            <Typography.Paragraph weight="semibold" className="text-muted" style={{ fontSize: 10, lineHeight: 12 }}>
-              {t("workspace.member.ai")}
-            </Typography.Paragraph>
-          </View>
-          <View className="flex-1" />
-          {waitReason ? (
-            <AgentWaitChip reason={waitReason} />
-          ) : hasFailedTurn ? (
-            <View className="rounded-full bg-danger/15 px-2 py-0.5">
-              <Typography.Paragraph className="text-danger-text" weight="medium" style={typeScale.small}>
-                {t("mobile.workspace.status.failedTurn")}
-              </Typography.Paragraph>
-            </View>
-          ) : isWorking ? (
-            <View className="flex-row items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5">
-              <View className="size-1.5 rounded-full bg-accent" />
-              <Typography.Paragraph className="text-accent-text" weight="medium" style={typeScale.small}>
-                {t("workspace.org.state.working")}
-              </Typography.Paragraph>
-            </View>
-          ) : isSleeping ? (
-            <View className="flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
-              <Moon size={11} color={muted} strokeWidth={2} />
-              <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                {t("efficiency.sleep.label")}
-              </Typography.Paragraph>
-            </View>
-          ) : (
-            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-              {t("workspace.org.state.idle")}
-            </Typography.Paragraph>
-          )}
+  const handleMenuAction = (eventId: string) => {
+    if (eventId === "info" || eventId === "settings") {
+      void haptics.impact("soft");
+      router.push({ pathname: "/agent-info/[agentId]", params: { agentId: agent.id, serverId: agent.serverId } });
+      return;
+    }
+    if (eventId === "between-agents") {
+      void haptics.impact("soft");
+      router.push({ pathname: "/business/between-agents", params: { serverId: agent.serverId, agentId: agent.id } });
+      return;
+    }
+    if (eventId === "hide") {
+      void haptics.impact("soft");
+      workspace().hideAgent(agent.id);
+    }
+  };
+
+  return (
+    <View className="flex-row items-center gap-2 px-4 py-3" style={{ opacity: isSleeping ? 0.72 : 1 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={agent.name}
+        onPress={() => {
+          void haptics.impact("soft");
+          workspace().sidebarStore.reopenDm(agent.serverId, agentDmConversationId(agent.id));
+          markAgentDmOpened(agent.serverId, agent.id);
+          router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+        }}
+        className="min-w-0 flex-1 flex-row items-center gap-3"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        <View className="relative">
+          <BloubAvatarThumbnail
+            agentId={agent.id}
+            serverId={agent.serverId}
+            hue={agent.avatarHue}
+            seed={agent.avatarSeed}
+            size={48}
+            disconnected={isSleeping}
+          />
+          {waitReason ? <AgentWaitBadge reason={waitReason} /> : null}
         </View>
-        {agent.title.trim() ? (
-          <Typography.Paragraph className="text-text-secondary" numberOfLines={1} style={typeScale.preview}>
-            {agent.title.trim()}
-          </Typography.Paragraph>
-        ) : agent.playbookRole ? (
-          <Typography.Paragraph className="text-muted" numberOfLines={1} style={typeScale.caption}>
-            {agent.playbookRole}
-          </Typography.Paragraph>
-        ) : null}
-      </View>
-    </Pressable>
+
+        <View className="min-w-0 flex-1 gap-0.5">
+          <View className="flex-row items-center gap-1.5">
+            <Typography.Paragraph className="min-w-0 shrink font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
+              {agent.name}
+            </Typography.Paragraph>
+            <View className="rounded bg-control px-1 py-0.5">
+              <Typography.Paragraph weight="semibold" className="text-muted" style={{ fontSize: 10, lineHeight: 12 }}>
+                {t("workspace.member.ai")}
+              </Typography.Paragraph>
+            </View>
+            <View className="flex-1" />
+            {waitReason ? (
+              <AgentWaitChip reason={waitReason} />
+            ) : hasFailedTurn ? (
+              <View className="rounded-full bg-danger/15 px-2 py-0.5">
+                <Typography.Paragraph className="text-danger-text" weight="medium" style={typeScale.small}>
+                  {t("mobile.workspace.status.failedTurn")}
+                </Typography.Paragraph>
+              </View>
+            ) : isWorking ? (
+              <View className="flex-row items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5">
+                <View className="size-1.5 rounded-full bg-accent" />
+                <Typography.Paragraph className="text-accent-text" weight="medium" style={typeScale.small}>
+                  {t("workspace.org.state.working")}
+                </Typography.Paragraph>
+              </View>
+            ) : isSleeping ? (
+              <View className="flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
+                <Moon size={11} color={muted} strokeWidth={2} />
+                <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                  {t("efficiency.sleep.label")}
+                </Typography.Paragraph>
+              </View>
+            ) : (
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("workspace.org.state.idle")}
+              </Typography.Paragraph>
+            )}
+          </View>
+          {agent.title.trim() ? (
+            <Typography.Paragraph className="text-text-secondary" numberOfLines={1} style={typeScale.preview}>
+              {agent.title.trim()}
+            </Typography.Paragraph>
+          ) : agent.playbookRole ? (
+            <Typography.Paragraph className="text-muted" numberOfLines={1} style={typeScale.caption}>
+              {agent.playbookRole}
+            </Typography.Paragraph>
+          ) : null}
+        </View>
+      </Pressable>
+
+      <MenuView
+        colorScheme={isDarkTheme(theme) ? "dark" : "light"}
+        actions={menuActions}
+        onPressAction={({ nativeEvent }) => handleMenuAction(nativeEvent.event)}
+      >
+        <View
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={t("workspace.fleet.settings", { name: agent.name })}
+          className="size-9 items-center justify-center rounded-full"
+        >
+          <Ellipsis size={18} color={muted} strokeWidth={2} />
+        </View>
+      </MenuView>
+    </View>
   );
 });
 
@@ -137,11 +195,12 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({ agent }: { agent: Mo
  * fork-host business shortcuts, live working counts, and status badges.
  */
 export function AgentsTabScreen() {
-  const { t } = useText();
+  const { t, format } = useText();
   const insets = useSafeAreaInsets();
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const textColor = String(foreground);
   const mutedColor = String(muted);
+  const accentForegroundColor = String(accentForeground);
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const liveState = useMobileWorkspaceSelector(selectLiveState);
@@ -156,11 +215,19 @@ export function AgentsTabScreen() {
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
-  const selectActivities = useCallback(
-    () => (online ? (liveState.get().activityByServer[serverId] ?? NO_ACTIVITIES) : NO_ACTIVITIES),
-    [liveState, online, serverId],
-  );
-  const serverActivities = useSyncExternalStore(liveState.subscribe, selectActivities);
+  // Primitive working-agent key so unrelated activity field updates do not re-render the list.
+  const selectWorkingKey = useCallback((): string => {
+    if (!online) return "";
+    const activities = liveState.get().activityByServer[serverId];
+    if (!activities) return "";
+    const ids: string[] = [];
+    for (const [agentId, activity] of Object.entries(activities)) {
+      if (activity?.phase === "working" || activity?.phase === "responding") ids.push(agentId);
+    }
+    return ids.length > 0 ? ids.sort().join("\n") : "";
+  }, [liveState, online, serverId]);
+  const workingKey = useSyncExternalStore(liveState.subscribe, selectWorkingKey);
+  const workingAgentIds = useMemo(() => new Set(workingKey ? workingKey.split("\n") : []), [workingKey]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const spaceAgents = useMemo(
@@ -171,29 +238,33 @@ export function AgentsTabScreen() {
   const agentCounts = useMemo(() => {
     let working = 0;
     let waiting = 0;
+    let sleeping = 0;
     let idle = 0;
     for (const agent of spaceAgents) {
       if (waitingAgentIds.has(agent.id)) {
         waiting += 1;
+      } else if (workingAgentIds.has(agent.id)) {
+        working += 1;
+      } else if (agent.sleepingSince) {
+        sleeping += 1;
       } else {
-        const phase = serverActivities[agent.id]?.phase;
-        if (phase === "working" || phase === "responding") working += 1;
-        else idle += 1;
+        idle += 1;
       }
     }
-    return { all: spaceAgents.length, working, waiting, idle };
-  }, [serverActivities, spaceAgents, waitingAgentIds]);
+    return { all: spaceAgents.length, working, waiting, idle, sleeping };
+  }, [spaceAgents, waitingAgentIds, workingAgentIds]);
 
   const filteredAgents = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase();
     return spaceAgents.filter((agent) => {
       if (statusFilter !== "all") {
         const isWaiting = waitingAgentIds.has(agent.id);
-        const phase = serverActivities[agent.id]?.phase;
-        const isWorking = !isWaiting && (phase === "working" || phase === "responding");
+        const isWorking = !isWaiting && workingAgentIds.has(agent.id);
+        const isSleeping = !isWaiting && !isWorking && Boolean(agent.sleepingSince);
         if (statusFilter === "waiting" && !isWaiting) return false;
         if (statusFilter === "working" && !isWorking) return false;
-        if (statusFilter === "idle" && (isWaiting || isWorking)) return false;
+        if (statusFilter === "sleeping" && !isSleeping) return false;
+        if (statusFilter === "idle" && (isWaiting || isWorking || isSleeping)) return false;
       }
       if (!query) return true;
       return (
@@ -202,7 +273,7 @@ export function AgentsTabScreen() {
         (agent.playbookRole?.toLocaleLowerCase().includes(query) ?? false)
       );
     });
-  }, [searchQuery, serverActivities, spaceAgents, statusFilter, waitingAgentIds]);
+  }, [searchQuery, spaceAgents, statusFilter, waitingAgentIds, workingAgentIds]);
 
   const openAddAgent = useCallback(() => {
     router.push("/add-agent");
@@ -216,17 +287,21 @@ export function AgentsTabScreen() {
     if (filter === "working") return t("workspace.fleet.working", { count: agentCounts.working });
     if (filter === "waiting") return t("workspace.fleet.waiting", { count: agentCounts.waiting });
     if (filter === "idle") return t("workspace.fleet.idle", { count: agentCounts.idle });
+    if (filter === "sleeping") return `${t("efficiency.sleep.label")} ${format.number(agentCounts.sleeping)}`;
     return t("workspace.fleet.all", { count: agentCounts.all });
   };
 
-  const renderItem = useCallback(({ item }: { item: MobileAgent }) => <AgentDirectoryRow agent={item} />, []);
+  const renderItem = useCallback(
+    ({ item }: { item: MobileAgent }) => <AgentDirectoryRow agent={item} forkHost={forkHost} />,
+    [forkHost],
+  );
 
   const hasFilters = statusFilter !== "all" || searchQuery.trim().length > 0;
 
   return (
     <View className="flex-1 bg-background">
       <SpaceHeaderBar
-        onSearch={focusSearch}
+        onSearch={spaceAgents.length > 0 ? focusSearch : undefined}
         onAdd={openAddAgent}
         addAccessibilityLabel={t("workspace.fleet.addAgent")}
       />
@@ -373,7 +448,7 @@ export function AgentsTabScreen() {
                 >
                   <Typography.Paragraph
                     weight={active ? "semibold" : "medium"}
-                    style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                    style={{ ...typeScale.caption, ...(active ? { color: accentForegroundColor } : undefined) }}
                   >
                     {filterLabel(filter)}
                   </Typography.Paragraph>
@@ -388,6 +463,7 @@ export function AgentsTabScreen() {
         data={filteredAgents}
         keyExtractor={(agent) => agent.id}
         renderItem={renderItem}
+        windowSize={7}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{

@@ -38,14 +38,15 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "r
 import { Alert, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
+import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -101,6 +102,7 @@ const ENTITY_TYPE_LABEL = {
 
 const KNOWLEDGE_SEARCH_DELAY_MS = 300;
 const DIFF_PREVIEW_LINES = 14;
+const LEARNED_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 function isReviewsKnowledgeTab(value: string | undefined): value is ReviewsKnowledgeTab {
   return (
@@ -343,17 +345,18 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const headerHeight = useContext(HeaderHeightContext) ?? 0;
   const muted = String(useThemeColor("muted"));
   const params = useLocalSearchParams<{ serverId?: string; tab?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
   const allAgents = useMobileWorkspaceSelector((current) => current.agents);
 
   const serverId = (Array.isArray(params.serverId) ? params.serverId[0] : params.serverId) ?? activeServer.id;
-  const server = servers.find((candidate) => candidate.id === serverId) ?? activeServer;
+  const server = servers.find((candidate) => candidate.id === serverId);
   const spaces = useServerSpaces(serverId);
-  const online = showsOnline(server);
-  const canAccess = online && read().isForkHost(serverId) && canAdministerServer(server.role);
+  const online = Boolean(server && showsOnline(server));
+  const forkHost = useIsForkHost(serverId);
+  const isAdmin = Boolean(server && canAdministerServer(server.role));
+  const canAccess = online && forkHost && isAdmin;
 
   const paramTab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
   const [tab, setTab] = useState<ReviewsKnowledgeTab>(() => (isReviewsKnowledgeTab(paramTab) ? paramTab : initialTab));
@@ -368,6 +371,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const [playbooks, setPlaybooks] = useState<RolePlaybooksSnapshot | null>(null);
   const [learningItems, setLearningItems] = useState<LearningReviewItem[] | null>(null);
   const [learningSettings, setLearningSettings] = useState<LearningSettings | null>(null);
+  const [learningError, setLearningError] = useState<string | null>(null);
   const keptList = useDeviceSeenIds("learned-ok", serverId);
   const keptIds = useMemo(() => new Set(keptList), [keptList]);
   const [loadingEfficiency, setLoadingEfficiency] = useState(false);
@@ -390,11 +394,40 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
 
   const serverAgents = useMemo(() => allAgents.filter((agent) => agent.serverId === serverId), [allAgents, serverId]);
   const agentNameById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent.name])), [serverAgents]);
+  const spaceNameById = useMemo(
+    () => new Map(spaces.data.spaces.map((space) => [space.id, space.name])),
+    [spaces.data.spaces],
+  );
   const agentName = useCallback(
     (agentId: string | null) =>
       agentId ? (agentNameById.get(agentId) ?? t("workspace.member.aiTitle")) : t("workspace.knowledge.byOwner"),
     [agentNameById, t],
   );
+  const learningActorName = useCallback(
+    (item: LearningReviewItem) => {
+      if (item.agentId) return agentNameById.get(item.agentId) ?? t("workspace.member.aiTitle");
+      if (item.spaceId) return spaceNameById.get(item.spaceId) ?? t("workspace.today.learning");
+      return t("workspace.today.learning");
+    },
+    [agentNameById, spaceNameById, t],
+  );
+
+  // Reset server-scoped state when switching servers.
+  useEffect(() => {
+    void serverId;
+    efficiencySeq.current += 1;
+    knowledgeSeq.current += 1;
+    setReviews(null);
+    setSavings(null);
+    setPlaybooks(null);
+    setLearningItems(null);
+    setLearningSettings(null);
+    setLearningError(null);
+    setEfficiencyError(null);
+    setKnowledge(null);
+    setKnowledgeError(null);
+    setStatusMessage(null);
+  }, [serverId]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const calls = useCallback(() => hostEfficiencyCalls(() => actions.teamApi(serverId)), [actions, serverId]);
@@ -424,10 +457,16 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
       setSavings(modelSavings);
       setPlaybooks(rolePlaybooks);
       setEfficiencyError(null);
-      const learningPage = await api.learning({}).catch(() => null);
-      if (seq !== efficiencySeq.current) return;
-      setLearningItems(learningPage?.items ?? []);
-      setLearningSettings(learningPage?.settings ?? null);
+      try {
+        const learningPage = await api.learning({});
+        if (seq !== efficiencySeq.current) return;
+        setLearningItems(learningPage.items);
+        setLearningSettings(learningPage.settings);
+        setLearningError(null);
+      } catch (learningCause) {
+        if (seq !== efficiencySeq.current) return;
+        setLearningError(errorMessage(learningCause, t("efficiency.view.loadFailed")));
+      }
     } catch (cause) {
       if (seq === efficiencySeq.current) {
         setEfficiencyError(errorMessage(cause, t("efficiency.view.loadFailed")));
@@ -518,15 +557,16 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     () => scopedLearning.filter((item) => item.state !== "pending").slice(0, 20),
     [scopedLearning],
   );
-  const learnedFeed = useMemo(
-    () =>
-      scopedLearning.filter(
-        (item) =>
-          !keptIds.has(item.id) &&
-          (item.state === "auto-applied" || item.state === "applied" || item.state === "pending"),
-      ),
-    [keptIds, scopedLearning],
-  );
+  const learnedFeed = useMemo(() => {
+    const since = Date.now() - LEARNED_WINDOW_MS;
+    return scopedLearning.filter((item) => {
+      const createdAtMs = Date.parse(item.createdAt);
+      if (!Number.isFinite(createdAtMs) || createdAtMs < since) return false;
+      return (
+        (item.state === "auto-applied" && item.kind === "memory" && !keptIds.has(item.id)) || item.state === "pending"
+      );
+    });
+  }, [keptIds, scopedLearning]);
 
   const sortedDecisions = useMemo<SpaceDecision[]>(
     () => [...(knowledge?.decisions ?? [])].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
@@ -566,6 +606,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           ...(editedText ? { text: editedText } : {}),
         });
         setReviews((current) => (current ?? []).map((item) => (item.id === updated.id ? updated : item)));
+        void refreshDecisionQueue(serverId);
         void haptics.notification("success");
       } catch (cause) {
         void haptics.notification("error");
@@ -574,7 +615,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         setBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, t],
+    [busyId, calls, errorMessage, serverId, t],
   );
 
   const handleDecidePlaybook = useCallback(
@@ -584,6 +625,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
       try {
         const nextSnapshot = await calls().decidePlaybook(proposalId, decision);
         setPlaybooks(nextSnapshot);
+        void refreshDecisionQueue(serverId);
         void haptics.notification("success");
       } catch (cause) {
         void haptics.notification("error");
@@ -592,7 +634,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         setBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, t],
+    [busyId, calls, errorMessage, serverId, t],
   );
 
   const handleUpdateLearningSettings = useCallback(
@@ -621,6 +663,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
       try {
         const updated = await calls().decideLearning(item.id, decision);
         setLearningItems((current) => (current ?? []).map((entry) => (entry.id === updated.id ? updated : entry)));
+        void refreshDecisionQueue(serverId);
         void haptics.notification("success");
         if (decision === "revert") setStatusMessage(t("workspace.learned.reverted"));
       } catch (cause) {
@@ -630,7 +673,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         setBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, t],
+    [busyId, calls, errorMessage, serverId, t],
   );
 
   const confirmRevertLearning = useCallback(
@@ -737,7 +780,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         <View className="items-center py-10">
           <Spinner />
         </View>
-      ) : scopedReviews.length === 0 ? (
+      ) : reviews === null ? null : scopedReviews.length === 0 ? (
         <View className="items-center gap-3 rounded-2xl bg-grouped px-6 py-10">
           <ClipboardCheck size={26} color={muted} strokeWidth={1.6} />
           <Typography.Paragraph align="center" className="text-text-secondary">
@@ -776,7 +819,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           <View className="items-center py-10">
             <Spinner />
           </View>
-        ) : (
+        ) : playbooks === null ? null : (
           <>
             {proposals.length > 0 ? (
               <View className="gap-3">
@@ -906,11 +949,22 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
 
   const renderLearnedTab = () => (
     <View className="gap-4">
+      {learningError ? (
+        <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+          <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+            {learningError}
+          </Typography.Paragraph>
+          <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
+            <Button.Label>{t("common.retry")}</Button.Label>
+          </Button>
+        </View>
+      ) : null}
+
       {loadingEfficiency && learningItems === null ? (
         <View className="items-center py-10">
           <Spinner />
         </View>
-      ) : learnedFeed.length === 0 ? (
+      ) : learningItems === null ? null : learnedFeed.length === 0 ? (
         <View className="items-center gap-3 rounded-2xl bg-grouped px-6 py-10">
           <Sparkles size={26} color={muted} strokeWidth={1.6} />
           <Typography.Paragraph align="center" className="text-text-secondary">
@@ -923,13 +977,14 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
             const isApplied = item.state === "auto-applied" || item.state === "applied";
             const canRevert = item.kind === "memory" && isApplied;
             const isBusy = busyId === item.id;
+            const actorLabel = learningActorName(item);
             return (
               <View key={item.id} className="gap-2 rounded-2xl bg-grouped p-4">
                 <View className="flex-row items-center justify-between gap-2">
                   {item.agentId ? (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(item.agentId) })}
+                      accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: actorLabel })}
                       onPress={() => {
                         if (item.agentId) openAgentChat(item.agentId);
                       }}
@@ -942,12 +997,17 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                         className="text-accent-text"
                         style={typeScale.rowTitle}
                       >
-                        {agentName(item.agentId)}
+                        {actorLabel}
                       </Typography.Paragraph>
                     </Pressable>
                   ) : (
-                    <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.rowTitle}>
-                      {agentName(item.agentId)}
+                    <Typography.Paragraph
+                      weight="semibold"
+                      numberOfLines={1}
+                      className="min-w-0 flex-1"
+                      style={typeScale.rowTitle}
+                    >
+                      {actorLabel}
                     </Typography.Paragraph>
                   )}
                   <Typography.Paragraph className="text-muted" style={typeScale.small}>
@@ -1037,17 +1097,21 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
             {item.agentId ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(item.agentId) })}
+                accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: learningActorName(item) })}
                 onPress={() => {
                   if (item.agentId) openAgentChat(item.agentId);
                 }}
                 style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
               >
                 <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.rowTitle}>
-                  {agentName(item.agentId)}
+                  {learningActorName(item)}
                 </Typography.Paragraph>
               </Pressable>
-            ) : null}
+            ) : (
+              <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
+                {learningActorName(item)}
+              </Typography.Paragraph>
+            )}
             <Typography.Paragraph className="text-muted" style={typeScale.small}>
               {t(SOURCE_LABEL[item.source])}
             </Typography.Paragraph>
@@ -1145,11 +1209,22 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         </SettingsSection>
       ) : null}
 
+      {learningError ? (
+        <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+          <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+            {learningError}
+          </Typography.Paragraph>
+          <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
+            <Button.Label>{t("common.retry")}</Button.Label>
+          </Button>
+        </View>
+      ) : null}
+
       {loadingEfficiency && learningItems === null ? (
         <View className="items-center py-10">
           <Spinner />
         </View>
-      ) : (
+      ) : learningItems === null ? null : (
         <>
           {learningPending.length > 0 ? (
             <View className="gap-3">
@@ -1264,7 +1339,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         <View className="items-center py-10">
           <Spinner />
         </View>
-      ) : knowledgeSubTab === "decisions" ? (
+      ) : knowledge === null ? null : knowledgeSubTab === "decisions" ? (
         sortedDecisions.length === 0 ? (
           <View className="items-center gap-2 rounded-2xl bg-grouped px-6 py-10">
             <Typography.Paragraph align="center" className="text-text-secondary">
@@ -1364,7 +1439,8 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                 >
                   <Typography.Paragraph
                     weight={active ? "semibold" : "medium"}
-                    style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                    className={active ? "text-accent-foreground" : "text-foreground"}
+                    style={typeScale.caption}
                   >
                     {typeKey === "all" ? t("workspace.knowledge.type.all") : t(ENTITY_TYPE_LABEL[typeKey])}
                   </Typography.Paragraph>
@@ -1478,79 +1554,104 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     </View>
   );
 
+  const unavailableMessage = !server
+    ? t("mobile.server.unavailable")
+    : !online
+      ? t("mobile.browser.status.offline")
+      : !forkHost
+        ? t("error.team.workspaceUnsupported")
+        : !isAdmin
+          ? t("error.team.adminRequired")
+          : null;
+
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: isIOS ? headerHeight : 0 }}>
-      <View className="border-b border-grouped-border/40 py-2.5">
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerClassName="flex-row items-center gap-2 px-4"
-        >
-          {TABS.map((tabId) => {
-            const active = tab === tabId;
-            return (
-              <Pressable
-                key={tabId}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  void haptics.selection();
-                  setTab(tabId);
-                }}
-                className={active ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-control px-3.5 py-1.5"}
-              >
-                <Typography.Paragraph
-                  weight={active ? "semibold" : "medium"}
-                  style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+      {canAccess ? (
+        <View className="border-b border-grouped-border/40 py-2.5">
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="flex-row items-center gap-2 px-4"
+          >
+            {TABS.map((tabId) => {
+              const active = tab === tabId;
+              return (
+                <Pressable
+                  key={tabId}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    void haptics.selection();
+                    setTab(tabId);
+                  }}
+                  className={active ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-control px-3.5 py-1.5"}
                 >
-                  {t(TAB_LABEL[tabId])}
-                </Typography.Paragraph>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+                  <Typography.Paragraph
+                    weight={active ? "semibold" : "medium"}
+                    className={active ? "text-accent-foreground" : "text-foreground"}
+                    style={typeScale.caption}
+                  >
+                    {t(TAB_LABEL[tabId])}
+                  </Typography.Paragraph>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
 
       <ScrollView
         className="flex-1"
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
+        refreshControl={
+          canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} /> : undefined
+        }
         contentContainerClassName="gap-4 px-4 pt-4"
         contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
       >
-        {statusMessage ? (
-          <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
-            <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
-              {statusMessage}
+        {unavailableMessage ? (
+          <View className="rounded-2xl bg-grouped px-5 py-8">
+            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+              {unavailableMessage}
             </Typography.Paragraph>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("common.close")}
-              hitSlop={8}
-              onPress={() => setStatusMessage(null)}
-            >
-              <X size={14} color={muted} />
-            </Pressable>
           </View>
-        ) : null}
+        ) : (
+          <>
+            {statusMessage ? (
+              <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
+                <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
+                  {statusMessage}
+                </Typography.Paragraph>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("common.close")}
+                  hitSlop={8}
+                  onPress={() => setStatusMessage(null)}
+                >
+                  <X size={14} color={muted} />
+                </Pressable>
+              </View>
+            ) : null}
 
-        {efficiencyError && tab !== "knowledge" ? (
-          <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
-            <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
-              {efficiencyError}
-            </Typography.Paragraph>
-            <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
-              <Button.Label>{t("common.retry")}</Button.Label>
-            </Button>
-          </View>
-        ) : null}
+            {efficiencyError && tab !== "knowledge" ? (
+              <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+                <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+                  {efficiencyError}
+                </Typography.Paragraph>
+                <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
+                  <Button.Label>{t("common.retry")}</Button.Label>
+                </Button>
+              </View>
+            ) : null}
 
-        {tab === "reviews" ? renderReviewsTab() : null}
-        {tab === "playbooks" ? renderPlaybooksTab() : null}
-        {tab === "learned" ? renderLearnedTab() : null}
-        {tab === "learning" ? renderLearningTab() : null}
-        {tab === "knowledge" ? renderKnowledgeTab() : null}
+            {tab === "reviews" ? renderReviewsTab() : null}
+            {tab === "playbooks" ? renderPlaybooksTab() : null}
+            {tab === "learned" ? renderLearnedTab() : null}
+            {tab === "learning" ? renderLearningTab() : null}
+            {tab === "knowledge" ? renderKnowledgeTab() : null}
+          </>
+        )}
       </ScrollView>
     </View>
   );

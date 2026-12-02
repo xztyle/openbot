@@ -603,6 +603,7 @@ export class MobileChannelStore {
             }
             if (!entry.observedThreads.has(key)) return;
             const current = entry.state.threads.get(key);
+            if (current && page.channel.revision < current.channel.revision) return;
             const merged = mergeLatestChannelPage(current, page);
             if (merged === current) return;
             const threads = new Map(entry.state.threads);
@@ -914,9 +915,29 @@ function mergeMessages(older: ChannelPage, latest: ChannelPage): ChannelMessage[
  * The latest page joined with the older messages already loaded, when nothing can be missing between
  * them: the loaded messages reach into the latest page. Sequence numbers alone cannot tell, because
  * a thread reply takes one and the channel page leaves it out.
+ *
+ * For a thread page (`threadRootId` set), index 0 is always the thread root and replies start at
+ * index 1, so older loaded replies are compared against the first reply of the latest page rather
+ * than the root message.
  */
 function mergeLatestChannelPage(current: ChannelPage | undefined, page: ChannelPage): ChannelPage {
   if (!current) return page;
+  const root = page.messages[0];
+  if (page.threadRootId && root && root.id === page.threadRootId) {
+    const latestReplies = page.messages.slice(1);
+    const firstReply = latestReplies[0]?.sequence;
+    if (firstReply === undefined || page.olderCursor === null) return replaceEqualDeep(current, page);
+    const currentReplies = current.messages.filter((message) => message.id !== root.id);
+    const olderReplies = currentReplies.filter((message) => message.sequence < firstReply);
+    const joined =
+      currentReplies.some((message) => message.sequence >= firstReply) ||
+      (olderReplies.at(-1)?.sequence ?? 0) + 1 >= firstReply;
+    const merged =
+      !olderReplies.length || !joined
+        ? page
+        : { ...page, messages: [root, ...olderReplies, ...latestReplies], olderCursor: current.olderCursor };
+    return replaceEqualDeep(current, merged);
+  }
   const first = page.messages[0]?.sequence ?? 0;
   const older = current.messages.filter((message) => message.sequence < first);
   const joined =

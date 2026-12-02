@@ -33,9 +33,11 @@ import { SpaceBadge } from "@/features/spaces/components/space-badge";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { useText } from "@/shared/lib/text";
@@ -91,7 +93,7 @@ export function JumpToScreen() {
 
   const serverId = params.serverId ?? activeServer.id;
   const server = servers.find((item) => item.id === serverId);
-  const forkHost = workspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const spaces = useServerSpaces(serverId);
   const channelsState = useChannels(serverId);
   const { activeMembers } = useServerMembers(serverId);
@@ -266,6 +268,7 @@ export function JumpToScreen() {
     if (candidate.kind === "agent") {
       ws.spacesStore.followConversation(serverId, { agentId: candidate.agent.id });
       ws.sidebarStore.reopenDm(serverId, candidate.id);
+      markAgentDmOpened(serverId, candidate.agent.id);
       router.replace({ pathname: "/chat/[agentId]", params: { agentId: candidate.agent.id } });
       return;
     }

@@ -25,13 +25,11 @@ import {
   humanIds,
   memberById,
   previewText,
-  readerJoined,
-  soleAgentOf,
   workspacePersonName,
 } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
-import { router, Stack } from "expo-router";
-import { usePreventRemove } from "expo-router/react-navigation";
+import { router, Stack, useNavigation } from "expo-router";
+import { StackActions, usePreventRemove } from "expo-router/react-navigation";
 import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
@@ -46,10 +44,17 @@ import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
+import {
+  createChannelReaderMatcher,
+  isChannelReader,
+  isSoleAgentDmChannel,
+  resolveChannelReaderId,
+} from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useMobileWorkspaceReader,
@@ -64,6 +69,9 @@ import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
 type DetailsTab = "about" | "members" | "pins" | "integrations" | "decisions" | "settings";
+
+const CHANNEL_ROUTE = "channel/[channelId]";
+const CHANNEL_THREAD_ROUTE = "channel-thread/[channelId]";
 
 const GATE_FALLBACK_KEY = {
   timeout: "workspace.app.gate.timeout",
@@ -85,8 +93,12 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
   const workspace = useMobileWorkspaceReader();
+  const sheetStack = useNavigation().getParent();
   const { session } = useMobileSession();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
+  const hiddenAgents = useMobileWorkspaceSelector((current) =>
+    current.activeServer.id === serverId ? current.hiddenAgents : null,
+  );
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === serverId));
   const spaces = useServerSpaces(serverId);
   const { activeMembers } = useServerMembers(serverId);
@@ -103,9 +115,11 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const isAdmin = canAdministerServer(server?.role);
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
+  const hiddenAgentSet = useMemo(() => new Set((hiddenAgents ?? []).map((agent) => agent.id)), [hiddenAgents]);
 
-  const readerId = server?.membershipId ?? null;
+  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id);
   const directory = useMemo<ChannelDirectory>(() => {
+    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -114,7 +128,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     }));
     const readerName =
       workspacePersonName({ name: session?.user.name, email: session?.user.email }) ||
-      people.find((person) => person.id === readerId)?.name ||
+      people.find((person) => isReader(person.id))?.name ||
       "";
     return {
       agents: serverAgents.map((agent) => ({
@@ -126,10 +140,19 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
         sleepingSince: agent.sleepingSince ?? null,
       })),
       people,
-      isReader: (id) => Boolean(readerId && id === readerId),
+      isReader,
       reader: { id: readerId, name: readerName, avatarUrl: session?.user.avatarUrl ?? null },
     };
-  }, [activeMembers, readerId, serverAgents, session?.user.avatarUrl, session?.user.email, session?.user.name]);
+  }, [
+    activeMembers,
+    readerId,
+    server?.membershipId,
+    serverAgents,
+    session?.user.avatarUrl,
+    session?.user.email,
+    session?.user.id,
+    session?.user.name,
+  ]);
 
   const [tab, setTab] = useState<DetailsTab>("about");
   const [busy, setBusy] = useState(false);
@@ -169,7 +192,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const kind = current ? channelKind(current) : "channel";
   const visibility = current ? channelVisibility(current) : "public";
   const routing = current ? channelRouting(current) : "responders";
-  const joined = current ? readerJoined(directory, current) : false;
+  const joined = isChannelReader(directory, server?.membershipId, session?.user.id, current);
   const archived = Boolean(current?.archived);
 
   const nameValue = nameDraft ?? current?.name ?? "";
@@ -185,7 +208,8 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const aboutValid = kind !== "channel" || nameValue.trim().length > 0;
 
   const [discarding, setDiscarding] = useState(false);
-  usePreventRemove(!discarding && (aboutDirty || busy), ({ repeat }) => {
+  const [finished, setFinished] = useState(false);
+  usePreventRemove(!discarding && !finished && (aboutDirty || busy), ({ repeat }) => {
     if (busy) return;
     void haptics.notification("warning");
     const text = currentText();
@@ -201,6 +225,96 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
       },
     ]);
   });
+
+  // Navigate after `finished` commits so `usePreventRemove` is disabled, closing both this details
+  // sheet and any underlying channel/thread route for the left or archived channel.
+  useEffect(() => {
+    if (!finished) return;
+    if (!sheetStack) {
+      router.back();
+      return;
+    }
+    const navState = sheetStack.getState();
+    const below = navState?.routes[navState.index - 1];
+    const params = below?.params;
+    const belowIsThisChannel =
+      below &&
+      (below.name === CHANNEL_ROUTE || below.name === CHANNEL_THREAD_ROUTE) &&
+      params &&
+      "channelId" in params &&
+      params.channelId === channelId;
+    if (belowIsThisChannel) {
+      let popCount = 2;
+      const twoBelow = navState.routes[navState.index - 2];
+      const twoParams = twoBelow?.params;
+      if (
+        below.name === CHANNEL_THREAD_ROUTE &&
+        twoBelow?.name === CHANNEL_ROUTE &&
+        twoParams &&
+        "channelId" in twoParams &&
+        twoParams.channelId === channelId
+      ) {
+        popCount = 3;
+      }
+      sheetStack.dispatch(StackActions.pop(popCount));
+    } else {
+      sheetStack.goBack();
+    }
+  }, [channelId, finished, sheetStack]);
+
+  const jumpToMessage = useCallback(
+    (messageId: string, threadRootId?: string | null) => {
+      void haptics.selection();
+      if (!sheetStack) {
+        if (threadRootId) {
+          router.replace({
+            pathname: "/channel-thread/[channelId]",
+            params: { channelId, rootId: threadRootId, serverId, messageId },
+          });
+        } else {
+          router.replace({
+            pathname: "/channel/[channelId]",
+            params: { channelId, serverId, messageId },
+          });
+        }
+        return;
+      }
+      const navState = sheetStack.getState();
+      const below = navState?.routes[navState.index - 1];
+      const params = below?.params;
+      if (threadRootId) {
+        const sameThreadBelow =
+          below?.name === CHANNEL_THREAD_ROUTE &&
+          params &&
+          "channelId" in params &&
+          params.channelId === channelId &&
+          "rootId" in params &&
+          params.rootId === threadRootId;
+        if (sameThreadBelow) {
+          sheetStack.dispatch(
+            StackActions.popTo(
+              CHANNEL_THREAD_ROUTE,
+              { channelId, rootId: threadRootId, serverId, messageId },
+              { merge: true },
+            ),
+          );
+        } else {
+          sheetStack.dispatch(
+            StackActions.replace(CHANNEL_THREAD_ROUTE, { channelId, rootId: threadRootId, serverId, messageId }),
+          );
+        }
+        return;
+      }
+      const sameChannelBelow =
+        below?.name === CHANNEL_ROUTE && params && "channelId" in params && params.channelId === channelId;
+      if (sameChannelBelow) {
+        sheetStack.dispatch(StackActions.popTo(CHANNEL_ROUTE, { channelId, serverId, messageId }, { merge: true }));
+      } else {
+        sheetStack.dispatch(StackActions.replace(CHANNEL_ROUTE, { channelId, serverId, messageId }));
+      }
+    },
+    [channelId, serverId, sheetStack],
+  );
 
   const runCommand = useCallback(
     async (command: ChannelCommand, fallbackMessage: string): Promise<boolean> => {
@@ -414,16 +528,31 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     return items.slice(0, 12);
   }, [isAdmin, page]);
 
+  const currentSpaceId = spaces.available ? channelSpaceFromSnapshot(spaces, channelId) : null;
+
   const inviteCandidates = useMemo(() => {
     const q = inviteQuery.trim().toLocaleLowerCase();
     const availablePeople = directory.people.filter(
       (person) => !channelHumanSet.has(person.id) && (!q || person.name.toLocaleLowerCase().includes(q)),
     );
     const availableAgents = serverAgents.filter(
-      (agent) => !channelAgentSet.has(agent.id) && (!q || agent.name.toLocaleLowerCase().includes(q)),
+      (agent) =>
+        !channelAgentSet.has(agent.id) &&
+        !hiddenAgentSet.has(agent.id) &&
+        (!spaces.available || agentSpaceFromSnapshot(spaces, agent.id) === currentSpaceId) &&
+        (!q || agent.name.toLocaleLowerCase().includes(q)),
     );
     return { people: availablePeople, agents: availableAgents };
-  }, [channelAgentSet, channelHumanSet, directory.people, inviteQuery, serverAgents]);
+  }, [
+    channelAgentSet,
+    channelHumanSet,
+    currentSpaceId,
+    directory.people,
+    hiddenAgentSet,
+    inviteQuery,
+    serverAgents,
+    spaces,
+  ]);
 
   if (!current) {
     return (
@@ -437,9 +566,8 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
 
   const displayName = kind === "channel" ? `#${current.name}` : conversationName(directory, current);
   const canEditAbout = joined && !archived && online;
-  const currentSpaceId = spaces.available ? workspace().spacesStore.controller(serverId).channelSpace(channelId) : null;
   const canMoveSpace =
-    spaces.available && isAdmin && spaces.data.spaces.length > 1 && !soleAgentOf(directory, current) && online;
+    spaces.available && isAdmin && spaces.data.spaces.length > 1 && !isSoleAgentDmChannel(current) && online;
   const handsOffEnabled = wsSettings?.handsOffChannelIds?.includes(channelId) ?? false;
 
   const answerModeOptions: { value: ChannelAnswerMode; label: string }[] = CHANNEL_ANSWER_MODES.map((mode) => ({
@@ -511,10 +639,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               { type: "leave", operationId: Crypto.randomUUID(), channelId },
               text.t("workspace.app.error.leave"),
             ).then((ok) => {
-              if (ok) {
-                setDiscarding(true);
-                router.back();
-              }
+              if (ok) setFinished(true);
             });
           },
         },
@@ -534,10 +659,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
             { type: "archive", operationId: Crypto.randomUUID(), channelId },
             text.t("workspace.app.error.archive"),
           ).then((ok) => {
-            if (ok) {
-              setDiscarding(true);
-              router.back();
-            }
+            if (ok) setFinished(true);
           });
         },
       },
@@ -625,7 +747,8 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
             >
               <Typography.Paragraph
                 weight={active ? "semibold" : "medium"}
-                style={{ ...typeScale.caption, ...(active ? { color: "#ffffff" } : undefined) }}
+                className={active ? "text-accent-foreground" : "text-foreground"}
+                style={typeScale.caption}
               >
                 {tabLabel(item)}
               </Typography.Paragraph>
@@ -1165,19 +1288,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                     disclosure={false}
                     leading={<Pin size={16} color={muted} strokeWidth={2} />}
                     supportingText={`${t("workspace.details.pinnedBy", { name: pinnedByName })} · ${formatUpdatedAt(pin.at, format)}`}
-                    onPress={() => {
-                      if (pin.threadRootId) {
-                        router.replace({
-                          pathname: "/channel-thread/[channelId]",
-                          params: { channelId, rootId: pin.threadRootId, serverId, messageId: pin.messageId },
-                        });
-                      } else {
-                        router.replace({
-                          pathname: "/channel/[channelId]",
-                          params: { channelId, serverId, messageId: pin.messageId },
-                        });
-                      }
-                    }}
+                    onPress={() => jumpToMessage(pin.messageId, pin.threadRootId)}
                     trailing={
                       joined && !archived && online ? (
                         <Pressable
@@ -1356,19 +1467,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                       />
                     }
                     supportingText={format.date(decision.createdAt, { dateStyle: "medium", timeStyle: "short" })}
-                    onPress={() => {
-                      if (decision.threadRootId) {
-                        router.replace({
-                          pathname: "/channel-thread/[channelId]",
-                          params: { channelId, rootId: decision.threadRootId, serverId, messageId: decision.id },
-                        });
-                      } else {
-                        router.replace({
-                          pathname: "/channel/[channelId]",
-                          params: { channelId, serverId, messageId: decision.id },
-                        });
-                      }
-                    }}
+                    onPress={() => jumpToMessage(decision.id, decision.threadRootId)}
                   >
                     <Typography.Paragraph weight="medium" numberOfLines={1}>
                       {resolved.name}

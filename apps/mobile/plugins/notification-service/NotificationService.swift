@@ -12,6 +12,7 @@ import UserNotifications
 /// HMAC-SHA256 blocks over a 16-byte nonce and a 32-bit counter, then a 16-byte HMAC-SHA256 tag
 /// over the nonce and the ciphertext, as base64url.
 final class NotificationService: UNNotificationServiceExtension {
+  private let lock = NSLock()
   private var contentHandler: ((UNNotificationContent) -> Void)?
   private var bestAttempt: UNMutableNotificationContent?
 
@@ -23,25 +24,27 @@ final class NotificationService: UNNotificationServiceExtension {
       contentHandler(request.content)
       return
     }
+    lock.lock()
     self.contentHandler = contentHandler
     bestAttempt = content
+    lock.unlock()
     var userInfo = content.userInfo
     let sealed = userInfo.removeValue(forKey: "sealed") as? String
     content.userInfo = userInfo
     if let sealed, let notification = SealedNotification.open(sealed) {
+      if notification.kind == NeedsYouReminders.resolvedKind {
+        NeedsYouReminders.cancel(for: notification) { [weak self] in
+          self?.finish(with: UNNotificationContent())
+        }
+        return
+      }
       content.title = notification.title
       content.body = notification.body
       if let serverName = notification.serverName { content.subtitle = serverName }
-      // iOS groups the notifications of one chat.
-      content.threadIdentifier = "\(notification.serverId)/\(notification.agentId)"
+      // iOS groups the notifications of one conversation.
+      content.threadIdentifier = notification.threadGroup
       // `expo-notifications` gives the app this dictionary as the notification data.
-      let data: [String: Any] = [
-        "serverId": notification.serverId,
-        "agentId": notification.agentId,
-        "threadId": notification.threadId as Any? ?? NSNull(),
-        "kind": notification.kind,
-      ]
-      userInfo["body"] = data
+      userInfo["body"] = notification.data
       content.userInfo = userInfo
       // A request that waits for the owner (a question, a chat card, an approval, a browser step)
       // gets an Open button and reminders until the app runs again and plans its own from the host's
@@ -51,13 +54,24 @@ final class NotificationService: UNNotificationServiceExtension {
         NeedsYouReminders.schedule(for: notification, sound: content.sound)
       }
     }
-    contentHandler(content)
-    self.contentHandler = nil
+    finish(with: content)
   }
 
   override func serviceExtensionTimeWillExpire() {
-    if let contentHandler, let bestAttempt { contentHandler(bestAttempt) }
+    lock.lock()
+    let handler = contentHandler
+    let attempt = bestAttempt
     contentHandler = nil
+    lock.unlock()
+    if let handler, let attempt { handler(attempt) }
+  }
+
+  private func finish(with content: UNNotificationContent) {
+    lock.lock()
+    let handler = contentHandler
+    contentHandler = nil
+    lock.unlock()
+    handler?(content)
   }
 }
 
@@ -65,7 +79,9 @@ final class NotificationService: UNNotificationServiceExtension {
 /// (ids that start with `native-needs-you:`) once it has the host's list, and schedules its own.
 enum NeedsYouReminders {
   static let category = "atelier.needs-you"
+  static let resolvedKind = "resolved"
   private static let prefix = "native-needs-you:"
+  private static let appPrefix = "needs-you:"
   /// The same steps as the app's first reminders, in seconds after the push.
   private static let offsets: [TimeInterval] = [5 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 3600, 4 * 3600, 6 * 3600]
   private static let quietFile = "needs-you-quiet.json"
@@ -74,9 +90,70 @@ enum NeedsYouReminders {
     kind == "input" || kind == "approval" || kind == "browser"
   }
 
+  static func cancel(for resolved: OpenedNotification, completion: @escaping () -> Void) {
+    let center = UNUserNotificationCenter.current()
+    let group = DispatchGroup()
+    group.enter()
+    center.getPendingNotificationRequests { requests in
+      let matching = requests.compactMap { request in
+        matchesResolved(identifier: request.identifier, userInfo: request.content.userInfo, resolved: resolved)
+          ? request.identifier
+          : nil
+      }
+      if !matching.isEmpty { center.removePendingNotificationRequests(withIdentifiers: matching) }
+      group.leave()
+    }
+    group.enter()
+    center.getDeliveredNotifications { notifications in
+      let matching = notifications.compactMap { notification in
+        matchesResolved(
+          identifier: notification.request.identifier,
+          userInfo: notification.request.content.userInfo,
+          resolved: resolved
+        )
+          ? notification.request.identifier
+          : nil
+      }
+      if !matching.isEmpty { center.removeDeliveredNotifications(withIdentifiers: matching) }
+      group.leave()
+    }
+    group.notify(queue: .global(qos: .userInitiated), execute: completion)
+  }
+
+  private static func matchesResolved(
+    identifier: String,
+    userInfo: [AnyHashable: Any],
+    resolved: OpenedNotification
+  ) -> Bool {
+    if let data = userInfo["body"] as? [String: Any],
+       data["serverId"] as? String == resolved.serverId {
+      let dataRequestId = data["requestId"] as? String
+      if let resolvedRequestId = resolved.requestId, let dataRequestId {
+        return dataRequestId == resolvedRequestId
+      }
+      let dataKind = data["kind"] as? String ?? ""
+      if dataRequestId == nil && !resolved.agentId.isEmpty && data["agentId"] as? String == resolved.agentId {
+        return waitsForOwner(dataKind)
+      }
+    }
+    guard let requestId = resolved.requestId, !requestId.isEmpty else { return false }
+    if identifier.hasPrefix("\(appPrefix)\(resolved.serverId):") && identifier.contains(":\(requestId):") {
+      return true
+    }
+    if identifier.hasPrefix("\(prefix)\(resolved.serverId):\(resolved.agentId):\(requestId):") {
+      return true
+    }
+    return false
+  }
+
   static func schedule(for notification: OpenedNotification, sound: UNNotificationSound?) {
     let center = UNUserNotificationCenter.current()
-    let base = "\(prefix)\(notification.serverId):\(notification.agentId):\(notification.kind)"
+    let base: String
+    if let requestId = notification.requestId, !requestId.isEmpty {
+      base = "\(prefix)\(notification.serverId):\(notification.agentId):\(requestId)"
+    } else {
+      base = "\(prefix)\(notification.serverId):\(notification.agentId):\(notification.kind)"
+    }
     let quiet = QuietHours.load(fileName: quietFile)
     var used = Set<Int>()
     for (index, offset) in offsets.enumerated() {
@@ -90,16 +167,9 @@ enum NeedsYouReminders {
       reminder.body = notification.body
       reminder.sound = sound
       reminder.categoryIdentifier = category
-      reminder.threadIdentifier = "\(notification.serverId)/\(notification.agentId)"
+      reminder.threadIdentifier = notification.threadGroup
       if #available(iOS 15.0, *), offset >= 3600 { reminder.interruptionLevel = .timeSensitive }
-      reminder.userInfo = [
-        "body": [
-          "serverId": notification.serverId,
-          "agentId": notification.agentId,
-          "threadId": notification.threadId as Any? ?? NSNull(),
-          "kind": notification.kind,
-        ]
-      ]
+      reminder.userInfo = ["body": notification.data]
       let interval = max(60, fireAt.timeIntervalSinceNow)
       let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
       center.add(UNNotificationRequest(identifier: "\(base):\(index)", content: reminder, trigger: trigger))
@@ -156,6 +226,28 @@ struct OpenedNotification {
   let body: String
   /// Set when the phone has more than one server, so the notification says which one it is.
   let serverName: String?
+  let channelId: String?
+  let messageId: String?
+  let requestId: String?
+
+  var data: [String: Any] {
+    var payload: [String: Any] = [
+      "serverId": serverId,
+      "agentId": agentId,
+      "threadId": threadId as Any? ?? NSNull(),
+      "kind": kind,
+    ]
+    if let channelId { payload["channelId"] = channelId }
+    if let messageId { payload["messageId"] = messageId }
+    if let requestId { payload["requestId"] = requestId }
+    return payload
+  }
+
+  var threadGroup: String {
+    if let channelId, !channelId.isEmpty { return "\(serverId)/channel/\(channelId)" }
+    if !agentId.isEmpty { return "\(serverId)/\(agentId)" }
+    return serverId
+  }
 }
 
 enum SealedNotification {
@@ -203,7 +295,10 @@ enum SealedNotification {
         kind: kind,
         title: title,
         body: text,
-        serverName: servers.count > 1 ? server.name : nil
+        serverName: servers.count > 1 ? server.name : nil,
+        channelId: json["channelId"] as? String,
+        messageId: json["messageId"] as? String,
+        requestId: json["requestId"] as? String
       )
     }
     return nil

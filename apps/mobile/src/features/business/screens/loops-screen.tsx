@@ -38,10 +38,11 @@ import Sparkles from "lucide-react-native/icons/sparkles";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
@@ -49,13 +50,14 @@ import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
@@ -140,7 +142,6 @@ export function LoopsScreen() {
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ serverId?: string; loopId?: string; decisionId?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
@@ -154,7 +155,7 @@ export function LoopsScreen() {
     spaces.data.spaces.find((space) => space.id === currentSpaceId)?.name ?? spaces.data.spaces[0]?.name;
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const canEdit = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost;
 
@@ -173,6 +174,7 @@ export function LoopsScreen() {
 
   // Create from template modal
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [templateError, setTemplateError] = useState<string | null>(null);
   // Add item modal
   const [addItemOpen, setAddItemOpen] = useState(false);
   const [newItemTitle, setNewItemTitle] = useState("");
@@ -188,10 +190,18 @@ export function LoopsScreen() {
   const currentSpaceRef = useRef(currentSpaceId);
   currentSpaceRef.current = currentSpaceId;
 
-  const [foregroundColor, mutedColor, warningColor] = useThemeColor(["foreground", "muted", "warning"]);
+  const [foregroundColor, mutedColor, warningColor, accentForegroundColor, backgroundColor] = useThemeColor([
+    "foreground",
+    "muted",
+    "warning",
+    "accent-foreground",
+    "background",
+  ]);
   const fgColor = String(foregroundColor);
   const muted = String(mutedColor);
   const warning = String(warningColor);
+  const accentFgColor = String(accentForegroundColor);
+  const bgColor = String(backgroundColor);
   const dangerTextColor = String(useCSSVariable("--openbot-danger-text"));
   const successTextColor = String(useCSSVariable("--openbot-success-text"));
 
@@ -240,11 +250,15 @@ export function LoopsScreen() {
     intervalMs: POLL_INTERVALS_MS.loops,
     run: loadBoard,
     tag: "business-loops",
+    key: `${serverId}\n${currentSpaceId}`,
     requireFocus: true,
   });
 
-  // Reset board when server or space changes.
+  // Reset board when server or space changes; useForegroundPoll handles the fetch.
   useEffect(() => {
+    void serverId;
+    void currentSpaceId;
+    askedRef.current += 1;
     setBoard(null);
     setSelectedItemId(null);
     setSelectedStageId(null);
@@ -252,8 +266,11 @@ export function LoopsScreen() {
     setUnsupported(false);
     setActionError(null);
     setLoading(true);
-    if (available) void loadBoardFor(serverId, currentSpaceId);
-  }, [available, currentSpaceId, loadBoardFor, serverId]);
+  }, [currentSpaceId, serverId]);
+
+  useEffect(() => {
+    if (!available) setLoading(false);
+  }, [available]);
 
   useEffect(() => {
     if (params.loopId) {
@@ -273,7 +290,10 @@ export function LoopsScreen() {
   }, [available, loadBoard]);
 
   const runAction = useCallback(
-    async (action: WorkspaceLoopAction): Promise<WorkspaceLoopActionResult | null> => {
+    async (
+      action: WorkspaceLoopAction,
+      onError?: (message: string) => void,
+    ): Promise<WorkspaceLoopActionResult | null> => {
       setBusy(true);
       setActionError(null);
       setItemError(null);
@@ -289,10 +309,14 @@ export function LoopsScreen() {
         } else {
           setBlockedTargetStageId(null);
         }
+        if (action.kind === "decide") {
+          void refreshDecisionQueue(serverId);
+        }
         return result;
       } catch (caught: unknown) {
         const message = errorMessage(caught, t("workspace.loops.failed"));
-        if (selectedItemId) setItemError(message);
+        if (onError) onError(message);
+        else if (selectedItemId) setItemError(message);
         else setActionError(message);
         void loadBoard();
         return null;
@@ -365,10 +389,12 @@ export function LoopsScreen() {
     async (templateId: string) => {
       if (!board) return;
       void haptics.impact("medium");
-      const result = await runAction({ kind: "create-loop", spaceId: board.spaceId, templateId });
+      setTemplateError(null);
+      const result = await runAction({ kind: "create-loop", spaceId: board.spaceId, templateId }, setTemplateError);
       if (!result) return;
       void haptics.notification("success");
       setTemplateModalOpen(false);
+      setTemplateError(null);
       closeItemDetail();
       if (result.createdId) {
         setSelectedLoopId(result.createdId);
@@ -382,21 +408,21 @@ export function LoopsScreen() {
     const trimmed = newItemTitle.trim();
     if (!activeLoop || !trimmed || busy) return;
     setAddItemError(null);
-    const result = await runAction({
-      kind: "save-item",
-      loopId: activeLoop.id,
-      title: trimmed,
-      ...(activeStage ? { stageId: activeStage.id } : {}),
-    });
-    if (!result) {
-      setAddItemError(t("workspace.loops.failed"));
-      return;
-    }
+    const result = await runAction(
+      {
+        kind: "save-item",
+        loopId: activeLoop.id,
+        title: trimmed,
+        ...(activeStage ? { stageId: activeStage.id } : {}),
+      },
+      setAddItemError,
+    );
+    if (!result) return;
     void haptics.notification("success");
     setAddItemOpen(false);
     setNewItemTitle("");
     if (result.createdId) openItemDetail(result.createdId);
-  }, [activeLoop, activeStage, busy, newItemTitle, openItemDetail, runAction, t]);
+  }, [activeLoop, activeStage, busy, newItemTitle, openItemDetail, runAction]);
 
   const now = Date.now();
   const cardFields = useMemo(() => activeLoop?.fields.filter((field) => field.card) ?? [], [activeLoop]);
@@ -423,11 +449,11 @@ export function LoopsScreen() {
                 void haptics.impact("soft");
                 router.push("/space-switcher");
               }}
-              className="flex-row items-center gap-1.5 rounded-full bg-grouped px-3 py-1.5"
+              className="min-w-0 shrink flex-row items-center gap-1.5 rounded-full bg-grouped px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
             >
               <FolderKanban size={14} color={muted} strokeWidth={2} />
-              <Typography.Paragraph weight="medium" style={typeScale.caption}>
+              <Typography.Paragraph weight="medium" numberOfLines={1} className="shrink" style={typeScale.caption}>
                 {currentSpaceName}
               </Typography.Paragraph>
             </Pressable>
@@ -435,27 +461,21 @@ export function LoopsScreen() {
             <View />
           )}
 
-          <View className="flex-row items-center gap-2">
-            {leadAgent ? (
-              <Button size="sm" variant="secondary" onPress={() => openAgentChat(leadAgent.id)}>
-                <MessageSquare size={14} color={fgColor} strokeWidth={2} />
-                <Button.Label>{t("workspace.loops.askLead")}</Button.Label>
-              </Button>
-            ) : null}
-            {canEdit && available && !unsupported ? (
-              <Button
-                size="sm"
-                variant="primary"
-                onPress={() => {
-                  void haptics.impact("soft");
-                  setTemplateModalOpen(true);
-                }}
-              >
-                <Plus size={14} color="#ffffff" strokeWidth={2} />
-                <Button.Label>{t("workspace.loops.new")}</Button.Label>
-              </Button>
-            ) : null}
-          </View>
+          {canEdit && available && !unsupported ? (
+            <Button
+              size="sm"
+              variant="primary"
+              className="shrink-0"
+              onPress={() => {
+                void haptics.impact("soft");
+                setTemplateError(null);
+                setTemplateModalOpen(true);
+              }}
+            >
+              <Plus size={14} color={accentFgColor} strokeWidth={2} />
+              <Button.Label>{t("workspace.loops.new")}</Button.Label>
+            </Button>
+          ) : null}
         </View>
 
         {actionError ? (
@@ -466,7 +486,13 @@ export function LoopsScreen() {
 
         {!server ? (
           <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
-        ) : !available || unsupported ? (
+        ) : !online ? (
+          <View className="rounded-grouped bg-grouped px-4 py-6">
+            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+              {t("mobile.browser.status.offline")}
+            </Typography.Paragraph>
+          </View>
+        ) : !forkHost || unsupported ? (
           <View className="rounded-grouped bg-grouped px-4 py-6">
             <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
               {t("error.team.workspaceUnsupported")}
@@ -506,10 +532,11 @@ export function LoopsScreen() {
                 variant="primary"
                 onPress={() => {
                   void haptics.impact("soft");
+                  setTemplateError(null);
                   setTemplateModalOpen(true);
                 }}
               >
-                <Plus size={14} color="#ffffff" strokeWidth={2} />
+                <Plus size={14} color={accentFgColor} strokeWidth={2} />
                 <Button.Label>{t("workspace.loops.new")}</Button.Label>
               </Button>
             ) : null}
@@ -543,14 +570,15 @@ export function LoopsScreen() {
                   >
                     <Typography.Paragraph
                       weight={selected ? "semibold" : "medium"}
-                      style={{ ...typeScale.caption, ...(selected ? { color: "#ffffff" } : undefined) }}
+                      className={selected ? "text-accent-foreground" : "text-foreground"}
+                      style={typeScale.caption}
                     >
                       {entry.name}
                     </Typography.Paragraph>
                     {hasPending ? (
                       <View
                         className="size-2 rounded-full"
-                        style={{ backgroundColor: selected ? "#ffffff" : warning }}
+                        style={{ backgroundColor: selected ? accentFgColor : warning }}
                       />
                     ) : null}
                   </Pressable>
@@ -615,11 +643,7 @@ export function LoopsScreen() {
                       style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
                     >
                       {stage.gate ? (
-                        <GateGlyph
-                          kind={stage.gate.kind}
-                          color={selected ? (isDarkTheme(theme) ? "#141414" : "#ffffff") : warning}
-                          size={13}
-                        />
+                        <GateGlyph kind={stage.gate.kind} color={selected ? bgColor : warning} size={13} />
                       ) : null}
                       <Typography.Paragraph
                         weight={selected ? "semibold" : "medium"}
@@ -888,7 +912,7 @@ export function LoopsScreen() {
       <Modal
         visible={openedItem !== null && activeLoop !== null}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={closeItemDetail}
       >
         {openedItem && activeLoop ? (
@@ -911,6 +935,7 @@ export function LoopsScreen() {
             successTextColor={successTextColor}
             dangerTextColor={dangerTextColor}
             mutedColor={muted}
+            accentForegroundColor={accentFgColor}
             onDraft={(nextDraft) => setFieldDrafts((current) => ({ ...current, [openedItem.id]: nextDraft }))}
             onAction={runAction}
             onOpenAgent={(agentId) => {
@@ -926,12 +951,16 @@ export function LoopsScreen() {
       <Modal
         visible={addItemOpen}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
           if (!busy) setAddItemOpen(false);
         }}
       >
-        <View className="flex-1 bg-sheet">
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : "height"}
+          className="flex-1 bg-sheet"
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <Button variant="ghost" size="sm" isDisabled={busy} onPress={() => setAddItemOpen(false)}>
               <Button.Label>{t("common.cancel")}</Button.Label>
@@ -951,6 +980,7 @@ export function LoopsScreen() {
           <ScrollView
             className="flex-1"
             contentContainerClassName="gap-4 px-4 py-4"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
           >
@@ -973,21 +1003,36 @@ export function LoopsScreen() {
               </Typography.Paragraph>
             ) : null}
           </ScrollView>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Create From Template Modal */}
       <Modal
         visible={templateModalOpen}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
-          if (!busy) setTemplateModalOpen(false);
+          if (!busy) {
+            setTemplateError(null);
+            setTemplateModalOpen(false);
+          }
         }}
       >
-        <View className="flex-1 bg-sheet">
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : "height"}
+          className="flex-1 bg-sheet"
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <Button variant="ghost" size="sm" isDisabled={busy} onPress={() => setTemplateModalOpen(false)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              isDisabled={busy}
+              onPress={() => {
+                setTemplateError(null);
+                setTemplateModalOpen(false);
+              }}
+            >
               <Button.Label>{t("common.close")}</Button.Label>
             </Button>
             <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
@@ -999,7 +1044,15 @@ export function LoopsScreen() {
             className="flex-1"
             contentContainerClassName="gap-4 px-4 py-4"
             contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
           >
+            {templateError ? (
+              <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
+                {templateError}
+              </Typography.Paragraph>
+            ) : null}
+
             <Typography.Paragraph className="px-1 text-text-secondary" style={typeScale.caption}>
               {t("workspace.loops.newHint")}
             </Typography.Paragraph>
@@ -1049,7 +1102,7 @@ export function LoopsScreen() {
               </View>
             )}
           </ScrollView>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -1209,6 +1262,7 @@ function LoopItemDetailModal({
   successTextColor,
   dangerTextColor,
   mutedColor,
+  accentForegroundColor,
   onDraft,
   onAction,
   onOpenAgent,
@@ -1232,6 +1286,7 @@ function LoopItemDetailModal({
   successTextColor: string;
   dangerTextColor: string;
   mutedColor: string;
+  accentForegroundColor: string;
   onDraft: (next: Record<string, string>) => void;
   onAction: (action: WorkspaceLoopAction) => Promise<WorkspaceLoopActionResult | null>;
   onOpenAgent: (agentId: string) => void;
@@ -1308,7 +1363,11 @@ function LoopItemDetailModal({
   };
 
   return (
-    <View className="flex-1 bg-sheet">
+    <KeyboardAvoidingView
+      behavior={isIOS ? "padding" : "height"}
+      className="flex-1 bg-sheet"
+      style={{ paddingTop: isIOS ? 0 : insets.top }}
+    >
       <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
         <View className="min-w-0 flex-1 pr-3">
           <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.barTitle}>
@@ -1538,7 +1597,11 @@ function LoopItemDetailModal({
                       isDisabled={busy || Boolean(item.pendingDecisionId)}
                       onPress={() => moveItem(target.id, false)}
                     >
-                      <ArrowRight size={14} color={target.outcome ? mutedColor : "#ffffff"} strokeWidth={2} />
+                      <ArrowRight
+                        size={14}
+                        color={target.outcome ? mutedColor : accentForegroundColor}
+                        strokeWidth={2}
+                      />
                       <Button.Label>{target.name}</Button.Label>
                     </Button>
                   ))}
@@ -1721,6 +1784,6 @@ function LoopItemDetailModal({
           </SettingsSection>
         ) : null}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }

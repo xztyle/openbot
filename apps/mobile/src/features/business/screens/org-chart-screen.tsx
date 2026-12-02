@@ -13,7 +13,16 @@ import Moon from "lucide-react-native/icons/moon";
 import Network from "lucide-react-native/icons/network";
 import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useContext, useMemo, useState } from "react";
-import { Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
@@ -25,8 +34,8 @@ import { useAgentFailedTurn } from "@/features/workspace/components/use-live-wor
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -278,7 +287,6 @@ export function OrgChartScreen() {
   const muted = String(useThemeColor("muted"));
   const accent = String(useThemeColor("accent"));
   const params = useLocalSearchParams<{ serverId?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
@@ -289,7 +297,8 @@ export function OrgChartScreen() {
   const server = servers.find((candidate) => candidate.id === serverId) ?? activeServer;
   const spaces = useServerSpaces(serverId);
   const online = showsOnline(server);
-  const canManage = online && read().isForkHost(serverId) && canAdministerServer(server.role);
+  const forkHost = useIsForkHost(serverId);
+  const canManage = online && forkHost && canAdministerServer(server.role);
 
   const [scope, setScope] = useState<SpaceScope>("space");
   const [search, setSearch] = useState("");
@@ -571,7 +580,8 @@ export function OrgChartScreen() {
                 >
                   <Typography.Paragraph
                     weight={scope === "space" ? "semibold" : "medium"}
-                    style={{ ...typeScale.caption, ...(scope === "space" ? { color: "#ffffff" } : undefined) }}
+                    className={scope === "space" ? "text-accent-foreground" : "text-foreground"}
+                    style={typeScale.caption}
                   >
                     {t("workspace.search.thisSpace")}
                   </Typography.Paragraph>
@@ -587,7 +597,8 @@ export function OrgChartScreen() {
                 >
                   <Typography.Paragraph
                     weight={scope === "all" ? "semibold" : "medium"}
-                    style={{ ...typeScale.caption, ...(scope === "all" ? { color: "#ffffff" } : undefined) }}
+                    className={scope === "all" ? "text-accent-foreground" : "text-foreground"}
+                    style={typeScale.caption}
                   >
                     {t("workspace.search.allSpaces")}
                   </Typography.Paragraph>
@@ -665,7 +676,11 @@ export function OrgChartScreen() {
           if (!savingManager) setPickerAgent(null);
         }}
       >
-        <View className="flex-1 bg-sheet" style={{ paddingTop: isIOS ? 12 : insets.top + 8 }}>
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : "height"}
+          className="flex-1 bg-sheet"
+          style={{ paddingTop: isIOS ? 12 : insets.top + 8 }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border/50 px-4 py-3">
             <Typography.Heading type="h4">{t("workspace.org.changeManager")}</Typography.Heading>
             <Button variant="ghost" size="sm" isDisabled={savingManager} onPress={() => setPickerAgent(null)}>
@@ -756,7 +771,7 @@ export function OrgChartScreen() {
               </ScrollView>
             </View>
           ) : null}
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

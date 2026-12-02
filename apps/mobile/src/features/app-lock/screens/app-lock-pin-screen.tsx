@@ -32,7 +32,11 @@ export function AppLockPinScreen() {
     setBusy(true);
     try {
       // The confirmation from the app lock screen can be old when the user waited here.
-      if (!(await confirmOwner())) return;
+      if (!(await confirmOwner())) {
+        setFirst(null);
+        setPin("");
+        return;
+      }
       await saveAppLockPin(value);
       void haptics.notification("success");
       router.back();

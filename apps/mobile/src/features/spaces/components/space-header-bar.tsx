@@ -110,6 +110,10 @@ export function SpaceHeaderBar({
       onSearch();
       return;
     }
+    if (forkHost) {
+      router.push({ pathname: "/workspace-search", params: { serverId: activeServer.id } });
+      return;
+    }
     router.navigate("/(app)/(tabs)/chat");
     requestHomeSearch();
   };
@@ -169,7 +173,11 @@ export function SpaceHeaderBar({
             </Typography.Paragraph>
             {spaces.available && unreadSummary.elsewhereMentions > 0 ? (
               <View className="min-w-5 items-center justify-center rounded-full bg-accent px-1.5 py-0.5">
-                <Typography.Paragraph weight="semibold" style={{ fontSize: 11, lineHeight: 13, color: "#ffffff" }}>
+                <Typography.Paragraph
+                  weight="semibold"
+                  className="text-accent-foreground"
+                  style={{ fontSize: 11, lineHeight: 13 }}
+                >
                   {unreadSummary.elsewhereMentions > 99 ? "99+" : String(unreadSummary.elsewhereMentions)}
                 </Typography.Paragraph>
               </View>
@@ -183,7 +191,7 @@ export function SpaceHeaderBar({
           </Pressable>
         </View>
 
-        <View className="flex-row items-center gap-1.5">
+        <View className="shrink-0 flex-row items-center gap-1.5">
           {trailing}
           <Pressable
             accessibilityRole="button"

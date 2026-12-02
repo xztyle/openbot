@@ -16,7 +16,7 @@ import {
 } from "@openbot/team-client/ui-block-helpers";
 import * as Linking from "expo-linking";
 import { useThemeColor } from "heroui-native";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
 import { type MobileAgent, useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
@@ -86,6 +86,8 @@ export function UiBlockPrompt({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [sent, setSent] = useState<UiBlockState | undefined>(undefined);
+  const busyRef = useRef(false);
+  const sentBlockIdRef = useRef<string | null>(null);
 
   const decision = isDecisionCardBlock(block);
   const legacy = decision && !isOwnerDecisionBlock(block);
@@ -116,10 +118,11 @@ export function UiBlockPrompt({
 
   const sendAnswers = useCallback(
     async (answers: Record<string, string[]>, frozen: UiBlockState): Promise<void> => {
-      if (busy || sent !== undefined) return;
+      if (busyRef.current || sentBlockIdRef.current === block.blockId || busy || sent !== undefined) return;
       const isPendingLive = incomingState.status === "pending" && live && canSend;
       if (!isPendingLive && !lateAnswer) return;
 
+      busyRef.current = true;
       setBusy(true);
       setError(undefined);
       try {
@@ -140,12 +143,14 @@ export function UiBlockPrompt({
               .loadConversation(agentId, serverId)
               .catch(() => undefined);
         }
+        sentBlockIdRef.current = block.blockId;
         setSent(frozen);
         void haptics.notification("success");
       } catch (cause: unknown) {
         void haptics.notification("error");
         setError(errorMessage(cause, t("uiBlock.error.answerFailed")));
       } finally {
+        busyRef.current = false;
         setBusy(false);
       }
     },

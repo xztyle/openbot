@@ -248,6 +248,12 @@ export function useEmailSignIn({
     setServer: (value: string) => {
       setServer(value);
       setEmailIssue(null);
+      setChallenge(null);
+      setCode("");
+      setCodeIssue(null);
+      setNotice(null);
+      setNeedsNewCode(false);
+      setBlockedUntil(0);
       requestId.current = null;
     },
     email,

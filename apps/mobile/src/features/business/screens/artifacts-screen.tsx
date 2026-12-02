@@ -26,7 +26,7 @@ import LayoutDashboard from "lucide-react-native/icons/layout-dashboard";
 import Presentation from "lucide-react-native/icons/presentation";
 import Share2 from "lucide-react-native/icons/share-2";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -46,12 +46,14 @@ import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -151,8 +153,10 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
 
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
   const paramAgentId = Array.isArray(params.agentId) ? params.agentId[0] : params.agentId;
-  const server = servers.find((item) => item.id === serverId) ?? activeServer;
-  const online = showsOnline(server);
+  const server = servers.find((item) => item.id === serverId);
+  const online = Boolean(server && showsOnline(server));
+  const forkHost = useIsForkHost(serverId);
+  const available = online && forkHost;
 
   const spaces = useServerSpaces(serverId);
   const channelsState = useChannels(serverId);
@@ -183,45 +187,85 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
   // --- Artifacts state ---
   const [artifacts, setArtifacts] = useState<WorkspaceArtifactRecord[] | null>(null);
   const [artifactsError, setArtifactsError] = useState<string | null>(null);
+  const artifactsSeqRef = useRef(0);
 
   const loadArtifacts = useCallback(async () => {
-    if (!online) return;
+    if (!available) return;
+    const seq = ++artifactsSeqRef.current;
     setArtifactsError(null);
     try {
       const result = await actions.channelsApi(serverId).workspaceArtifacts({ limit: 100 });
+      if (seq !== artifactsSeqRef.current) return;
       setArtifacts(result.artifacts);
     } catch {
+      if (seq !== artifactsSeqRef.current) return;
       setArtifacts((prev) => prev ?? []);
       setArtifactsError(currentText().t("files.list.loadFailed"));
     }
-  }, [actions, online, serverId]);
+  }, [actions, available, serverId]);
 
   // --- Between agents state ---
   const [pairs, setPairs] = useState<WorkspaceAgentPair[] | null>(null);
   const [pairsError, setPairsError] = useState<string | null>(null);
+  const pairsSeqRef = useRef(0);
 
   const loadPairs = useCallback(async () => {
-    if (!online) return;
+    if (!available) return;
+    const seq = ++pairsSeqRef.current;
     setPairsError(null);
     try {
-      const result = await actions.channelsApi(serverId).workspaceAgentPairs({ limit: 100 });
+      const result = await actions.channelsApi(serverId).workspaceAgentPairs({
+        limit: 100,
+        ...(filterAgentId ? { agentId: filterAgentId } : {}),
+      });
+      if (seq !== pairsSeqRef.current) return;
       setPairs(result.pairs);
     } catch {
+      if (seq !== pairsSeqRef.current) return;
       setPairs((prev) => prev ?? []);
       setPairsError(currentText().t("workspace.agentTalk.loadFailed"));
     }
-  }, [actions, online, serverId]);
+  }, [actions, available, filterAgentId, serverId]);
+
+  // Reset stale server-scoped lists and filters when switching servers.
+  useEffect(() => {
+    void serverId;
+    artifactsSeqRef.current += 1;
+    pairsSeqRef.current += 1;
+    setArtifacts(null);
+    setArtifactsError(null);
+    setPairs(null);
+    setPairsError(null);
+    setSelectedChannelId(ALL_CHANNELS);
+    setSelectedArtifact(null);
+    setSelectedPair(null);
+  }, [serverId]);
+
+  // Reset channel filter when switching spaces so stale channels do not empty the gallery.
+  useEffect(() => {
+    void spaces.currentSpaceId;
+    setSelectedChannelId(ALL_CHANNELS);
+  }, [spaces.currentSpaceId]);
+
+  // Reload pairs from the host when the agent filter changes.
+  useEffect(() => {
+    void filterAgentId;
+    pairsSeqRef.current += 1;
+    setPairs(null);
+    setPairsError(null);
+  }, [filterAgentId]);
 
   useEffect(() => {
+    if (!available) return;
     if (tab === "artifacts" && artifacts === null) {
       void loadArtifacts();
     } else if (tab === "between-agents" && pairs === null) {
       void loadPairs();
     }
-  }, [artifacts, loadArtifacts, loadPairs, pairs, tab]);
+  }, [artifacts, available, loadArtifacts, loadPairs, pairs, tab]);
 
   const onRefresh = useCallback(async () => {
-    if (!online) return;
+    if (!available) return;
     setRefreshing(true);
     try {
       if (tab === "artifacts") {
@@ -232,7 +276,7 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     } finally {
       setRefreshing(false);
     }
-  }, [loadArtifacts, loadPairs, online, tab]);
+  }, [available, loadArtifacts, loadPairs, tab]);
 
   const spaceArtifacts = useMemo(() => {
     if (!artifacts) return [];
@@ -293,6 +337,14 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     [agentsById, t],
   );
 
+  const unavailableMessage = !server
+    ? t("mobile.server.unavailable")
+    : !online
+      ? t("mobile.browser.status.offline")
+      : !forkHost
+        ? t("error.team.workspaceUnsupported")
+        : null;
+
   return (
     <View className="flex-1 bg-background">
       <ScrollView
@@ -300,11 +352,19 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-4 px-4 pt-3"
         contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+        refreshControl={
+          available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+        }
       >
         <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
 
-        {tab === "artifacts" ? (
+        {unavailableMessage ? (
+          <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+              {unavailableMessage}
+            </Typography.Paragraph>
+          </View>
+        ) : tab === "artifacts" ? (
           <View className="gap-4">
             {channelOptions.length > 0 ? (
               <ScrollView
@@ -670,9 +730,10 @@ function ArtifactPreviewModal({
   const { t, format, sourceText } = useText();
   const insets = useSafeAreaInsets();
   const actions = useMobileWorkspaceActions();
-  const [foreground, muted] = useThemeColor(["foreground", "muted"]);
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
+  const accentFgColor = String(accentForeground);
   const thumbUri = useArtifactThumbnailUri(serverId, artifact, online);
   const [sharing, setSharing] = useState(false);
 
@@ -738,8 +799,16 @@ function ArtifactPreviewModal({
   }, [actions.spacesStore, artifact.agentId, artifact.channelId, onClose, serverId]);
 
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1 bg-background" style={{ paddingBottom: insets.bottom + 16 }}>
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+      onRequestClose={onClose}
+    >
+      <View
+        className="flex-1 bg-background"
+        style={{ paddingTop: isIOS ? 0 : insets.top, paddingBottom: insets.bottom + 16 }}
+      >
         <View className="flex-row items-center justify-between gap-3 border-b border-grouped-border px-4 py-3.5">
           <Typography.Heading type="h4" numberOfLines={1} className="min-w-0 flex-1">
             {t(ARTIFACT_KIND_LABEL[artifact.kind])}
@@ -799,7 +868,7 @@ function ArtifactPreviewModal({
           <View className="gap-2.5">
             {artifact.url ? (
               <Button variant="primary" onPress={openUrl}>
-                <ExternalLink size={16} color={fgColor} strokeWidth={2} />
+                <ExternalLink size={16} color={accentFgColor} strokeWidth={2} />
                 <Button.Label>{t("workspace.artifact.open")}</Button.Label>
               </Button>
             ) : null}
@@ -848,6 +917,9 @@ function AgentExchangeModal({
   const [hasOlder, setHasOlder] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failedBefore, setFailedBefore] = useState<number | undefined>(undefined);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollToEndPendingRef = useRef(true);
 
   const agentName = useCallback(
     (id: string) => agentsById.get(id)?.name ?? t("mobile.workspace.needsYou.unknownAgent"),
@@ -866,8 +938,10 @@ function AgentExchangeModal({
 
   const loadExchange = useCallback(
     async (before?: number) => {
+      if (before !== undefined) scrollToEndPendingRef.current = false;
       setLoading(true);
       setError(null);
+      setFailedBefore(undefined);
       try {
         const result = await actions.channelsApi(serverId).workspaceAgentExchange({
           agentIds: [pair.agentIds[0], pair.agentIds[1]],
@@ -877,6 +951,7 @@ function AgentExchangeModal({
         setHasOlder(result.hasOlder);
       } catch {
         setError(currentText().t("workspace.agentTalk.loadFailed"));
+        setFailedBefore(before);
         if (before === undefined) setMessages([]);
       } finally {
         setLoading(false);
@@ -886,6 +961,7 @@ function AgentExchangeModal({
   );
 
   useEffect(() => {
+    scrollToEndPendingRef.current = true;
     void loadExchange();
   }, [loadExchange]);
 
@@ -895,8 +971,16 @@ function AgentExchangeModal({
   });
 
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1 bg-background" style={{ paddingBottom: insets.bottom + 16 }}>
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+      onRequestClose={onClose}
+    >
+      <View
+        className="flex-1 bg-background"
+        style={{ paddingTop: isIOS ? 0 : insets.top, paddingBottom: insets.bottom + 16 }}
+      >
         <View className="flex-row items-center justify-between gap-3 border-b border-grouped-border px-4 py-3.5">
           <View className="min-w-0 flex-1 gap-0.5">
             <Typography.Heading type="h4" numberOfLines={1}>
@@ -911,7 +995,17 @@ function AgentExchangeModal({
           </Button>
         </View>
 
-        <ScrollView className="flex-1" contentContainerClassName="gap-3 p-4">
+        <ScrollView
+          ref={scrollRef}
+          className="flex-1"
+          contentContainerClassName="gap-3 p-4"
+          onContentSizeChange={() => {
+            if (scrollToEndPendingRef.current && messages && messages.length > 0) {
+              scrollToEndPendingRef.current = false;
+              scrollRef.current?.scrollToEnd({ animated: false });
+            }
+          }}
+        >
           {hasOlder ? (
             <Button
               variant="secondary"
@@ -926,8 +1020,12 @@ function AgentExchangeModal({
             </Button>
           ) : null}
 
-          {error ? (
-            <ErrorBanner message={error} onRetry={() => void loadExchange()} />
+          {error && messages && messages.length > 0 ? (
+            <ErrorBanner message={error} onRetry={() => void loadExchange(failedBefore)} />
+          ) : null}
+
+          {error && (!messages || messages.length === 0) ? (
+            <ErrorBanner message={error} onRetry={() => void loadExchange(failedBefore)} />
           ) : messages === null ? (
             <LoadingBlock />
           ) : messages.length === 0 ? (

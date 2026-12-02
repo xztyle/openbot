@@ -13,7 +13,7 @@ import ShieldCheck from "lucide-react-native/icons/shield-check";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Ticket from "lucide-react-native/icons/ticket";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import type { DecisionQueueHandle } from "@/features/needs-you/model/use-decision-queue";
@@ -57,6 +57,8 @@ interface TodayDecisionCardProps {
   online: boolean;
   queue: Pick<
     DecisionQueueHandle,
+    | "busyKeys"
+    | "errorByKey"
     | "approveOrDeny"
     | "chooseOption"
     | "answerLoop"
@@ -81,13 +83,19 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
   const warningColor = String(warning);
   const accentForegroundColor = String(accentForeground);
 
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const [localBusy, setLocalBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [showTechnical, setShowTechnical] = useState(false);
   const [notingReject, setNotingReject] = useState(false);
   const [rejectNote, setRejectNote] = useState("");
   const [answerText, setAnswerText] = useState("");
+
+  const queueBusy = queue.busyKeys.has(item.key);
+  const queueError = queue.errorByKey[item.key] ?? null;
+  const busy = localBusy || queueBusy;
+  const error = queueError ?? localError;
 
   const canOpen = item.source.kind !== "attention" || Boolean(item.channelId || item.agentId);
   const hasLongDetails =
@@ -96,19 +104,23 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
     (item.detail?.length ?? 0) > 160 ||
     (item.detail?.split("\n").length ?? 0) > 3;
 
-  const runAction = async (action: () => Promise<void>) => {
-    if (busy || !online) return;
-    setBusy(true);
-    setError(null);
+  const runAction = async (action: () => Promise<void>): Promise<boolean> => {
+    if (busyRef.current || busy || !online) return false;
+    busyRef.current = true;
+    setLocalBusy(true);
+    setLocalError(null);
     void haptics.impact("light");
     try {
       await action();
       void haptics.notification("success");
+      return true;
     } catch (caught: unknown) {
       void haptics.notification("error");
-      setError(errorMessage(caught, t("workspace.today.answerFailed")));
+      setLocalError(errorMessage(caught, t("workspace.today.answerFailed")));
+      return false;
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      setLocalBusy(false);
     }
   };
 
@@ -135,6 +147,7 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
   };
 
   const handleReject = () => {
+    if (busyRef.current || busy) return;
     if (item.rejectTakesNote && !notingReject) {
       void haptics.impact("soft");
       setNotingReject(true);
@@ -142,7 +155,12 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
     }
     switch (item.source.kind) {
       case "attention":
-        void runAction(() => queue.approveOrDeny(item, false, rejectNote.trim() || undefined));
+        void runAction(() => queue.approveOrDeny(item, false, rejectNote.trim() || undefined)).then((succeeded) => {
+          if (succeeded) {
+            setRejectNote("");
+            setNotingReject(false);
+          }
+        });
         break;
       case "loop-decision":
         void runAction(() => queue.answerLoop(item, "reject"));
@@ -164,10 +182,9 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
 
   const handleWrittenAnswerSubmit = () => {
     const trimmed = answerText.trim();
-    if (!trimmed) return;
-    void runAction(async () => {
-      await queue.answerText(item, trimmed);
-      setAnswerText("");
+    if (!trimmed || busyRef.current || busy || !online) return;
+    void runAction(() => queue.answerText(item, trimmed)).then((succeeded) => {
+      if (succeeded) setAnswerText("");
     });
   };
 

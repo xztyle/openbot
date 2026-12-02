@@ -720,12 +720,16 @@ export class TeamApiServer {
   }
 
   /**
-   * The approvals and takeovers that did not fit in the snapshot, after it, as the events that
-   * announced them. A client that connects later has no other way to learn them, and showed their
-   * agents as waiting with nothing to answer.
+   * The approvals and takeovers that did not fit in the snapshot, plus any approvals that the
+   * snapshot truncated, after it, as the events that announced them. A client that connects later
+   * has no other way to learn them in full, and showed their agents as waiting with nothing or only
+   * a truncated copy to answer.
    */
   #sendAttentionOverflow(client: Ws.WebSocket, connection: EventClientState, snapshot: AgentRuntimeSnapshot): void {
-    if (snapshot.attentionComplete || client.readyState !== webSockets.WebSocket.OPEN) return;
+    const hasTruncatedApproval = snapshot.pendingApprovals.some((approval) => approval.truncated);
+    if ((snapshot.attentionComplete && !hasTruncatedApproval) || client.readyState !== webSockets.WebSocket.OPEN) {
+      return;
+    }
     const blocked = this.#blockedAgentIds(this.#connectionMember(connection));
     for (const pending of this.#options.agents.attentionOverflowEvents(snapshot)) {
       const event = this.#eventFor(connection, pending);

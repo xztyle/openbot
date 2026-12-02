@@ -3,7 +3,6 @@ import {
   DEFAULT_WORKSPACE_MOTION_EVENTS,
   MOTION_WARN_HOURS,
   type WorkspaceMotionEventsSettings,
-  type WorkspaceSettings,
 } from "@openbot/contracts/ipc";
 import { hostWorkspaceSettingsCalls } from "@openbot/team-client/host-feature-clients";
 import { sameMotionEvents } from "@openbot/team-client/today-helpers";
@@ -22,8 +21,8 @@ import {
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -67,7 +66,6 @@ export function ServerMotionEventsScreen() {
   const { t, errorMessage } = useText();
   const { theme } = useUniwind();
   const params = useLocalSearchParams<{ serverId?: string }>();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
   const serverId = params.serverId ?? activeServerId;
@@ -76,15 +74,15 @@ export function ServerMotionEventsScreen() {
   );
 
   const online = Boolean(server && showsOnline(server));
-  const forkHost = read().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost && isAdmin;
 
-  const [fullSettings, setFullSettings] = useState<WorkspaceSettings | null>(null);
   const [saved, setSaved] = useState<WorkspaceMotionEventsSettings | null>(null);
   const [draft, setDraft] = useState<WorkspaceMotionEventsSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [finished, setFinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pendingRef = useRef(false);
 
@@ -98,7 +96,6 @@ export function ServerMotionEventsScreen() {
     try {
       const settings = await hostWorkspaceSettingsCalls(() => actions.teamApi(serverId)).getWorkspaceSettings();
       const motion = cloneMotionEvents(settings.motionEvents ?? DEFAULT_WORKSPACE_MOTION_EVENTS);
-      setFullSettings(settings);
       setSaved(motion);
       setDraft(cloneMotionEvents(motion));
     } catch (caught: unknown) {
@@ -118,7 +115,7 @@ export function ServerMotionEventsScreen() {
   }, [draft, saved]);
 
   const [discarding, setDiscarding] = useState(false);
-  usePreventRemove(!discarding && (dirty || saving), ({ repeat }) => {
+  usePreventRemove(!discarding && !finished && (dirty || saving), ({ repeat }) => {
     if (pendingRef.current) return;
     void haptics.notification("warning");
     Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
@@ -134,28 +131,36 @@ export function ServerMotionEventsScreen() {
     ]);
   });
 
+  useEffect(() => {
+    if (finished) router.back();
+  }, [finished]);
+
   const updateDraft = (updater: (current: WorkspaceMotionEventsSettings) => WorkspaceMotionEventsSettings) => {
     setDraft((current) => (current ? updater(current) : current));
     setError(null);
   };
 
   async function save(): Promise<void> {
-    if (!dirty || !draft || !fullSettings || !available || pendingRef.current) return;
+    if (!dirty || !draft || !available || pendingRef.current) return;
     pendingRef.current = true;
     setSaving(true);
     setError(null);
     try {
-      const next = await hostWorkspaceSettingsCalls(() => actions.teamApi(serverId)).setWorkspaceSettings({
-        ...fullSettings,
+      const client = hostWorkspaceSettingsCalls(() => actions.teamApi(serverId));
+      const latest = await client.getWorkspaceSettings();
+      const next = await client.setWorkspaceSettings({
+        ...latest,
+        // Omit `defaults.agents` so per-agent channel overrides stay intact on the host.
+        defaults: {
+          agentAnswerMode: latest.defaults.agentAnswerMode,
+        },
         motionEvents: cloneMotionEvents(draft),
       });
       const motion = cloneMotionEvents(next.motionEvents ?? draft);
-      setFullSettings(next);
       setSaved(motion);
       setDraft(cloneMotionEvents(motion));
       void haptics.notification("success");
-      setDiscarding(true);
-      router.back();
+      setFinished(true);
     } catch (caught: unknown) {
       void haptics.notification("error");
       setError(errorMessage(caught, t("mobile.server.motion.saveFailed")));

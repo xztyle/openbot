@@ -201,7 +201,6 @@ function collectAttention(
         title: approvalTitle(approval, text),
         detail: truncateNullable(approval.reason ?? approval.command),
         truncated:
-          ("truncated" in approval && approval.truncated === true) ||
           [approval.command, approval.cwd, approval.reason, approval.grantRoot].some(
             (value) => value !== null && value.length > 600,
           ) ||

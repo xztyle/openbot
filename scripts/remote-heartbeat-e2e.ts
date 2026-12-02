@@ -15,6 +15,10 @@
 // - malformed-optional-event: the host sends a malformed optional event, such as a newer value, then
 //   a valid one. The peer skips and acknowledges the malformed one and stays online, so the host does
 //   not send it again after a reconnect, and the valid event reaches the consumer.
+// - suspended: the page's timers stop for longer than the host keeps a lost connection, as on a phone
+//   that was locked, and the path is gone. When the timers run again, the peer fails at once and the
+//   consumer connects again, without waiting for a probe's answer window first. The host gets the
+//   report `webrtc/suspended`. The script moves the clock forward to stand for the time away.
 // Run: `bun scripts/remote-heartbeat-e2e.ts`. Writes .openbot-build/remote-heartbeat-e2e/report.json.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
@@ -40,6 +44,7 @@ import {
 import { createTeamProtocolV8Event } from "@openbot/contracts/team-protocol/v8-webrtc-adapter";
 import {
   createRemoteTeamPeer,
+  REMOTE_PEER_LOST_AFTER_MS,
   type RemoteTeamConnectionUpdate,
   type RemoteTeamDiagnostic,
 } from "@openbot/team-client/remote-peer";
@@ -62,6 +67,10 @@ const HEARTBEAT_IDLE_MS = 1_500;
 const TURN_SILENCE_MS = 1_500;
 const sdp = (fingerprint: string) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\n`;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** The `suspended` case moves the clock forward: the page's timers did not run for that time. */
+const realNow = Date.now.bind(Date);
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
 
 const hostKeys = generateKeyPairSync("ed25519");
 const hostPublicKey = hostKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
@@ -592,6 +601,38 @@ try {
       assert.ok(
         diagnostics.some((item) => item.step === "event-skipped" && item.detail === "channels-changed"),
         "The skipped event has no diagnostic.",
+      );
+    },
+  );
+  await check(
+    "suspended",
+    "a page that was suspended longer than the host keeps a lost connection connects again at once",
+    async (measure) => {
+      host.startTurn("turn-suspended");
+      await waitFor("the turn start reaches the client", 2_000, () => consumer.turn.id === "turn-suspended");
+      const connectionsBefore = connections.length;
+      // The phone is locked: no timer runs, and the host drops the connection in that time.
+      delivery.path = false;
+      host.completeTurn();
+      clockOffset += REMOTE_PEER_LOST_AFTER_MS + 40_000;
+      const resumedAt = Date.now();
+      // The next heartbeat check finds it; no probe answer window comes first.
+      const limitMs = 500 + 500;
+      await waitFor("the client finds the lost connection", limitMs, () =>
+        consumer.updates.some((update) => update.at >= resumedAt && update.state === "offline"),
+      );
+      measure.limitMs = limitMs;
+      measure.detectedAfterMs =
+        (consumer.updates.find((u) => u.at >= resumedAt && u.state === "offline")?.at ?? 0) - resumedAt;
+      await waitFor("the client reads the ended turn", 5_000, () => consumer.turn.completed);
+      measure.resyncedAfterMs = Date.now() - resumedAt;
+      assert.ok(connections.length > connectionsBefore, "The client did not make a new connection.");
+      await waitFor("the host gets the report", 2_000, () =>
+        host.reports.some((item) => item.reason === "webrtc/suspended"),
+      );
+      assert.ok(
+        !diagnostics.some((item) => item.step === "probe" && item.at >= resumedAt),
+        "The peer sent a probe on a connection that the host has dropped.",
       );
     },
   );

@@ -579,10 +579,12 @@ export function createWebWorkspace(
           return;
         }
         if (unavailable) {
-          const current = generation;
-          void hostLifecycle.hostUnavailable(update.hostId, connectionPromise?.opened ?? false).then((retry) => {
-            if (retry && !update.hostOffline && !disposed && current === generation) recover();
-          });
+          // The next attempt starts now. The account service's answer about a hosted server comes beside
+          // it: it took a round trip to the account service, often more than a second from a phone, before
+          // each reconnect. A sleeping or ended server suspends the recovery when the answer comes, and a
+          // server that starts sets the shorter wait of the next attempts.
+          if (update.state === "offline" && !update.hostOffline) recover();
+          void hostLifecycle.hostUnavailable(update.hostId, connectionPromise?.opened ?? false);
         } else if (restartSince !== null && update.state === "offline") recover();
         if (update.state === "online") hostEventAt = Date.now();
         if (update.state === "online" && update.resync && !connectionPromise) void readLostEvents();

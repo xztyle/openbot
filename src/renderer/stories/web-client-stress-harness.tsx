@@ -11,6 +11,7 @@
  *   the host's restart notice when `announce` is set.
  * - `post(channelId, text)` and `postDm(agentId, text)` add a message on the host.
  * - `?latency=<ms>` delays each host call, as a phone's link does.
+ * - `?account-latency=<ms>` delays each call of the account service, as a phone far from it waits.
  * - `calls` counts every call of the runtime and its channel port, by name; `resetCalls()` clears it.
  */
 import type { ChannelMessage, ClientAgentSummary } from "@openbot/contracts/ipc";
@@ -37,6 +38,12 @@ const HISTORY = numberParam("history", 3_000);
 const AGENTS = numberParam("agents", 40);
 /** `?latency=<ms>`: each call of the host waits this long first, as a read over a phone's link does. */
 const LATENCY = numberParam("latency", 0);
+/** `?account-latency=<ms>`: each account service call waits this long first, as over a phone's link. */
+const ACCOUNT_LATENCY = numberParam("account-latency", 0);
+const accountFetch: typeof fetch = async (input, init) => {
+  if (ACCOUNT_LATENCY) await new Promise((done) => setTimeout(done, ACCOUNT_LATENCY));
+  return fetch(input, init);
+};
 const START = Date.parse("2026-11-01T08:00:00Z");
 
 declare global {
@@ -251,7 +258,7 @@ if (root)
             accountId="preview-account"
             accountEmail="you@example.com"
             accountName="Preview User"
-            accountFetch={fetch}
+            accountFetch={accountFetch}
             onSessionCheck={async () => {}}
             onLogout={async () => {}}
             createRuntime={runtime}

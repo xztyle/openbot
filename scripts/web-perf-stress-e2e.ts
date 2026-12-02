@@ -16,7 +16,7 @@
 // 7. hidden: 125 s with the page hidden; no host reads.
 // 8. idle: the second minute in the foreground without an event. Counts the host calls.
 //
-// `bun scripts/web-perf-stress-e2e.ts [--only=<phase,...>] [--latency=<ms>] [--cycles=<n>] [--effects]
+// `bun scripts/web-perf-stress-e2e.ts [--only=<phase,...>] [--latency=<ms>] [--account-latency=<ms>] [--cycles=<n>] [--effects]
 //   [--snapshot=<file>] [--browser-executable=<path>] [--headed]`
 // `--latency` delays each host call of the mock, as a phone's link does. `--effects` counts, by call
 // site, the effects that ran again with an unchanged value. `--snapshot` writes a heap snapshot after
@@ -44,6 +44,12 @@ const ONLY = option("only")?.split(",");
 const runs = (phase: string) => !ONLY || ONLY.includes(phase);
 /** `--latency=<ms>`: each host call of the mock waits this long, as over a phone's link. */
 const LATENCY = Number(option("latency") ?? 0);
+/** `--account-latency=<ms>`: each account service call of the page waits this long. */
+const ACCOUNT_LATENCY = Number(option("account-latency") ?? 0);
+const PAGE_QUERY = new URLSearchParams({
+  ...(LATENCY ? { latency: String(LATENCY) } : {}),
+  ...(ACCOUNT_LATENCY ? { "account-latency": String(ACCOUNT_LATENCY) } : {}),
+}).toString();
 
 const HARNESS = `<!doctype html>
 <html lang="en">
@@ -276,7 +282,7 @@ async function loadWorkspace(page: Page, origin: string): Promise<number> {
   const started = Date.now();
   const lastRow = page.getByText("load-149", { exact: true }).first();
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await page.goto(`${origin}/app${LATENCY ? `?latency=${LATENCY}` : ""}`, { waitUntil: "commit" });
+    await page.goto(`${origin}/app${PAGE_QUERY ? `?${PAGE_QUERY}` : ""}`, { waitUntil: "commit" });
     if (
       await lastRow.waitFor({ state: "attached", timeout: UI_WAIT_MS / 2 }).then(
         () => true,
@@ -470,14 +476,24 @@ async function desktop(browser: Browser, origin: string) {
   }
 
   if (runs("reconnect")) {
+    /** From each lost connection to the next connect that succeeded, with a 300 ms connect. */
+    const toOnline: number[] = [];
     const reconnectOnce = async () => {
-      await page.evaluate(() => window.openbotStress?.drop(300));
+      const droppedAt = await page.evaluate(() => {
+        const at = Date.now();
+        window.openbotStress?.drop(300);
+        return at;
+      });
       // Online again: the connecting notice is gone and the channel is there.
       await page.waitForFunction(
         (text) => !document.body.innerText.includes(text),
         english("webClient.notice.connecting"),
         { timeout: 30_000 },
       );
+      await page.waitForFunction((at) => (window.openbotStress?.connectedAt ?? 0) > at, droppedAt, {
+        timeout: 30_000,
+      });
+      toOnline.push((await page.evaluate(() => window.openbotStress?.connectedAt ?? 0)) - droppedAt);
       await page.waitForTimeout(2_500);
     };
     await reconnectOnce();
@@ -513,6 +529,8 @@ async function desktop(browser: Browser, origin: string) {
       grownDetached: grown(detachedBefore, await detachedKinds(cdp)),
       cycles,
       elapsedMs: Date.now() - started,
+      accountLatencyMs: ACCOUNT_LATENCY,
+      toOnlineMs: [...toOnline].sort((a, b) => a - b),
       callsPerCycle: Object.fromEntries(
         Object.entries(reconnectCalls)
           .sort(([, a], [, b]) => b - a)

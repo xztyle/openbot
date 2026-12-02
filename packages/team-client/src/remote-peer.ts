@@ -2040,9 +2040,17 @@ export function createRemoteTeamPeer(
    */
   function armHeartbeat(state: PeerState): void {
     if (heartbeatIdleMs <= 0 || !active || state.closed || peer !== state || state.heartbeatTimer !== null) return;
+    const armedAt = Date.now();
     state.heartbeatTimer = setTimeout(() => {
       state.heartbeatTimer = null;
       if (!active || state.closed || peer !== state) return;
+      // A check this late means the page did not run, as on a locked phone or a computer that slept. After
+      // this long the host has dropped the connection, so the peer fails now. A probe would only wait out
+      // its answer window, 1.5 to 4 s, on a path that cannot answer.
+      if (state.authenticated && !state.replacing && Date.now() - armedAt >= REMOTE_PEER_LOST_AFTER_MS) {
+        failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "webrtc/suspended"), actions);
+        return;
+      }
       // A path that ICE recovers, or a replacement that waits, has its own deadline.
       if (isPeerOnline(state) && !state.replacing && Date.now() - state.inboundAt >= heartbeatIdleMs)
         probe(state, "heartbeat");

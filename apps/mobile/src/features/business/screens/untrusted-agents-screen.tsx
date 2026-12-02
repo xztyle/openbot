@@ -61,6 +61,7 @@ const TYPE_TEXT = {
   "meta.comments.read": "agentSettings.trust.type.metaCommentsRead",
   "meta.comments.reply": "agentSettings.trust.type.metaCommentsReply",
   "agent.message": "agentSettings.trust.type.agentMessage",
+  "web.read": "agentSettings.trust.type.webRead",
 } as const satisfies Record<CapabilityType, MobileTextKey>;
 
 const MODE_TEXT = {
@@ -97,6 +98,9 @@ function cloneSettings(settings: AgentTrustSettings): AgentTrustSettings {
         ...(capability.config.targets ? { targets: [...capability.config.targets] } : {}),
         ...(capability.config.agentIds ? { agentIds: [...capability.config.agentIds] } : {}),
         ...(capability.config.maxLength === undefined ? {} : { maxLength: capability.config.maxLength }),
+        ...(capability.config.allowDomains ? { allowDomains: [...capability.config.allowDomains] } : {}),
+        ...(capability.config.denyDomains ? { denyDomains: [...capability.config.denyDomains] } : {}),
+        ...(capability.config.perHour === undefined ? {} : { perHour: capability.config.perHour }),
       },
       policy: {
         ...capability.policy,

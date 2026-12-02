@@ -174,6 +174,7 @@ const PROVIDER_LABEL = {
   claude: "trust.guardrails.providers.claude",
   codex: "trust.guardrails.providers.codex",
   minimax: "trust.guardrails.providers.minimax",
+  antigravity: "trust.guardrails.providers.antigravity",
 } as const satisfies Record<GuardrailProvider, MobileTextKey>;
 
 const OFF_FOR_LABEL = {

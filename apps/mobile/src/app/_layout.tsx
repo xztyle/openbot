@@ -23,13 +23,18 @@ import { loadOnboardingProgress } from "@/features/onboarding/model/onboarding-p
 import { installNotificationHandler } from "@/features/push-notifications/use-notification-taps";
 import { installQuickActions, resetQuickActions } from "@/features/quick-actions/quick-actions-native";
 import { loadAppLanguage } from "@/features/settings/model/app-language";
-import { isDarkTheme, loadAppearance, useAppearance } from "@/features/settings/model/appearance";
+import {
+  hydrateAppearanceSync,
+  isDarkTheme,
+  loadAppearance,
+  useAppearance,
+} from "@/features/settings/model/appearance";
 import { loadDictationLanguage } from "@/features/settings/model/dictation-language";
 import { loadHapticsPreference } from "@/features/settings/model/haptics";
 import { loadLiveActivitiesPreference } from "@/features/settings/model/live-activities";
 import { loadAgentColorMessages } from "@/features/settings/model/message-color";
 import { useMotionPreferences } from "@/features/settings/model/motion";
-import { loadMotionPreferences } from "@/features/settings/model/motion-storage";
+import { hydrateMotionPreferencesSync, loadMotionPreferences } from "@/features/settings/model/motion-storage";
 import { loadPushNotificationPreference } from "@/features/settings/model/push-notifications";
 import { installSupportLog } from "@/features/support/model/support-log-capture";
 import { AppLoadingOverlayProvider, useAppLoadingOverlay } from "@/shared/components/app-loading-overlay";
@@ -54,6 +59,10 @@ installQueryFocusManager();
 installQuickActions();
 installAppLock();
 installNotificationHandler();
+// Read the two render-blocking preferences synchronously when the keychain is open so the first
+// frame mounts the navigator and workspace connection immediately instead of waiting on async IPC.
+hydrateAppearanceSync();
+hydrateMotionPreferencesSync();
 
 const UniwindGestureHandlerRootView = withUniwind(GestureHandlerRootView);
 

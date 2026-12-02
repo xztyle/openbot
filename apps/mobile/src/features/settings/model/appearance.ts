@@ -83,7 +83,22 @@ export function setWorkspaceTheme(workspaceTheme: AtelierThemeId | null): void {
   applyResolvedTheme(current.value, workspaceTheme);
 }
 
+export function hydrateAppearanceSync(): boolean {
+  if (useAppearance.getState().ready) return true;
+  ensureSystemSchemeListener();
+  try {
+    const stored = SecureStore.getItem(key);
+    const value = stored === "light" || stored === "dark" ? stored : "system";
+    useAppearance.setState({ value, ready: true });
+    applyResolvedTheme(value, useAppearance.getState().workspaceTheme);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadAppearance(): Promise<void> {
+  if (useAppearance.getState().ready) return;
   ensureSystemSchemeListener();
   try {
     const stored = await SecureStore.getItemAsync(key);

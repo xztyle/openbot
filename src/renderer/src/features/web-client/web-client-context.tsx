@@ -77,6 +77,12 @@ import {
 } from "./web-runtime";
 import { orderWebHosts, readWebServerOrder } from "./web-server-order";
 import { readWebServerSelection, writeWebServerSelection } from "./web-server-selection";
+import {
+  clearWebWorkspaceCache,
+  readWebWorkspaceCopy,
+  type WebWorkspaceCopy,
+  writeWebWorkspaceCopy,
+} from "./web-workspace-cache";
 
 interface WebConversation {
   page: ConversationPage | null;
@@ -193,7 +199,15 @@ interface WebWorkspaceState {
   sidebarLayout: SidebarLayoutSnapshot;
   /** The agents that a user hid on the host (`agent-hidden-v1`). Not the same as `hiddenIds`. */
   userHiddenAgents: HiddenAgent[];
+  /**
+   * The screen shows the local copy of the last session (`web-workspace-cache.ts`) while the
+   * connection starts. Cleared when the host has answered.
+   */
+  cached: boolean;
 }
+
+/** The messages of the open chat that the copy keeps. */
+const COPY_PAGE_MESSAGES = 30;
 
 export type WebRuntimeFactory = (
   accountId: string,
@@ -291,6 +305,7 @@ export function createWebWorkspace(
     duplicatingAgentIds: [],
     sidebarLayout: defaultSidebarLayout(),
     userHiddenAgents: [],
+    cached: false,
   });
   // Every progress line of the newest turns, by turn, for the steps under the activity line.
   const [stepLines, setStepLines] = createSignal<TurnStepLines>({});
@@ -933,6 +948,7 @@ export function createWebWorkspace(
         const activeGeneration = refreshGeneration === generation && refreshHostId === hostId;
         if (!activeGeneration) return;
         if (refreshHostId && !hosts.some((host) => host.hostId === refreshHostId)) {
+          clearWebWorkspaceCache(props.accountId);
           generation += 1;
           hostId = null;
           recovery.dispose();
@@ -946,6 +962,7 @@ export function createWebWorkspace(
           setState((draft) => {
             draft.host = null;
             draft.workspaceLoaded = false;
+            draft.cached = false;
             draft.memberId = null;
             draft.selectedId = null;
             draft.agents = [];
@@ -1059,6 +1076,7 @@ export function createWebWorkspace(
       });
   }
   function clearRevokedWorkspace(): void {
+    clearWebWorkspaceCache(props.accountId);
     // A revoked session must not leave private conversations visible while the directory
     // decides whether this membership still exists. Keep the host shell for a possible
     // authorized reconnect, but invalidate every private read and pending action now.
@@ -1067,6 +1085,7 @@ export function createWebWorkspace(
     setState((draft) => {
       draft.revocationRevision += 1;
       draft.workspaceLoaded = false;
+      draft.cached = false;
       draft.agents = [];
       draft.agentsLoaded = false;
       draft.conversations = {};
@@ -1159,6 +1178,8 @@ export function createWebWorkspace(
     const keepWorkspace = sameHost && state.workspaceLoaded;
     const previousSelected = sameHost ? selectedId : null;
     hostId = host.hostId;
+    // The copy is of one server: another server's copy goes, and this one's is written when it is loaded.
+    if (!sameHost) clearWebWorkspaceCache(props.accountId);
     writeWebServerSelection(props.accountId, host.hostId);
     if (!keepWorkspace) selectedId = null;
     if (!sameHost) {
@@ -1185,6 +1206,7 @@ export function createWebWorkspace(
       if (!sameHost) draft.hostOffline = false;
       if (!sameHost) {
         draft.workspaceLoaded = false;
+        draft.cached = false;
         draft.agentStatus = null;
         draft.models = [];
         // A restart that the previous host announced says nothing about this one. For the same host the
@@ -1229,17 +1251,27 @@ export function createWebWorkspace(
     });
     try {
       const capabilities = await runtime.connect(host);
+      // The chat that opens is read first: its request leaves before the roster's, so its answer is
+      // not behind the roster (about 300 KB) on the ordered request channel. The background reads
+      // (panels, queues, unread counts, presence) wait until the chat has its page.
+      const opening = previousSelected ?? savedAgentId();
+      const early = opening ? startEarlyRead(opening) : null;
       // With no saved chat the first one in sidebar order opens, so the layout is read with the roster.
       // A saved chat needs no layout, which keeps the chat opening in the same turn as the roster.
-      const layoutRead =
-        !savedAgentId() && capabilities.includes("sidebar-layout") ? runtime.getSidebarLayout : undefined;
+      const layoutRead = !opening && capabilities.includes("sidebar-layout") ? runtime.getSidebarLayout : undefined;
       const [agents, agentStatus, models, openingLayout] = await Promise.all([
         runtime.listAgents(),
         runtime.status(),
         runtime.models(),
         layoutRead ? layoutRead().catch(() => null) : Promise.resolve(null),
-      ]);
-      if (disposed || current !== generation) return;
+      ]).catch((error: unknown) => {
+        early?.drop();
+        throw error;
+      });
+      if (disposed || current !== generation) {
+        early?.drop();
+        return;
+      }
       revokedReconnect = false;
       hostLifecycle.endSleep();
       // Signal can bring a held attempt online after the lifecycle suspended recovery for a sleeping
@@ -1260,6 +1292,7 @@ export function createWebWorkspace(
         draft.models = models;
         draft.connectionError = null;
         draft.status = "online";
+        draft.cached = false;
         // The host is back, so a restart that it announced is over.
         draft.hostRestart = null;
       });
@@ -1268,33 +1301,8 @@ export function createWebWorkspace(
       stopRestartRetry();
       hostAway = false;
       syncedAt = Date.now();
-      void loadPanels(
-        capabilities,
-        agents.map((agent) => agent.id),
-      );
-      preferences.reconcileActiveServerPins(agents.map((agent) => agent.id));
-      loadAllQueues(agents.map((agent) => agent.id));
-      loadReads();
-      void runtime
-        .currentMemberId?.()
-        .then((memberId) => {
-          if (!disposed && current === generation)
-            setState((draft) => {
-              draft.memberId = memberId;
-            });
-        })
-        .catch(() => undefined);
-      // Presence only names people. A host that does not answer leaves the list empty.
-      void runtime.admin?.team.getPresence().then(
-        (presence) => {
-          if (!disposed && current === generation && !state.presence)
-            setState((draft) => {
-              draft.presence = presence;
-            });
-        },
-        () => undefined,
-      );
       const agentIds = agents.map((agent) => agent.id);
+      preferences.reconcileActiveServerPins(agentIds);
       const saved = savedAgentId();
       let layout = openingLayout;
       // A saved chat that the host no longer has needs the layout, which is read only for this case.
@@ -1305,6 +1313,7 @@ export function createWebWorkspace(
         !(previousSelected && agentIds.includes(previousSelected)) &&
         capabilities.includes("sidebar-layout")
       ) {
+        early?.drop();
         layout = await readSidebarLayout(capabilities, agentIds).catch(() => null);
         if (disposed || current !== generation) return;
       }
@@ -1312,7 +1321,22 @@ export function createWebWorkspace(
         previousSelected && agentIds.includes(previousSelected)
           ? previousSelected
           : initialAgentId(agentIds, layout ?? { agentOrder: [] }, saved);
-      if (first) await select(first);
+      const opened = first ? select(first, early?.id === first ? early : undefined) : Promise.resolve();
+      early?.drop();
+      // The reads that only fill the rest of the screen go after the open chat's page, so they do not
+      // hold its answer on the ordered request channel. A chat that takes long does not hold them
+      // for more than `BACKGROUND_READS_WAIT_MS`.
+      let background: ReturnType<typeof setTimeout> | undefined;
+      const startBackground = () => {
+        clearTimeout(background);
+        if (disposed || current !== generation || backgroundStarted === current) return;
+        backgroundStarted = current;
+        loadBackground(capabilities, agentIds, current, openingLayout);
+      };
+      background = setTimeout(startBackground, BACKGROUND_READS_WAIT_MS);
+      void opened.finally(startBackground);
+      await opened;
+      if (!disposed && current === generation) saveCopy();
     } catch (error) {
       if (disposed || current !== generation) return;
       hostAway = true;
@@ -1349,6 +1373,75 @@ export function createWebWorkspace(
       throw error;
     }
   }
+  /** The generation whose background reads started, so a connect starts them once. */
+  let backgroundStarted = -1;
+  /**
+   * Reads a chat's latest page before the roster answers, for the chat that a connect opens. Its
+   * deltas wait from now on, as during any read of the chat. `drop` ends the hold; a `select` that
+   * takes the page holds the chat with its own read first.
+   */
+  function startEarlyRead(id: string): EarlyConversationRead {
+    conversationReads.set(id, (conversationReads.get(id) ?? 0) + 1);
+    // The deltas of this chat are kept from now on, so the page and the deltas after it meet.
+    const tookSelection = selectedId === null;
+    if (tookSelection) selectedId = id;
+    const page = runtime.conversation(id);
+    // A failed early read is the select's to report; one that nobody takes is not an error.
+    page.catch(() => undefined);
+    let held = true;
+    return {
+      id,
+      page,
+      drop() {
+        if (!held) return;
+        held = false;
+        if (tookSelection && selectedId === id && state.selectedId !== id) selectedId = state.selectedId;
+        endConversationRead(id);
+      },
+    };
+  }
+  /** The reads that fill the rest of the screen after a connect: panels, queues, unread counts, the member and presence. */
+  function loadBackground(
+    capabilities: readonly string[],
+    agentIds: readonly string[],
+    current: number,
+    layout: SidebarLayoutSnapshot | null,
+  ): void {
+    void loadPanels([...capabilities], [...agentIds], 0, layout);
+    loadAllQueues(agentIds);
+    loadReads();
+    void runtime
+      .currentMemberId?.()
+      .then((memberId) => {
+        if (!disposed && current === generation)
+          setState((draft) => {
+            draft.memberId = memberId;
+          });
+      })
+      .catch(() => undefined);
+    // Presence only names people. A host that does not answer leaves the list empty.
+    void runtime.admin?.team.getPresence().then(
+      (presence) => {
+        if (!disposed && current === generation && !state.presence)
+          setState((draft) => {
+            draft.presence = presence;
+          });
+      },
+      () => undefined,
+    );
+  }
+  /** Ends one read of a chat. After the last one, the deltas that waited for the reads apply. */
+  function endConversationRead(id: string): void {
+    const reads = (conversationReads.get(id) ?? 1) - 1;
+    if (reads > 0) {
+      conversationReads.set(id, reads);
+      return;
+    }
+    conversationReads.delete(id);
+    const held = heldDeltas.get(id) ?? [];
+    heldDeltas.delete(id);
+    for (const event of held) applyDelta(event);
+  }
   /**
    * A read that the connection lost goes again after `PANELS_RETRY_MS`, then twice and four times that.
    * The peer checks its path after a late read and replaces a dead one, so the next read goes over the
@@ -1359,6 +1452,8 @@ export function createWebWorkspace(
     capabilities = state.capabilities,
     agentIds = state.agents.map((agent) => agent.id),
     attempt = 0,
+    /** A layout this connect already read, so it is not read twice. */
+    knownLayout: SidebarLayoutSnapshot | null = null,
   ) {
     const current = generation;
     const isCurrent = () => !disposed && current === generation;
@@ -1388,7 +1483,7 @@ export function createWebWorkspace(
           });
         })
         .catch(failed),
-      readSidebarLayout(capabilities, agentIds)
+      (knownLayout ? Promise.resolve(knownLayout) : readSidebarLayout(capabilities, agentIds))
         .then((layout) => {
           if (isCurrent())
             setState((draft) => {
@@ -1419,7 +1514,7 @@ export function createWebWorkspace(
       );
   }
 
-  async function load(id: string, older = false) {
+  async function load(id: string, older = false, prefetched?: Promise<ConversationPage>) {
     const current = generation;
     const previous = state.conversations[id];
     // The cursor of a trimmed conversation is after a gap until a latest read gives the host's cursor.
@@ -1432,7 +1527,7 @@ export function createWebWorkspace(
     if (older && !before) return;
     conversationReads.set(id, (conversationReads.get(id) ?? 0) + 1);
     try {
-      const page = await runtime.conversation(id, before);
+      const page = await (prefetched ?? runtime.conversation(id, before));
       if (disposed || current !== generation) return;
       if (page.agentId !== id) throw new Error(currentText().t("webClient.error.otherConversation"));
       setState((draft) => {
@@ -1488,14 +1583,7 @@ export function createWebWorkspace(
         });
       throw error;
     } finally {
-      const reads = (conversationReads.get(id) ?? 1) - 1;
-      if (reads > 0) conversationReads.set(id, reads);
-      else {
-        conversationReads.delete(id);
-        const held = heldDeltas.get(id) ?? [];
-        heldDeltas.delete(id);
-        for (const event of held) applyDelta(event);
-      }
+      endConversationRead(id);
     }
   }
   /**
@@ -1692,7 +1780,8 @@ export function createWebWorkspace(
       ? (readAgentSelection(AGENT_SELECTION_STORAGE_KEY)[webAgentSelectionKey(props.accountId, hostId)] ?? null)
       : null;
   }
-  async function select(id: string) {
+  /** `early` is a read of this chat that a connect started before the roster answered. */
+  async function select(id: string, early?: EarlyConversationRead) {
     const current = generation;
     if (selectedId !== id) hostEventAt = Date.now();
     selectedId = id;
@@ -1716,8 +1805,10 @@ export function createWebWorkspace(
       draft.conversations[id].error = null;
       delete draft.recentReplies[id];
     });
+    // The screen shows the local copy and the host has not answered yet: the connect reads this chat.
+    if (state.cached && state.status !== "online") return;
     try {
-      await load(id);
+      await load(id, false, early?.page);
     } catch (error) {
       if (disposed || current !== generation) return;
       report(error);
@@ -1792,6 +1883,8 @@ export function createWebWorkspace(
   }
   async function readAgentsAgain() {
     const current = generation;
+    // The open chat is read first, so its answer is not behind the roster on the request channel.
+    const chat = selectedId ? refresh() : Promise.resolve();
     try {
       // A hide on another device can land while this tab is offline, and the event is then lost.
       const [{ agents, sidebarLayout }, userHiddenAgents] = await Promise.all([
@@ -1824,7 +1917,7 @@ export function createWebWorkspace(
         );
         if (first) await select(first);
       }
-      await refresh();
+      await chat;
     } catch (error) {
       // Only a focus or a return to the page reads again, so a lost connection is the status's to show.
       if (current === generation) reportBackground(error);
@@ -1844,7 +1937,10 @@ export function createWebWorkspace(
       // The path is not renewed first: a desktop browser keeps its connections in a hidden tab, and
       // each renewal restarts ICE, which the host allows only 10 times on one connection before it
       // drops the connection. A tab switch must not use them up.
+      // The reads of the workspace, the open chat first, go with the probe: on a live path they answer
+      // with it, and on a dead one the peer fails them all when it replaces the path.
       const probe = runtime.admin?.request;
+      void resync();
       if (probe) await probe("GET", TEAM_API_ROUTES.compatibility, () => undefined);
       else await runtime.status();
     } catch {
@@ -1854,8 +1950,6 @@ export function createWebWorkspace(
       }
       return;
     }
-    if (disposed || current !== generation) return;
-    await resync();
   }
   /**
    * A running turn of the open chat that sent no event for a while. The silence can be the provider's,
@@ -2116,7 +2210,74 @@ export function createWebWorkspace(
       : [];
   // The update dialog explains the restart of the update that it follows.
   createHostRestartToasts(() => hostViews().filter((host) => !followsServerUpdate(host.id)));
+  /**
+   * Draws the last screen of this account's saved server from the local copy, before any answer. The
+   * host's key must be the one this browser pinned; the connection then checks it as always. Returns
+   * the host to connect to at once, beside the server list.
+   */
+  function showCopy(): RemoteTeamHost | null {
+    const savedHostId = readWebServerSelection(props.accountId);
+    if (!savedHostId) return null;
+    const copy = readWebWorkspaceCopy(props.accountId, savedHostId);
+    const host = copy?.data.host;
+    if (!copy || !host || host.hostId !== savedHostId) return null;
+    let pinned: string | null = null;
+    try {
+      pinned = window.localStorage.getItem(`openbot.web.host-key:${props.accountId}:${host.hostId}`);
+    } catch {
+      pinned = null;
+    }
+    if (!pinned || pinned !== host.devicePublicKey) return null;
+    const data = copy.data;
+    const selected =
+      data.selectedId && data.agents.some((agent) => agent.id === data.selectedId) ? data.selectedId : null;
+    hostId = host.hostId;
+    selectedId = selected;
+    setState((draft) => {
+      draft.host = host;
+      draft.capabilities = data.capabilities;
+      draft.agents = data.agents;
+      draft.agentsLoaded = true;
+      draft.sidebarLayout = data.sidebarLayout;
+      draft.selectedId = selected;
+      if (selected)
+        draft.conversations[selected] = {
+          page: data.page?.agentId === selected ? data.page : null,
+          draft: "",
+          attachments: [],
+          loading: data.page?.agentId !== selected,
+          // The kept messages are replaced, not merged, by the host's page.
+          trimmed: true,
+        };
+      draft.workspaceLoaded = true;
+      draft.status = "connecting";
+      draft.cached = true;
+    });
+    return host;
+  }
+  /** Keeps the screen of the open server for the next start. Only an online, loaded workspace is kept. */
+  function saveCopy(): void {
+    const host = state.host;
+    if (disposed || !host || state.status !== "online" || !state.workspaceLoaded || state.cached) return;
+    const id = state.selectedId;
+    const page = id ? state.conversations[id]?.page : null;
+    const copy: WebWorkspaceCopy = {
+      host: { ...host },
+      capabilities: [...state.capabilities],
+      agents: state.agents,
+      sidebarLayout: state.sidebarLayout,
+      selectedId: id,
+      // The newest messages only. The copy shows as trimmed, so the host's page replaces it whole.
+      page: page ? { ...page, messages: page.messages.slice(-COPY_PAGE_MESSAGES) } : null,
+    };
+    writeWebWorkspaceCopy(props.accountId, host.hostId, copy);
+  }
   onSettled(() => {
+    // The saved copy shows once the workspace is set up. The saved server connects at once with its
+    // pinned key; the server list loads beside it, and a list without the server ends the
+    // connection as before.
+    const copiedHost = showCopy();
+    if (copiedHost) void connect(copiedHost);
     void refreshHosts().catch(reportBackground);
     const pageFocus = () => setPageFocused(!document.hidden && document.hasFocus());
     const focus = () => {
@@ -2127,20 +2288,22 @@ export function createWebWorkspace(
           draft.recentReplies = {};
         });
       runtime.hosts?.refresh();
+      // The host is read at once; the account checks run beside it. A session that ended still ends
+      // the workspace, and a server list without this host still closes it, when their answers come.
+      // While the host stays online, its events keep the workspace current. A focus soon after a full
+      // read, such as a switch between windows, does not read the host again.
+      if (state.status === "online") {
+        if (Date.now() - syncedAt >= FOCUS_RESYNC_MS) void resync();
+      } else if (state.recovery?.phase !== "suspended") recover();
       void props
         .onSessionCheck()
         .then(() => refreshHosts())
-        .then(() => {
-          // While the host stays online, its events keep the workspace current. A focus soon after a
-          // full read, such as a switch between windows, does not read the host again.
-          if (state.status === "online") return Date.now() - syncedAt < FOCUS_RESYNC_MS ? undefined : resync();
-          if (state.recovery?.phase !== "suspended") recover();
-        })
         .catch(reportBackground);
     };
     const visibility = () => {
       pageFocus();
       if (document.hidden) {
+        saveCopy();
         hiddenAt ??= Date.now();
         hostLifecycle.cancelPending();
         if (hostId && state.status !== "online") generation += 1;
@@ -2149,6 +2312,9 @@ export function createWebWorkspace(
         const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
         hiddenAt = null;
         hostLifecycle.resume();
+        // A page that the phone or computer froze for minutes has a dead connection: it fails now and
+        // reports offline, which starts the reconnect, without a probe that waits out its window.
+        if (state.status === "online" && runtime.pageResumed?.()) return;
         if (state.status !== "online" && state.recovery?.phase !== "suspended") {
           recover();
           // The user is back, so a wait that grew while the page was hidden is over. One attempt, not a loop.
@@ -2166,6 +2332,7 @@ export function createWebWorkspace(
       recovery.networkRestored();
     };
     const turnSilenceTimer = setInterval(checkSilentTurn, TURN_SILENCE_CHECK_MS);
+    window.addEventListener("pagehide", saveCopy);
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("online", network);
     window.addEventListener("focus", focus);
@@ -2188,6 +2355,7 @@ export function createWebWorkspace(
       acceptedInvite = null;
       window.removeEventListener("focus", focus);
       window.removeEventListener("blur", pageFocus);
+      window.removeEventListener("pagehide", saveCopy);
       void runtime.dispose({ sessionsEnded: props.accountSessionEnded?.() ?? false }).catch(() => undefined);
     };
   });
@@ -2614,6 +2782,14 @@ export function createWebWorkspace(
   };
 }
 
+/** A chat's page read that a connect started before the roster answered. */
+interface EarlyConversationRead {
+  id: string;
+  page: Promise<ConversationPage>;
+  drop(): void;
+}
+/** The longest time the background reads of a connect wait for the open chat's page. */
+const BACKGROUND_READS_WAIT_MS = 2_500;
 /** A focus within this time after a full read of an online host does not read it again. */
 const FOCUS_RESYNC_MS = 30_000;
 /** The shortest time between two reads of the open chat that host events start. */

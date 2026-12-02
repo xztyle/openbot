@@ -258,6 +258,11 @@ export interface WebWorkspaceRuntime {
    */
   networkRestored?(): void;
   /**
+   * The page shows again. True when the connection was found dead because the page did not run for
+   * minutes (a frozen page); the connection then reports offline, and the workspace connects again.
+   */
+  pageResumed?(): boolean;
+  /**
    * Fails the requests that wait for a reconnect. The recovery owner calls it when its own connect
    * attempt loses the connection: its reads must fail so that the next attempt can start.
    */
@@ -409,6 +414,24 @@ interface WebConnectionDependencies {
   openHostChannel?: (accountId: string) => BroadcastChannel | null;
 }
 
+/** The Signal address of the last ticket, so the next start opens Signal while its ticket is made. */
+const webSignalUrlStore = {
+  read(): string | null {
+    try {
+      return window.localStorage.getItem("openbot.web.signal-url");
+    } catch {
+      return null;
+    }
+  },
+  write(url: string): void {
+    try {
+      window.localStorage.setItem("openbot.web.signal-url", url);
+    } catch {
+      // Only the next start loses the head start.
+    }
+  },
+};
+
 /** Pin after directory validation and before connecting. Never silently replace a saved identity. */
 function pinWebHostKey(accountId: string, host: RemoteTeamHost): void {
   const key = `openbot.web.host-key:${accountId}:${host.hostId}`;
@@ -423,7 +446,11 @@ export function createWebWorkspaceRuntime(
   accountFetch: typeof fetch,
   dependencies: WebConnectionDependencies = {
     // A browser on a computer takes a file up to the protocol limit; a phone keeps the 10 MB default.
-    createPeer: (actions) => createRemoteTeamPeer(actions, { downloadLimitBytes: TEAM_PROTOCOL_V2_MAX_FILE_BYTES }),
+    createPeer: (actions) =>
+      createRemoteTeamPeer(actions, {
+        downloadLimitBytes: TEAM_PROTOCOL_V2_MAX_FILE_BYTES,
+        signalUrlStore: webSignalUrlStore,
+      }),
     acquireHostLock: acquireWebHostLock,
     openHostChannel: openWebHostChannel,
   },
@@ -1251,6 +1278,7 @@ export function createWebWorkspaceRuntime(
       closedConnections += 1;
       wakeConnectionWaiters();
     },
+    pageResumed: () => peer.pageResumed(),
     networkRestored() {
       peer.networkRestored();
       hosts?.networkRestored();
@@ -1581,7 +1609,7 @@ function decodeWebConversationSnapshot(value: unknown): ConversationPage {
   return { ...value, references: {}, pageInfo: { hasOlder: false, olderCursor: null } };
 }
 
-function decodeWebConversationPage(value: unknown): ConversationPage {
+export function decodeWebConversationPage(value: unknown): ConversationPage {
   if (
     !isConversationWithReadState(value) ||
     !isDynamicRecord(value) ||

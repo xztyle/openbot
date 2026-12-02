@@ -641,6 +641,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const hostedServers = createWebHostedServers({
     accountFetch: props.accountFetch,
     hosts: () => workspace.state.hosts,
+    hostsLoaded: () => workspace.state.hostsLoaded,
     hostingReturn: () => props.hostingReturn,
     onHostingReturnConsumed: () => props.onHostingReturnConsumed?.(),
     onJoin: () => setJoinOpen(true),
@@ -2527,6 +2528,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
           workspace.state.status !== "online" &&
           !blockedServer() &&
           (!workspace.state.workspaceLoaded ||
+            // The saved copy shows, and the host has not answered: say why it is not current.
+            (workspace.state.cached && Boolean(workspace.state.connectionError)) ||
             Boolean(workspace.state.hostedIssue) ||
             workspace.state.recovery?.phase === "suspended")
         }
@@ -3249,6 +3252,9 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
             class="web-app-frame"
             data-web-mobile-pane={mobilePane()}
             data-web-phone-shell={phoneShell() ? "" : undefined}
+            // The saved copy shows while the host answers: the messages are a little dim until then.
+            data-web-stale={workspace.state.cached ? "" : undefined}
+            aria-busy={workspace.state.cached ? "true" : undefined}
             compact={compact()}
             blockedServer={blockedServer()}
             initialLoading={hostOffline()}

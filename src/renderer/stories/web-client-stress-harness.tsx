@@ -13,6 +13,10 @@
  * - `?latency=<ms>` delays each host call, as a phone's link does.
  * - `?account-latency=<ms>` delays each call of the account service, as a phone far from it waits.
  * - `calls` counts every call of the runtime and its channel port, by name; `resetCalls()` clears it.
+ * - `?link=<bytes per ms>` sends the answers over one ordered link, as the WebRTC request channel
+ *   does: each answer waits for the ones before it, and takes its size (`ANSWER_BYTES`, sizes seen
+ *   on the owner's host) over the link's rate. `?connect-ms=<ms>` adds the connection set-up.
+ * - `done` holds the time (ms since navigation) when each call name first answered.
  */
 import type { ChannelMessage, ClientAgentSummary } from "@openbot/contracts/ipc";
 import { Toaster } from "@openbot/ui";
@@ -40,6 +44,43 @@ const AGENTS = numberParam("agents", 40);
 const LATENCY = numberParam("latency", 0);
 /** `?account-latency=<ms>`: each account service call waits this long first, as over a phone's link. */
 const ACCOUNT_LATENCY = numberParam("account-latency", 0);
+/** `?link=<bytes per ms>`: the answers share one ordered link of this rate. 0: no link. */
+const LINK = numberParam("link", 0);
+/** `?connect-ms=<ms>`: the time a connect takes, as Signal, ICE, DTLS and authentication do. */
+const CONNECT_MS = numberParam("connect-ms", 0);
+/** `?hosts-ms=<ms>`: the time the account service takes to answer the server list. */
+const HOSTS_MS = numberParam("hosts-ms", 0);
+/**
+ * The answer sizes of the owner's host (2026-12-02: 144 agents, 1.6-2.0 MB of reads on a connect).
+ * Calls not listed are small.
+ */
+const ANSWER_BYTES: Record<string, number> = {
+  listAgents: 298_000,
+  conversation: 60_000,
+  browserTabs: 180_000,
+  getSidebarLayout: 40_000,
+  listHiddenAgents: 20_000,
+  queues: 250_000,
+  queue: 4_000,
+  conversationReads: 60_000,
+  status: 8_000,
+  models: 90_000,
+  "channels.listChannels": 120_000,
+  "channels.readChannel": 60_000,
+};
+const done: Record<string, number> = {};
+let linkFreeAt = 0;
+/** Holds an answer until the link has sent it and the answers before it. */
+async function overLink<T>(name: string, value: T): Promise<T> {
+  done[name] ??= -1;
+  if (LINK) {
+    const now = performance.now();
+    linkFreeAt = Math.max(now, linkFreeAt) + (ANSWER_BYTES[name] ?? 2_000) / LINK;
+    await new Promise((resolve) => setTimeout(resolve, linkFreeAt - now));
+  }
+  if (done[name] === -1) done[name] = Math.round(performance.now());
+  return value;
+}
 const accountFetch: typeof fetch = async (input, init) => {
   if (ACCOUNT_LATENCY) await new Promise((done) => setTimeout(done, ACCOUNT_LATENCY));
   return fetch(input, init);
@@ -62,6 +103,7 @@ declare global {
       post(channelId: string, text: string): Promise<void>;
       postDm(agentId: string, text: string): Promise<void>;
       calls: Record<string, number>;
+      done: Record<string, number>;
       resetCalls(): void;
     };
   }
@@ -121,9 +163,15 @@ function counted<T extends object>(target: T, prefix: string, calls: Record<stri
     if (typeof value !== "function") continue;
     Object.assign(wrapped, {
       [key]: (...args: unknown[]) => {
-        calls[`${prefix}${key}`] = (calls[`${prefix}${key}`] ?? 0) + 1;
-        if (!LATENCY) return value.apply(target, args);
-        return new Promise((done) => setTimeout(done, LATENCY)).then(() => value.apply(target, args));
+        const name = `${prefix}${key}`;
+        calls[name] = (calls[name] ?? 0) + 1;
+        if (key === "listHosts" && HOSTS_MS)
+          return new Promise((wait) => setTimeout(wait, HOSTS_MS)).then(() => value.apply(target, args));
+        if (!LATENCY && !LINK) return value.apply(target, args);
+        const answer = new Promise((wait) => setTimeout(wait, LATENCY)).then(() => value.apply(target, args));
+        // A connect and the host list are not answers on the request channel.
+        if (key === "connect" || key === "listHosts" || key === "dispose" || key === "disconnect") return answer;
+        return answer.then((result) => overLink(name, result));
       },
     });
   }
@@ -225,6 +273,7 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
       });
     },
     calls,
+    done,
     resetCalls() {
       for (const key of Object.keys(calls)) delete calls[key];
     },
@@ -239,7 +288,10 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
       hold = 0;
       if (wait) await new Promise((done) => setTimeout(done, wait));
       down = false;
+      if (CONNECT_MS) await new Promise((resolve) => setTimeout(resolve, CONNECT_MS));
       const capabilities = await web.connect(host);
+      // The real runtime pins the host's key at its first connect; the local copy needs the pin.
+      localStorage.setItem(`openbot.web.host-key:preview-account:${host.hostId}`, host.devicePublicKey);
       stress.connectedAt = Date.now();
       return capabilities;
     },
@@ -259,7 +311,7 @@ if (root)
             accountEmail="you@example.com"
             accountName="Preview User"
             accountFetch={accountFetch}
-            onSessionCheck={async () => {}}
+            onSessionCheck={() => new Promise((resolve) => setTimeout(resolve, ACCOUNT_LATENCY))}
             onLogout={async () => {}}
             createRuntime={runtime}
             language="system"

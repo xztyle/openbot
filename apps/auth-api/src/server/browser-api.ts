@@ -254,15 +254,23 @@ const handleBrowserOperation = Effect.fn("BrowserApi.handleOperation")(function*
   if (path === "v2/remote/sessions") {
     const clientInstance = sessionClientInstance(body);
     if (clientInstance === undefined) return yield* invalidRemoteRequest("The client instance ID is invalid.");
-    return json(
-      yield* services.remote.startSession(
-        user.id,
-        yield* requiredString(body, "hostId"),
-        yield* sha256(token),
-        clientInstance,
-      ),
-      201,
+    const tokenHash = yield* sha256(token);
+    const session = yield* services.remote.startSession(
+      user.id,
+      yield* requiredString(body, "hostId"),
+      tokenHash,
+      clientInstance,
     );
+    // A client that sends its key gets the ticket in the same answer, and saves one call before it
+    // connects. Without the key the answer is as before, and the ticket has its own call.
+    if (!isString(body.clientPublicKey)) return json(session, 201);
+    const ticket = yield* services.remote.issueSessionTicket(
+      user.id,
+      session.sessionId,
+      body.clientPublicKey,
+      tokenHash,
+    );
+    return json({ ...session, bootstrap: { ...ticket, signalUrl: services.signalUrl() } }, 201);
   }
   const [, encodedSessionId, sessionAction] = /^v2\/remote\/sessions\/([^/]+)\/(ticket|end)$/u.exec(path) ?? [];
   if (encodedSessionId !== undefined) {

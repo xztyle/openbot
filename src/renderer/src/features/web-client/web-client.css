@@ -822,3 +822,9 @@ body {
   flex: none;
   width: auto;
 }
+
+/* The saved copy of the last session shows while the host answers. The messages are a little dim
+   until the host's own page replaces them; there is no bar, as a reconnect shows none. */
+.web-app-frame[data-web-stale] .ws-message-list {
+  opacity: 0.72;
+}

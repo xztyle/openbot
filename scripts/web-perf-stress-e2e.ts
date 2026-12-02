@@ -46,9 +46,16 @@ const runs = (phase: string) => !ONLY || ONLY.includes(phase);
 const LATENCY = Number(option("latency") ?? 0);
 /** `--account-latency=<ms>`: each account service call of the page waits this long. */
 const ACCOUNT_LATENCY = Number(option("account-latency") ?? 0);
+/** `--link=<bytes per ms>`, `--connect-ms`, `--hosts-ms`: the ordered request link and the set-up times. */
+const LINK = Number(option("link") ?? 0);
+const CONNECT_MS = Number(option("connect-ms") ?? 0);
+const HOSTS_MS = Number(option("hosts-ms") ?? 0);
 const PAGE_QUERY = new URLSearchParams({
   ...(LATENCY ? { latency: String(LATENCY) } : {}),
   ...(ACCOUNT_LATENCY ? { "account-latency": String(ACCOUNT_LATENCY) } : {}),
+  ...(LINK ? { link: String(LINK) } : {}),
+  ...(CONNECT_MS ? { "connect-ms": String(CONNECT_MS) } : {}),
+  ...(HOSTS_MS ? { "hosts-ms": String(HOSTS_MS) } : {}),
 }).toString();
 
 const HARNESS = `<!doctype html>
@@ -135,6 +142,7 @@ declare global {
       post(channelId: string, text: string): Promise<void>;
       postDm(agentId: string, text: string): Promise<void>;
       calls: Record<string, number>;
+      done: Record<string, number>;
       resetCalls(): void;
     };
     __effectRuns?: Record<string, { equal: number; changed: number }>;
@@ -610,6 +618,76 @@ async function desktop(browser: Browser, origin: string) {
   await context.close();
 }
 
+/**
+ * `open`: the time from the navigation to the open chat, on a first load (nothing saved) and on a
+ * reload (the chat that was open and the local copy saved), and from a window focus to the open
+ * chat's read after more than 30 s. `chatMs` is when the open chat's page answered; `listMs` is
+ * when the sidebar listed the last agent (from the local copy on a reload).
+ */
+async function open(browser: Browser, origin: string) {
+  const OPEN_RUNS = Number(option("open-runs") ?? 3);
+  const url = `${origin}/app${PAGE_QUERY ? `?${PAGE_QUERY}` : ""}`;
+  const lastAgent = "Load agent 39";
+  const measure = async (page: Page) => {
+    // The first message on the screen, from the local copy or from the host.
+    const paint = page.waitForFunction(
+      () => (document.querySelector(".ws-message-content") ? Math.round(performance.now()) : 0),
+      undefined,
+      { timeout: UI_WAIT_MS, polling: 10 },
+    );
+    const list = await page.waitForFunction(
+      (name) => (document.body.innerText.includes(name) ? Math.round(performance.now()) : 0),
+      lastAgent,
+      { timeout: UI_WAIT_MS, polling: 10 },
+    );
+    await page.waitForFunction(() => (window.openbotStress?.done.conversation ?? 0) > 0, undefined, {
+      timeout: UI_WAIT_MS,
+      polling: 10,
+    });
+    return {
+      paintMs: Number(await (await paint).jsonValue()),
+      listMs: Number(await list.jsonValue()),
+      chatMs: await page.evaluate(() => window.openbotStress?.done.conversation ?? -1),
+      connectMs: await page.evaluate(() => window.openbotStress?.done.listAgents ?? -1),
+    };
+  };
+  const runsOut: Record<string, Metric>[] = [];
+  // One load first, so the measured loads do not include Vite's first transform of each module.
+  const warmup = await browser.newContext();
+  await loadWorkspace(await warmup.newPage(), origin);
+  await warmup.close();
+  for (let run = 0; run < OPEN_RUNS; run += 1) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => report.pageErrors.push(String(error)));
+    await page.goto(url, { waitUntil: "commit" });
+    const cold = await measure(page);
+    // Let the background reads end, so the copy holds a loaded workspace.
+    await page.waitForTimeout(3_000);
+    // The page drops the query from its address, so the reload is a navigation to the same query.
+    await page.goto(url, { waitUntil: "commit" });
+    const warm = await measure(page);
+    await page.waitForTimeout(31_000);
+    await page.evaluate(() => {
+      const done = window.openbotStress?.done ?? {};
+      for (const key of Object.keys(done)) delete done[key];
+    });
+    const focusAt = await page.evaluate(() => {
+      const at = performance.now();
+      window.dispatchEvent(new Event("focus"));
+      return at;
+    });
+    await page.waitForFunction(() => (window.openbotStress?.done.conversation ?? 0) > 0, undefined, {
+      timeout: UI_WAIT_MS,
+      polling: 10,
+    });
+    const refocusMs = Math.round((await page.evaluate(() => window.openbotStress?.done.conversation ?? 0)) - focusAt);
+    runsOut.push({ cold, warm, refocusChatMs: refocusMs, calls: await calls(page) });
+    await context.close();
+  }
+  report.metrics.open = runsOut;
+}
+
 async function phone(browser: Browser, origin: string) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -674,7 +752,10 @@ try {
     headless: !process.argv.includes("--headed"),
     ...(executablePath ? { executablePath } : {}),
   });
-  await desktop(browser, origin);
+  if (runs("open")) await open(browser, origin);
+  if (ONLY?.every((phase) => phase === "open")) {
+    report.passed = report.pageErrors.length === 0;
+  } else await desktop(browser, origin);
   if (runs("phone")) await phone(browser, origin);
   report.passed = report.checks.every((item) => item.passed) && report.pageErrors.length === 0;
 } finally {

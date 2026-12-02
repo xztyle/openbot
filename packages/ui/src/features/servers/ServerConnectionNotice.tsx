@@ -252,6 +252,8 @@ export function ConversationLoadNotice(props: ConversationLoadNoticeProps) {
         {(key) => (
           <AppLoadingScreen
             ready={key === exiting() || !waiting()}
+            // The history is on the screen under it: the screen fades at once.
+            quickExit
             label={t("server.connection.loading", { name: props.name })}
             title={t("server.connection.loading", { name: props.name })}
             onExited={() => setScreen((current) => (current === key ? null : current))}

@@ -7,3 +7,7 @@ export const rendererPreviewAlias = fileURLToPath(
 export const rendererWebAlias = fileURLToPath(
   new URL("../../src/renderer/src/features/web-client/WebApp.tsx", import.meta.url),
 );
+
+export const rendererWebWorkspaceAlias = fileURLToPath(
+  new URL("../../src/renderer/src/features/web-client/WebWorkspace.tsx", import.meta.url),
+);

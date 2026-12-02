@@ -42,14 +42,40 @@ export const getServerEntitlement = Effect.fn("Billing.getServerEntitlement")(fu
         .all<{ plan: string; status: BillingSubscriptionStatus; current_period_end: number | null }>(),
     catch: () => new BillingEntitlementError({}),
   });
-  for (const row of rows.results) {
+  return pickEntitlement(rows.results, now);
+});
+
+/** The entitlement of a server's subscriptions, newest first: the first that has a known plan and is paid. */
+export function pickEntitlement(
+  rows: readonly { plan: string; status: BillingSubscriptionStatus; current_period_end: number | null }[],
+  now: number,
+): BillingEntitlement | null {
+  for (const row of rows) {
     const plan = BILLING_PLANS.find((candidate) => candidate.id === row.plan);
     if (!plan) continue;
     if (row.status === "past_due" && (row.current_period_end === null || row.current_period_end <= now)) continue;
     return { plan: plan.id, storageGb: plan.storageGb, status: row.status, currentPeriodEnd: row.current_period_end };
   }
   return null;
-});
+}
+
+/**
+ * The custom member limits and the subscriptions of every server that a user is an active member of,
+ * for the server list: two statements in one batch, not two for each server. One `?`: the user ID.
+ * Each row applies only while its account owns the remote host or the hosted server, as above.
+ */
+export const MEMBER_SERVER_LIMITS_SQL = `SELECT l.server_id, l.member_limit FROM server_member_limits l
+  LEFT JOIN remote_hosts h ON h.host_id = l.server_id AND h.owner_user_id = l.owner_user_id
+  LEFT JOIN hosted_servers hs ON hs.server_id = l.server_id AND hs.owner_user_id = l.owner_user_id
+ WHERE l.server_id IN (SELECT host_id FROM remote_memberships WHERE user_id = ? AND status = 'active')
+   AND (h.host_id IS NOT NULL OR hs.server_id IS NOT NULL)`;
+export const MEMBER_SERVER_SUBSCRIPTIONS_SQL = `SELECT s.server_id, s.plan, s.status, s.current_period_end FROM billing_subscriptions s
+  LEFT JOIN remote_hosts h ON h.host_id = s.server_id AND h.owner_user_id = s.user_id
+  LEFT JOIN hosted_servers hs ON hs.server_id = s.server_id AND hs.owner_user_id = s.user_id
+ WHERE s.server_id IN (SELECT host_id FROM remote_memberships WHERE user_id = ? AND status = 'active')
+   AND s.status IN ('active', 'trialing', 'past_due')
+   AND (h.host_id IS NOT NULL OR hs.server_id IS NOT NULL)
+ ORDER BY s.updated_at DESC`;
 
 /**
  * The custom member limit of a server (one `?`: the server ID). As with `getServerEntitlement`, a row

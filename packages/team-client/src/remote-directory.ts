@@ -398,11 +398,18 @@ export class RemoteTeamDirectoryClient {
       }
       const instance = this.#clientInstanceId;
       const clientInstanceId = instance ? yield* directoryIO(instance) : null;
+      // The key goes with the session request: an account service that knows it answers with the
+      // ticket too, and the separate ticket call is saved. An older one ignores it.
       const value = yield* this.#request("/v2/remote/sessions/", {
         method: "POST",
-        body: clientInstanceId ? { hostId, clientInstanceId } : { hostId },
+        body: clientInstanceId ? { hostId, clientInstanceId, clientPublicKey } : { hostId, clientPublicKey },
       });
       const session = yield* directoryDecode(() => decodeRemoteSession(value));
+      const included = isDynamicRecord(value) && value.bootstrap !== undefined ? value.bootstrap : null;
+      if (included !== null) {
+        const ticket = yield* directoryDecode(() => decodeRemoteSessionTicket(included));
+        return { sessionId: session.sessionId, signalUrl: ticket.signalUrl, ticket: ticket.ticket };
+      }
       return yield* this.#ticket(session.sessionId, clientPublicKey).pipe(
         Effect.catch((error) =>
           this.endSession(session.sessionId).pipe(

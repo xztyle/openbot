@@ -12,6 +12,7 @@ import {
   remoteControlPlaneErrorResponse,
   requestInteractiveUser,
   requestRemoteControlPlane,
+  requestRemoteSignalUrl,
 } from "../../../../server/request-auth";
 
 export const Route = createFileRoute("/v2/remote/sessions/")({
@@ -29,15 +30,13 @@ export const Route = createFileRoute("/v2/remote/sessions/")({
             const clientInstance = sessionClientInstance(body);
             if (clientInstance === undefined)
               return apiError(400, "invalid_remote_request", "The client instance ID is invalid.");
-            return json(
-              yield* requestRemoteControlPlane().startSession(
-                user.id,
-                body.hostId,
-                yield* sha256(token),
-                clientInstance,
-              ),
-              201,
-            );
+            const tokenHash = yield* sha256(token);
+            const remote = requestRemoteControlPlane();
+            const session = yield* remote.startSession(user.id, body.hostId, tokenHash, clientInstance);
+            // A client that sends its key gets the ticket in the same answer (see `browser-api.ts`).
+            if (!isString(body.clientPublicKey)) return json(session, 201);
+            const ticket = yield* remote.issueSessionTicket(user.id, session.sessionId, body.clientPublicKey);
+            return json({ ...session, bootstrap: { ...ticket, signalUrl: requestRemoteSignalUrl() } }, 201);
           }),
           remoteControlPlaneErrorResponse,
         ),

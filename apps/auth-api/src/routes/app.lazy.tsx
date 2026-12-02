@@ -3,18 +3,22 @@ import { Dynamic } from "@solidjs/web";
 import { createLazyFileRoute } from "@tanstack/solid-router";
 import { type Component, createSignal, flush, lazy, onSettled, Show } from "solid-js";
 import { showSavedAppearance } from "../../../../src/renderer/src/features/web-client/web-appearance-preference";
+import { startWebBoot } from "../../../../src/renderer/src/features/web-client/web-boot";
+import { loadSavedLanguage } from "../../../../src/renderer/src/features/web-client/web-language-preference";
 import "../../../../src/renderer/src/features/web-client/web-client.css";
 
+// The session check and the workspace code start as soon as this route's code runs, beside the web
+// client's code and the saved language, not one after another.
+startWebBoot();
+if (typeof window !== "undefined") void import("@openbot/renderer-web-workspace").catch(() => undefined);
 const loadWebApp = () => import("@openbot/renderer-web");
 // The saved language loads with the code, so the first screen is not English for a moment. If it
 // fails, the web client starts in English and tries again when it shows the language.
 const WebApp = lazy(() =>
-  loadWebApp().then((module) =>
-    module
-      .loadSavedLanguage()
-      .catch(() => undefined)
-      .then(() => ({ default: module.WebApp })),
-  ),
+  Promise.all([
+    loadWebApp(),
+    typeof window === "undefined" ? undefined : loadSavedLanguage().catch(() => undefined),
+  ]).then(([module]) => ({ default: module.WebApp })),
 );
 
 export const Route = createLazyFileRoute("/app")({ component: BrowserAppPage });

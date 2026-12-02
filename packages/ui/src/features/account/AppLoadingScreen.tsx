@@ -88,6 +88,11 @@ function snapToFrame(seconds: number): number {
 export interface AppLoadingScreenProps {
   /** The app is ready: the crew jumps out and the screen fades. Remove the screen in `onExited`. */
   ready?: boolean;
+  /**
+   * The content under the screen is ready as soon as the screen is: the screen only fades, fast, and
+   * the crew does not jump out first, so it never hides content that is already there.
+   */
+  quickExit?: boolean;
   /** What the crew acts out. Default: `working`. */
   mood?: AppLoadingMood;
   onExited?: () => void;
@@ -115,7 +120,7 @@ export function AppLoadingScreen(props: AppLoadingScreenProps) {
   // The clock stops when the app is ready, so the exit that it selects cannot change.
   const phase = () => {
     if (!props.ready) return "loading";
-    return seconds() < QUICK_EXIT_S ? "fade" : "exit";
+    return props.quickExit || seconds() < QUICK_EXIT_S ? "fade" : "exit";
   };
   let frameRequest = 0;
   let stopped = false;
@@ -184,6 +189,7 @@ export function AppLoadingScreen(props: AppLoadingScreenProps) {
       data-phase={phase()}
       data-mood={mood()}
       data-scrub={scrub ? "true" : undefined}
+      data-quick-exit={props.quickExit ? "true" : undefined}
       role="status"
       aria-live="polite"
       aria-busy={props.ready ? "false" : "true"}

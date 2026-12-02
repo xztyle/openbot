@@ -7,7 +7,7 @@ import { defineConfig, normalizePath, type Plugin } from "vite";
 import { contentImages } from "./content-images";
 import { DEVELOPMENT_APNS_PATH, developmentApnsProxy } from "./dev-apns-proxy";
 import { developmentNetworkRequestAllowed } from "./dev-network-access";
-import { rendererPreviewAlias, rendererWebAlias } from "./renderer-preview-alias";
+import { rendererPreviewAlias, rendererWebAlias, rendererWebWorkspaceAlias } from "./renderer-preview-alias";
 import { readLocalRuntimeVars } from "./src/server/runtime-env";
 
 export default defineConfig(({ command }) => {
@@ -23,6 +23,8 @@ export default defineConfig(({ command }) => {
       alias: {
         "@openbot/renderer-preview": rendererPreviewAlias,
         "@openbot/renderer-web": rendererWebAlias,
+        // The workspace chunk, which the `/app` route starts to load beside the web client's code.
+        "@openbot/renderer-web-workspace": rendererWebWorkspaceAlias,
       },
     },
     // Vite removes license comments by default. The home page beam's license requires its notice
@@ -38,7 +40,9 @@ export default defineConfig(({ command }) => {
     environments: {
       // Worker chunks import each other in cycles. Without strict order, a chunk can run before
       // the chunk that defines its imports, and every request fails with a 500.
-      ssr: { build: { rolldownOptions: { output: { strictExecutionOrder: true } } } },
+      // Minified: the server build was 47 MB of JavaScript, a third of it whitespace and comments,
+      // and a new isolate parses its first-request graph before it answers.
+      ssr: { build: { minify: true, rolldownOptions: { output: { strictExecutionOrder: true } } } },
     },
     server: {
       host: readApiHost(process.env.OPENBOT_API_HOST),
@@ -99,13 +103,15 @@ const EAGER_CATALOG_MODULES = new Set(["./app-catalogs", "./source-catalogs", ".
 
 /**
  * The browser bundle loads each language other than English on first use (see
- * `packages/i18n/src/lazy-catalogs.ts`). The Worker keeps every language in its bundle.
+ * `packages/i18n/src/lazy-catalogs.ts`). The Worker does the same: with every language in the graph
+ * of its first request, a new isolate parsed about 8 MB of catalogs before it could answer. Page text
+ * already awaits `loadLocale` (`src/lib/page-text.ts`); the account API's own errors are English.
  */
 function lazyLanguageCatalogs(): Plugin {
   return {
     name: "openbot-lazy-language-catalogs",
     enforce: "pre",
-    applyToEnvironment: (environment) => environment.name === "client",
+    applyToEnvironment: (environment) => environment.name === "client" || environment.name === "ssr",
     resolveId(source, importer) {
       if (!importer || !EAGER_CATALOG_MODULES.has(source)) return null;
       if (!normalizePath(importer).startsWith(I18N_SOURCE)) return null;

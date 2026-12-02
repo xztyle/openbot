@@ -19,11 +19,13 @@ import { StaticI18nProvider } from "../../i18n-context";
 import type { WebWorkspace } from "./WebWorkspace";
 import { createWebAppearancePreference } from "./web-appearance-preference";
 import { WEB_APP_BILLING_PARAM } from "./web-billing";
+import { takeBootSession, WEB_SESSION_PATH } from "./web-boot";
 import type { WebRuntimeFactory } from "./web-client-context";
 import { takeHostingReturn } from "./web-hosted-servers";
 import { createWebLanguagePreference } from "./web-language-preference";
 import { webNetworkFailureMessage } from "./web-network-error";
 import { WEB_TOAST_OFFSET } from "./web-visual-viewport";
+import { clearWebWorkspaceCache } from "./web-workspace-cache-storage";
 
 /** An account request that has no answer by now is over, so the screen shows Retry and not a wait without end. */
 const ACCOUNT_REQUEST_TIMEOUT_MS = 15_000;
@@ -34,9 +36,8 @@ const SIGN_IN_CODE_TIMEOUT_MS = 60_000;
 export { loadSavedLanguage } from "./web-language-preference";
 
 /**
- * The workspace is its own chunk, so the sign-in screen does not wait for it. A signed-in account
- * loads it after the session check; the sign-in screen loads it after it shows. A failed import is
- * tried again on the next check.
+ * The workspace is its own chunk, so the sign-in screen does not wait for it. The `/app` route starts
+ * the same import with the app code. A failed import is tried again on the next check.
  */
 let workspaceImport: Promise<typeof WebWorkspace> | null = null;
 function loadWorkspace(): Promise<typeof WebWorkspace> {
@@ -194,6 +195,8 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
    */
   let sessionEnded = false;
   function clearSession(ended = true) {
+    // A signed-out browser keeps no copy of any workspace. A page restored from the cache keeps it.
+    if (ended) clearWebWorkspaceCache(null);
     sessionEnded = ended;
     sessionGeneration += 1;
     setState((draft) => {
@@ -203,7 +206,8 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
   }
   const accountFetch: typeof fetch = async (input, init) => {
     const generation = sessionGeneration;
-    const response = await fetch(input, init);
+    // The first session check takes the answer that the page started with its code (`web-boot.ts`).
+    const response = await ((input === WEB_SESSION_PATH ? takeBootSession() : null) ?? fetch(input, init));
     if (
       !disposed &&
       generation === sessionGeneration &&
@@ -308,6 +312,8 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     // A signed-in page that is offline keeps its session. The check would only fail, and show a toast.
     if (state.account && !navigator.onLine) return;
     const generation = sessionGeneration;
+    // The workspace code loads beside the session check, not after it.
+    void loadWorkspace().catch(() => undefined);
     try {
       const account = await showAccount(accountFrom(await request("session")));
       if (!disposed && generation === sessionGeneration) {
@@ -400,7 +406,9 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     };
     void checkSession();
     // A page restored from the back-forward cache still has its session; its connection ends normally.
-    const restore = () => {
+    const restore = (event: PageTransitionEvent) => {
+      // The first load also fires `pageshow`; only a page restored from the cache checks again.
+      if (!event.persisted) return;
       clearSession(false);
       void checkSession();
     };
@@ -477,6 +485,8 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
           <Show when={loadingShown()}>
             <AppLoadingScreen
               ready={state.loaded}
+              // The workspace under it shows its own wait, or the saved copy of the chats: no jump-out over it.
+              quickExit={Boolean(state.account)}
               onExited={() => {
                 setLoadingShown(false);
                 void loadWorkspace().catch(() => undefined);

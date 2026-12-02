@@ -1,4 +1,4 @@
-import { memberLimitForPlan } from "@openbot/contracts/billing";
+import { type BillingSubscriptionStatus, memberLimitForPlan } from "@openbot/contracts/billing";
 import {
   HOST_KEY_HANDOVER_LIMIT,
   type HostKeyHandover,
@@ -48,7 +48,13 @@ import {
 import { sourceText } from "@openbot/i18n/source";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import { importJWK, type JWK, type JWTPayload, SignJWT } from "jose";
-import { getServerEntitlement, SERVER_MEMBER_LIMIT_SQL } from "./billing-entitlement";
+import {
+  getServerEntitlement,
+  MEMBER_SERVER_LIMITS_SQL,
+  MEMBER_SERVER_SUBSCRIPTIONS_SQL,
+  pickEntitlement,
+  SERVER_MEMBER_LIMIT_SQL,
+} from "./billing-entitlement";
 import { OPEN_STATUSES_SQL } from "./billing-errors";
 import { decodeBase64Url, hmacSha256, importHmacSha256Key, randomToken, sha256 } from "./crypto";
 import { readSessionMembership } from "./remote-session-membership";
@@ -820,26 +826,20 @@ export class RemoteControlPlane {
         sql: "host_id IN (SELECT host_id FROM remote_memberships WHERE user_id = ? AND status = 'active')",
         binds: [userId],
       });
-      return yield* Effect.forEach(
-        result.results ?? [],
-        (row) =>
-          Effect.gen({ self: this }, function* () {
-            return {
-              hostId: row.host_id,
-              name: row.name,
-              logoKey: row.logo_key,
-              devicePublicKey: row.device_public_key,
-              keyHandovers: keyHandovers.get(row.host_id) ?? [],
-              authEpoch: row.auth_epoch,
-              membershipId: row.membership_id,
-              role: row.role,
-              memberLimit: yield* this.#memberLimit(row.host_id),
-              // A server with an ended plan is not marked: a restart needs a new plan, which only the owner buys.
-              hosted: row.hosted === 1,
-            };
-          }),
-        { concurrency: "unbounded" },
-      );
+      const memberLimits = yield* this.#memberLimitsOfUser(userId);
+      return (result.results ?? []).map((row) => ({
+        hostId: row.host_id,
+        name: row.name,
+        logoKey: row.logo_key,
+        devicePublicKey: row.device_public_key,
+        keyHandovers: keyHandovers.get(row.host_id) ?? [],
+        authEpoch: row.auth_epoch,
+        membershipId: row.membership_id,
+        role: row.role,
+        memberLimit: memberLimits(row.host_id),
+        // A server with an ended plan is not marked: a restart needs a new plan, which only the owner buys.
+        hosted: row.hosted === 1,
+      }));
     },
     (operation) => operation.pipe(Effect.provide(this.#layer)),
   ).bind(this);
@@ -2914,6 +2914,47 @@ export class RemoteControlPlane {
         Effect.mapError((error) => (error instanceof RemoteControlPlaneError ? error : new RemoteOperationError({}))),
       ))?.plan ?? null,
     );
+  });
+
+  /**
+   * `#memberLimit` for every server of a user's list at once: one batch of two statements, where the
+   * list made two reads for each server.
+   */
+  readonly #memberLimitsOfUser = Effect.fn("RemoteControlPlane.memberLimitsOfUser")(function* (
+    this: RemoteControlPlane,
+    userId: string,
+  ): Effect.fn.Return<(hostId: string) => number, RemoteFailure, RemoteDependencies> {
+    const dependencies = yield* RemoteDependencies;
+    const now = dependencies.now();
+    const [limits, subscriptions] = yield* Effect.all(
+      [
+        remoteCall(() =>
+          dependencies.database
+            .prepare(MEMBER_SERVER_LIMITS_SQL)
+            .bind(userId)
+            .all<{ server_id: string; member_limit: number }>(),
+        ),
+        remoteCall(() =>
+          dependencies.database.prepare(MEMBER_SERVER_SUBSCRIPTIONS_SQL).bind(userId).all<{
+            server_id: string;
+            plan: string;
+            status: BillingSubscriptionStatus;
+            current_period_end: number | null;
+          }>(),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const custom = new Map<string, number>();
+    for (const row of limits.results ?? []) if (!custom.has(row.server_id)) custom.set(row.server_id, row.member_limit);
+    const byServer = new Map<string, (typeof subscriptions.results)[number][]>();
+    for (const row of subscriptions.results ?? []) {
+      const rows = byServer.get(row.server_id) ?? [];
+      rows.push(row);
+      byServer.set(row.server_id, rows);
+    }
+    return (hostId: string) =>
+      custom.get(hostId) ?? memberLimitForPlan(pickEntitlement(byServer.get(hostId) ?? [], now)?.plan ?? null);
   });
 
   #assertRole<Row extends RemoteMembershipRow>(membership: Row | null, roles: RemoteMemberRole[]): Row {

@@ -686,6 +686,12 @@ function createPeerConnection(state: PeerState, iceServers: RTCIceServer[]): RTC
     if (connection.connectionState === "failed") {
       state.iceRestartPending = true;
       void retryPendingIceRestart(state);
+      // A host connection whose device does not restart ICE in time is gone. It still holds its TURN
+      // allocations until Signal removes it, and they count against the host's TURN quota, so it ends.
+      if (state.signalHost)
+        window.setTimeout(() => {
+          if (state.peerConnection === connection && connection.connectionState === "failed") dropConnection(state);
+        }, FAILED_HOST_PATH_DROP_MS);
     }
     if (connection.connectionState === "closed") post({ type: "peer-disconnected", peerId: state.id });
   };
@@ -862,6 +868,9 @@ function iceUfrag(sdp: string): string | undefined {
 }
 
 /** The ICE servers that a connection of this peer may use. The private network route uses none. */
+/** How long a host connection whose path failed waits for its device's ICE restart before it ends. */
+const FAILED_HOST_PATH_DROP_MS = 20_000;
+
 function usableIceServers(state: PeerState): RTCIceServer[] {
   return state.privateNetwork ? [] : state.iceServers;
 }

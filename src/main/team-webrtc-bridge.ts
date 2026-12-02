@@ -63,6 +63,13 @@ interface TeamWebRtcBridgeOptions {
   developmentUrl?: string | null | undefined;
   preloadPath?: string;
   iceTransportPolicy?: "all" | "relay";
+  /**
+   * A server (hosted, self-hosted or container) gathers on its default route only. Each device
+   * connection shares the host's TURN user, and gathering on every network that a container is
+   * attached to took three relay allocations a connection: the TURN quota then refused new ones
+   * (486), and a device got no relay candidate and waited for ICE to fail.
+   */
+  serverMode?: boolean;
 }
 
 // The envelope the hidden peer window posts back, not the Signal protocol - it is one flat bag
@@ -280,6 +287,8 @@ export class TeamWebRtcBridge extends EventEmitter<TeamWebRtcBridgeEvents> {
     );
     this.#window = window;
     yield* remoteDecode(() => window.webContents.setWindowOpenHandler(() => ({ action: "deny" })));
+    if (this.#options.serverMode)
+      yield* remoteDecode(() => window.webContents.setWebRTCIPHandlingPolicy("default_public_and_private_interfaces"));
     yield* remoteCall(() =>
       this.#options.developmentUrl
         ? window.loadURL(new URL("team-webrtc.html", `${this.#options.developmentUrl}/`).toString())

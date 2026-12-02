@@ -7,6 +7,8 @@ export interface WebHostedServersOptions {
   accountFetch: typeof fetch;
   /** The hosts of the account. An owned host that comes in starts a read of the hosted servers. */
   hosts: () => readonly { hostId: string; role: string }[];
+  /** The host list has answered once. Its owned hosts are in the read that starts at mount. */
+  hostsLoaded: () => boolean;
   /** The add server dialog to open again after the hosting checkout. */
   hostingReturn: () => AddServerResume | null | undefined;
   onHostingReturnConsumed?: (() => void) | undefined;
@@ -39,16 +41,24 @@ export function createWebHostedServers(options: WebHostedServersOptions) {
   // A server that the add server dialog creates comes into the host list as an owned host. Each owned
   // host is read once, so its Delete server item shows without a reload.
   const readOwnedHostIds = new Set<string>();
+  // The owned hosts of the first list are in the read above, which started at the same time: only a
+  // host that comes in later starts another read.
+  let firstList = true;
   createEffect(
     () =>
-      options
-        .hosts()
-        .filter((host) => host.role === "owner" && !readOwnedHostIds.has(host.hostId))
-        .map((host) => host.hostId),
+      options.hostsLoaded()
+        ? options
+            .hosts()
+            .filter((host) => host.role === "owner" && !readOwnedHostIds.has(host.hostId))
+            .map((host) => host.hostId)
+        : null,
     (hostIds) => {
+      if (hostIds === null) return;
+      const first = firstList;
+      firstList = false;
       if (hostIds.length === 0) return;
       for (const hostId of hostIds) readOwnedHostIds.add(hostId);
-      void refresh();
+      if (!first) void refresh();
     },
   );
   createEffect(options.hostingReturn, (resume) => {

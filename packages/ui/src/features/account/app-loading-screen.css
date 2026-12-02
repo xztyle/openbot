@@ -111,6 +111,11 @@
     forwards;
 }
 
+/* The content under the screen is ready: a short fade, so the screen does not hide it. */
+.app-loading[data-quick-exit]:not([data-phase="loading"]) {
+  animation-duration: var(--openbot-duration-fast);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   /* The crew jumps out before the screen fades. */
   .app-loading[data-phase="exit"] {

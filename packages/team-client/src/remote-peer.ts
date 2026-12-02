@@ -370,6 +370,10 @@ interface PeerState {
   /** When the last frame arrived on any channel. The heartbeat probes a peer that heard nothing for a while. */
   inboundAt: number;
   heartbeatTimer: ReturnType<typeof setTimeout> | null;
+  /** The host offered a relay or server-reflexive candidate: a path this device can reach. */
+  remoteRoutable: boolean;
+  /** When the running heartbeat check was armed. A check far past its time shows a page that did not run. */
+  heartbeatArmedAt: number;
   /** The check whose probe runs now, or null. One probe runs at a time. */
   probing: "heartbeat" | "read-timeout" | null;
   /** Why this peer failed, when a check of this client found it. A failure reference names the rest. */
@@ -443,6 +447,12 @@ const HEARTBEAT_CHECK_MS = 5_000;
  * so a host whose main process is busy does not lose its connections.
  */
 const PROBE_TIMEOUT_MS = 60_000;
+/** A host candidate line of a type that a device can reach through the internet. */
+const ROUTABLE_CANDIDATE = /\btyp (?:relay|srflx|prflx)\b/u;
+/** See `armRouteCheck`. ICE on a relay pair takes about 0.5 s; a failure on private addresses about 16 s. */
+const ROUTE_CHECK_MS = 6_000;
+/** A Signal socket opened for a ticket that does not come closes after this. */
+const PREPARED_SIGNAL_LIFETIME_MS = 20_000;
 
 class RemotePeerIO extends Context.Service<
   RemotePeerIO,
@@ -482,7 +492,16 @@ class RemotePeerIO extends Context.Service<
  */
 export function createRemoteTeamPeer(
   actions: ActionsRef,
-  options: { downloadLimitBytes?: number; waitForHost?: boolean; heartbeatIdleMs?: number } = {},
+  options: {
+    downloadLimitBytes?: number;
+    waitForHost?: boolean;
+    heartbeatIdleMs?: number;
+    /**
+     * Keeps the Signal address of the last ticket across starts of the app, so the first connect
+     * opens its socket while the ticket is made. Without it, only later connects of this peer do.
+     */
+    signalUrlStore?: { read(): string | null; write(url: string): void };
+  } = {},
 ) {
   const heartbeatIdleMs = options.heartbeatIdleMs ?? HEARTBEAT_IDLE_MS;
   const heartbeatCheckMs = Math.min(HEARTBEAT_CHECK_MS, Math.max(100, Math.floor(heartbeatIdleMs / 3)));
@@ -539,6 +558,67 @@ export function createRemoteTeamPeer(
   const recoveries = new Map<string, number>();
   let recoveryTotal = 0;
   let pendingReport: { hostId: string; reason: string; failedAt: number; route: string | null } | null = null;
+  /** The Signal address of the last ticket. */
+  let lastSignalUrl: string | null = null;
+  /**
+   * A Signal socket opened while the ticket is made, at the address of the last ticket. The attempt
+   * takes it when its ticket names the same address, and sends `hello` on it; it closes otherwise.
+   */
+  let preparedSignal: { url: string; socket: WebSocket; timer: ReturnType<typeof setTimeout> } | null = null;
+  function prepareSignal(url: string): void {
+    dropPreparedSignal();
+    if (Date.now() < signalRetryAt) return;
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url);
+    } catch {
+      return;
+    }
+    const prepared = {
+      url,
+      socket,
+      timer: setTimeout(() => {
+        if (preparedSignal === prepared) dropPreparedSignal();
+      }, PREPARED_SIGNAL_LIFETIME_MS),
+    };
+    const lost = () => {
+      if (preparedSignal === prepared) {
+        clearTimeout(prepared.timer);
+        preparedSignal = null;
+      }
+    };
+    socket.onclose = lost;
+    socket.onerror = lost;
+    preparedSignal = prepared;
+  }
+  function dropPreparedSignal(): void {
+    const prepared = preparedSignal;
+    preparedSignal = null;
+    if (!prepared) return;
+    clearTimeout(prepared.timer);
+    prepared.socket.onclose = null;
+    prepared.socket.onerror = null;
+    try {
+      prepared.socket.close();
+    } catch {
+      // A socket that cannot close is already gone.
+    }
+  }
+  /** The prepared socket for `url`, when it is still opening or open. */
+  function takePreparedSignal(url: string): WebSocket | null {
+    const prepared = preparedSignal;
+    if (!prepared || prepared.url !== url) {
+      dropPreparedSignal();
+      return null;
+    }
+    preparedSignal = null;
+    clearTimeout(prepared.timer);
+    prepared.socket.onclose = null;
+    prepared.socket.onerror = null;
+    const state = prepared.socket.readyState;
+    if (state === WebSocket.CONNECTING || state === WebSocket.OPEN) return prepared.socket;
+    return null;
+  }
 
   return {
     async sendHostStreamData(data: string | ArrayBuffer) {
@@ -577,6 +657,7 @@ export function createRemoteTeamPeer(
     execute: (command: RemoteTeamCommand) => runPeerEffect(executeCommand(command, actions)),
     dispose: async () => {
       active = false;
+      dropPreparedSignal();
       await runPeerEffect(closePeer(actions.current.endSession));
       await runPeerEffect(releaseRetainedSession(actions.current.endSession));
       // SDK calls may not support cancellation. Drain them so a late bootstrap
@@ -637,6 +718,17 @@ export function createRemoteTeamPeer(
           armHeartbeat(state);
         }
       }
+    },
+    /**
+     * The page shows again. A page that the platform froze (a locked phone, a computer that slept) can
+     * run its visibility handler before its late timers. When the heartbeat check is far past its
+     * time, the peer fails now, so the consumer reconnects at once instead of probing a dead path.
+     * True when the peer failed. A page that only ran its timers slowly keeps its peer.
+     */
+    pageResumed(): boolean {
+      const state = peer;
+      if (!active || !state || state.heartbeatTimer === null) return false;
+      return failIfSuspended(state);
     },
     /**
      * The platform saw the network come back, such as after a dead zone on mobile data. The path
@@ -894,6 +986,10 @@ export function createRemoteTeamPeer(
       if (currentGeneration !== generation || !active)
         return yield* new RemotePeerError({ message: sourceText("error.remote.connectionReplaced") });
       const clientPublicKey = identity.publicKeyPem;
+      // The Signal socket opens while the account service makes the ticket: about one round trip and
+      // the TLS set-up less before the `hello`.
+      const signalHint = lastSignalUrl ?? options.signalUrlStore?.read() ?? null;
+      if (signalHint) prepareSignal(signalHint);
       const existingSessionId = retainedSession?.hostId === hostId ? retainedSession.sessionId : null;
       // Cleanup for a different host must never block switching servers.
       yield* Effect.forkIn(releaseRetainedSession(actions.current.endSession, hostId), workScope, {
@@ -901,9 +997,20 @@ export function createRemoteTeamPeer(
         uninterruptible: true,
       });
       // A failed bootstrap keeps the session for the next attempt.
-      const bootstrap = yield* RemotePeerIO.use((io) => io.bootstrap(hostId, clientPublicKey, existingSessionId));
+      const bootstrap = yield* RemotePeerIO.use((io) => io.bootstrap(hostId, clientPublicKey, existingSessionId)).pipe(
+        Effect.tapError(() => Effect.sync(dropPreparedSignal)),
+      );
       if (retainedSession?.sessionId === existingSessionId) retainedSession = null;
+      if (bootstrap.signalUrl !== lastSignalUrl) {
+        lastSignalUrl = bootstrap.signalUrl;
+        try {
+          options.signalUrlStore?.write(bootstrap.signalUrl);
+        } catch {
+          // The address helps only the next start.
+        }
+      }
       if (currentGeneration !== generation || !active) {
+        dropPreparedSignal();
         yield* peerCall(() => actions.current.endSession(bootstrap.sessionId)).pipe(Effect.catch(() => Effect.void));
         return yield* new RemotePeerError({ message: sourceText("error.remote.connectionReplaced") });
       }
@@ -952,6 +1059,8 @@ export function createRemoteTeamPeer(
         rpcFramesWaiting: 0,
         inboundAt: 0,
         heartbeatTimer: null,
+        heartbeatArmedAt: 0,
+        remoteRoutable: false,
         probing: null,
         failureReason: null,
         route: null,
@@ -975,13 +1084,14 @@ export function createRemoteTeamPeer(
       return;
     }
     if (!state.waitingForHost) armConnectedTimer(state, actions);
-    const socket = new WebSocket(state.signalUrl);
+    const prepared = takePreparedSignal(state.signalUrl);
+    const socket = prepared ?? new WebSocket(state.signalUrl);
     state.socket = socket;
     state.signalReady = false;
     // Signal closes with 1008 after several refusals, and an expired session is not a rate limit (#1867).
     // The error frame arrives before the close, but its locked handler can run after it.
     let refusal: string | null = null;
-    socket.onopen = () => {
+    const sendHello = () => {
       if (state.closed || peer !== state || state.socket !== socket) return;
       diagnose(state, "signal-open");
       const hello: SignalClientMessage = {
@@ -993,6 +1103,7 @@ export function createRemoteTeamPeer(
       };
       socket.send(JSON.stringify(hello));
     };
+    socket.onopen = sendHello;
     socket.onmessage = (event) => {
       if (!isString(event.data)) return;
       const data = event.data;
@@ -1024,6 +1135,8 @@ export function createRemoteTeamPeer(
         });
     };
     socket.onerror = () => socket.close();
+    // A prepared socket that is already open sends its `hello` now.
+    if (prepared && socket.readyState === WebSocket.OPEN) sendHello();
     // The event is optional: a diagnostic that throws here would stop the reconnect.
     socket.onclose = (event?: CloseEvent) => {
       if (state.socket !== socket) return;
@@ -1211,7 +1324,9 @@ export function createRemoteTeamPeer(
           return yield* new RemotePeerError({ message: sourceText("error.remote.connectionDropped") });
         }
         yield* peerCall(() => state.connection?.setRemoteDescription({ type: "answer", sdp: message.sdp }));
+        if (!state.authenticated && !previousFingerprint) armRouteCheck(state, message.sdp, actions);
       } else if (message.type === "ice-candidate") {
+        if (ROUTABLE_CANDIDATE.test(message.candidate)) state.remoteRoutable = true;
         yield* peerCall(() =>
           state.connection?.addIceCandidate({
             candidate: message.candidate,
@@ -2040,22 +2155,31 @@ export function createRemoteTeamPeer(
    */
   function armHeartbeat(state: PeerState): void {
     if (heartbeatIdleMs <= 0 || !active || state.closed || peer !== state || state.heartbeatTimer !== null) return;
-    const armedAt = Date.now();
+    state.heartbeatArmedAt = Date.now();
     state.heartbeatTimer = setTimeout(() => {
       state.heartbeatTimer = null;
       if (!active || state.closed || peer !== state) return;
       // A check this late means the page did not run, as on a locked phone or a computer that slept. After
       // this long the host has dropped the connection, so the peer fails now. A probe would only wait out
       // its answer window, 1.5 to 4 s, on a path that cannot answer.
-      if (state.authenticated && !state.replacing && Date.now() - armedAt >= REMOTE_PEER_LOST_AFTER_MS) {
-        failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "webrtc/suspended"), actions);
-        return;
-      }
+      if (failIfSuspended(state)) return;
       // A path that ICE recovers, or a replacement that waits, has its own deadline.
       if (isPeerOnline(state) && !state.replacing && Date.now() - state.inboundAt >= heartbeatIdleMs)
         probe(state, "heartbeat");
       armHeartbeat(state);
     }, heartbeatCheckMs);
+  }
+
+  /**
+   * Fails a peer whose heartbeat check is `REMOTE_PEER_LOST_AFTER_MS` past its time: the page did not
+   * run for that long, and the host has dropped the connection. True when it failed the peer.
+   */
+  function failIfSuspended(state: PeerState): boolean {
+    if (!state.authenticated || state.replacing || state.closed || peer !== state) return false;
+    if (Date.now() - state.heartbeatArmedAt < REMOTE_PEER_LOST_AFTER_MS) return false;
+    stopHeartbeat(state);
+    failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "webrtc/suspended"), actions);
+    return true;
   }
 
   function stopHeartbeat(state: PeerState): void {
@@ -2291,6 +2415,26 @@ export function createRemoteTeamPeer(
   function armConnectedTimer(state: PeerState, actions: ActionsRef): void {
     if (!state.connected || state.connectedTimer !== null) return;
     state.connectedTimer = setTimeout(() => failPeer(state, connectTimeout(state), actions), 30_000);
+  }
+
+  /**
+   * A host whose TURN allocations were all refused offers only its private addresses, and ICE takes
+   * about 16 s to fail on them. When the host offered no relay or server-reflexive candidate and the
+   * path is not up after `ROUTE_CHECK_MS`, the attempt fails now, and the next one (whose allocation
+   * usually works) starts. A host on the same network connects on its private address before then.
+   */
+  function armRouteCheck(state: PeerState, sdp: string, actions: ActionsRef): void {
+    if (ROUTABLE_CANDIDATE.test(sdp)) state.remoteRoutable = true;
+    const connection = state.connection;
+    setTimeout(() => {
+      if (state.closed || peer !== state || state.authenticated || state.remoteRoutable) return;
+      if (!connection || state.connection !== connection || connection.connectionState === "connected") return;
+      failPeer(
+        state,
+        referenced(sourceText("error.remote.desktopDidNotConnect"), referenceFrom("timeout", "connect", "no-route")),
+        actions,
+      );
+    }, ROUTE_CHECK_MS);
   }
 
   function settleConnected(state: PeerState): void {

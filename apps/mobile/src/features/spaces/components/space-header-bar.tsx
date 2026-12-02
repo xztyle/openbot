@@ -57,6 +57,8 @@ export function SpaceHeaderBar({
   const insets = useSafeAreaInsets();
   const { openDrawer } = useAppDrawer();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
+  const showingCopy = useMobileWorkspaceSelector((current) => current.showingCopy);
+  const copySavedAt = useMobileWorkspaceSelector((current) => current.copySavedAt);
   const spaces = useServerSpaces(activeServer.id);
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
   const channels = useChannels(activeServer.id);
@@ -65,6 +67,9 @@ export function SpaceHeaderBar({
   const mutedColor = String(muted);
 
   const online = showsOnline(activeServer);
+  const showQuietStaleDot =
+    activeServer.state === "error" ||
+    (!online && showingCopy && copySavedAt !== null && Date.now() - copySavedAt >= 5 * 60_000);
   const forkHost = useIsForkHost(activeServer.id);
   const isAdmin = canAdministerServer(activeServer.role);
   const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];
@@ -184,9 +189,7 @@ export function SpaceHeaderBar({
             ) : spaces.available && unreadSummary.elsewhereUnread ? (
               <View className="size-2 rounded-full bg-accent" />
             ) : null}
-            {!online && !activeServer.initialConnectionPending ? (
-              <View className="size-2 rounded-full bg-warning" />
-            ) : null}
+            {showQuietStaleDot ? <View className="size-2 rounded-full bg-warning" /> : null}
             <ChevronDown size={15} color={mutedColor} strokeWidth={2.2} />
           </Pressable>
         </View>

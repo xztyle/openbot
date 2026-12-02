@@ -1,8 +1,10 @@
 import {
   type AgentEvent,
+  CHANNEL_CHATS_CAPABILITY,
   type ConversationPage,
   type CreateAgentInput,
   canAdministerServer,
+  decodeChannelPage,
   isQueuedMessageReceipt,
   MCP_SERVERS_CAPABILITY,
   type RespondToApprovalInput,
@@ -19,6 +21,7 @@ import { AGENT_MEMORY_LIMIT_CAPABILITY } from "@openbot/contracts/team-protocol/
 import { AGENT_PUBLISH_CAPABILITY } from "@openbot/contracts/team-protocol/agent-publish-v1";
 import { AGENT_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/agent-update-v1";
 import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
+import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { CONNECTORS_CAPABILITY } from "@openbot/contracts/team-protocol/connectors-v1";
 import { TEAM_AGENT_CREATE_MODEL_CAPABILITY } from "@openbot/contracts/team-protocol/current";
 import { EVENT_CHECK_API_CAPABILITY } from "@openbot/contracts/team-protocol/event-check-api-v1";
@@ -93,6 +96,7 @@ import { MobileChannelStore } from "@/features/channels/model/channel-store";
 import { useLiveActivity } from "@/features/live-activity/use-live-activity";
 import { usePushNotifications } from "@/features/push-notifications/use-push-notifications";
 import { QuickActionsSync } from "@/features/quick-actions/quick-actions-sync";
+import { markConnectCycle, recordConnectTiming } from "@/features/support/model/connect-timing";
 import { fetch } from "@/features/support/model/logged-fetch";
 import { supportLog, supportLogValue } from "@/features/support/model/support-log";
 import type { RemoteTeamTransportRef } from "@/features/workspace/components/remote-team-transport";
@@ -649,6 +653,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
             ),
           );
           if (generation !== directoryGeneration.current) return;
+          recordConnectTiming("hosts_ready", `${hosts.length} host(s)`, true);
           installHosts(hosts);
           setServerDirectoryState("ready");
         }),
@@ -1030,12 +1035,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       context.stage = "connection";
       // Events sent while the connection was down are lost, so open chats read their page again.
       conversationStore.markStale();
+      if (serverId === activeServerIdRef.current) recordConnectTiming("connect_started", undefined, true);
       await client.connect(serverId, publicKey);
       if (!context.isCurrent()) return;
-      // The chats that a screen shows are read first: their requests leave before the roster's, so
-      // their answers are not behind the roster on the ordered request channel. The reads that only
-      // fill the rest of the screen wait for them, `BACKGROUND_READS_HOLD_MS` at most.
-      const openReads = conversationStore
+      // The chats that a screen shows (agent DMs and channels) are read first: their requests leave
+      // before the roster's, so their answers are not behind the roster on the ordered channel.
+      // Background reads wait for them (`BACKGROUND_READS_HOLD_MS` at most).
+      const known = serverCapabilities.current.get(serverId);
+      const openDmReads = conversationStore
         .observedIds()
         .filter((agentId) => agentsRef.current.some((agent) => agent.id === agentId && agent.serverId === serverId))
         .map((agentId) =>
@@ -1055,7 +1062,30 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               supportLog.add("warn", "connection", `Open chat read failed for ${agentId}: ${supportLogValue(error)}`);
             }),
         );
-      const openChatsRead = Promise.all(openReads);
+      const openChannelReads = known?.includes(CHANNEL_CHATS_CAPABILITY)
+        ? channelStore.observedChannelIds(serverId).map((channelId) =>
+            channelStore
+              .loadOpenChannel(
+                serverId,
+                channelId,
+                () => client.request("POST", CHANNEL_ROUTES.read, decodeChannelPage, { channelId }),
+                context.isCurrent,
+              )
+              .catch((error: unknown) => {
+                supportLog.add(
+                  "warn",
+                  "connection",
+                  `Open channel read failed for ${channelId}: ${supportLogValue(error)}`,
+                );
+              }),
+          )
+        : [];
+      const openReads = [...openDmReads, ...openChannelReads];
+      const openChatsRead = Promise.all(openReads).then(() => {
+        if (openReads.length > 0 && serverId === activeServerIdRef.current) {
+          recordConnectTiming("open_chat_ready", `${openReads.length} chat(s)`, true);
+        }
+      });
       client.holdBackgroundReads(openChatsRead);
       const afterOpenChats =
         openReads.length === 0
@@ -1073,9 +1103,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const compatibilityRead = client.request("GET", TEAM_API_ROUTES.compatibility, decodeTeamProtocolSupportWide);
       // On a reconnect the capabilities of the last connection are known, so the workspace reads go
       // out with the compatibility read and do not wait one more round trip. Their results apply only
-      // after the check. The read state routes through `refreshConversationReads` so it shares
-      // `readLoads` deduplication with event-driven read refreshes.
-      const known = serverCapabilities.current.get(serverId);
+      // after the check. When an open chat is loading, unread counts wait behind the open chat.
       const loadReads = () =>
         refreshConversationReads(serverId, {
           read: () => client.request("GET", TEAM_API_ROUTES.agents.conversationReads, decodeConversationReads),
@@ -1083,9 +1111,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           immediate: true,
         });
       const early = known
-        ? { capabilities: known, reads: startWorkspaceReads(client, known), conversationReads: loadReads() }
+        ? {
+            capabilities: known,
+            reads: startWorkspaceReads(client, known),
+            conversationReads: openReads.length === 0 ? loadReads() : null,
+          }
         : null;
-      early?.conversationReads.catch(() => undefined);
+      early?.conversationReads?.catch(() => undefined);
       const compatibility = await compatibilityRead;
       if (!context.isCurrent()) return;
       supportLog.add(
@@ -1150,7 +1182,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         early && sameCapabilities(early.capabilities, compatibility.capabilities)
           ? early.reads
           : startWorkspaceReads(client, compatibility.capabilities);
-      const conversationReads = early?.conversationReads ?? loadReads();
+      const conversationReads =
+        early?.conversationReads ?? (openReads.length === 0 ? loadReads() : afterOpenChats.then(() => loadReads()));
       // The sections, the agents and the read state do not depend on each other, so they load together.
       // The first read that fails names the stage.
       let failed = false;
@@ -1198,6 +1231,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         sections,
       ]);
       if (!context.isCurrent()) return;
+      if (serverId === activeServerIdRef.current) {
+        recordConnectTiming("workspace_ready", `${summaries.length} agent(s)`, true);
+      }
       // The server is usable now, so the reconnect status does not wait for every cached chat. They
       // load again after it, the open chat first. Skip chats already up to date on this connection
       // and join any load already started by an open chat (`refresh = false`) to avoid duplicate RPCs.
@@ -1414,14 +1450,19 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   }, [focusUse, foreground, activeServerOnline, activeServerId]);
   useEffect(() => () => focusUse.dispose(), [focusUse]);
 
+  const wasBackgrounded = useRef(false);
   useEffect(() => {
     if (!foreground) {
+      wasBackgrounded.current = true;
       saveCopy();
       loadGeneration.current += 1;
       conversationStore.cancelRequests();
       conversationStore.flush();
       // The peer refuses requests in the background too. The next return starts a new quiet time.
       connectionWaits.dropAll(new Error(sourceText("error.remote.appInBackground")));
+    } else if (wasBackgrounded.current) {
+      wasBackgrounded.current = false;
+      markConnectCycle("foreground");
     }
     directoryRefresh.setActive(foreground);
   }, [foreground, directoryRefresh, conversationStore, connectionWaits, saveCopy]);

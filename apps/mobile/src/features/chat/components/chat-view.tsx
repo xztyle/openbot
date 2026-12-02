@@ -45,6 +45,7 @@ import { usePublishedQueuedChat } from "@/features/chat/context/queued-messages-
 import {
   type ChatBubbleMessage,
   type ChatMessage,
+  chatRowIndex,
   type PendingChatMessage,
   presentChatMessages,
 } from "@/features/chat/model/chat-messages";
@@ -139,6 +140,8 @@ export interface ChatViewProps {
   channelThreadIds?: ReadonlySet<string> | null;
   /** The approvals of this chat's agents, from the caller that knows which thread is this chat's. */
   approvals?: readonly PendingApproval[];
+  /** Optional explicit first unread message ID. When omitted, captured once on open before `markRead` clears it. */
+  firstUnreadMessageId?: string | null;
   readBoundary: string | null;
   markRead: () => void;
   fetchHistory: () => void;
@@ -206,6 +209,39 @@ function outboxRow(outbox: OutboxStore, message: OutboxMessage): ChatBubbleMessa
   return row;
 }
 
+function resolveFirstUnreadDivider(
+  messages: readonly ChatMessage[],
+  explicitFirstUnreadId: string | null,
+  unreadCount: number,
+): { firstUnreadId: string; unreadCount?: number } | null {
+  if (explicitFirstUnreadId && chatRowIndex(messages, explicitFirstUnreadId) >= 0) {
+    return unreadCount > 0
+      ? { firstUnreadId: explicitFirstUnreadId, unreadCount }
+      : { firstUnreadId: explicitFirstUnreadId };
+  }
+  if (unreadCount <= 0) return null;
+  let earliestId: string | null = null;
+  let found = 0;
+  for (let index = messages.length - 1; index >= 0 && found < unreadCount; index -= 1) {
+    const message = messages[index];
+    if (!message) continue;
+    if (message.kind === "message") {
+      if (message.author === "user" || message.isOwn) break;
+      if (message.deletedAt) continue;
+      earliestId = message.id;
+      found += 1;
+    } else if (message.kind === "question") {
+      earliestId = message.id;
+      found += 1;
+    } else if (message.kind === "progress-fold") {
+      if (message.head.author === "user" || message.head.isOwn) break;
+      earliestId = message.id;
+      found += 1;
+    }
+  }
+  return earliestId ? { firstUnreadId: earliestId, unreadCount: found } : null;
+}
+
 /** The longest wait for the open transition, for a chat that opens without one. */
 const OPEN_TRANSITION_DEADLINE_MS = 700;
 
@@ -265,6 +301,7 @@ export function ChatView({
   threadId = null,
   channelThreadIds = null,
   approvals,
+  firstUnreadMessageId = null,
   readBoundary,
   markRead,
   fetchHistory,
@@ -615,6 +652,81 @@ export function ChatView({
       ),
     [projectedMessages, pendingMessages, messageAliases, queuedMessageIds],
   );
+  // Capture the unread boundary once on chat open before `markRead` clears the host/store counts.
+  const unreadSessionKey = JSON.stringify([
+    target.serverId,
+    target.kind,
+    target.id,
+    target.kind === "channel" ? (target.threadRootId ?? "") : "",
+  ]);
+  const initialUnreadHintRef = useRef<{
+    key: string;
+    firstUnreadId: string | null;
+    unreadCount: number;
+  } | null>(null);
+  if (initialUnreadHintRef.current?.key !== unreadSessionKey) {
+    const ws = workspace();
+    if (target.kind === "agent") {
+      const conv = ws.conversationStore.get(target.id);
+      const live = ws.liveState.get();
+      const fromReadState = conv?.readState?.firstUnreadMessageId ?? null;
+      const countFromReadState = conv?.readState?.unreadCount ?? 0;
+      const countFromLive = live.unreadCounts[target.id] ?? (live.unreadAgentIds.includes(target.id) ? 1 : 0);
+      initialUnreadHintRef.current = {
+        key: unreadSessionKey,
+        firstUnreadId: fromReadState,
+        unreadCount: Math.max(countFromReadState, countFromLive),
+      };
+    } else if (target.threadRootId) {
+      initialUnreadHintRef.current = { key: unreadSessionKey, firstUnreadId: null, unreadCount: 0 };
+    } else {
+      const channel = ws.channelStore.get(target.serverId).channels.find((item) => item.id === target.id);
+      initialUnreadHintRef.current = {
+        key: unreadSessionKey,
+        firstUnreadId: null,
+        unreadCount: channel?.unreadCount ?? 0,
+      };
+    }
+  }
+  const [unreadDividerState, setUnreadDividerState] = useState<{
+    key: string;
+    divider: { firstUnreadId: string; unreadCount?: number } | null;
+    settled: boolean;
+  }>({ key: unreadSessionKey, divider: null, settled: false });
+  useEffect(() => {
+    if (!ready) return;
+    if (unreadDividerState.key === unreadSessionKey && unreadDividerState.settled) return;
+    const hint = initialUnreadHintRef.current;
+    const convFirstUnreadId =
+      target.kind === "agent"
+        ? (workspace().conversationStore.get(target.id)?.readState?.firstUnreadMessageId ?? null)
+        : null;
+    const divider = resolveFirstUnreadDivider(
+      messages,
+      firstUnreadMessageId ?? hint?.firstUnreadId ?? convFirstUnreadId,
+      hint?.unreadCount ?? 0,
+    );
+    setUnreadDividerState({ key: unreadSessionKey, divider, settled: true });
+  }, [
+    ready,
+    messages,
+    firstUnreadMessageId,
+    unreadSessionKey,
+    unreadDividerState.key,
+    unreadDividerState.settled,
+    target,
+    workspace,
+  ]);
+  const activeUnreadDivider =
+    firstUnreadMessageId !== null
+      ? {
+          firstUnreadId: firstUnreadMessageId,
+          unreadCount:
+            unreadDividerState.key === unreadSessionKey ? unreadDividerState.divider?.unreadCount : undefined,
+        }
+      : unreadDividerState.key === unreadSessionKey
+        ? unreadDividerState.divider
+        : null;
   useEffect(() => {
     for (const id of sendBaselines.current.keys())
       if (!outboxSnapshot.storing.has(id)) sendBaselines.current.delete(id);
@@ -945,6 +1057,7 @@ export function ChatView({
   ): void {
     setSendError(null);
     setSelection(null);
+    setUnreadDividerState({ key: unreadSessionKey, divider: null, settled: true });
     // The reply comes at the latest message, which a window around a searched message does not show.
     if (detached) showLatest();
     // The send animation starts from the loaded history. Without it, as offline, the row shows at once:
@@ -1230,6 +1343,8 @@ export function ChatView({
               onRetryHistory={fetchHistory}
               focusMessageId={focusMessageId}
               onFocusPlaced={onFocusPlaced}
+              firstUnreadMessageId={activeUnreadDivider?.firstUnreadId ?? null}
+              unreadCount={activeUnreadDivider?.unreadCount}
               upload={listUpload}
               outboxStatuses={outboxStatuses}
               channelActions={channelActions}

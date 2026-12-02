@@ -28,6 +28,13 @@ import {
   routineConversationEvent,
   routineRunConversationEvent,
 } from "@openbot/contracts/ipc";
+import {
+  type AgentActivitySource,
+  isBackgroundRow,
+  isOwnerAddressedItemType,
+  storedBackgroundTurns,
+  storedNoticeKind,
+} from "@openbot/contracts/owner-conversation";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import {
   type ClassifiedConversationMarker,
@@ -84,11 +91,11 @@ export type ChatMessage =
       standalone: boolean;
     }
   /** Where a new chat started: the agent does not see the messages above it. */
-  | { id: string; kind: "context-reset" }
+  | { id: string; kind: "context-reset"; createdAt?: string }
   /** An MCP server that an agent saved and that waits for the user's sign-in. */
-  | { id: string; kind: "mcp-sign-in"; mcpServerId: string }
+  | { id: string; kind: "mcp-sign-in"; mcpServerId: string; createdAt?: string }
   /** A system notice or lifecycle marker in an agent chat (model switch, mail, Motion, memory, etc.). */
-  | { id: string; kind: "system-marker"; marker: SystemChatMarker }
+  | { id: string; kind: "system-marker"; marker: SystemChatMarker; createdAt?: string }
   /** A routine created, changed, deleted, or run by the agent. The label matches the desktop marker. */
   | {
       id: string;
@@ -97,6 +104,7 @@ export type ChatMessage =
       event: RoutineMarkerEvent;
       label: MobileTextKey;
       routineName: string;
+      createdAt?: string;
     }
   | {
       id: string;
@@ -106,6 +114,7 @@ export type ChatMessage =
       uiBlock?: ConversationMessage["uiBlock"];
       /** Agent that asked in a channel, when the chat has several agents. */
       speakerName?: string;
+      createdAt?: string;
     }
   | {
       id: string;
@@ -169,6 +178,7 @@ export type ChatMessage =
       kind: "subagents";
       subagents: readonly ConversationSubagent[];
       fallbackText: string;
+      createdAt?: string;
     }
   /** A folded run of consecutive short agent progress updates (`foldProgressRows`). */
   | {
@@ -176,6 +186,39 @@ export type ChatMessage =
       kind: "progress-fold";
       head: ChatBubbleMessage;
       entries: readonly { id: string; text: string; createdAt?: string }[];
+    }
+  /** A collapsed burst of 2+ consecutive background, routine, or autonomous agent turn rows. */
+  | {
+      id: string;
+      kind: "background-fold";
+      /** Stable key (first folded row's id) used to track expanded state across updates. */
+      foldKey: string;
+      /** Underlying projected rows hidden inside this fold (never includes thinking steps). */
+      items: readonly ChatMessage[];
+      /** Number of distinct background wakes/turns represented by this burst. */
+      turnCount: number;
+      /** What woke the agent for the turns in this burst. */
+      sources: readonly AgentActivitySource[];
+      /** True while any folded row is still streaming. */
+      working: boolean;
+      startTimestamp?: string;
+      createdAt?: string;
+    }
+  /** Local calendar day separator inserted when adjacent messages fall on different days. */
+  | {
+      id: string;
+      kind: "day-divider";
+      /** Local calendar day key (`YYYY-MM-DD`). */
+      dayKey: string;
+      /** Representative timestamp (ms) for formatting. */
+      timestamp: number;
+    }
+  /** Accent hairline placed above the first unread message when opening an unread chat. */
+  | {
+      id: string;
+      kind: "unread-divider";
+      /** Number of unread messages from this boundary onward, when known. */
+      count?: number;
     }
   /** The task list of an agent plan. The header is `heading` when set, else a catalog title. */
   | {
@@ -186,6 +229,7 @@ export type ChatMessage =
       explanation: string | null;
       stopped: boolean;
       steps: { id: string; text: string; state: ChatPlanStepState }[];
+      createdAt?: string;
     }
   | { id: string; kind: "thinking"; turnId: string | undefined; steps: { id: string; text: string }[] };
 
@@ -193,6 +237,12 @@ export type ChatMessage =
 export type ChatBubbleMessage = Extract<ChatMessage, { kind: "message" }>;
 
 export type ExchangeMarker = Extract<ChatMessage, { kind: "exchange" }>;
+
+export type DayDividerMessage = Extract<ChatMessage, { kind: "day-divider" }>;
+
+export type UnreadDividerMessage = Extract<ChatMessage, { kind: "unread-divider" }>;
+
+export type BackgroundFoldMessage = Extract<ChatMessage, { kind: "background-fold" }>;
 
 /** An older host sends only the reader's own reaction, in `reaction`. */
 function messageReactions(message: ConversationMessage): readonly ConversationReaction[] | undefined {
@@ -215,12 +265,106 @@ export interface PendingChatMessage {
   serverId: string | null;
 }
 
+const dayDividers = new Map<string, DayDividerMessage>();
+const unreadDividers = new Map<number, UnreadDividerMessage>();
+
+/** Local calendar day key (`YYYY-MM-DD`) for a timestamp in milliseconds. */
+function localDayKey(timestamp: number): string {
+  const date = new Date(timestamp);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function parseTimestamp(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function rowTimestamp(message: ChatMessage): number | null {
+  switch (message.kind) {
+    case "day-divider":
+      return message.timestamp;
+    case "unread-divider":
+    case "thinking":
+    case "channel-routing":
+      return null;
+    case "progress-fold":
+      return parseTimestamp(message.head.createdAt);
+    case "background-fold":
+      return parseTimestamp(message.startTimestamp ?? message.createdAt);
+    default:
+      return parseTimestamp(message.createdAt);
+  }
+}
+
+function cachedDayDivider(dayKey: string, occurrence: number, timestamp: number): DayDividerMessage {
+  const id = occurrence === 0 ? `day-divider:${dayKey}` : `day-divider:${dayKey}:${occurrence}`;
+  const cached = dayDividers.get(id);
+  if (cached && cached.dayKey === dayKey) return cached;
+  if (dayDividers.size > 400) dayDividers.clear();
+  const divider: DayDividerMessage = { id, kind: "day-divider", dayKey, timestamp };
+  dayDividers.set(id, divider);
+  return divider;
+}
+
+/** Inserts lightweight `day-divider` rows whenever adjacent messages fall on different local calendar days. */
+export function insertDayDividers(messages: readonly ChatMessage[]): ChatMessage[] {
+  if (messages.length === 0) return [];
+  const rows: ChatMessage[] = [];
+  const seenCounts = new Map<string, number>();
+  let previousDay: string | null = null;
+  for (const message of messages) {
+    if (message.kind === "day-divider" || message.kind === "unread-divider") continue;
+    if (message.kind === "thinking") {
+      rows.push(message);
+      continue;
+    }
+    const timestamp = rowTimestamp(message);
+    if (timestamp !== null) {
+      const dayKey = localDayKey(timestamp);
+      if (previousDay !== dayKey) {
+        const occurrence = seenCounts.get(dayKey) ?? 0;
+        seenCounts.set(dayKey, occurrence + 1);
+        rows.push(cachedDayDivider(dayKey, occurrence, timestamp));
+        previousDay = dayKey;
+      }
+    }
+    rows.push(message);
+  }
+  return rows;
+}
+
+function cachedUnreadDivider(count: number | undefined): UnreadDividerMessage {
+  const normalized = count && count > 0 ? count : 0;
+  let divider = unreadDividers.get(normalized);
+  if (!divider) {
+    divider =
+      normalized > 0
+        ? { id: "unread-divider", kind: "unread-divider", count: normalized }
+        : { id: "unread-divider", kind: "unread-divider" };
+    unreadDividers.set(normalized, divider);
+  }
+  return divider;
+}
+
 export function indexChatMessages(
   messages: readonly ChatMessage[],
   aliases: ReadonlyMap<string, string>,
   references: readonly ChatMessage[] = [],
 ) {
-  const index = new Map([...references, ...messages].map((message) => [message.id, message]));
+  const index = new Map<string, ChatMessage>();
+  const add = (message: ChatMessage) => {
+    index.set(message.id, message);
+    if (message.kind === "background-fold") {
+      for (const item of message.items) index.set(item.id, item);
+    } else if (message.kind === "progress-fold") {
+      index.set(message.head.id, message.head);
+    }
+  };
+  for (const message of references) add(message);
+  for (const message of messages) add(message);
   // Reply references use host IDs even when a delivered bubble keeps its local render key.
   for (const [hostId, localId] of aliases) {
     const message = index.get(localId);
@@ -255,7 +399,31 @@ export function presentChatMessages(
     return aliased;
   });
   const drawn = new Set(visible.map((message) => message.id));
-  for (const item of pending) if (!item.serverId || !drawn.has(item.serverId)) result.push(item.message);
+  const seenDays = new Map<string, number>();
+  let lastDay: string | null = null;
+  for (const row of result) {
+    if (row.kind === "day-divider") {
+      seenDays.set(row.dayKey, (seenDays.get(row.dayKey) ?? 0) + 1);
+      lastDay = row.dayKey;
+    } else {
+      const ts = rowTimestamp(row);
+      if (ts !== null) lastDay = localDayKey(ts);
+    }
+  }
+  for (const item of pending) {
+    if (item.serverId && drawn.has(item.serverId)) continue;
+    const ts = rowTimestamp(item.message);
+    if (ts !== null) {
+      const dayKey = localDayKey(ts);
+      if (lastDay !== dayKey) {
+        const occurrence = seenDays.get(dayKey) ?? 0;
+        seenDays.set(dayKey, occurrence + 1);
+        result.push(cachedDayDivider(dayKey, occurrence, ts));
+        lastDay = dayKey;
+      }
+    }
+    result.push(item.message);
+  }
   return result;
 }
 
@@ -337,6 +505,7 @@ function projectRoutineMarker(message: ConversationMessage, latestRuns: Readonly
     event: marker.event,
     label: marker.label,
     routineName: marker.routineName,
+    createdAt: message.createdAt,
   }));
 }
 const aliasedMessages = new WeakMap<ChatMessage, ChatMessage>();
@@ -372,6 +541,7 @@ function projectPlan(message: ConversationMessage): ChatMessage | null {
     stopped:
       (message.status === "interrupted" || message.status === "failed") && steps.some((step) => step.state !== "done"),
     steps,
+    createdAt: message.createdAt,
   };
 }
 
@@ -413,6 +583,164 @@ function sortedConversationMessages(messages: readonly ConversationMessage[]) {
   return sorted;
 }
 
+interface ProjectedChatEntry {
+  item: ChatMessage;
+  turnId?: string;
+  isBackground: boolean;
+  toOwner: boolean;
+  sources: readonly AgentActivitySource[];
+  streaming: boolean;
+  createdAt?: string;
+}
+
+const projectedBackgroundFolds = new WeakMap<ChatMessage, BackgroundFoldMessage>();
+
+function sameActivitySource(left: AgentActivitySource, right: AgentActivitySource): boolean {
+  return (
+    left.kind === right.kind && (left.kind !== "agent" || (right.kind === "agent" && left.agentId === right.agentId))
+  );
+}
+
+function sameActivitySourceList(left: readonly AgentActivitySource[], right: readonly AgentActivitySource[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((source, index) => {
+      const candidate = right[index];
+      return candidate !== undefined && sameActivitySource(source, candidate);
+    })
+  );
+}
+
+function backgroundFoldRow(
+  run: readonly ProjectedChatEntry[],
+  bgTurns: ReadonlyMap<string, AgentActivitySource[]>,
+): BackgroundFoldMessage {
+  const first = run[0];
+  if (!first) {
+    throw new Error("backgroundFoldRow requires at least one entry");
+  }
+  const items = run.map((entry) => entry.item);
+  const turnKeys = new Set(
+    run.map((entry) => (entry.turnId && bgTurns.has(entry.turnId) ? entry.turnId : `row:${entry.item.id}`)),
+  );
+  const turnCount = turnKeys.size;
+  const sources: AgentActivitySource[] = [];
+  for (const entry of run) {
+    for (const source of entry.sources) {
+      if (!sources.some((known) => sameActivitySource(known, source))) sources.push(source);
+    }
+  }
+  const working = run.some((entry) => entry.streaming);
+  const startTimestamp = run.find((entry) => entry.createdAt !== undefined)?.createdAt;
+  const createdAt = run.findLast((entry) => entry.createdAt !== undefined)?.createdAt;
+
+  const cached = projectedBackgroundFolds.get(first.item);
+  if (
+    cached &&
+    cached.turnCount === turnCount &&
+    cached.working === working &&
+    cached.startTimestamp === startTimestamp &&
+    cached.createdAt === createdAt &&
+    cached.items.length === items.length &&
+    cached.items.every((item, index) => item === items[index]) &&
+    sameActivitySourceList(cached.sources, sources)
+  ) {
+    return cached;
+  }
+
+  const fold: BackgroundFoldMessage = {
+    id: `background-fold:${first.item.id}`,
+    kind: "background-fold",
+    foldKey: first.item.id,
+    items,
+    turnCount,
+    sources,
+    working,
+    ...(startTimestamp ? { startTimestamp } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
+  projectedBackgroundFolds.set(first.item, fold);
+  return fold;
+}
+
+function sameEntryLocalDay(left: ProjectedChatEntry, right: ProjectedChatEntry): boolean {
+  const leftTs = parseTimestamp(left.createdAt);
+  const rightTs = parseTimestamp(right.createdAt);
+  if (leftTs === null || rightTs === null) return true;
+  return localDayKey(leftTs) === localDayKey(rightTs);
+}
+
+/**
+ * Collapses bursts of 2+ consecutive background/routine/autonomous turn rows into one expandable
+ * `background-fold` row, matching desktop/web `foldAgentTurns` semantics while keeping pure
+ * exchange-marker streaks on their dedicated `ExchangeGroup` presentation.
+ */
+function foldBackgroundEntries(
+  entries: readonly ProjectedChatEntry[],
+  bgTurns: ReadonlyMap<string, AgentActivitySource[]>,
+): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  let run: ProjectedChatEntry[] = [];
+  let toOwner: ChatMessage[] = [];
+
+  const closeRun = () => {
+    if (run.length > 0) {
+      const onlyGroupableExchanges = run.every((entry) => groupableExchange(entry.item));
+      if (run.length >= 2 && !onlyGroupableExchanges) {
+        result.push(backgroundFoldRow(run, bgTurns));
+      } else {
+        for (const entry of run) result.push(entry.item);
+      }
+      run = [];
+    }
+    if (toOwner.length > 0) {
+      result.push(...toOwner);
+      toOwner = [];
+    }
+  };
+
+  for (const entry of entries) {
+    if (entry.item.kind === "thinking") {
+      result.push(entry.item);
+      continue;
+    }
+    if (run.length > 0 && entry.turnId !== undefined && bgTurns.has(entry.turnId) && entry.toOwner) {
+      toOwner.push(entry.item);
+      continue;
+    }
+    if (!entry.isBackground) {
+      closeRun();
+      result.push(entry.item);
+      continue;
+    }
+    const previous = run.at(-1);
+    if (previous && previous.turnId !== entry.turnId && !sameEntryLocalDay(previous, entry)) {
+      closeRun();
+    }
+    run.push(entry);
+  }
+  closeRun();
+  return result;
+}
+
+function backgroundSourcesFor(
+  message: ConversationMessage,
+  bgTurns: ReadonlyMap<string, AgentActivitySource[]>,
+  hasRoutine: boolean,
+): readonly AgentActivitySource[] {
+  const turnSources = message.turnId ? bgTurns.get(message.turnId) : undefined;
+  if (turnSources?.length) return turnSources;
+  if (hasRoutine) return [{ kind: "routine" }];
+  const notice = storedNoticeKind(message.itemType);
+  if (notice === "motion-event") return [{ kind: "motion" }];
+  if (notice === "inbound-email") return [{ kind: "mail" }];
+  if (notice && notice !== "restart-resume") return [{ kind: "atelier" }];
+  if (message.exchange?.direction === "incoming") {
+    return [{ kind: "agent", agentId: message.exchange.senderAgentId }];
+  }
+  return [];
+}
+
 /**
  * `memberId` is the reader's membership on the server. A user message that another member wrote
  * gets their name. A message with no sender, from before senders
@@ -430,24 +758,47 @@ export function projectChatMessages(
   const reader = memberId || null;
   const readerAccount = accountUserId ? `local-user:${accountUserId}` : null;
   const readerKey = `${reader ?? ""}\n${readerAccount ?? ""}`;
-  const result: ChatMessage[] = [];
+  const entries: ProjectedChatEntry[] = [];
   const thinkingByTurn = new Map<string, Extract<ChatMessage, { kind: "thinking" }>>();
   const sorted = sortedConversationMessages(messages);
   const latestRuns = latestRoutineRunMessages(sorted);
+  const bgTurns = storedBackgroundTurns(sorted);
+
+  const pushEntry = (
+    item: ChatMessage,
+    message: ConversationMessage,
+    options: { isBackground: boolean; toOwner?: boolean; hasRoutine?: boolean },
+  ) => {
+    entries.push({
+      item,
+      turnId: message.turnId,
+      isBackground: options.isBackground,
+      toOwner: options.toOwner ?? false,
+      sources: options.isBackground ? backgroundSourcesFor(message, bgTurns, Boolean(options.hasRoutine)) : [],
+      streaming: message.status === "streaming",
+      createdAt: message.createdAt,
+    });
+  };
+
   for (const message of sorted) {
     // Routine events are system messages, skipped below. Like desktop, a routine instruction shows only as its marker.
     const routine = projectRoutineMarker(message, latestRuns);
-    if (routine) result.push(routine);
+    if (routine) {
+      pushEntry(routine, message, { isBackground: true, hasRoutine: true });
+    }
     if (message.routine) continue;
     // MCP sign-in cards take precedence over the generic system-marker branch.
     const signIn = mcpSignInEvent(message);
     if (signIn) {
-      result.push(
+      pushEntry(
         projectedMarker(projectedMcpSignIns, message, () => ({
           id: `mcp-sign-in:${message.id}`,
           kind: "mcp-sign-in",
           mcpServerId: signIn.mcpServerId,
+          createdAt: message.createdAt,
         })),
+        message,
+        { isBackground: false, toOwner: true },
       );
       continue;
     }
@@ -455,19 +806,27 @@ export function projectChatMessages(
     const systemMarker = classifyConversationMarker(message);
     if (systemMarker) {
       if (systemMarker.kind === "context-reset") {
-        result.push(
+        pushEntry(
           projectedMarker(projectedResets, message, () => ({
             id: `context-reset:${message.id}`,
             kind: "context-reset",
+            createdAt: message.createdAt,
           })),
+          message,
+          { isBackground: false },
         );
       } else {
-        result.push(
+        const notice = storedNoticeKind(message.itemType);
+        const isBackground = isBackgroundRow(message, bgTurns) || notice !== "restart-resume";
+        pushEntry(
           projectedMarker(projectedSystemMarkers, message, () => ({
             id: `system-marker:${message.id}`,
             kind: "system-marker",
             marker: systemMarker,
+            createdAt: message.createdAt,
           })),
+          message,
+          { isBackground },
         );
       }
       continue;
@@ -476,7 +835,11 @@ export function projectChatMessages(
     if (message.delivery?.status === "queued" || (message.delivery?.status === "cancelled" && !cancelled)) continue;
     if (message.exchange) {
       const { exchange } = message;
-      result.push(
+      const isBackgroundExchange =
+        isBackgroundRow(message, bgTurns) ||
+        !message.turnId ||
+        (exchange.direction === "incoming" && !exchange.replyToMessageId);
+      pushEntry(
         projectedMarker(projectedExchanges, message, () => ({
           id: `exchange:${message.id}`,
           kind: "exchange",
@@ -486,6 +849,8 @@ export function projectChatMessages(
           attachments: message.attachments,
           standalone: exchange.direction === "incoming" && Boolean(message.attachments?.length),
         })),
+        message,
+        { isBackground: isBackgroundExchange },
       );
       // Match desktop: exchanges have markers, not another agent's text bubble.
       // Incoming attachments remain visible below their marker.
@@ -494,25 +859,31 @@ export function projectChatMessages(
     if (message.questionPrompt) {
       const prompt = message.questionPrompt;
       const uiBlock = message.uiBlock;
-      result.push(
+      pushEntry(
         projectedMarker(projectedQuestions, message, () => ({
           id: message.id,
           kind: "question",
           turnId: message.turnId,
           prompt,
           ...(uiBlock ? { uiBlock } : {}),
+          createdAt: message.createdAt,
         })),
+        message,
+        { isBackground: false, toOwner: true },
       );
       continue;
     }
     if (message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE) {
-      result.push(
+      pushEntry(
         projectedMarker(projectedSubagents, message, () => ({
           id: message.id,
           kind: "subagents",
           subagents: message.subagents ?? [],
           fallbackText: message.text,
+          createdAt: message.createdAt,
         })),
+        message,
+        { isBackground: isBackgroundRow(message, bgTurns) },
       );
       continue;
     }
@@ -531,7 +902,15 @@ export function projectChatMessages(
       if (!thinking) {
         thinking = { id: `thinking:${key}`, kind: "thinking", turnId: message.turnId, steps: [] };
         thinkingByTurn.set(key, thinking);
-        result.push(thinking);
+        entries.push({
+          item: thinking,
+          turnId: message.turnId,
+          isBackground: false,
+          toOwner: false,
+          sources: [],
+          streaming: message.status === "streaming",
+          createdAt: message.createdAt,
+        });
       }
       thinking.steps.push({ id: message.id, text: message.text });
     } else {
@@ -564,20 +943,46 @@ export function projectChatMessages(
         };
         projectedBubbles.set(message, { readerKey, bubble });
       }
-      result.push(bubble);
+      const ownerAddressed = isOwnerAddressedItemType(message.itemType);
+      pushEntry(bubble, message, {
+        isBackground: !ownerAddressed && message.author !== "user" && isBackgroundRow(message, bgTurns),
+        toOwner: ownerAddressed,
+      });
     }
   }
-  return result;
+  return insertDayDividers(foldBackgroundEntries(entries, bgTurns));
 }
 
 const exchangeGroups = new WeakMap<ExchangeMarker, ExchangeGroup>();
+
+/**
+ * Expands opened `background-fold` rows inline so their hidden messages render as full list rows.
+ * Keeps the fold header row directly above its expanded rows so the reader can collapse it again.
+ */
+export function expandBackgroundFolds(
+  messages: readonly ChatMessage[],
+  expandedKeys: ReadonlySet<string>,
+): readonly ChatMessage[] {
+  if (expandedKeys.size === 0) return messages;
+  const rows: ChatMessage[] = [];
+  for (const message of messages) {
+    rows.push(message);
+    if (message.kind === "background-fold" && expandedKeys.has(message.foldKey)) {
+      rows.push(...message.items);
+    }
+  }
+  return rows;
+}
 
 /**
  * Joins consecutive messages to and from other agents into one row, as desktop does, so a long
  * exchange between agents does not fill the chat. Give it the rows without thinking steps: desktop
  * does not draw them between the markers either. The messages stay unchanged.
  */
-export function groupExchangeMarkers<T extends ChatMessage>(messages: readonly T[]): (T | ExchangeGroup)[] {
+export function groupExchangeMarkers<T extends ChatMessage>(
+  messages: readonly T[],
+  firstUnreadMessageId?: string | null,
+): (T | ExchangeGroup)[] {
   const rows: (T | ExchangeGroup)[] = [];
   let run: (T & ExchangeMarker)[] = [];
   const closeRun = () => {
@@ -587,6 +992,13 @@ export function groupExchangeMarkers<T extends ChatMessage>(messages: readonly T
   };
   for (const message of messages) {
     if (groupableExchange(message)) {
+      if (
+        run.length > 0 &&
+        firstUnreadMessageId &&
+        (message.id === firstUnreadMessageId || message.id === `exchange:${firstUnreadMessageId}`)
+      ) {
+        closeRun();
+      }
       run.push(message);
       continue;
     }
@@ -595,6 +1007,13 @@ export function groupExchangeMarkers<T extends ChatMessage>(messages: readonly T
   }
   closeRun();
   return rows;
+}
+
+function rowMatchesIds(row: ChatMessage | ExchangeGroup, ids: ReadonlySet<string>): boolean {
+  if (row.kind === "exchange-group") return row.exchanges.some((marker) => ids.has(marker.id));
+  if (row.kind === "progress-fold") return ids.has(row.head.id) || row.entries.some((entry) => ids.has(entry.id));
+  if (row.kind === "background-fold") return ids.has(row.id) || row.items.some((item) => rowMatchesIds(item, ids));
+  return ids.has(row.id);
 }
 
 /**
@@ -610,13 +1029,22 @@ export function chatRowIndex(rows: readonly (ChatMessage | ExchangeGroup)[], mes
     `mcp-sign-in:${messageId}`,
     `system-marker:${messageId}`,
   ]);
-  return rows.findIndex((row) =>
-    row.kind === "exchange-group"
-      ? row.exchanges.some((marker) => ids.has(marker.id))
-      : row.kind === "progress-fold"
-        ? ids.has(row.head.id) || row.entries.some((entry) => ids.has(entry.id))
-        : ids.has(row.id),
-  );
+  return rows.findIndex((row) => rowMatchesIds(row, ids));
+}
+
+/**
+ * Inserts an `unread-divider` directly above `firstUnreadMessageId`, after any leading `day-divider`.
+ */
+export function withUnreadDivider<T extends ChatMessage | ExchangeGroup>(
+  rows: readonly T[],
+  firstUnreadMessageId: string | null | undefined,
+  unreadCount?: number,
+): readonly (T | UnreadDividerMessage)[] {
+  if (!firstUnreadMessageId) return rows;
+  const index = chatRowIndex(rows, firstUnreadMessageId);
+  if (index < 0) return rows;
+  const divider = cachedUnreadDivider(unreadCount);
+  return [...rows.slice(0, index), divider, ...rows.slice(index)];
 }
 
 function groupableExchange<T extends ChatMessage>(message: T): message is T & ExchangeMarker {
@@ -808,6 +1236,7 @@ function projectChannelMessage(
       event: routine.event,
       label: routine.label,
       routineName: routine.routineName,
+      createdAt: entry.message.createdAt,
     };
   } else if (entry.message.questionPrompt) {
     const uiBlock =
@@ -824,6 +1253,7 @@ function projectChannelMessage(
           : entry.message.questionPrompt,
       ...(uiBlock ? { uiBlock } : {}),
       ...(entry.author.name ? { speakerName: entry.author.name } : {}),
+      createdAt: entry.message.createdAt,
     };
   } else if (entry.message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE) {
     projected = {
@@ -831,6 +1261,7 @@ function projectChannelMessage(
       kind: "subagents",
       subagents: entry.message.subagents ?? [],
       fallbackText: entry.message.text,
+      createdAt: entry.message.createdAt,
     };
   } else {
     // A plan card of channel work shows as in an agent chat.
@@ -994,7 +1425,7 @@ export function projectChannelMessages(
 
   const folded = foldProgressRows(rows, { keepId: options?.keepId });
 
-  return folded.flatMap((row): ChatMessage[] => {
+  const projectedRows = folded.flatMap((row): ChatMessage[] => {
     const entry = row.entry;
     const self =
       entry.author.kind === "member" &&
@@ -1007,4 +1438,6 @@ export function projectChannelMessages(
     }
     return [projected];
   });
+
+  return insertDayDividers(projectedRows);
 }

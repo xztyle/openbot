@@ -1,23 +1,27 @@
-import type {
-  WorkspaceAgentExchangeMessage,
-  WorkspaceAgentPair,
-  WorkspaceArtifactKind,
-  WorkspaceArtifactRecord,
+import { attachmentMimeTypeForName } from "@openbot/contracts/attachment-files";
+import {
+  type AttachmentSummary,
+  WORKSPACE_ARTIFACT_KINDS,
+  type WorkspaceAgentExchangeMessage,
+  type WorkspaceAgentPair,
+  type WorkspaceArtifactFile,
+  type WorkspaceArtifactKind,
+  type WorkspaceArtifactRecord,
 } from "@openbot/contracts/ipc";
 import { workspaceArtifactThumbnailRoute } from "@openbot/contracts/team-protocol/workspace-fleet-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { decodeHostFileDownload, hostFileCalls } from "@openbot/team-client/host-feature-clients";
 import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { useQuery } from "@tanstack/react-query";
-import { File, Paths } from "expo-file-system";
+import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
-import * as Sharing from "expo-sharing";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import AppWindow from "lucide-react-native/icons/app-window";
 import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import Eye from "lucide-react-native/icons/eye";
 import FileIcon from "lucide-react-native/icons/file";
 import FileText from "lucide-react-native/icons/file-text";
 import Globe from "lucide-react-native/icons/globe";
@@ -38,10 +42,22 @@ import {
   Share,
   View,
 } from "react-native";
+import { useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { UsageSegments } from "@/features/agents/components/usage-segments";
+import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { shareLocalAttachment, useAttachmentFile } from "@/features/chat/components/attachment-preview";
+import { isViewableImage } from "@/features/chat/components/chat-image-viewer";
+import { ImageViewer, type ImageViewerPage } from "@/features/chat/components/image-viewer";
+import { mediaFile, writeMediaFileAsync } from "@/features/chat/components/use-media-file";
+import {
+  attachmentCodeLanguage,
+  attachmentPreviewKind,
+  PREVIEW_TEXT_LIMIT,
+} from "@/features/chat/model/attachment-file-preview";
+import { type CodePreviewEntry, storeCodePreview } from "@/features/chat/model/code-preview-store";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -60,6 +76,67 @@ import { typeScale } from "@/shared/lib/type-scale";
 export type ArtifactsScreenTab = "artifacts" | "between-agents";
 
 const ALL_CHANNELS = "__all__";
+const ALL_KINDS = "__all__";
+const ALL_AGENTS = "__all__";
+/** Delay after closing a React Native Modal on iOS before presenting another modal or Share sheet. */
+const IOS_MODAL_DISMISS_MS = 350;
+
+const PLACEHOLDER_IMAGE_ATTACHMENT: AttachmentSummary = {
+  id: "artifact-image-placeholder",
+  name: "Image",
+  size: 0,
+  kind: "image",
+  mimeType: "image/png",
+  previewKind: "image",
+  previewUrl: null,
+};
+
+type ArtifactFilePreviewMode = "image" | "code" | null;
+
+function artifactFileAttachment(file: WorkspaceArtifactFile): AttachmentSummary {
+  const rawMime = file.mimeType.trim();
+  const inferredMime =
+    !rawMime || rawMime === "application/octet-stream"
+      ? /\.html?$/iu.test(file.name)
+        ? "text/html"
+        : attachmentMimeTypeForName(file.name)
+      : rawMime;
+  const mimeType = inferredMime || "application/octet-stream";
+  const isImage = mimeType.startsWith("image/") && mimeType !== "image/svg+xml";
+  const previewKind = isImage
+    ? "image"
+    : mimeType === "application/pdf"
+      ? "pdf"
+      : mimeType.startsWith("text/") ||
+          mimeType === "application/json" ||
+          mimeType === "message/rfc822" ||
+          /\.(md|markdown)$/iu.test(file.name)
+        ? "text"
+        : "none";
+  return {
+    id: file.id,
+    name: file.name,
+    size: file.size,
+    kind: isImage ? "image" : "file",
+    mimeType,
+    previewKind,
+    previewUrl: null,
+  };
+}
+
+function artifactFilePreviewMode(file: WorkspaceArtifactFile | undefined): ArtifactFilePreviewMode {
+  if (!file || file.size > MOBILE_ATTACHMENT_BYTES) return null;
+  const attachment = artifactFileAttachment(file);
+  if (isViewableImage(attachment)) return "image";
+  return attachmentPreviewKind(attachment) !== null ? "code" : null;
+}
+
+function waitForIosModalDismiss(): Promise<void> {
+  if (!isIOS) return Promise.resolve();
+  return new Promise((resolve) => {
+    setTimeout(resolve, IOS_MODAL_DISMISS_MS);
+  });
+}
 
 const ARTIFACT_KIND_LABEL = {
   website: "workspace.artifact.kind.website",
@@ -143,9 +220,14 @@ function useArtifactThumbnailUri(serverId: string, artifact: WorkspaceArtifactRe
  * Supports `initialTab` so `/business/between-agents` opens directly to Between agents.
  */
 export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: ArtifactsScreenTab }) {
-  const { t, format } = useText();
+  const { t, format, sourceText } = useText();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ serverId?: string; agentId?: string }>();
+  const params = useLocalSearchParams<{
+    serverId?: string;
+    agentId?: string;
+    channelId?: string;
+    artifactId?: string;
+  }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
   const servers = useMobileWorkspaceSelector((state) => state.servers);
@@ -153,6 +235,8 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
 
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
   const paramAgentId = Array.isArray(params.agentId) ? params.agentId[0] : params.agentId;
+  const paramChannelId = Array.isArray(params.channelId) ? params.channelId[0] : params.channelId;
+  const paramArtifactId = Array.isArray(params.artifactId) ? params.artifactId[0] : params.artifactId;
   const server = servers.find((item) => item.id === serverId);
   const online = Boolean(server && showsOnline(server));
   const forkHost = useIsForkHost(serverId);
@@ -163,15 +247,49 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
 
   const [tab, setTab] = useState<ArtifactsScreenTab>(initialTab);
-  const [selectedChannelId, setSelectedChannelId] = useState<string>(ALL_CHANNELS);
+  const [selectedChannelId, setSelectedChannelId] = useState<string>(() => paramChannelId || ALL_CHANNELS);
+  const [selectedKind, setSelectedKind] = useState<WorkspaceArtifactKind | typeof ALL_KINDS>(ALL_KINDS);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(() =>
+    initialTab === "artifacts" && paramAgentId ? paramAgentId : ALL_AGENTS,
+  );
   const [filterAgentId, setFilterAgentId] = useState<string | null>(() => paramAgentId || null);
   const [selectedArtifact, setSelectedArtifact] = useState<WorkspaceArtifactRecord | null>(null);
+  const [viewingImages, setViewingImages] = useState<{ pages: ImageViewerPage[]; index: number } | null>(null);
+  const [openingArtifactId, setOpeningArtifactId] = useState<string | null>(null);
+  const [sharingArtifact, setSharingArtifact] = useState(false);
   const [selectedPair, setSelectedPair] = useState<WorkspaceAgentPair | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
+  const mountedRef = useRef(true);
+  const openingRef = useRef(false);
+  const sharingRef = useRef(false);
+  const prevServerIdRef = useRef(serverId);
+  const prevSpaceIdRef = useRef(spaces.currentSpaceId);
+  const prevParamChannelIdRef = useRef(paramChannelId);
+  const handledArtifactParamRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     setFilterAgentId(paramAgentId || null);
-  }, [paramAgentId]);
+    if (initialTab === "artifacts") {
+      setSelectedAgentId(paramAgentId || ALL_AGENTS);
+    }
+  }, [initialTab, paramAgentId]);
+
+  useEffect(() => {
+    setSelectedChannelId(paramChannelId || ALL_CHANNELS);
+    if (paramChannelId && prevParamChannelIdRef.current !== paramChannelId) {
+      artifactsSeqRef.current += 1;
+      setArtifacts(null);
+    }
+    prevParamChannelIdRef.current = paramChannelId;
+  }, [paramChannelId]);
 
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
   const fgColor = String(foreground);
@@ -194,15 +312,28 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     const seq = ++artifactsSeqRef.current;
     setArtifactsError(null);
     try {
-      const result = await actions.channelsApi(serverId).workspaceArtifacts({ limit: 100 });
+      const api = actions.channelsApi(serverId);
+      const [allResult, scopedResult] = paramChannelId
+        ? await Promise.all([
+            api.workspaceArtifacts({ limit: 100 }),
+            api.workspaceArtifacts({ channelId: paramChannelId, limit: 100 }),
+          ])
+        : [await api.workspaceArtifacts({ limit: 100 }), null];
       if (seq !== artifactsSeqRef.current) return;
-      setArtifacts(result.artifacts);
+      if (!scopedResult) {
+        setArtifacts(allResult.artifacts);
+        return;
+      }
+      const byId = new Map<string, WorkspaceArtifactRecord>();
+      for (const item of allResult.artifacts) byId.set(item.id, item);
+      for (const item of scopedResult.artifacts) byId.set(item.id, item);
+      setArtifacts([...byId.values()].sort((left, right) => right.updatedAt - left.updatedAt));
     } catch {
       if (seq !== artifactsSeqRef.current) return;
       setArtifacts((prev) => prev ?? []);
       setArtifactsError(currentText().t("files.list.loadFailed"));
     }
-  }, [actions, available, serverId]);
+  }, [actions, available, paramChannelId, serverId]);
 
   // --- Between agents state ---
   const [pairs, setPairs] = useState<WorkspaceAgentPair[] | null>(null);
@@ -229,22 +360,30 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
 
   // Reset stale server-scoped lists and filters when switching servers.
   useEffect(() => {
-    void serverId;
+    if (prevServerIdRef.current === serverId) return;
+    prevServerIdRef.current = serverId;
     artifactsSeqRef.current += 1;
     pairsSeqRef.current += 1;
+    handledArtifactParamRef.current = null;
     setArtifacts(null);
     setArtifactsError(null);
     setPairs(null);
     setPairsError(null);
-    setSelectedChannelId(ALL_CHANNELS);
+    setSelectedChannelId(paramChannelId || ALL_CHANNELS);
+    setSelectedKind(ALL_KINDS);
+    setSelectedAgentId(ALL_AGENTS);
     setSelectedArtifact(null);
+    setViewingImages(null);
     setSelectedPair(null);
-  }, [serverId]);
+  }, [paramChannelId, serverId]);
 
-  // Reset channel filter when switching spaces so stale channels do not empty the gallery.
+  // Reset filters when switching spaces so stale channels or agents do not empty the gallery.
   useEffect(() => {
-    void spaces.currentSpaceId;
+    if (prevSpaceIdRef.current === spaces.currentSpaceId) return;
+    prevSpaceIdRef.current = spaces.currentSpaceId;
     setSelectedChannelId(ALL_CHANNELS);
+    setSelectedKind(ALL_KINDS);
+    setSelectedAgentId(ALL_AGENTS);
   }, [spaces.currentSpaceId]);
 
   // Reload pairs from the host when the agent filter changes.
@@ -264,6 +403,15 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     }
   }, [artifacts, available, loadArtifacts, loadPairs, pairs, tab]);
 
+  // Open an artifact requested via route params once loaded (e.g., non-previewable file from Today).
+  useEffect(() => {
+    if (!paramArtifactId || !artifacts || handledArtifactParamRef.current === paramArtifactId) return;
+    const match = artifacts.find((item) => item.id === paramArtifactId);
+    if (!match) return;
+    handledArtifactParamRef.current = paramArtifactId;
+    setSelectedArtifact(match);
+  }, [artifacts, paramArtifactId]);
+
   const onRefresh = useCallback(async () => {
     if (!available) return;
     setRefreshing(true);
@@ -278,14 +426,26 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     }
   }, [available, loadArtifacts, loadPairs, tab]);
 
+  const agentName = useCallback(
+    (id: string) => agentsById.get(id)?.name ?? t("mobile.workspace.needsYou.unknownAgent"),
+    [agentsById, t],
+  );
+
   const spaceArtifacts = useMemo(() => {
     if (!artifacts) return [];
     return artifacts.filter((artifact) => {
+      if (selectedChannelId !== ALL_CHANNELS && artifact.channelId === selectedChannelId) return true;
       if (artifact.channelId) return membership.channelInCurrent(artifact.channelId);
       if (artifact.agentId) return membership.agentInCurrent(artifact.agentId);
       return true;
     });
-  }, [artifacts, membership]);
+  }, [artifacts, membership, selectedChannelId]);
+
+  const kindOptions = useMemo(() => {
+    const present = new Set<WorkspaceArtifactKind>();
+    for (const artifact of spaceArtifacts) present.add(artifact.kind);
+    return WORKSPACE_ARTIFACT_KINDS.filter((kind) => present.has(kind) || selectedKind === kind);
+  }, [selectedKind, spaceArtifacts]);
 
   const channelOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -294,15 +454,47 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
       const channel = channelsById.get(artifact.channelId);
       if (channel) seen.set(artifact.channelId, channel.name);
     }
+    if (selectedChannelId !== ALL_CHANNELS && !seen.has(selectedChannelId)) {
+      const selected = channelsById.get(selectedChannelId);
+      if (selected) seen.set(selectedChannelId, selected.name);
+    }
     return [...seen.entries()]
       .map(([id, name]) => ({ id, name }))
       .sort((left, right) => left.name.localeCompare(right.name));
-  }, [channelsById, spaceArtifacts]);
+  }, [channelsById, selectedChannelId, spaceArtifacts]);
+
+  const agentOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const artifact of spaceArtifacts) {
+      if (!artifact.agentId || seen.has(artifact.agentId)) continue;
+      seen.set(artifact.agentId, agentName(artifact.agentId));
+    }
+    if (selectedAgentId !== ALL_AGENTS && !seen.has(selectedAgentId)) {
+      seen.set(selectedAgentId, agentName(selectedAgentId));
+    }
+    return [...seen.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }, [agentName, selectedAgentId, spaceArtifacts]);
+
+  const hasActiveFilters =
+    selectedChannelId !== ALL_CHANNELS || selectedKind !== ALL_KINDS || selectedAgentId !== ALL_AGENTS;
+
+  const clearArtifactFilters = useCallback(() => {
+    setSelectedChannelId(ALL_CHANNELS);
+    setSelectedKind(ALL_KINDS);
+    setSelectedAgentId(ALL_AGENTS);
+  }, []);
 
   const filteredArtifacts = useMemo(() => {
-    if (selectedChannelId === ALL_CHANNELS) return spaceArtifacts;
-    return spaceArtifacts.filter((artifact) => artifact.channelId === selectedChannelId);
-  }, [selectedChannelId, spaceArtifacts]);
+    if (!hasActiveFilters) return spaceArtifacts;
+    return spaceArtifacts.filter(
+      (artifact) =>
+        (selectedChannelId === ALL_CHANNELS || artifact.channelId === selectedChannelId) &&
+        (selectedKind === ALL_KINDS || artifact.kind === selectedKind) &&
+        (selectedAgentId === ALL_AGENTS || artifact.agentId === selectedAgentId),
+    );
+  }, [hasActiveFilters, selectedAgentId, selectedChannelId, selectedKind, spaceArtifacts]);
 
   const artifactRows = useMemo(() => {
     const rows: [WorkspaceArtifactRecord, WorkspaceArtifactRecord | null][] = [];
@@ -313,6 +505,167 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     }
     return rows;
   }, [filteredArtifacts]);
+
+  const resolveLocalArtifactFile = useCallback(
+    async (attachment: AttachmentSummary): Promise<string> => {
+      if (attachment.size > MOBILE_ATTACHMENT_BYTES) {
+        throw new Error(t("mobile.chat.attachment.tooLargeForMobile"));
+      }
+      const existing = mediaFile(serverId, attachment);
+      if (existing.exists && existing.size === attachment.size) return existing.uri;
+      const downloaded = await actions.downloadAttachment(serverId, attachment.id);
+      return writeMediaFileAsync(serverId, attachment, downloaded.base64);
+    },
+    [actions, serverId, t],
+  );
+
+  const openImageArtifact = useCallback(
+    async (artifact: WorkspaceArtifactRecord, options?: { fromModal?: boolean }) => {
+      if (!artifact.file) return;
+      const targetAttachment = artifactFileAttachment(artifact.file);
+      if (!isViewableImage(targetAttachment)) return;
+      const galleryImages = filteredArtifacts.flatMap((item) => {
+        if (!item.file) return [];
+        const candidate = artifactFileAttachment(item.file);
+        return isViewableImage(candidate) ? [candidate] : [];
+      });
+      const list = galleryImages.some((img) => img.id === targetAttachment.id) ? galleryImages : [targetAttachment];
+      const pages: ImageViewerPage[] = list.map((attachment) => ({
+        key: attachment.id,
+        attachment,
+        origin: null,
+        originRadius: 0,
+      }));
+      const index = Math.max(
+        0,
+        pages.findIndex((page) => page.key === targetAttachment.id),
+      );
+      if (options?.fromModal) {
+        setSelectedArtifact(null);
+        await waitForIosModalDismiss();
+        if (!mountedRef.current) return;
+      }
+      setViewingImages({ pages, index });
+    },
+    [filteredArtifacts],
+  );
+
+  const openCodeArtifact = useCallback(
+    async (artifact: WorkspaceArtifactRecord, options?: { fromModal?: boolean }) => {
+      if (!artifact.file || openingRef.current) return;
+      const attachment = artifactFileAttachment(artifact.file);
+      const kind = attachment.size > MOBILE_ATTACHMENT_BYTES ? null : attachmentPreviewKind(attachment);
+      if (!kind) return;
+      openingRef.current = true;
+      setOpeningArtifactId(artifact.id);
+      if (options?.fromModal) setSelectedArtifact(null);
+      const dismissDelay = options?.fromModal ? waitForIosModalDismiss() : Promise.resolve();
+      try {
+        const uri = await resolveLocalArtifactFile(attachment);
+        const entry: CodePreviewEntry = {
+          kind,
+          source: "",
+          file: { uri, name: attachment.name, mimeType: attachment.mimeType },
+        };
+        if (kind === "html") {
+          entry.source = await new File(uri).text();
+          entry.language = "html";
+        } else if (kind === "markdown" || kind === "text") {
+          const text = await new File(uri).text();
+          entry.source = text.slice(0, PREVIEW_TEXT_LIMIT);
+          entry.truncated = text.length > PREVIEW_TEXT_LIMIT;
+          entry.language = kind === "markdown" ? "markdown" : attachmentCodeLanguage(attachment.name);
+        }
+        await dismissDelay;
+        if (!mountedRef.current) return;
+        const previewId = storeCodePreview(entry);
+        router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+      } catch (error) {
+        await dismissDelay;
+        if (!mountedRef.current) return;
+        void haptics.notification("error");
+        showFailureAlert(
+          error,
+          "turn",
+          t("mobile.chat.attachment.openFailed"),
+          error instanceof Error ? sourceText(error.message) : t("mobile.chat.tryAgain"),
+        );
+      } finally {
+        openingRef.current = false;
+        if (mountedRef.current) {
+          setOpeningArtifactId((current) => (current === artifact.id ? null : current));
+        }
+      }
+    },
+    [resolveLocalArtifactFile, sourceText, t],
+  );
+
+  const openFilePreview = useCallback(
+    (artifact: WorkspaceArtifactRecord, options?: { fromModal?: boolean }) => {
+      const mode = artifactFilePreviewMode(artifact.file);
+      if (mode === "image") {
+        void openImageArtifact(artifact, options);
+        return true;
+      }
+      if (mode === "code") {
+        void openCodeArtifact(artifact, options);
+        return true;
+      }
+      return false;
+    },
+    [openCodeArtifact, openImageArtifact],
+  );
+
+  const handlePressArtifact = useCallback(
+    (artifact: WorkspaceArtifactRecord) => {
+      void haptics.impact("soft");
+      if (openFilePreview(artifact)) return;
+      setSelectedArtifact(artifact);
+    },
+    [openFilePreview],
+  );
+
+  const shareArtifactFromModal = useCallback(
+    async (artifact: WorkspaceArtifactRecord) => {
+      if (sharingRef.current) return;
+      void haptics.impact("soft");
+      setSelectedArtifact(null);
+      const dismissDelay = waitForIosModalDismiss();
+      if (artifact.url && !artifact.file) {
+        await dismissDelay;
+        if (!mountedRef.current) return;
+        try {
+          await Share.share({ message: artifact.url, url: artifact.url, title: artifact.title });
+        } catch {
+          // User cancelled or system share failed quietly.
+        }
+        return;
+      }
+      if (!artifact.file) return;
+      sharingRef.current = true;
+      setSharingArtifact(true);
+      try {
+        const attachment = artifactFileAttachment(artifact.file);
+        const [uri] = await Promise.all([resolveLocalArtifactFile(attachment), dismissDelay]);
+        if (!mountedRef.current) return;
+        await shareLocalAttachment({ uri, name: attachment.name, mimeType: attachment.mimeType });
+      } catch (error) {
+        await dismissDelay;
+        if (!mountedRef.current) return;
+        void haptics.notification("error");
+        showFailureAlert(
+          error,
+          "turn",
+          t("mobile.chat.attachment.openFailed"),
+          error instanceof Error ? sourceText(error.message) : t("mobile.chat.tryAgain"),
+        );
+      } finally {
+        sharingRef.current = false;
+        if (mountedRef.current) setSharingArtifact(false);
+      }
+    },
+    [resolveLocalArtifactFile, sourceText, t],
+  );
 
   const spacePairs = useMemo(() => {
     if (!pairs) return [];
@@ -330,11 +683,6 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
       { value: "between-agents" as const, label: t("workspace.view.agents") },
     ],
     [t],
-  );
-
-  const agentName = useCallback(
-    (id: string) => agentsById.get(id)?.name ?? t("mobile.workspace.needsYou.unknownAgent"),
-    [agentsById, t],
   );
 
   const unavailableMessage = !server
@@ -366,26 +714,55 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
           </View>
         ) : tab === "artifacts" ? (
           <View className="gap-4">
-            {channelOptions.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerClassName="flex-row items-center gap-2"
-              >
-                <FilterPill
-                  label={t("workspace.artifacts.any")}
-                  selected={selectedChannelId === ALL_CHANNELS}
-                  onPress={() => setSelectedChannelId(ALL_CHANNELS)}
-                />
-                {channelOptions.map((channel) => (
-                  <FilterPill
-                    key={channel.id}
-                    label={`#${channel.name}`}
-                    selected={selectedChannelId === channel.id}
-                    onPress={() => setSelectedChannelId(channel.id)}
+            {kindOptions.length > 0 || channelOptions.length > 0 || agentOptions.length > 0 || hasActiveFilters ? (
+              <View className="gap-2">
+                {kindOptions.length > 0 ? (
+                  <FilterRow
+                    label={t("workspace.artifacts.kind")}
+                    anyLabel={t("workspace.artifacts.any")}
+                    selectedId={selectedKind}
+                    allId={ALL_KINDS}
+                    options={kindOptions.map((kind) => ({ id: kind, label: t(ARTIFACT_KIND_LABEL[kind]) }))}
+                    onSelect={setSelectedKind}
                   />
-                ))}
-              </ScrollView>
+                ) : null}
+                {channelOptions.length > 0 ? (
+                  <FilterRow
+                    label={t("workspace.artifacts.channel")}
+                    anyLabel={t("workspace.artifacts.any")}
+                    selectedId={selectedChannelId}
+                    allId={ALL_CHANNELS}
+                    options={channelOptions.map((channel) => ({ id: channel.id, label: `#${channel.name}` }))}
+                    onSelect={setSelectedChannelId}
+                  />
+                ) : null}
+                {agentOptions.length > 0 ? (
+                  <FilterRow
+                    label={t("workspace.artifacts.agent")}
+                    anyLabel={t("workspace.artifacts.any")}
+                    selectedId={selectedAgentId}
+                    allId={ALL_AGENTS}
+                    options={agentOptions.map((agent) => ({ id: agent.id, label: agent.name }))}
+                    onSelect={setSelectedAgentId}
+                  />
+                ) : null}
+                {hasActiveFilters && filteredArtifacts.length > 0 ? (
+                  <View className="flex-row items-center justify-end px-1">
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void haptics.selection();
+                        clearArtifactFilters();
+                      }}
+                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                    >
+                      <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                        {t("workspace.artifacts.clear")}
+                      </Typography.Paragraph>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
             ) : null}
 
             {artifactsError ? (
@@ -396,17 +773,15 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
               <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
                 <LayoutDashboard size={28} color={mutedColor} strokeWidth={1.6} />
                 <Typography.Paragraph weight="semibold" align="center">
-                  {selectedChannelId !== ALL_CHANNELS
-                    ? t("workspace.artifacts.noMatch")
-                    : t("workspace.artifacts.emptyTitle")}
+                  {hasActiveFilters ? t("workspace.artifacts.noMatch") : t("workspace.artifacts.emptyTitle")}
                 </Typography.Paragraph>
-                {selectedChannelId !== ALL_CHANNELS ? (
+                {hasActiveFilters ? (
                   <Button
                     variant="secondary"
                     size="sm"
                     onPress={() => {
                       void haptics.selection();
-                      setSelectedChannelId(ALL_CHANNELS);
+                      clearArtifactFilters();
                     }}
                   >
                     <Button.Label>{t("workspace.artifacts.clear")}</Button.Label>
@@ -427,7 +802,9 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
                       agent={left.agentId ? agentsById.get(left.agentId) : undefined}
                       channelName={left.channelId ? channelsById.get(left.channelId)?.name : undefined}
                       online={online}
-                      onPress={() => {
+                      opening={openingArtifactId === left.id}
+                      onPress={() => handlePressArtifact(left)}
+                      onLongPress={() => {
                         void haptics.impact("soft");
                         setSelectedArtifact(left);
                       }}
@@ -439,7 +816,9 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
                         agent={right.agentId ? agentsById.get(right.agentId) : undefined}
                         channelName={right.channelId ? channelsById.get(right.channelId)?.name : undefined}
                         online={online}
-                        onPress={() => {
+                        opening={openingArtifactId === right.id}
+                        onPress={() => handlePressArtifact(right)}
+                        onLongPress={() => {
                           void haptics.impact("soft");
                           setSelectedArtifact(right);
                         }}
@@ -603,7 +982,24 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
           agent={selectedArtifact.agentId ? agentsById.get(selectedArtifact.agentId) : undefined}
           channelName={selectedArtifact.channelId ? channelsById.get(selectedArtifact.channelId)?.name : undefined}
           online={online}
+          previewMode={artifactFilePreviewMode(selectedArtifact.file)}
+          opening={openingArtifactId === selectedArtifact.id}
+          sharing={sharingArtifact}
+          onOpenPreview={() => {
+            void haptics.impact("soft");
+            openFilePreview(selectedArtifact, { fromModal: true });
+          }}
+          onShare={() => void shareArtifactFromModal(selectedArtifact)}
           onClose={() => setSelectedArtifact(null)}
+        />
+      ) : null}
+
+      {viewingImages ? (
+        <ArtifactImageViewer
+          serverId={serverId}
+          pages={viewingImages.pages}
+          initialIndex={viewingImages.index}
+          onDismissed={() => setViewingImages(null)}
         />
       ) : null}
 
@@ -616,6 +1012,43 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
         />
       ) : null}
     </View>
+  );
+}
+
+function FilterRow<T extends string>({
+  label,
+  anyLabel,
+  selectedId,
+  allId,
+  options,
+  onSelect,
+}: {
+  label: string;
+  anyLabel: string;
+  selectedId: T;
+  allId: T;
+  options: readonly { id: T; label: string }[];
+  onSelect: (id: T) => void;
+}) {
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerClassName="flex-row items-center gap-2"
+    >
+      <Typography.Paragraph weight="medium" className="pr-0.5 text-muted" style={typeScale.caption}>
+        {label}
+      </Typography.Paragraph>
+      <FilterPill label={anyLabel} selected={selectedId === allId} onPress={() => onSelect(allId)} />
+      {options.map((option) => (
+        <FilterPill
+          key={option.id}
+          label={option.label}
+          selected={selectedId === option.id}
+          onPress={() => onSelect(option.id)}
+        />
+      ))}
+    </ScrollView>
   );
 }
 
@@ -648,14 +1081,18 @@ function ArtifactGridCard({
   agent,
   channelName,
   online,
+  opening,
   onPress,
+  onLongPress,
 }: {
   serverId: string;
   artifact: WorkspaceArtifactRecord;
   agent: MobileAgent | undefined;
   channelName: string | undefined;
   online: boolean;
+  opening: boolean;
   onPress: () => void;
+  onLongPress: () => void;
 }) {
   const { t, format } = useText();
   const mutedColor = String(useThemeColor("muted"));
@@ -668,9 +1105,11 @@ function ArtifactGridCard({
         kind: t(ARTIFACT_KIND_LABEL[artifact.kind]),
         title: artifact.title,
       })}
+      disabled={opening}
       onPress={onPress}
+      onLongPress={onLongPress}
       className="flex-1 overflow-hidden rounded-grouped bg-grouped"
-      style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
+      style={({ pressed }) => ({ opacity: pressed || opening ? 0.72 : 1, borderCurve: "continuous" })}
     >
       <View className="h-28 w-full items-center justify-center bg-control">
         {thumbUri ? (
@@ -684,6 +1123,11 @@ function ArtifactGridCard({
         ) : (
           <ArtifactKindIcon kind={artifact.kind} size={28} color={mutedColor} />
         )}
+        {opening ? (
+          <View className="absolute inset-0 items-center justify-center bg-background/60">
+            <ActivityIndicator />
+          </View>
+        ) : null}
       </View>
       <View className="gap-1.5 p-3">
         <Typography.Paragraph weight="semibold" numberOfLines={2} style={typeScale.small}>
@@ -712,12 +1156,47 @@ function ArtifactGridCard({
   );
 }
 
+function ArtifactImageViewer({
+  serverId,
+  pages,
+  initialIndex,
+  onDismissed,
+}: {
+  serverId: string;
+  pages: ImageViewerPage[];
+  initialIndex: number;
+  onDismissed: () => void;
+}) {
+  const hiddenSource = useSharedValue<string | null>(null);
+  const [index, setIndex] = useState(initialIndex);
+  const page = pages[index] ?? pages[initialIndex];
+  const file = useAttachmentFile(serverId, page?.attachment ?? PLACEHOLDER_IMAGE_ATTACHMENT, Boolean(page));
+  return (
+    <ImageViewer
+      serverId={serverId}
+      pages={pages}
+      initialIndex={initialIndex}
+      hiddenSource={hiddenSource}
+      busy={file.busy}
+      onShare={file.share}
+      onSave={file.saveToPhotos}
+      onIndexChange={setIndex}
+      onDismissed={onDismissed}
+    />
+  );
+}
+
 function ArtifactPreviewModal({
   serverId,
   artifact,
   agent,
   channelName,
   online,
+  previewMode,
+  opening,
+  sharing,
+  onOpenPreview,
+  onShare,
   onClose,
 }: {
   serverId: string;
@@ -725,9 +1204,14 @@ function ArtifactPreviewModal({
   agent: MobileAgent | undefined;
   channelName: string | undefined;
   online: boolean;
+  previewMode: ArtifactFilePreviewMode;
+  opening: boolean;
+  sharing: boolean;
+  onOpenPreview: () => void;
+  onShare: () => void;
   onClose: () => void;
 }) {
-  const { t, format, sourceText } = useText();
+  const { t, format } = useText();
   const insets = useSafeAreaInsets();
   const actions = useMobileWorkspaceActions();
   const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
@@ -735,7 +1219,6 @@ function ArtifactPreviewModal({
   const mutedColor = String(muted);
   const accentFgColor = String(accentForeground);
   const thumbUri = useArtifactThumbnailUri(serverId, artifact, online);
-  const [sharing, setSharing] = useState(false);
 
   const openUrl = useCallback(() => {
     if (!artifact.url) return;
@@ -745,44 +1228,6 @@ function ArtifactPreviewModal({
       Alert.alert(text.t("mobile.chat.markdown.linkFailedTitle"), text.t("mobile.chat.markdown.linkFailedMessage"));
     });
   }, [artifact.url]);
-
-  const shareArtifact = useCallback(async () => {
-    if (sharing) return;
-    void haptics.impact("soft");
-    if (artifact.url && !artifact.file) {
-      try {
-        await Share.share({ message: artifact.url, url: artifact.url, title: artifact.title });
-      } catch {
-        // User cancelled or system share failed quietly.
-      }
-      return;
-    }
-    if (!artifact.file) return;
-    setSharing(true);
-    let tempFile: File | null = null;
-    try {
-      if (!(await Sharing.isAvailableAsync())) {
-        throw new Error(t("mobile.chat.attachment.sharingUnavailable"));
-      }
-      const downloaded = await actions.downloadAttachment(serverId, artifact.file.id);
-      const safeName = artifact.file.name.replace(/[/\\\p{Cc}]/gu, "_");
-      tempFile = new File(Paths.cache, `${Date.now()}-${safeName}`);
-      tempFile.writeSync(downloaded.base64, { encoding: "base64" });
-      await Sharing.shareAsync(tempFile.uri, {
-        mimeType: downloaded.mimeType,
-        dialogTitle: artifact.file.name,
-      });
-    } catch (error) {
-      void haptics.notification("error");
-      Alert.alert(
-        t("mobile.chat.attachment.openFailed"),
-        error instanceof Error ? sourceText(error.message) : t("mobile.chat.tryAgain"),
-      );
-    } finally {
-      if (tempFile?.exists) tempFile.delete();
-      setSharing(false);
-    }
-  }, [actions, artifact.file, artifact.title, artifact.url, serverId, sharing, sourceText, t]);
 
   const openSource = useCallback(() => {
     void haptics.impact("soft");
@@ -797,6 +1242,25 @@ function ArtifactPreviewModal({
       router.push({ pathname: "/chat/[agentId]", params: { agentId: artifact.agentId } });
     }
   }, [actions.spacesStore, artifact.agentId, artifact.channelId, onClose, serverId]);
+
+  const previewThumbnail = (
+    <View
+      className="h-52 w-full items-center justify-center overflow-hidden rounded-grouped bg-control"
+      style={{ borderCurve: "continuous" }}
+    >
+      {thumbUri ? (
+        <Image
+          source={thumbUri}
+          contentFit="contain"
+          transition={150}
+          accessibilityLabel={artifact.title}
+          style={{ width: "100%", height: "100%" }}
+        />
+      ) : (
+        <ArtifactKindIcon kind={artifact.kind} size={44} color={mutedColor} />
+      )}
+    </View>
+  );
 
   return (
     <Modal
@@ -819,22 +1283,19 @@ function ArtifactPreviewModal({
         </View>
 
         <ScrollView className="flex-1" contentContainerClassName="gap-4 p-4">
-          <View
-            className="h-52 w-full items-center justify-center overflow-hidden rounded-grouped bg-control"
-            style={{ borderCurve: "continuous" }}
-          >
-            {thumbUri ? (
-              <Image
-                source={thumbUri}
-                contentFit="contain"
-                transition={150}
-                accessibilityLabel={artifact.title}
-                style={{ width: "100%", height: "100%" }}
-              />
-            ) : (
-              <ArtifactKindIcon kind={artifact.kind} size={44} color={mutedColor} />
-            )}
-          </View>
+          {previewMode ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("mobile.chat.attachment.preview", { name: artifact.file?.name ?? artifact.title })}
+              disabled={opening}
+              onPress={onOpenPreview}
+              style={({ pressed }) => ({ opacity: pressed ? 0.78 : 1 })}
+            >
+              {previewThumbnail}
+            </Pressable>
+          ) : (
+            previewThumbnail
+          )}
 
           <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
             <Typography.Heading type="h4">{artifact.title}</Typography.Heading>
@@ -866,15 +1327,22 @@ function ArtifactPreviewModal({
           </View>
 
           <View className="gap-2.5">
+            {previewMode ? (
+              <Button variant="primary" isDisabled={opening} onPress={onOpenPreview}>
+                <Eye size={16} color={accentFgColor} strokeWidth={2} />
+                <Button.Label>{opening ? t("common.loading") : t("workspace.artifact.open")}</Button.Label>
+              </Button>
+            ) : null}
+
             {artifact.url ? (
-              <Button variant="primary" onPress={openUrl}>
-                <ExternalLink size={16} color={accentFgColor} strokeWidth={2} />
+              <Button variant={previewMode ? "secondary" : "primary"} onPress={openUrl}>
+                <ExternalLink size={16} color={previewMode ? fgColor : accentFgColor} strokeWidth={2} />
                 <Button.Label>{t("workspace.artifact.open")}</Button.Label>
               </Button>
             ) : null}
 
             {artifact.file || artifact.url ? (
-              <Button variant="secondary" isDisabled={sharing} onPress={() => void shareArtifact()}>
+              <Button variant="secondary" isDisabled={sharing} onPress={onShare}>
                 <Share2 size={16} color={fgColor} strokeWidth={2} />
                 <Button.Label>{sharing ? t("common.loading") : t("mobile.chat.preview.share")}</Button.Label>
               </Button>
@@ -916,10 +1384,12 @@ function AgentExchangeModal({
   const [messages, setMessages] = useState<WorkspaceAgentExchangeMessage[] | null>(null);
   const [hasOlder, setHasOlder] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failedBefore, setFailedBefore] = useState<number | undefined>(undefined);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollToEndPendingRef = useRef(true);
+  const exchangeSeqRef = useRef(0);
 
   const agentName = useCallback(
     (id: string) => agentsById.get(id)?.name ?? t("mobile.workspace.needsYou.unknownAgent"),
@@ -937,9 +1407,11 @@ function AgentExchangeModal({
   );
 
   const loadExchange = useCallback(
-    async (before?: number) => {
-      if (before !== undefined) scrollToEndPendingRef.current = false;
-      setLoading(true);
+    async (before?: number, options?: { preserveExisting?: boolean }) => {
+      const seq = ++exchangeSeqRef.current;
+      const preserveExisting = Boolean(options?.preserveExisting);
+      if (before !== undefined || preserveExisting) scrollToEndPendingRef.current = false;
+      if (!preserveExisting) setLoading(true);
       setError(null);
       setFailedBefore(undefined);
       try {
@@ -947,14 +1419,32 @@ function AgentExchangeModal({
           agentIds: [pair.agentIds[0], pair.agentIds[1]],
           ...(before === undefined ? {} : { before }),
         });
-        setMessages((current) => (before === undefined ? result.messages : [...result.messages, ...(current ?? [])]));
-        setHasOlder(result.hasOlder);
+        if (seq !== exchangeSeqRef.current) return;
+        setMessages((current) => {
+          if (before !== undefined) {
+            const existing = current ?? [];
+            const seen = new Set(existing.map((item) => item.id));
+            return [...result.messages.filter((item) => !seen.has(item.id)), ...existing];
+          }
+          if (preserveExisting && current && current.length > 0) {
+            const byId = new Map(current.map((item) => [item.id, item]));
+            for (const item of result.messages) byId.set(item.id, item);
+            return [...byId.values()].sort((left, right) => left.createdAt - right.createdAt);
+          }
+          return result.messages;
+        });
+        if (before !== undefined || !preserveExisting) {
+          setHasOlder(result.hasOlder);
+        }
       } catch {
+        if (seq !== exchangeSeqRef.current) return;
         setError(currentText().t("workspace.agentTalk.loadFailed"));
         setFailedBefore(before);
-        if (before === undefined) setMessages([]);
+        if (before === undefined && !preserveExisting) setMessages([]);
       } finally {
-        setLoading(false);
+        if (seq === exchangeSeqRef.current && !preserveExisting) {
+          setLoading(false);
+        }
       }
     },
     [actions, pair.agentIds, serverId],
@@ -965,10 +1455,21 @@ function AgentExchangeModal({
     void loadExchange();
   }, [loadExchange]);
 
+  const onRefresh = useCallback(async () => {
+    if (refreshing || loading) return;
+    setRefreshing(true);
+    try {
+      await loadExchange(undefined, { preserveExisting: true });
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadExchange, loading, refreshing]);
+
   const title = t("workspace.agentTalk.pair", {
     first: agentName(pair.agentIds[0]),
     second: agentName(pair.agentIds[1]),
   });
+  const shownCount = Math.max(pair.count, messages?.length ?? 0);
 
   return (
     <Modal
@@ -987,7 +1488,7 @@ function AgentExchangeModal({
               {title}
             </Typography.Heading>
             <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-              {t("workspace.agentTalk.count", { count: pair.count })}
+              {t("workspace.agentTalk.count", { count: shownCount })}
             </Typography.Paragraph>
           </View>
           <Button variant="ghost" size="sm" isIconOnly accessibilityLabel={t("common.close")} onPress={onClose}>
@@ -999,6 +1500,7 @@ function AgentExchangeModal({
           ref={scrollRef}
           className="flex-1"
           contentContainerClassName="gap-3 p-4"
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
           onContentSizeChange={() => {
             if (scrollToEndPendingRef.current && messages && messages.length > 0) {
               scrollToEndPendingRef.current = false;

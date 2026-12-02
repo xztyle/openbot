@@ -1,13 +1,22 @@
 import {
   canAdministerServer,
+  LOOP_FIELD_TYPES,
+  LOOP_GATE_KINDS,
+  LOOP_LIMITS,
+  LOOP_METRIC_OPS,
+  LOOP_OUTCOMES,
   type Loop,
   type LoopDecision,
+  type LoopDefinition,
   type LoopEvent,
   type LoopExperiment,
   type LoopExperimentStatus,
   type LoopField,
+  type LoopFieldType,
   type LoopGateKind,
   type LoopItem,
+  type LoopMetricOp,
+  type LoopMetricRule,
   type LoopOutcome,
   type LoopStage,
   type LoopValue,
@@ -24,6 +33,8 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
 import Check from "lucide-react-native/icons/check";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleDollarSign from "lucide-react-native/icons/circle-dollar-sign";
@@ -33,6 +44,7 @@ import Globe from "lucide-react-native/icons/globe";
 import ListChecks from "lucide-react-native/icons/list-checks";
 import Lock from "lucide-react-native/icons/lock";
 import MessageSquare from "lucide-react-native/icons/message-square";
+import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Trash2 from "lucide-react-native/icons/trash";
@@ -44,7 +56,7 @@ import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
-import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
@@ -131,11 +143,202 @@ function GateGlyph({ kind, color, size = 14 }: { kind: LoopGateKind; color: stri
   return <Lock size={size} color={color} strokeWidth={2} />;
 }
 
+const MOTION_PROJECT_PATTERN = /^[A-Za-z0-9_-]{1,40}$/u;
+
+function blankLoopDefinition(t: ReturnType<typeof useText>["t"]): LoopDefinition {
+  return {
+    name: "",
+    fields: [],
+    stages: [
+      { id: "start", name: t("workspace.loops.editor.startStage") },
+      { id: "done", name: t("workspace.loops.editor.doneStage"), outcome: "done" },
+    ],
+  };
+}
+
+function cloneLoopStages(stages: readonly LoopStage[]): LoopStage[] {
+  return stages.map((stage) => ({
+    ...stage,
+    ...(stage.next ? { next: [...stage.next] } : {}),
+    ...(stage.checklist ? { checklist: [...stage.checklist] } : {}),
+    ...(stage.exitMetrics ? { exitMetrics: stage.exitMetrics.map((rule) => ({ ...rule })) } : {}),
+    ...(stage.gate ? { gate: { ...stage.gate } } : {}),
+    ...(stage.onEnter
+      ? {
+          onEnter: {
+            ...stage.onEnter,
+            ...(stage.onEnter.ticket ? { ticket: { ...stage.onEnter.ticket } } : {}),
+            ...(stage.onEnter.routine ? { routine: { ...stage.onEnter.routine } } : {}),
+          },
+        }
+      : {}),
+  }));
+}
+
+function makeStageSlug(name: string, taken: ReadonlySet<string>): string {
+  const base =
+    name
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/gu, "")
+      .replace(/[^a-z0-9]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 32) || "stage";
+  const prefix = /^[a-z0-9]/u.test(base) ? base : `s-${base}`;
+  let candidate = prefix.slice(0, LOOP_LIMITS.stageId);
+  for (let index = 2; taken.has(candidate); index += 1) {
+    const suffix = `-${index}`;
+    candidate = `${prefix.slice(0, LOOP_LIMITS.stageId - suffix.length)}${suffix}`;
+  }
+  return candidate;
+}
+
+function formatLoopFields(fields: readonly LoopField[]): string {
+  return fields
+    .map((field) => [field.key, field.label, field.type, field.card ? "card" : ""].filter(Boolean).join(" | "))
+    .join("\n");
+}
+
+function parseLoopFields(text: string): LoopField[] {
+  const taken = new Set<string>();
+  return text
+    .split("\n")
+    .map((line) => line.split("|").map((part) => part.trim()))
+    .filter((parts) => Boolean(parts[0]))
+    .slice(0, LOOP_LIMITS.fields)
+    .map(([key = "", label, type, card]) => {
+      const base =
+        key
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/gu, "_")
+          .replace(/^[^a-z]+/u, "")
+          .slice(0, LOOP_LIMITS.fieldKey) || "field";
+      let cleanKey = base;
+      for (let index = 2; taken.has(cleanKey); index += 1) {
+        const suffix = `_${index}`;
+        cleanKey = `${base.slice(0, LOOP_LIMITS.fieldKey - suffix.length)}${suffix}`;
+      }
+      taken.add(cleanKey);
+      const fieldType: LoopFieldType = LOOP_FIELD_TYPES.find((candidate) => candidate === type) ?? "text";
+      return {
+        key: cleanKey,
+        label: (label || key).slice(0, LOOP_LIMITS.label),
+        type: fieldType,
+        ...(card === "card" ? { card: true } : {}),
+      };
+    });
+}
+
+function formatMetricRules(rules: readonly LoopMetricRule[] | undefined): string {
+  return (rules ?? []).map((rule) => `${rule.field} ${rule.op} ${rule.value}`).join("\n");
+}
+
+function parseMetricRule(line: string): LoopMetricRule | null {
+  const match = /^\s*([a-z][a-z0-9_]*)\s*(>=|<=|>|<)\s*(-?[0-9.]+)\s*$/u.exec(line);
+  const op = LOOP_METRIC_OPS.find((candidate) => candidate === match?.[2]);
+  const value = Number(match?.[3]);
+  return match?.[1] && op && Number.isFinite(value) ? { field: match[1], op: op satisfies LoopMetricOp, value } : null;
+}
+
+function parseMetricRules(text: string): LoopMetricRule[] {
+  return text
+    .split("\n")
+    .flatMap((line) => {
+      const rule = parseMetricRule(line);
+      return rule ? [rule] : [];
+    })
+    .slice(0, LOOP_LIMITS.metrics);
+}
+
+function findWrongMetricLines(text: string, fields: readonly LoopField[]): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      const rule = parseMetricRule(line);
+      return !rule || !fields.some((field) => field.key === rule.field);
+    });
+}
+
+function parseChecklistLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, LOOP_LIMITS.checklist);
+}
+
+function normalizeLoopDefinition(
+  name: string,
+  description: string,
+  motionProject: string,
+  stages: readonly LoopStage[],
+  fields: readonly LoopField[],
+): LoopDefinition {
+  const fieldKeys = new Set(fields.map((field) => field.key));
+  const stageIds = new Set(stages.map((stage) => stage.id));
+  const cleanStages: LoopStage[] = stages.map((stage) => {
+    const nextIds = stage.next?.filter((id) => id !== stage.id && stageIds.has(id));
+    const checklist = stage.checklist?.map((entry) => entry.trim()).filter(Boolean);
+    const exitMetrics = stage.exitMetrics?.filter((rule) => fieldKeys.has(rule.field));
+    const gateNote = stage.gate?.note?.trim();
+    const amountField =
+      stage.gate?.kind === "money" && stage.gate.amountField && fieldKeys.has(stage.gate.amountField)
+        ? stage.gate.amountField
+        : undefined;
+    const ticketTitle = stage.onEnter?.ticket?.title.trim();
+    const ticketBody = stage.onEnter?.ticket?.body?.trim();
+    const notifyOwner = stage.onEnter?.notifyOwner === true;
+    const routine = stage.onEnter?.routine;
+    const onEnter =
+      notifyOwner || ticketTitle || routine
+        ? {
+            ...(notifyOwner ? { notifyOwner: true } : {}),
+            ...(ticketTitle ? { ticket: { title: ticketTitle, ...(ticketBody ? { body: ticketBody } : {}) } } : {}),
+            ...(routine ? { routine } : {}),
+          }
+        : undefined;
+
+    return {
+      id: stage.id,
+      name: stage.name.trim(),
+      ...(stage.description?.trim() ? { description: stage.description.trim() } : {}),
+      ...(stage.ownerAgentId ? { ownerAgentId: stage.ownerAgentId } : {}),
+      ...(stage.ownerRole?.trim() ? { ownerRole: stage.ownerRole.trim() } : {}),
+      ...(stage.outcome ? { outcome: stage.outcome } : {}),
+      ...(nextIds && nextIds.length > 0 ? { next: nextIds } : {}),
+      ...(checklist && checklist.length > 0 ? { checklist } : {}),
+      ...(exitMetrics && exitMetrics.length > 0 ? { exitMetrics } : {}),
+      ...(stage.gate
+        ? {
+            gate: {
+              kind: stage.gate.kind,
+              ...(gateNote ? { note: gateNote } : {}),
+              ...(amountField ? { amountField } : {}),
+            },
+          }
+        : {}),
+      ...(stage.slaDays !== undefined && stage.slaDays > 0 ? { slaDays: stage.slaDays } : {}),
+      ...(onEnter ? { onEnter } : {}),
+    };
+  });
+
+  const cleanMotion = motionProject.trim();
+  return {
+    name: name.trim(),
+    ...(description.trim() ? { description: description.trim() } : {}),
+    ...(cleanMotion ? { motionProject: cleanMotion } : {}),
+    stages: cleanStages,
+    fields: [...fields],
+  };
+}
+
 /**
  * Loops screen (`/business/loops`): space-scoped pipelines with a one-stage-at-a-time phone board,
  * inline loop decisions, item detail modal (fields, checklist, move + force-move with note,
- * experiments, history), add-item modal, create-from-template modal, and read-only rules summary
- * with "Ask the lead".
+ * experiments, history), add-item modal, create-from-template / start-blank flow, and full loop
+ * CRUD editor (stages, gates, owners, checklist, fields, and delete).
  */
 export function LoopsScreen() {
   const { t, format, errorMessage } = useText();
@@ -175,6 +378,9 @@ export function LoopsScreen() {
   // Create from template modal
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [templateError, setTemplateError] = useState<string | null>(null);
+  // Loop CRUD editor modal
+  const [loopEditorMode, setLoopEditorMode] = useState<"closed" | "new" | "edit">("closed");
+  const [loopEditorError, setLoopEditorError] = useState<string | null>(null);
   // Add item modal
   const [addItemOpen, setAddItemOpen] = useState(false);
   const [newItemTitle, setNewItemTitle] = useState("");
@@ -262,6 +468,8 @@ export function LoopsScreen() {
     setBoard(null);
     setSelectedItemId(null);
     setSelectedStageId(null);
+    setLoopEditorMode("closed");
+    setLoopEditorError(null);
     setLoadError(null);
     setUnsupported(false);
     setActionError(null);
@@ -309,8 +517,18 @@ export function LoopsScreen() {
         } else {
           setBlockedTargetStageId(null);
         }
-        if (action.kind === "decide") {
+        if (
+          action.kind === "decide" ||
+          action.kind === "create-loop" ||
+          action.kind === "update-loop" ||
+          action.kind === "delete-loop" ||
+          action.kind === "move-item" ||
+          action.kind === "remove-item"
+        ) {
           void refreshDecisionQueue(serverId);
+        }
+        if (action.kind === "create-loop" || action.kind === "update-loop" || action.kind === "delete-loop") {
+          void loadBoard();
         }
         return result;
       } catch (caught: unknown) {
@@ -402,6 +620,72 @@ export function LoopsScreen() {
       }
     },
     [board, closeItemDetail, runAction],
+  );
+
+  const openNewBlankLoop = useCallback(() => {
+    void haptics.impact("soft");
+    setTemplateError(null);
+    setTemplateModalOpen(false);
+    setLoopEditorError(null);
+    setLoopEditorMode("new");
+  }, []);
+
+  const openEditLoop = useCallback(() => {
+    if (!activeLoop) return;
+    void haptics.impact("soft");
+    setLoopEditorError(null);
+    setLoopEditorMode("edit");
+  }, [activeLoop]);
+
+  const closeLoopEditor = useCallback(() => {
+    if (busy) return;
+    setLoopEditorMode("closed");
+    setLoopEditorError(null);
+  }, [busy]);
+
+  const saveLoopDefinition = useCallback(
+    async (definition: LoopDefinition) => {
+      if (busy) return;
+      setLoopEditorError(null);
+      if (loopEditorMode === "new") {
+        const spaceId = board?.spaceId ?? currentSpaceId;
+        const result = await runAction({ kind: "create-loop", spaceId, definition }, setLoopEditorError);
+        if (!result) return;
+        void haptics.notification("success");
+        setLoopEditorMode("closed");
+        setLoopEditorError(null);
+        closeItemDetail();
+        if (result.createdId) {
+          setSelectedLoopId(result.createdId);
+          setSelectedStageId(null);
+        }
+        return;
+      }
+      if (loopEditorMode === "edit" && activeLoop) {
+        const result = await runAction({ kind: "update-loop", loopId: activeLoop.id, definition }, setLoopEditorError);
+        if (!result) return;
+        void haptics.notification("success");
+        setLoopEditorMode("closed");
+        setLoopEditorError(null);
+      }
+    },
+    [activeLoop, board?.spaceId, busy, closeItemDetail, currentSpaceId, loopEditorMode, runAction],
+  );
+
+  const deleteLoop = useCallback(
+    async (loopId: string) => {
+      if (busy) return;
+      setLoopEditorError(null);
+      const result = await runAction({ kind: "delete-loop", loopId }, setLoopEditorError);
+      if (!result) return;
+      void haptics.notification("success");
+      setLoopEditorMode("closed");
+      setLoopEditorError(null);
+      closeItemDetail();
+      setSelectedStageId(null);
+      setSelectedLoopId(result.loops[0]?.id ?? null);
+    },
+    [busy, closeItemDetail, runAction],
   );
 
   const submitAddItem = useCallback(async () => {
@@ -849,7 +1133,7 @@ export function LoopsScreen() {
               ) : null}
             </View>
 
-            {/* Read-only Loop Rules & Definition Summary (NO loop syntax editor on phone) */}
+            {/* Loop Rules & Settings Summary */}
             <SettingsSection title={t("workspace.loops.editor.stages")}>
               <SettingsRow
                 disclosure={false}
@@ -893,6 +1177,15 @@ export function LoopsScreen() {
                     );
                   })
                 : null}
+              {canEdit ? (
+                <SettingsRow
+                  leading={<Pencil size={17} color={muted} strokeWidth={1.8} />}
+                  disabled={busy}
+                  onPress={openEditLoop}
+                >
+                  <Typography.Paragraph className="text-accent-text">{t("workspace.loops.edit")}</Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
               {leadAgent ? (
                 <SettingsRow
                   leading={<MessageSquare size={17} color={muted} strokeWidth={1.8} />}
@@ -1057,19 +1350,25 @@ export function LoopsScreen() {
               {t("workspace.loops.newHint")}
             </Typography.Paragraph>
 
-            {leadAgent ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onPress={() => {
-                  setTemplateModalOpen(false);
-                  openAgentChat(leadAgent.id);
-                }}
-              >
-                <MessageSquare size={15} color={fgColor} strokeWidth={2} />
-                <Button.Label>{t("workspace.loops.askLead")}</Button.Label>
+            <View className="flex-row flex-wrap gap-2">
+              <Button variant="primary" size="sm" isDisabled={busy} onPress={openNewBlankLoop}>
+                <Plus size={15} color={accentFgColor} strokeWidth={2} />
+                <Button.Label>{t("workspace.loops.blank")}</Button.Label>
               </Button>
-            ) : null}
+              {leadAgent ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => {
+                    setTemplateModalOpen(false);
+                    openAgentChat(leadAgent.id);
+                  }}
+                >
+                  <MessageSquare size={15} color={fgColor} strokeWidth={2} />
+                  <Button.Label>{t("workspace.loops.askLead")}</Button.Label>
+                </Button>
+              ) : null}
+            </View>
 
             {(board?.templates ?? []).length === 0 ? (
               <View className="rounded-grouped bg-grouped px-4 py-5">
@@ -1103,6 +1402,42 @@ export function LoopsScreen() {
             )}
           </ScrollView>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Loop Create / Edit Modal */}
+      <Modal
+        visible={loopEditorMode !== "closed" && (loopEditorMode === "new" || activeLoop !== null)}
+        animationType="slide"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+        onRequestClose={closeLoopEditor}
+      >
+        {loopEditorMode !== "closed" && (loopEditorMode === "new" || activeLoop !== null) ? (
+          <LoopEditorModal
+            key={loopEditorMode === "new" ? "new" : (activeLoop?.id ?? "edit")}
+            loop={loopEditorMode === "edit" ? activeLoop : null}
+            spaceAgents={spaceAgents}
+            agentsById={agentsById}
+            busy={busy}
+            dark={isDarkTheme(theme)}
+            error={loopEditorError}
+            foregroundColor={fgColor}
+            backgroundColor={bgColor}
+            mutedColor={muted}
+            warningColor={warning}
+            dangerTextColor={dangerTextColor}
+            accentForegroundColor={accentFgColor}
+            onClearError={() => setLoopEditorError(null)}
+            onSave={(definition) => void saveLoopDefinition(definition)}
+            onDelete={
+              loopEditorMode === "edit" && activeLoop
+                ? () => {
+                    void deleteLoop(activeLoop.id);
+                  }
+                : undefined
+            }
+            onClose={closeLoopEditor}
+          />
+        ) : null}
       </Modal>
     </View>
   );
@@ -1779,6 +2114,698 @@ function LoopItemDetailModal({
             >
               <Typography.Paragraph className="text-danger-text">
                 {t("workspace.loops.removeItem")}
+              </Typography.Paragraph>
+            </SettingsRow>
+          </SettingsSection>
+        ) : null}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function LoopEditorModal({
+  loop,
+  spaceAgents,
+  agentsById,
+  busy,
+  dark,
+  error,
+  foregroundColor,
+  backgroundColor,
+  mutedColor,
+  warningColor,
+  dangerTextColor,
+  accentForegroundColor,
+  onClearError,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  loop: Loop | null;
+  spaceAgents: readonly MobileAgent[];
+  agentsById: ReadonlyMap<string, MobileAgent>;
+  busy: boolean;
+  dark: boolean;
+  error: string | null;
+  foregroundColor: string;
+  backgroundColor: string;
+  mutedColor: string;
+  warningColor: string;
+  dangerTextColor: string;
+  accentForegroundColor: string;
+  onClearError: () => void;
+  onSave: (definition: LoopDefinition) => void;
+  onDelete?: (() => void) | undefined;
+  onClose: () => void;
+}) {
+  const { t } = useText();
+  const insets = useSafeAreaInsets();
+  const initial = useMemo(() => loop ?? blankLoopDefinition(t), [loop, t]);
+
+  const [name, setName] = useState(initial.name);
+  const [description, setDescription] = useState(initial.description ?? "");
+  const [motionProject, setMotionProject] = useState(initial.motionProject ?? "");
+  const [stages, setStages] = useState<LoopStage[]>(() => cloneLoopStages(initial.stages));
+  const [fieldsText, setFieldsText] = useState(() => formatLoopFields(initial.fields));
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [checklists, setChecklists] = useState<Record<string, string>>({});
+  const [metrics, setMetrics] = useState<Record<string, string>>({});
+
+  const parsedFields = useMemo(() => parseLoopFields(fieldsText), [fieldsText]);
+  const draft = useMemo(
+    () => normalizeLoopDefinition(name, description, motionProject, stages, parsedFields),
+    [description, motionProject, name, parsedFields, stages],
+  );
+  const [baseline] = useState(() =>
+    JSON.stringify(
+      normalizeLoopDefinition(
+        initial.name,
+        initial.description ?? "",
+        initial.motionProject ?? "",
+        cloneLoopStages(initial.stages),
+        initial.fields,
+      ),
+    ),
+  );
+
+  const currentStage = stages[selectedIndex] ?? stages[0];
+  const stageMetricsText = (entry: LoopStage) => metrics[entry.id] ?? formatMetricRules(entry.exitMetrics);
+  const wrongMetricLines = (entry: LoopStage) => findWrongMetricLines(stageMetricsText(entry), parsedFields);
+  const hasWrongMetrics = stages.some((entry) => wrongMetricLines(entry).length > 0);
+  const isDirty = JSON.stringify(draft) !== baseline || hasWrongMetrics;
+
+  const trimmedMotion = motionProject.trim();
+  const motionValid = trimmedMotion === "" || MOTION_PROJECT_PATTERN.test(trimmedMotion);
+  const canSave =
+    !busy &&
+    name.trim() !== "" &&
+    stages.length > 0 &&
+    stages.every((entry) => entry.name.trim() !== "") &&
+    !stages.every((entry) => Boolean(entry.outcome)) &&
+    !hasWrongMetrics &&
+    motionValid;
+
+  const requestClose = () => {
+    if (busy) return;
+    if (!isDirty) {
+      onClose();
+      return;
+    }
+    Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
+      { text: t("common.unsaved.keepEditing"), style: "cancel" },
+      { text: t("common.unsaved.discard"), style: "destructive", onPress: onClose },
+    ]);
+  };
+
+  const updateStage = (patch: Partial<LoopStage>, remove: (keyof LoopStage)[] = []) => {
+    onClearError();
+    setStages((current) =>
+      current.map((entry, index) => {
+        if (index !== selectedIndex) return entry;
+        const next: LoopStage = { ...entry, ...patch };
+        for (const key of remove) delete next[key];
+        return next;
+      }),
+    );
+  };
+
+  const addStage = () => {
+    if (stages.length >= LOOP_LIMITS.stages) return;
+    void haptics.impact("soft");
+    onClearError();
+    const taken = new Set(stages.map((entry) => entry.id));
+    const firstEnd = stages.findIndex((entry) => Boolean(entry.outcome));
+    const insertAt = firstEnd === -1 ? stages.length : firstEnd;
+    const defaultName = t("workspace.loops.editor.newStage");
+    const created: LoopStage = { id: makeStageSlug(defaultName, taken), name: defaultName };
+    setStages((current) => [...current.slice(0, insertAt), created, ...current.slice(insertAt)]);
+    setSelectedIndex(insertAt);
+  };
+
+  const moveStage = (offset: -1 | 1) => {
+    const target = selectedIndex + offset;
+    if (target < 0 || target >= stages.length) return;
+    void haptics.selection();
+    onClearError();
+    setStages((current) => {
+      const copy = [...current];
+      const [moved] = copy.splice(selectedIndex, 1);
+      if (moved) copy.splice(target, 0, moved);
+      return copy;
+    });
+    setSelectedIndex(target);
+  };
+
+  const removeStage = () => {
+    if (!currentStage || stages.length <= 1) return;
+    void haptics.impact("medium");
+    onClearError();
+    const removedId = currentStage.id;
+    setStages((current) =>
+      current
+        .filter((_, index) => index !== selectedIndex)
+        .map((entry) => {
+          if (!entry.next) return entry;
+          const remaining = entry.next.filter((id) => id !== removedId);
+          if (remaining.length > 0) return { ...entry, next: remaining };
+          const { next: _removed, ...rest } = entry;
+          return rest;
+        }),
+    );
+    setSelectedIndex(Math.max(0, selectedIndex - 1));
+  };
+
+  const confirmDeleteLoop = () => {
+    if (!loop || !onDelete || busy) return;
+    void haptics.notification("warning");
+    Alert.alert(t("workspace.loops.editor.delete"), loop.name, [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("common.delete"), style: "destructive", onPress: onDelete },
+    ]);
+  };
+
+  const ownerOptions = useMemo(() => {
+    const list: { value: string; label: string }[] = [{ value: NONE_OWNER, label: t("workspace.loops.noOwner") }];
+    const included = new Set<string>();
+    for (const agent of spaceAgents) {
+      included.add(agent.id);
+      list.push({ value: agent.id, label: agent.name });
+    }
+    const assignedId = currentStage?.ownerAgentId;
+    if (assignedId && !included.has(assignedId)) {
+      const assigned = agentsById.get(assignedId);
+      list.push({ value: assignedId, label: assigned?.name ?? assignedId });
+    }
+    return list;
+  }, [agentsById, currentStage?.ownerAgentId, spaceAgents, t]);
+
+  const gateOptions = useMemo(
+    () => [
+      { value: NONE_OWNER, label: t("workspace.loops.editor.noGate") },
+      ...LOOP_GATE_KINDS.map((kind) => ({ value: kind, label: t(GATE_LABEL[kind]) })),
+    ],
+    [t],
+  );
+
+  const outcomeOptions = useMemo(
+    () => [
+      { value: NONE_OWNER, label: t("workspace.loops.editor.notEnd") },
+      ...LOOP_OUTCOMES.map((outcome) => ({ value: outcome, label: t(OUTCOME_LABEL[outcome]) })),
+    ],
+    [t],
+  );
+
+  const amountFieldOptions = useMemo(
+    () => [
+      { value: NONE_OWNER, label: "—" },
+      ...parsedFields
+        .filter((field) => field.type === "money" || field.type === "number")
+        .map((field) => ({ value: field.key, label: field.label })),
+    ],
+    [parsedFields],
+  );
+
+  return (
+    <KeyboardAvoidingView
+      behavior={isIOS ? "padding" : "height"}
+      className="flex-1 bg-sheet"
+      style={{ paddingTop: isIOS ? 0 : insets.top }}
+    >
+      <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+        <Button variant="ghost" size="sm" isDisabled={busy} onPress={requestClose}>
+          <Button.Label>{t("common.cancel")}</Button.Label>
+        </Button>
+        <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+          {loop ? t("workspace.loops.edit") : t("workspace.loops.new")}
+        </Typography.Paragraph>
+        <Button
+          variant="primary"
+          size="sm"
+          isDisabled={!canSave}
+          onPress={() => {
+            void haptics.impact("medium");
+            onSave(draft);
+          }}
+        >
+          <Button.Label>{busy ? t("common.saving") : t("workspace.loops.save")}</Button.Label>
+        </Button>
+      </View>
+
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="gap-5 px-4 py-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+      >
+        {error ? (
+          <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
+            {error}
+          </Typography.Paragraph>
+        ) : null}
+
+        {/* Loop name & description */}
+        <View className="gap-3">
+          <SheetFormField
+            label={t("workspace.loops.editor.name")}
+            isRequired
+            value={name}
+            editable={!busy}
+            autoFocus={!loop}
+            maxLength={LOOP_LIMITS.name}
+            onChangeText={(value) => {
+              setName(value);
+              onClearError();
+            }}
+          />
+          <SheetFormField
+            label={t("workspace.loops.editor.description")}
+            multiline
+            value={description}
+            editable={!busy}
+            maxLength={LOOP_LIMITS.description}
+            onChangeText={(value) => {
+              setDescription(value);
+              onClearError();
+            }}
+          />
+        </View>
+
+        {/* Stages strip */}
+        <View className="gap-3">
+          <View className="flex-row items-center justify-between px-1">
+            <Typography.Heading type="h4">{t("workspace.loops.editor.stages")}</Typography.Heading>
+            <Button
+              size="sm"
+              variant="secondary"
+              isDisabled={busy || stages.length >= LOOP_LIMITS.stages}
+              onPress={addStage}
+            >
+              <Plus size={14} color={foregroundColor} strokeWidth={2} />
+              <Button.Label>{t("workspace.loops.editor.addStage")}</Button.Label>
+            </Button>
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="flex-row gap-2">
+            {stages.map((entry, index) => {
+              const selected = index === selectedIndex;
+              return (
+                <Pressable
+                  key={entry.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected }}
+                  onPress={() => {
+                    void haptics.selection();
+                    setSelectedIndex(index);
+                  }}
+                  className={
+                    selected
+                      ? "flex-row items-center gap-1.5 rounded-grouped bg-foreground px-3.5 py-2"
+                      : "flex-row items-center gap-1.5 rounded-grouped bg-grouped px-3.5 py-2"
+                  }
+                  style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                >
+                  {entry.gate ? (
+                    <GateGlyph kind={entry.gate.kind} color={selected ? backgroundColor : warningColor} size={13} />
+                  ) : null}
+                  <Typography.Paragraph
+                    weight={selected ? "semibold" : "medium"}
+                    className={selected ? "text-background" : "text-foreground"}
+                    style={typeScale.caption}
+                  >
+                    {entry.name.trim() || t("workspace.loops.editor.newStage")}
+                  </Typography.Paragraph>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Selected stage controls */}
+          {currentStage ? (
+            <View className="gap-4 rounded-grouped bg-grouped/60 p-3.5" style={{ borderCurve: "continuous" }}>
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="flex-row items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isIconOnly
+                    isDisabled={busy || selectedIndex === 0}
+                    accessibilityLabel={t("workspace.loops.editor.moveLeft")}
+                    onPress={() => moveStage(-1)}
+                  >
+                    <ChevronUp size={15} color={foregroundColor} strokeWidth={2} />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isIconOnly
+                    isDisabled={busy || selectedIndex >= stages.length - 1}
+                    accessibilityLabel={t("workspace.loops.editor.moveRight")}
+                    onPress={() => moveStage(1)}
+                  >
+                    <ChevronDown size={15} color={foregroundColor} strokeWidth={2} />
+                  </Button>
+                </View>
+                <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                  {currentStage.id}
+                </Typography.Paragraph>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  isIconOnly
+                  isDisabled={busy || stages.length <= 1}
+                  accessibilityLabel={t("workspace.loops.editor.removeStage")}
+                  onPress={removeStage}
+                >
+                  <Trash2 size={15} color={stages.length <= 1 ? mutedColor : dangerTextColor} strokeWidth={2} />
+                </Button>
+              </View>
+
+              <SheetFormField
+                label={t("workspace.loops.editor.stageName")}
+                isRequired
+                value={currentStage.name}
+                editable={!busy}
+                maxLength={LOOP_LIMITS.label}
+                onChangeText={(value) => updateStage({ name: value })}
+              />
+
+              <SheetFormField
+                label={t("workspace.loops.editor.stageDescription")}
+                multiline
+                value={currentStage.description ?? ""}
+                editable={!busy}
+                maxLength={LOOP_LIMITS.text}
+                onChangeText={(value) =>
+                  value.trim() ? updateStage({ description: value }) : updateStage({}, ["description"])
+                }
+              />
+
+              <SettingsSection>
+                <SettingsRow
+                  disclosure={false}
+                  trailing={
+                    <SettingsPicker
+                      value={currentStage.ownerAgentId ?? NONE_OWNER}
+                      options={ownerOptions}
+                      enabled={!busy}
+                      dark={dark}
+                      label={t("workspace.loops.owner")}
+                      onChange={(value) => {
+                        void haptics.selection();
+                        if (value !== NONE_OWNER) updateStage({ ownerAgentId: value });
+                        else updateStage({}, ["ownerAgentId"]);
+                      }}
+                    />
+                  }
+                >
+                  <Typography.Paragraph>{t("workspace.loops.owner")}</Typography.Paragraph>
+                </SettingsRow>
+                <SettingsRow
+                  disclosure={false}
+                  trailing={
+                    <SettingsPicker
+                      value={currentStage.outcome ?? NONE_OWNER}
+                      options={outcomeOptions}
+                      enabled={!busy}
+                      dark={dark}
+                      label={t("workspace.loops.editor.end")}
+                      onChange={(value) => {
+                        void haptics.selection();
+                        const outcome = LOOP_OUTCOMES.find((candidate) => candidate === value);
+                        if (outcome) updateStage({ outcome });
+                        else updateStage({}, ["outcome"]);
+                      }}
+                    />
+                  }
+                >
+                  <Typography.Paragraph>{t("workspace.loops.editor.end")}</Typography.Paragraph>
+                </SettingsRow>
+              </SettingsSection>
+
+              <SheetFormField
+                label={t("workspace.loops.editor.role")}
+                value={currentStage.ownerRole ?? ""}
+                editable={!busy}
+                maxLength={LOOP_LIMITS.label}
+                onChangeText={(value) =>
+                  value.trim() ? updateStage({ ownerRole: value }) : updateStage({}, ["ownerRole"])
+                }
+              />
+
+              {/* Approval gate */}
+              <SettingsSection footer={t("workspace.loops.editor.gateHint")}>
+                <SettingsRow
+                  disclosure={false}
+                  trailing={
+                    <SettingsPicker
+                      value={currentStage.gate?.kind ?? NONE_OWNER}
+                      options={gateOptions}
+                      enabled={!busy}
+                      dark={dark}
+                      label={t("workspace.loops.editor.gate")}
+                      onChange={(value) => {
+                        void haptics.selection();
+                        const kind = LOOP_GATE_KINDS.find((candidate) => candidate === value);
+                        if (kind) updateStage({ gate: { ...currentStage.gate, kind } });
+                        else updateStage({}, ["gate"]);
+                      }}
+                    />
+                  }
+                >
+                  <Typography.Paragraph>{t("workspace.loops.editor.gate")}</Typography.Paragraph>
+                </SettingsRow>
+                {currentStage.gate?.kind === "money" ? (
+                  <SettingsRow
+                    disclosure={false}
+                    trailing={
+                      <SettingsPicker
+                        value={currentStage.gate.amountField ?? NONE_OWNER}
+                        options={amountFieldOptions}
+                        enabled={!busy}
+                        dark={dark}
+                        label={t("workspace.loops.editor.amountField")}
+                        onChange={(value) => {
+                          void haptics.selection();
+                          const gate = currentStage.gate;
+                          if (!gate) return;
+                          const { amountField: _old, ...rest } = gate;
+                          updateStage({ gate: value !== NONE_OWNER ? { ...rest, amountField: value } : rest });
+                        }}
+                      />
+                    }
+                  >
+                    <Typography.Paragraph>{t("workspace.loops.editor.amountField")}</Typography.Paragraph>
+                  </SettingsRow>
+                ) : null}
+              </SettingsSection>
+
+              {currentStage.gate ? (
+                <SheetFormField
+                  label={t("workspace.loops.editor.gateNote")}
+                  value={currentStage.gate.note ?? ""}
+                  editable={!busy}
+                  maxLength={LOOP_LIMITS.text}
+                  onChangeText={(value) => {
+                    const gate = currentStage.gate;
+                    if (!gate) return;
+                    updateStage({ gate: { ...gate, note: value } });
+                  }}
+                />
+              ) : null}
+
+              <SheetFormField
+                label={t("workspace.loops.editor.sla")}
+                keyboardType="number-pad"
+                value={currentStage.slaDays === undefined ? "" : String(currentStage.slaDays)}
+                editable={!busy}
+                onChangeText={(value) => {
+                  const days = Number.parseInt(value, 10);
+                  if (Number.isFinite(days) && days > 0) updateStage({ slaDays: Math.min(days, 3650) });
+                  else updateStage({}, ["slaDays"]);
+                }}
+              />
+
+              <SheetFormField
+                label={t("workspace.loops.editor.checklist")}
+                hint={t("workspace.loops.editor.oneLine")}
+                multiline
+                value={checklists[currentStage.id] ?? (currentStage.checklist ?? []).join("\n")}
+                editable={!busy}
+                onChangeText={(value) => {
+                  const lines = parseChecklistLines(value);
+                  setChecklists((typed) => ({ ...typed, [currentStage.id]: value }));
+                  if (lines.length > 0) updateStage({ checklist: lines });
+                  else updateStage({}, ["checklist"]);
+                }}
+              />
+
+              <View className="gap-1.5">
+                <SheetFormField
+                  label={t("workspace.loops.editor.metrics")}
+                  hint={t("workspace.loops.editor.metricsHint")}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={stageMetricsText(currentStage)}
+                  editable={!busy}
+                  onChangeText={(value) => {
+                    const rules = parseMetricRules(value);
+                    setMetrics((typed) => ({ ...typed, [currentStage.id]: value }));
+                    if (rules.length > 0) updateStage({ exitMetrics: rules });
+                    else updateStage({}, ["exitMetrics"]);
+                  }}
+                />
+                {wrongMetricLines(currentStage).length > 0 ? (
+                  <Typography.Paragraph
+                    accessibilityRole="alert"
+                    className="px-2 text-danger-text"
+                    style={typeScale.small}
+                  >
+                    {t("workspace.loops.editor.wrongMetrics", { lines: wrongMetricLines(currentStage).join("; ") })}
+                  </Typography.Paragraph>
+                ) : null}
+              </View>
+
+              {/* Next stages */}
+              {stages.length > 1 ? (
+                <View className="gap-2">
+                  <Typography type="body-xs" className="px-4 text-grouped-secondary">
+                    {t("workspace.loops.editor.next")}
+                  </Typography>
+                  <View className="flex-row flex-wrap gap-2 px-1">
+                    {stages
+                      .filter((entry) => entry.id !== currentStage.id)
+                      .map((entry) => {
+                        const selected = currentStage.next?.includes(entry.id) ?? false;
+                        return (
+                          <Pressable
+                            key={entry.id}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: selected }}
+                            disabled={busy}
+                            onPress={() => {
+                              void haptics.selection();
+                              const nextSet = new Set(currentStage.next ?? []);
+                              if (selected) nextSet.delete(entry.id);
+                              else nextSet.add(entry.id);
+                              if (nextSet.size > 0) updateStage({ next: [...nextSet] });
+                              else updateStage({}, ["next"]);
+                            }}
+                            className={
+                              selected
+                                ? "flex-row items-center gap-1.5 rounded-full bg-accent px-3 py-1.5"
+                                : "flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+                            }
+                            style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                          >
+                            {selected ? <Check size={12} color={accentForegroundColor} strokeWidth={2.5} /> : null}
+                            <Typography.Paragraph
+                              weight={selected ? "semibold" : "medium"}
+                              className={selected ? "text-accent-foreground" : "text-foreground"}
+                              style={typeScale.small}
+                            >
+                              {entry.name.trim() || entry.id}
+                            </Typography.Paragraph>
+                          </Pressable>
+                        );
+                      })}
+                  </View>
+                  <Typography.Paragraph type="body-xs" className="px-1 text-text-secondary">
+                    {t("workspace.loops.editor.nextHint")}
+                  </Typography.Paragraph>
+                </View>
+              ) : null}
+
+              {/* On enter actions */}
+              <SettingsSection title={t("workspace.loops.editor.onEnter")}>
+                <SettingsRow disclosure={false}>
+                  <SettingsSwitch
+                    value={currentStage.onEnter?.notifyOwner === true}
+                    disabled={busy}
+                    label={t("workspace.loops.editor.notifyOwner")}
+                    dark={dark}
+                    onValueChange={(notifyOwner) => {
+                      void haptics.selection();
+                      updateStage({ onEnter: { ...currentStage.onEnter, notifyOwner } });
+                    }}
+                  />
+                </SettingsRow>
+                {currentStage.onEnter?.routine ? (
+                  <SettingsRow disclosure={false}>
+                    <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                      {t("workspace.loops.editor.routine", {
+                        agent:
+                          agentsById.get(currentStage.onEnter.routine.agentId)?.name ??
+                          currentStage.onEnter.routine.agentId,
+                      })}
+                    </Typography.Paragraph>
+                  </SettingsRow>
+                ) : null}
+              </SettingsSection>
+
+              <SheetFormField
+                label={t("workspace.loops.editor.ticket")}
+                hint={t("workspace.loops.editor.ticketHint", {
+                  item: "{item}",
+                  stage: "{stage}",
+                  loop: "{loop}",
+                })}
+                value={currentStage.onEnter?.ticket?.title ?? ""}
+                editable={!busy}
+                maxLength={200}
+                onChangeText={(title) => {
+                  const { ticket: _old, ...rest } = currentStage.onEnter ?? {};
+                  updateStage({
+                    onEnter: title.trim() ? { ...rest, ticket: { ...currentStage.onEnter?.ticket, title } } : rest,
+                  });
+                }}
+              />
+            </View>
+          ) : null}
+        </View>
+
+        {/* Loop-level fields & Motion project */}
+        <View className="gap-3">
+          <SheetFormField
+            label={t("workspace.loops.editor.motion")}
+            hint={t("workspace.loops.editor.motionHint")}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            value={motionProject}
+            editable={!busy}
+            maxLength={40}
+            onChangeText={(value) => {
+              setMotionProject(value);
+              onClearError();
+            }}
+          />
+          <SheetFormField
+            label={t("workspace.loops.fields")}
+            hint={t("workspace.loops.editor.fieldsHint")}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={fieldsText}
+            editable={!busy}
+            onChangeText={(value) => {
+              setFieldsText(value);
+              onClearError();
+            }}
+          />
+        </View>
+
+        {/* Delete loop */}
+        {loop && onDelete ? (
+          <SettingsSection>
+            <SettingsRow
+              disclosure={false}
+              disabled={busy}
+              leading={<Trash2 size={17} color={dangerTextColor} strokeWidth={1.8} />}
+              onPress={confirmDeleteLoop}
+            >
+              <Typography.Paragraph className="text-danger-text">
+                {t("workspace.loops.editor.delete")}
               </Typography.Paragraph>
             </SettingsRow>
           </SettingsSection>

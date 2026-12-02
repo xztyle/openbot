@@ -3,20 +3,33 @@ import { agentManagers } from "@openbot/contracts/agent-org";
 import {
   FAILOVER_STEPS,
   type FailoverStep,
+  GUARDRAIL_BOUNDS,
+  GUARDRAIL_CHAIN_LIMIT,
   GUARDRAIL_LIMIT_KEYS,
   GUARDRAIL_PROVIDERS,
+  GUARDRAIL_RUN_KEYS,
   type GuardrailChainChoice,
   type GuardrailEventKind,
+  type GuardrailFullLimits,
+  type GuardrailLimitKey,
+  type GuardrailPolicy,
   type GuardrailProvider,
+  type GuardrailRunKey,
+  type GuardrailRunLimits,
   type GuardrailsView,
   type SubscriptionWindowMeter,
 } from "@openbot/contracts/guardrails";
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import {
+  OWNER_ONLY_TRUST_ACTIONS,
   resolveTrustRule,
   TRUST_ACTIONS,
   TRUST_AUDIT_CATEGORIES,
   TRUST_AUDIT_OUTCOMES,
+  TRUST_BUDGET_SCOPES,
+  TRUST_LIMITS,
+  TRUST_ROLES,
+  TRUST_RULES,
   type TrustAction,
   type TrustAgentPlacement,
   type TrustAuditCategory,
@@ -24,6 +37,8 @@ import {
   type TrustAuditOutcome,
   type TrustBudget,
   type TrustBudgetScope,
+  type TrustOverrides,
+  type TrustPolicy,
   type TrustPolicyView,
   type TrustRule,
   type TrustRuleSource,
@@ -31,22 +46,41 @@ import {
 } from "@openbot/contracts/trust-control";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostTrustCalls } from "@openbot/team-client/trust-port";
+import * as Crypto from "expo-crypto";
 import { File, Paths } from "expo-file-system";
 import { router, useLocalSearchParams } from "expo-router";
+import { HeaderHeightContext } from "expo-router/react-navigation";
 import * as Sharing from "expo-sharing";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
 import PauseCircle from "lucide-react-native/icons/circle-pause";
 import Download from "lucide-react-native/icons/download";
+import Pencil from "lucide-react-native/icons/pencil";
 import Play from "lucide-react-native/icons/play";
+import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Share, TextInput, View } from "react-native";
+import Trash2 from "lucide-react-native/icons/trash";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Share,
+  TextInput,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useUniwind } from "uniwind";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
+import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -57,13 +91,21 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { haptics } from "@/shared/lib/haptics";
+import { isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
 type TrustTab = "permissions" | "audit" | "guardrails" | "failover";
+type TrustOverrideLevel = "agents" | "teams" | "spaces";
+type ProviderOffDuration = "always" | "hour" | "today";
 
 const AUDIT_PAGE_SIZE = 100;
+const PASS_MINUTES = [0, 10, 30, 60, 120, 240] as const;
+const INHERIT_VALUE = "__inherit__";
+const NONE_VALUE = "__none__";
+const MILLION = 1_000_000;
 
 function isTrustTab(value: string | undefined): value is TrustTab {
   return value === "permissions" || value === "audit" || value === "guardrails" || value === "failover";
@@ -134,6 +176,31 @@ const PROVIDER_LABEL = {
   minimax: "trust.guardrails.providers.minimax",
 } as const satisfies Record<GuardrailProvider, MobileTextKey>;
 
+const OFF_FOR_LABEL = {
+  always: "trust.guardrails.providers.for.always",
+  hour: "trust.guardrails.providers.for.hour",
+  today: "trust.guardrails.providers.for.today",
+} as const satisfies Record<ProviderOffDuration, MobileTextKey>;
+
+const LIMIT_LABEL = {
+  turnsPerDay: "trust.guardrails.limit.turns",
+  tokensPerDay: "trust.guardrails.limit.tokens",
+  costUsdPerDay: "trust.guardrails.limit.cost",
+  windowSharePercent: "trust.guardrails.limit.share",
+} as const satisfies Record<GuardrailLimitKey, MobileTextKey>;
+
+const RUN_LABEL = {
+  maxSteps: "trust.guardrails.run.steps",
+  maxTokens: "trust.guardrails.limit.tokens",
+  maxMinutes: "trust.guardrails.run.minutes",
+} as const satisfies Record<GuardrailRunKey, MobileTextKey>;
+
+const SANDBOX_LABEL = {
+  landings: "trust.sandbox.landings",
+  ads: "trust.sandbox.ads",
+  emails: "trust.sandbox.emails",
+} as const;
+
 function computePlacement(
   agents: readonly MobileAgent[],
   spaceOf: (agentId: string) => string,
@@ -151,10 +218,44 @@ function computePlacement(
   return { agentId, spaceId, role: leads ? "lead" : "member", managers: chain };
 }
 
-function ruleToneClass(rule: TrustRule) {
-  if (rule === "allow") return "text-success-text";
-  if (rule === "deny") return "text-danger-text";
-  return "text-warning-text";
+function withOverride(
+  policy: TrustPolicy,
+  level: TrustOverrideLevel,
+  id: string,
+  action: TrustAction,
+  rule: TrustRule | null,
+): TrustPolicy {
+  const current: TrustOverrides = { ...(policy[level][id] ?? {}) };
+  if (rule) current[action] = rule;
+  else delete current[action];
+  const map = { ...policy[level] };
+  if (TRUST_ACTIONS.some((key) => current[key])) map[id] = current;
+  else delete map[id];
+  return { ...policy, [level]: map };
+}
+
+function withoutOverride(policy: TrustPolicy, level: TrustOverrideLevel, id: string): TrustPolicy {
+  const map = { ...policy[level] };
+  delete map[id];
+  return { ...policy, [level]: map };
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function parseBudgetAmount(raw: string): { value: number | undefined; invalid: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: undefined, invalid: false };
+  const parsed = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > TRUST_LIMITS.amount) {
+    return { value: undefined, invalid: true };
+  }
+  return { value: parsed, invalid: false };
+}
+
+function chainChoiceKey(provider: string, model: string): string {
+  return `${provider}:${model}`;
 }
 
 function outcomeToneClass(outcome: TrustAuditOutcome) {
@@ -164,17 +265,23 @@ function outcomeToneClass(outcome: TrustAuditOutcome) {
   return "text-muted";
 }
 
+interface BudgetModalState {
+  mode: "add" | "edit";
+  budget: TrustBudget;
+}
+
 /**
  * Trust screen for phone:
- * - Permissions (read-only agent rule summary, budgets, sandbox)
+ * - Permissions (editable policy: enforcement, role defaults, approvers, agent/team/space overrides, sandbox, pass duration, spending budgets)
  * - Audit Trail (filterable by agent, category, outcome, search + Export CSV)
- * - Guardrails (KPIs, active pauses with Resume + Alert confirm, usage meters, recent events)
- * - Failover (read-only failover order, model chains, active failovers)
+ * - Guardrails (KPIs, active pauses with Resume, usage meters, editable daily/per-run/alert/stuck limits, recent events with Allow once)
+ * - Failover (editable provider kill-switches, failover toggles/threshold, default and per-model fallback chains, live failover status)
  */
 export function TrustScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
   const params = useLocalSearchParams<{ serverId?: string; tab?: string }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
@@ -187,6 +294,7 @@ export function TrustScreen() {
   const online = Boolean(server && showsOnline(server));
   const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
+  const isOwner = server?.role === "owner";
   const canAccess = online && forkHost && isAdmin;
 
   const spaces = useServerSpaces(serverId);
@@ -196,13 +304,21 @@ export function TrustScreen() {
   const fgColor = String(foreground);
   const mutedColor = String(muted);
   const accentFgColor = String(accentForeground);
-  const colorScheme = isDarkTheme(theme) ? "dark" : "light";
+  const dangerTextColor = String(useCSSVariable("--openbot-danger-text"));
+  const dark = isDarkTheme(theme);
+  const colorScheme = dark ? "dark" : "light";
 
   const serverAgents = useMemo(
     () => agents.filter((agent) => agent.serverId === serverId).sort((a, b) => a.name.localeCompare(b.name)),
     [agents, serverId],
   );
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
+  const managers = useMemo(() => {
+    const managerIds = new Set(
+      serverAgents.flatMap((agent) => (agent.reportsToAgentId ? [agent.reportsToAgentId] : [])),
+    );
+    return serverAgents.filter((agent) => managerIds.has(agent.id));
+  }, [serverAgents]);
   const agentName = useCallback((id: string) => agentsById.get(id)?.name ?? id, [agentsById]);
   const spaceName = useCallback(
     (id: string) => spaces.data.spaces.find((space) => space.id === id)?.name ?? id,
@@ -221,38 +337,89 @@ export function TrustScreen() {
 
   // --- Permissions state ---
   const [policyView, setPolicyView] = useState<TrustPolicyView | null>(null);
+  const [policyDraft, setPolicyDraft] = useState<TrustPolicy | null>(null);
   const [approvalsView, setApprovalsView] = useState<Pick<AgentApprovalsView, "week" | "previousWeek"> | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
+  const [policySaveError, setPolicySaveError] = useState<string | null>(null);
   const [policyLoading, setPolicyLoading] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const [budgetModal, setBudgetModal] = useState<BudgetModalState | null>(null);
   const policyRunRef = useRef(0);
+  const policySaveLockRef = useRef(false);
+
+  const policyDirty = useMemo(
+    () => policyView !== null && policyDraft !== null && !sameJson(policyView.policy, policyDraft),
+    [policyDraft, policyView],
+  );
+  const policyDirtyRef = useRef(false);
+  policyDirtyRef.current = policyDirty;
 
   const effectiveAgentId =
     selectedAgentId && agentsById.has(selectedAgentId) ? selectedAgentId : (serverAgents[0]?.id ?? "");
 
-  const loadPolicy = useCallback(async () => {
-    if (!canAccess) return;
-    const run = ++policyRunRef.current;
-    setPolicyLoading(true);
-    setPolicyError(null);
+  const loadPolicy = useCallback(
+    async (forceResetDraft = false) => {
+      if (!canAccess) return;
+      const run = ++policyRunRef.current;
+      setPolicyLoading(true);
+      setPolicyError(null);
+      try {
+        const [nextPolicy, nextApprovals] = await Promise.allSettled([calls.policy(), calls.approvals()]);
+        if (run !== policyRunRef.current) return;
+        if (nextPolicy.status === "fulfilled") {
+          setPolicyView(nextPolicy.value);
+          setPolicyDraft((current) =>
+            forceResetDraft || current === null || !policyDirtyRef.current ? nextPolicy.value.policy : current,
+          );
+        } else {
+          setPolicyError(errorMessage(nextPolicy.reason, t("trust.loadFailed")));
+        }
+        if (nextApprovals.status === "fulfilled") {
+          setApprovalsView({
+            week: nextApprovals.value.week,
+            previousWeek: nextApprovals.value.previousWeek,
+          });
+        }
+      } finally {
+        if (run === policyRunRef.current) setPolicyLoading(false);
+      }
+    },
+    [calls, canAccess, errorMessage, t],
+  );
+
+  const updatePolicyDraft = useCallback((update: (policy: TrustPolicy) => TrustPolicy) => {
+    setPolicySaveError(null);
+    setPolicyDraft((current) => (current ? update(current) : current));
+  }, []);
+
+  const resetPolicyDraft = useCallback(() => {
+    if (!policyView || policySaving) return;
+    void haptics.selection();
+    setPolicySaveError(null);
+    setPolicyDraft(policyView.policy);
+  }, [policySaving, policyView]);
+
+  const savePolicy = useCallback(async () => {
+    if (!policyDraft || !online || policySaveLockRef.current) return;
+    policySaveLockRef.current = true;
+    setPolicySaving(true);
+    setPolicySaveError(null);
+    void haptics.impact("medium");
     try {
-      const [nextPolicy, nextApprovals] = await Promise.allSettled([calls.policy(), calls.approvals()]);
-      if (run !== policyRunRef.current) return;
-      if (nextPolicy.status === "fulfilled") {
-        setPolicyView(nextPolicy.value);
-      } else {
-        setPolicyError(errorMessage(nextPolicy.reason, t("trust.loadFailed")));
-      }
-      if (nextApprovals.status === "fulfilled") {
-        setApprovalsView({
-          week: nextApprovals.value.week,
-          previousWeek: nextApprovals.value.previousWeek,
-        });
-      }
+      const saved = await calls.save(policyDraft);
+      setPolicyView(saved);
+      setPolicyDraft(saved.policy);
+      void refreshDecisionQueue(serverId);
+      void haptics.notification("success");
+    } catch (failure) {
+      void haptics.notification("error");
+      setPolicySaveError(errorMessage(failure, t("trust.saveFailed")));
     } finally {
-      if (run === policyRunRef.current) setPolicyLoading(false);
+      policySaveLockRef.current = false;
+      setPolicySaving(false);
     }
-  }, [calls, canAccess, errorMessage, t]);
+  }, [calls, errorMessage, online, policyDraft, serverId, t]);
 
   // --- Audit state ---
   const [auditAgentId, setAuditAgentId] = useState<string>("");
@@ -340,28 +507,89 @@ export function TrustScreen() {
 
   // --- Guardrails & Failover state ---
   const [guardrailsView, setGuardrailsView] = useState<GuardrailsView | null>(null);
+  const [guardrailsDraft, setGuardrailsDraft] = useState<GuardrailPolicy | null>(null);
+  const [guardrailsResetVersion, setGuardrailsResetVersion] = useState(0);
   const [guardrailsError, setGuardrailsError] = useState<string | null>(null);
+  const [guardrailsSaveError, setGuardrailsSaveError] = useState<string | null>(null);
   const [guardrailsLoading, setGuardrailsLoading] = useState(false);
+  const [guardrailsSaving, setGuardrailsSaving] = useState(false);
   const [resumingKey, setResumingKey] = useState<string | null>(null);
+  const [allowingEventId, setAllowingEventId] = useState<string | null>(null);
   const guardrailsRunRef = useRef(0);
+  const guardrailsSaveLockRef = useRef(false);
+  const guardrailsActionLockRef = useRef(false);
 
-  const loadGuardrails = useCallback(async () => {
-    if (!canAccess) return;
-    const run = ++guardrailsRunRef.current;
-    setGuardrailsLoading(true);
-    setGuardrailsError(null);
-    try {
-      const next = await calls.guardrails.view();
-      if (run !== guardrailsRunRef.current) return;
-      setGuardrailsView(next);
-    } catch (failure) {
-      if (run === guardrailsRunRef.current) {
-        setGuardrailsError(errorMessage(failure, t("trust.guardrails.loadFailed")));
+  const guardrailsDirty = useMemo(
+    () => guardrailsView !== null && guardrailsDraft !== null && !sameJson(guardrailsView.policy, guardrailsDraft),
+    [guardrailsDraft, guardrailsView],
+  );
+  const guardrailsDirtyRef = useRef(false);
+  guardrailsDirtyRef.current = guardrailsDirty;
+
+  const acceptGuardrailsView = useCallback((next: GuardrailsView, forceResetDraft = false) => {
+    setGuardrailsView(next);
+    setGuardrailsDraft((current) => {
+      if (forceResetDraft || current === null || !guardrailsDirtyRef.current) {
+        setGuardrailsResetVersion((version) => version + 1);
+        return next.policy;
       }
+      return current;
+    });
+  }, []);
+
+  const loadGuardrails = useCallback(
+    async (forceResetDraft = false) => {
+      if (!canAccess) return;
+      const run = ++guardrailsRunRef.current;
+      setGuardrailsLoading(true);
+      setGuardrailsError(null);
+      try {
+        const next = await calls.guardrails.view();
+        if (run !== guardrailsRunRef.current) return;
+        acceptGuardrailsView(next, forceResetDraft);
+      } catch (failure) {
+        if (run === guardrailsRunRef.current) {
+          setGuardrailsError(errorMessage(failure, t("trust.guardrails.loadFailed")));
+        }
+      } finally {
+        if (run === guardrailsRunRef.current) setGuardrailsLoading(false);
+      }
+    },
+    [acceptGuardrailsView, calls, canAccess, errorMessage, t],
+  );
+
+  const updateGuardrailsDraft = useCallback((update: (policy: GuardrailPolicy) => GuardrailPolicy) => {
+    setGuardrailsSaveError(null);
+    setGuardrailsDraft((current) => (current ? update(current) : current));
+  }, []);
+
+  const resetGuardrailsDraft = useCallback(() => {
+    if (!guardrailsView || guardrailsSaving) return;
+    void haptics.selection();
+    setGuardrailsSaveError(null);
+    setGuardrailsDraft(guardrailsView.policy);
+    setGuardrailsResetVersion((version) => version + 1);
+  }, [guardrailsSaving, guardrailsView]);
+
+  const saveGuardrails = useCallback(async () => {
+    if (!guardrailsDraft || !online || guardrailsSaveLockRef.current) return;
+    guardrailsSaveLockRef.current = true;
+    setGuardrailsSaving(true);
+    setGuardrailsSaveError(null);
+    void haptics.impact("medium");
+    try {
+      const saved = await calls.guardrails.save(guardrailsDraft);
+      acceptGuardrailsView(saved, true);
+      void refreshDecisionQueue(serverId);
+      void haptics.notification("success");
+    } catch (failure) {
+      void haptics.notification("error");
+      setGuardrailsSaveError(errorMessage(failure, t("trust.guardrails.saveFailed")));
     } finally {
-      if (run === guardrailsRunRef.current) setGuardrailsLoading(false);
+      guardrailsSaveLockRef.current = false;
+      setGuardrailsSaving(false);
     }
-  }, [calls, canAccess, errorMessage, t]);
+  }, [acceptGuardrailsView, calls, errorMessage, guardrailsDraft, online, serverId, t]);
 
   // Reset server-scoped state when switching servers.
   useEffect(() => {
@@ -369,32 +597,48 @@ export function TrustScreen() {
     policyRunRef.current += 1;
     auditRunRef.current += 1;
     guardrailsRunRef.current += 1;
+    policySaveLockRef.current = false;
+    guardrailsSaveLockRef.current = false;
+    guardrailsActionLockRef.current = false;
     setPolicyView(null);
+    setPolicyDraft(null);
     setApprovalsView(null);
     setPolicyError(null);
+    setPolicySaveError(null);
     setPolicyLoading(false);
+    setPolicySaving(false);
+    setBudgetModal(null);
     setAuditEntries(null);
     setAuditHasMore(false);
     setAuditError(null);
     setAuditLoading(false);
     setGuardrailsView(null);
+    setGuardrailsDraft(null);
+    setGuardrailsResetVersion(0);
     setGuardrailsError(null);
+    setGuardrailsSaveError(null);
     setGuardrailsLoading(false);
+    setGuardrailsSaving(false);
+    setResumingKey(null);
+    setAllowingEventId(null);
   }, [serverId]);
 
   const confirmResumePause = useCallback(
     (scope: "agent" | "space", id: string, label: string) => {
+      if (guardrailsActionLockRef.current) return;
       Alert.alert(t("trust.guardrails.resume"), label, [
         { text: t("common.cancel"), style: "cancel" },
         {
           text: t("trust.guardrails.resume"),
           onPress: () => {
+            if (guardrailsActionLockRef.current) return;
             void (async () => {
+              guardrailsActionLockRef.current = true;
               const key = `${scope}:${id}`;
               setResumingKey(key);
               void haptics.impact("medium");
               try {
-                setGuardrailsView(await calls.guardrails.resume(scope, id));
+                acceptGuardrailsView(await calls.guardrails.resume(scope, id));
                 void refreshDecisionQueue(serverId);
                 void haptics.notification("success");
               } catch (failure) {
@@ -405,6 +649,7 @@ export function TrustScreen() {
                   text.errorMessage(failure, text.t("trust.guardrails.saveFailed")),
                 );
               } finally {
+                guardrailsActionLockRef.current = false;
                 setResumingKey(null);
               }
             })();
@@ -412,21 +657,60 @@ export function TrustScreen() {
         },
       ]);
     },
-    [calls, serverId, t],
+    [acceptGuardrailsView, calls, serverId, t],
+  );
+
+  const canAllowOnce = isOwner && Boolean(calls.guardrails.allowOnce);
+
+  const confirmAllowOnce = useCallback(
+    (eventId: string, label: string) => {
+      const allowOnce = calls.guardrails.allowOnce;
+      if (!allowOnce || !isOwner || guardrailsActionLockRef.current) return;
+      Alert.alert(t("workspace.today.injectionAllow"), label, [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("workspace.today.injectionAllow"),
+          onPress: () => {
+            if (guardrailsActionLockRef.current) return;
+            void (async () => {
+              guardrailsActionLockRef.current = true;
+              setAllowingEventId(eventId);
+              void haptics.impact("medium");
+              try {
+                acceptGuardrailsView(await allowOnce(eventId));
+                void refreshDecisionQueue(serverId);
+                void haptics.notification("success");
+              } catch (failure) {
+                void haptics.notification("error");
+                const text = currentText();
+                Alert.alert(
+                  text.t("workspace.today.injectionAllow"),
+                  text.errorMessage(failure, text.t("trust.guardrails.saveFailed")),
+                );
+              } finally {
+                guardrailsActionLockRef.current = false;
+                setAllowingEventId(null);
+              }
+            })();
+          },
+        },
+      ]);
+    },
+    [acceptGuardrailsView, calls, isOwner, serverId, t],
   );
 
   // Lazy load per tab
   useEffect(() => {
     if (!canAccess) return;
     if (tab === "permissions" && policyView === null && !policyLoading && !policyError) {
-      void loadPolicy();
+      void loadPolicy(true);
     } else if (
       (tab === "guardrails" || tab === "failover") &&
       guardrailsView === null &&
       !guardrailsLoading &&
       !guardrailsError
     ) {
-      void loadGuardrails();
+      void loadGuardrails(true);
     }
   }, [
     canAccess,
@@ -451,9 +735,9 @@ export function TrustScreen() {
     if (!canAccess) return;
     setRefreshing(true);
     try {
-      if (tab === "permissions") await loadPolicy();
+      if (tab === "permissions") await loadPolicy(false);
       else if (tab === "audit") await loadAudit(false);
-      else await loadGuardrails();
+      else await loadGuardrails(false);
     } finally {
       setRefreshing(false);
     }
@@ -530,13 +814,22 @@ export function TrustScreen() {
           ? t("error.team.adminRequired")
           : null;
 
+  const showPolicySaveBar = !unavailableMessage && tab === "permissions" && policyDirty;
+  const showGuardrailsSaveBar = !unavailableMessage && (tab === "guardrails" || tab === "failover") && guardrailsDirty;
+  const hasStickyBar = showPolicySaveBar || showGuardrailsSaveBar;
+
   return (
-    <View className="flex-1 bg-background">
+    <KeyboardAvoidingView
+      behavior={isIOS ? "padding" : "height"}
+      keyboardVerticalOffset={isIOS ? headerHeight : 0}
+      className="flex-1 bg-background"
+    >
       <ScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-4 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+        contentContainerStyle={{ paddingBottom: hasStickyBar ? 24 : insets.bottom + 32 }}
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
         refreshControl={
           canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
@@ -586,19 +879,33 @@ export function TrustScreen() {
             {tab === "permissions" ? (
               <PermissionsSection
                 policyView={policyView}
+                draft={policyDraft}
                 approvalsView={approvalsView}
                 loading={policyLoading}
+                saving={policySaving}
+                online={online}
+                dark={dark}
                 error={policyError}
+                saveError={policySaveError}
                 agents={serverAgents}
+                managers={managers}
+                spaces={spaces.data.spaces}
                 selectedAgentId={effectiveAgentId}
+                fgColor={fgColor}
+                dangerTextColor={dangerTextColor}
                 onSelectAgent={(id) => {
                   void haptics.selection();
                   setSelectedAgentId(id);
                 }}
+                onChange={updatePolicyDraft}
+                onOpenBudgetModal={(next) => {
+                  void haptics.impact("soft");
+                  setBudgetModal(next);
+                }}
                 agentName={agentName}
                 spaceName={spaceName}
                 spaceOf={spaceOf}
-                onRetry={() => void loadPolicy()}
+                onRetry={() => void loadPolicy(true)}
               />
             ) : null}
 
@@ -795,91 +1102,292 @@ export function TrustScreen() {
             {tab === "guardrails" ? (
               <GuardrailsSection
                 view={guardrailsView}
+                draft={guardrailsDraft}
+                resetVersion={guardrailsResetVersion}
                 loading={guardrailsLoading}
-                error={guardrailsError}
+                saving={guardrailsSaving}
                 online={online}
+                dark={dark}
+                error={guardrailsError}
+                saveError={guardrailsSaveError}
                 resumingKey={resumingKey}
+                allowingEventId={allowingEventId}
+                canAllowOnce={canAllowOnce}
                 nameOf={(scope, id) => (scope === "agent" ? agentName(id) : spaceName(id))}
                 formatClock={formatClock}
                 windowLabel={windowLabel}
+                onChange={updateGuardrailsDraft}
                 onResume={confirmResumePause}
-                onRetry={() => void loadGuardrails()}
+                onAllowOnce={confirmAllowOnce}
+                onRetry={() => void loadGuardrails(true)}
               />
             ) : null}
 
             {tab === "failover" ? (
               <FailoverSection
                 view={guardrailsView}
+                draft={guardrailsDraft}
+                resetVersion={guardrailsResetVersion}
                 loading={guardrailsLoading}
+                saving={guardrailsSaving}
+                online={online}
+                dark={dark}
                 error={guardrailsError}
+                saveError={guardrailsSaveError}
+                fgColor={fgColor}
+                mutedColor={mutedColor}
+                dangerTextColor={dangerTextColor}
                 agentName={agentName}
                 formatClock={formatClock}
+                onChange={updateGuardrailsDraft}
                 onOpenAgent={openAgentChat}
-                onRetry={() => void loadGuardrails()}
+                onRetry={() => void loadGuardrails(true)}
               />
             ) : null}
           </>
         )}
       </ScrollView>
+
+      {showPolicySaveBar ? (
+        <DirtySaveBar
+          label={t("trust.unsaved")}
+          error={policySaveError}
+          saving={policySaving}
+          disabled={!online}
+          bottomInset={insets.bottom}
+          onReset={resetPolicyDraft}
+          onSave={() => void savePolicy()}
+        />
+      ) : null}
+
+      {showGuardrailsSaveBar ? (
+        <DirtySaveBar
+          label={t("trust.unsaved")}
+          error={guardrailsSaveError}
+          saving={guardrailsSaving}
+          disabled={!online}
+          bottomInset={insets.bottom}
+          onReset={resetGuardrailsDraft}
+          onSave={() => void saveGuardrails()}
+        />
+      ) : null}
+
+      <Modal
+        visible={budgetModal !== null}
+        animationType="slide"
+        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+        onRequestClose={() => setBudgetModal(null)}
+      >
+        {budgetModal ? (
+          <BudgetEditorModal
+            key={`${budgetModal.mode}:${budgetModal.budget.id}`}
+            mode={budgetModal.mode}
+            initialBudget={budgetModal.budget}
+            spaces={spaces.data.spaces}
+            managers={managers}
+            agents={serverAgents}
+            agentName={agentName}
+            spaceName={spaceName}
+            dark={dark}
+            dangerTextColor={dangerTextColor}
+            onClose={() => setBudgetModal(null)}
+            onSave={(nextBudget) => {
+              updatePolicyDraft((current) => ({
+                ...current,
+                budgets:
+                  budgetModal.mode === "add"
+                    ? [...current.budgets, nextBudget]
+                    : current.budgets.map((entry) => (entry.id === nextBudget.id ? nextBudget : entry)),
+              }));
+              setBudgetModal(null);
+            }}
+            onRemove={
+              budgetModal.mode === "edit"
+                ? () => {
+                    updatePolicyDraft((current) => ({
+                      ...current,
+                      budgets: current.budgets.filter((entry) => entry.id !== budgetModal.budget.id),
+                    }));
+                    setBudgetModal(null);
+                  }
+                : undefined
+            }
+          />
+        ) : null}
+      </Modal>
+    </KeyboardAvoidingView>
+  );
+}
+
+function DirtySaveBar({
+  label,
+  error,
+  saving,
+  disabled,
+  bottomInset,
+  onReset,
+  onSave,
+}: {
+  label: string;
+  error: string | null;
+  saving: boolean;
+  disabled: boolean;
+  bottomInset: number;
+  onReset: () => void;
+  onSave: () => void;
+}) {
+  const { t } = useText();
+  return (
+    <View
+      className="gap-2 border-t border-grouped-border bg-background px-4 pt-3"
+      style={{ paddingBottom: Math.max(bottomInset, 12) }}
+    >
+      {error ? (
+        <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+          {error}
+        </Typography.Paragraph>
+      ) : (
+        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+          {label}
+        </Typography.Paragraph>
+      )}
+      <View className="flex-row items-center gap-2.5">
+        <Button className="flex-1" variant="secondary" size="sm" isDisabled={saving} onPress={onReset}>
+          <Button.Label>{t("agentSettings.eventCheck.reset")}</Button.Label>
+        </Button>
+        <Button className="flex-1" variant="primary" size="sm" isDisabled={saving || disabled} onPress={onSave}>
+          <Button.Label>{saving ? t("common.saving") : t("common.save")}</Button.Label>
+        </Button>
+      </View>
     </View>
   );
 }
 
 function PermissionsSection({
   policyView,
+  draft,
   approvalsView,
   loading,
+  saving,
+  online,
+  dark,
   error,
+  saveError,
   agents,
+  managers,
+  spaces,
   selectedAgentId,
+  fgColor,
+  dangerTextColor,
   onSelectAgent,
+  onChange,
+  onOpenBudgetModal,
   agentName,
   spaceName,
   spaceOf,
   onRetry,
 }: {
   policyView: TrustPolicyView | null;
+  draft: TrustPolicy | null;
   approvalsView: Pick<AgentApprovalsView, "week" | "previousWeek"> | null;
   loading: boolean;
+  saving: boolean;
+  online: boolean;
+  dark: boolean;
   error: string | null;
+  saveError: string | null;
   agents: readonly MobileAgent[];
+  managers: readonly MobileAgent[];
+  spaces: readonly { id: string; name: string }[];
   selectedAgentId: string;
+  fgColor: string;
+  dangerTextColor: string;
   onSelectAgent: (id: string) => void;
+  onChange: (update: (policy: TrustPolicy) => TrustPolicy) => void;
+  onOpenBudgetModal: (modal: BudgetModalState) => void;
   agentName: (id: string) => string;
   spaceName: (id: string) => string;
   spaceOf: (agentId: string) => string;
   onRetry: () => void;
 }) {
   const { t, format } = useText();
+  const [overrideLevel, setOverrideLevel] = useState<TrustOverrideLevel>("agents");
+  const [overrideTargetId, setOverrideTargetId] = useState<string>("");
+
+  const ruleOptions = useMemo(() => TRUST_RULES.map((rule) => ({ value: rule, label: t(RULE_LABEL[rule]) })), [t]);
+  const approverOptions = useMemo(
+    () => [
+      { value: "owner" as const, label: t("trust.approver.owner") },
+      { value: "manager" as const, label: t("trust.approver.manager") },
+    ],
+    [t],
+  );
+  const overrideLevelOptions = useMemo(
+    () => [
+      { value: "agents" as const, label: t("trust.scope.agent") },
+      { value: "teams" as const, label: t("trust.scope.team") },
+      { value: "spaces" as const, label: t("trust.scope.space") },
+    ],
+    [t],
+  );
 
   if (error) return <ErrorCard message={error} onRetry={onRetry} />;
   if (loading && !policyView) return <LoadingBlock />;
-  if (!policyView) return null;
+  if (!policyView || !draft) return null;
 
-  const { policy, spend } = policyView;
+  const locked = saving || !online;
+  const { spend } = policyView;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
   const placement = selectedAgent ? computePlacement(agents, spaceOf, selectedAgent.id) : null;
-
   const totalDecisions = approvalsView ? approvalsView.week.owner + approvalsView.week.agents : 0;
+
+  const passOptions = (
+    PASS_MINUTES.some((minutes) => minutes === draft.approvalPassMinutes)
+      ? [...PASS_MINUTES]
+      : [...PASS_MINUTES, draft.approvalPassMinutes].sort((a, b) => a - b)
+  ).map((minutes) => ({
+    value: minutes,
+    label: minutes === 0 ? t("trust.pass.none") : t("trust.pass.minutes", { count: minutes }),
+  }));
+
+  const overrideRows = (["agents", "teams", "spaces"] as const).flatMap((kind) =>
+    Object.keys(draft[kind]).map((id) => ({ kind, id })),
+  );
+  const overrideTargets = overrideLevel === "agents" ? agents : overrideLevel === "teams" ? managers : spaces;
+  const effectiveOverrideTarget = overrideTargets.some((entry) => entry.id === overrideTargetId)
+    ? overrideTargetId
+    : NONE_VALUE;
+  const overrideTargetOptions = [
+    { value: NONE_VALUE, label: t("trust.budget.pick") },
+    ...overrideTargets.map((entry) => ({ value: entry.id, label: entry.name })),
+  ];
+
+  const overrideTitle = (kind: TrustOverrideLevel, id: string) =>
+    kind === "agents"
+      ? t("trust.override.agent", { name: agentName(id) })
+      : kind === "teams"
+        ? t("trust.override.team", { name: agentName(id) })
+        : t("trust.override.space", { name: spaceName(id) });
 
   return (
     <View className="gap-4">
-      {/* Policy enforcement status */}
-      <View className="gap-1.5 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-        <View className="flex-row items-center justify-between gap-2">
-          <Typography.Paragraph weight="semibold">{t("trust.enabled")}</Typography.Paragraph>
-          <Typography.Paragraph
-            weight="semibold"
-            className={policy.enabled ? "text-success-text" : "text-warning-text"}
-            style={typeScale.small}
-          >
-            {policy.enabled ? t("workspace.debug.on") : t("workspace.debug.off")}
-          </Typography.Paragraph>
-        </View>
-        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-          {t("trust.enabledDescription")}
-        </Typography.Paragraph>
-      </View>
+      {saveError ? <InlineAlert message={saveError} /> : null}
+
+      {/* Policy enforcement switch */}
+      <SettingsSection footer={t("trust.enabledDescription")}>
+        <SettingsRow disclosure={false}>
+          <SettingsSwitch
+            label={t("trust.enabled")}
+            value={draft.enabled}
+            disabled={locked}
+            dark={dark}
+            onValueChange={(enabled) => {
+              void haptics.selection();
+              onChange((current) => ({ ...current, enabled }));
+            }}
+          />
+        </SettingsRow>
+      </SettingsSection>
 
       {/* Interventions summary */}
       {approvalsView ? (
@@ -911,7 +1419,7 @@ function PermissionsSection({
         </View>
       ) : null}
 
-      {/* Agent picker + read-only effective capabilities */}
+      {/* Selected agent effective rules + direct agent override editing */}
       {agents.length > 0 ? (
         <View className="gap-3">
           <ScrollView
@@ -955,7 +1463,7 @@ function PermissionsSection({
           </ScrollView>
 
           {selectedAgent && placement ? (
-            <View className="gap-2.5 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
+            <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
               <View className="gap-0.5">
                 <Typography.Heading type="h4">
                   {t("trust.agent.title", { name: selectedAgent.name })}
@@ -972,10 +1480,20 @@ function PermissionsSection({
                 </Typography.Paragraph>
               </View>
 
-              <View className="gap-2 pt-1">
+              <View className="gap-1.5 pt-1">
                 {TRUST_ACTIONS.map((action) => {
-                  const resolved = resolveTrustRule(policy, placement, action);
-                  const approver = policy.approvers[action];
+                  const resolved = resolveTrustRule(draft, placement, action);
+                  const inherited = resolveTrustRule(
+                    withoutOverride(draft, "agents", selectedAgent.id),
+                    placement,
+                    action,
+                  );
+                  const ownRule = draft.agents[selectedAgent.id]?.[action] ?? null;
+                  const approver = draft.approvers[action];
+                  const inheritLabel = t("trust.inherit", {
+                    rule: t(RULE_LABEL[inherited.rule]),
+                    source: t(SOURCE_LABEL[inherited.source]),
+                  });
                   return (
                     <View
                       key={action}
@@ -993,13 +1511,18 @@ function PermissionsSection({
                             : t(SOURCE_LABEL[resolved.source])}
                         </Typography.Paragraph>
                       </View>
-                      <Typography.Paragraph
-                        weight="semibold"
-                        className={ruleToneClass(resolved.rule)}
-                        style={typeScale.small}
-                      >
-                        {t(RULE_LABEL[resolved.rule])}
-                      </Typography.Paragraph>
+                      <SettingsPicker<string>
+                        value={ownRule ?? INHERIT_VALUE}
+                        options={[{ value: INHERIT_VALUE, label: inheritLabel }, ...ruleOptions]}
+                        enabled={!locked}
+                        dark={dark}
+                        label={t(ACTION_LABEL[action])}
+                        onChange={(next) => {
+                          void haptics.selection();
+                          const rule = TRUST_RULES.find((entry) => entry === next) ?? null;
+                          onChange((current) => withOverride(current, "agents", selectedAgent.id, action, rule));
+                        }}
+                      />
                     </View>
                   );
                 })}
@@ -1009,87 +1532,332 @@ function PermissionsSection({
         </View>
       ) : null}
 
-      {/* Sandbox & approval pass summary */}
-      <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-        <Typography.Heading type="h4">{t("trust.sandbox")}</Typography.Heading>
-        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-          {t("trust.sandboxDescription")}
-        </Typography.Paragraph>
-        <SandboxRow label={t("trust.sandbox.landings")} enabled={policy.sandbox.landings} />
-        <SandboxRow label={t("trust.sandbox.ads")} enabled={policy.sandbox.ads} />
-        <SandboxRow label={t("trust.sandbox.emails")} enabled={policy.sandbox.emails} />
-        <View className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2">
-          <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.small}>
-            {t("trust.pass")}
-          </Typography.Paragraph>
-          <Typography.Paragraph weight="semibold" style={typeScale.small}>
-            {policy.approvalPassMinutes === 0
-              ? t("trust.pass.none")
-              : t("trust.pass.minutes", { count: policy.approvalPassMinutes })}
+      {/* Defaults by role */}
+      <View className="gap-3">
+        <View className="gap-0.5 px-1">
+          <Typography.Heading type="h4">{t("trust.roles")}</Typography.Heading>
+          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+            {t("trust.rolesDescription")}
           </Typography.Paragraph>
         </View>
+
+        {TRUST_ROLES.map((role) => (
+          <SettingsSection
+            key={role}
+            title={role === "lead" ? t("trust.roles.leadGroup") : t("trust.roles.memberGroup")}
+          >
+            {TRUST_ACTIONS.map((action) => (
+              <SettingsRow
+                key={`${role}-${action}`}
+                disclosure={false}
+                trailing={
+                  <SettingsPicker<TrustRule>
+                    value={draft.roles[role][action]}
+                    options={ruleOptions}
+                    enabled={!locked}
+                    dark={dark}
+                    label={t(ACTION_LABEL[action])}
+                    onChange={(rule) => {
+                      void haptics.selection();
+                      onChange((current) => ({
+                        ...current,
+                        roles: {
+                          ...current.roles,
+                          [role]: { ...current.roles[role], [action]: rule },
+                        },
+                      }));
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph style={typeScale.small}>{t(ACTION_LABEL[action])}</Typography.Paragraph>
+              </SettingsRow>
+            ))}
+          </SettingsSection>
+        ))}
+
+        {/* Who approves */}
+        <SettingsSection title={t("trust.approverColumn")} footer={t("trust.approversDescription")}>
+          {TRUST_ACTIONS.map((action) => {
+            const ownerOnly = OWNER_ONLY_TRUST_ACTIONS.includes(action);
+            return (
+              <SettingsRow
+                key={`approver-${action}`}
+                disclosure={false}
+                trailing={
+                  <SettingsPicker<"owner" | "manager">
+                    value={ownerOnly ? "owner" : draft.approvers[action]}
+                    options={approverOptions}
+                    enabled={!locked && !ownerOnly}
+                    dark={dark}
+                    label={t(ACTION_LABEL[action])}
+                    onChange={(approver) => {
+                      void haptics.selection();
+                      onChange((current) => ({
+                        ...current,
+                        approvers: { ...current.approvers, [action]: approver },
+                      }));
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph style={typeScale.small}>{t(ACTION_LABEL[action])}</Typography.Paragraph>
+              </SettingsRow>
+            );
+          })}
+        </SettingsSection>
       </View>
 
-      {/* Budgets summary (read-only) */}
+      {/* Sandbox & approval pass */}
+      <SettingsSection title={t("trust.sandbox")} footer={t("trust.sandboxDescription")}>
+        {(["landings", "ads", "emails"] as const).map((kind) => (
+          <SettingsRow key={kind} disclosure={false}>
+            <SettingsSwitch
+              label={t(SANDBOX_LABEL[kind])}
+              value={draft.sandbox[kind]}
+              disabled={locked}
+              dark={dark}
+              onValueChange={(value) => {
+                void haptics.selection();
+                onChange((current) => ({ ...current, sandbox: { ...current.sandbox, [kind]: value } }));
+              }}
+            />
+          </SettingsRow>
+        ))}
+        <SettingsRow
+          disclosure={false}
+          trailing={
+            <SettingsPicker<number>
+              value={draft.approvalPassMinutes}
+              options={passOptions}
+              enabled={!locked}
+              dark={dark}
+              label={t("trust.pass")}
+              onChange={(approvalPassMinutes) => {
+                void haptics.selection();
+                onChange((current) => ({ ...current, approvalPassMinutes }));
+              }}
+            />
+          }
+        >
+          <Typography.Paragraph style={typeScale.small}>{t("trust.pass")}</Typography.Paragraph>
+        </SettingsRow>
+      </SettingsSection>
+
+      {/* Spending budgets CRUD */}
       <View className="gap-2.5">
-        <View className="gap-0.5 px-1">
-          <Typography.Heading type="h4">{t("trust.budgets")}</Typography.Heading>
-          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-            {t("trust.budgetsDescription")}
-          </Typography.Paragraph>
+        <View className="flex-row items-center justify-between gap-2 px-1">
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Typography.Heading type="h4">{t("trust.budgets")}</Typography.Heading>
+            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+              {t("trust.budgetsDescription")}
+            </Typography.Paragraph>
+          </View>
+          <Button
+            variant="secondary"
+            size="sm"
+            isDisabled={locked || draft.budgets.length >= TRUST_LIMITS.budgets}
+            onPress={() =>
+              onOpenBudgetModal({
+                mode: "add",
+                budget: {
+                  id: Crypto.randomUUID(),
+                  scope: "all",
+                  platform: "meta",
+                  perDay: 10,
+                  currency: "USD",
+                },
+              })
+            }
+          >
+            <Plus size={14} color={fgColor} strokeWidth={2} />
+            <Button.Label>{t("trust.budgets.add")}</Button.Label>
+          </Button>
         </View>
 
-        {policy.budgets.length === 0 ? (
+        {draft.budgets.length === 0 ? (
           <View className="rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
             <Typography.Paragraph className="text-muted" style={typeScale.small}>
               {t("trust.budgets.empty")}
             </Typography.Paragraph>
           </View>
         ) : (
-          policy.budgets.map((budget) => (
-            <BudgetReadOnlyCard
+          draft.budgets.map((budget) => (
+            <BudgetCard
               key={budget.id}
               budget={budget}
               spend={spend}
+              disabled={locked}
+              fgColor={fgColor}
+              dangerTextColor={dangerTextColor}
               agentName={agentName}
               spaceName={spaceName}
               formatNumber={(value) => format.number(value)}
+              onEdit={() => onOpenBudgetModal({ mode: "edit", budget })}
+              onRemove={() => {
+                void haptics.impact("soft");
+                onChange((current) => ({
+                  ...current,
+                  budgets: current.budgets.filter((entry) => entry.id !== budget.id),
+                }));
+              }}
             />
           ))
         )}
+      </View>
+
+      {/* Overrides (agent / team / space) */}
+      <View className="gap-3">
+        <View className="gap-0.5 px-1">
+          <Typography.Heading type="h4">{t("trust.overrides")}</Typography.Heading>
+          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+            {t("trust.overridesDescription")}
+          </Typography.Paragraph>
+        </View>
+
+        {overrideRows.length === 0 ? (
+          <View className="rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
+            <Typography.Paragraph className="text-muted" style={typeScale.small}>
+              {t("trust.overrides.empty")}
+            </Typography.Paragraph>
+          </View>
+        ) : (
+          overrideRows.map((row) => (
+            <View
+              key={`${row.kind}:${row.id}`}
+              className="gap-2 rounded-grouped bg-grouped p-4"
+              style={{ borderCurve: "continuous" }}
+            >
+              <View className="flex-row items-center justify-between gap-2">
+                <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.small}>
+                  {overrideTitle(row.kind, row.id)}
+                </Typography.Paragraph>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  isDisabled={locked}
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    onChange((current) => withoutOverride(current, row.kind, row.id));
+                  }}
+                >
+                  <Trash2 size={14} color={dangerTextColor} strokeWidth={2} />
+                  <Button.Label className="text-danger-text">{t("trust.override.remove")}</Button.Label>
+                </Button>
+              </View>
+              {TRUST_ACTIONS.map((action) => (
+                <View
+                  key={`${row.kind}:${row.id}:${action}`}
+                  className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2"
+                >
+                  <Typography.Paragraph className="min-w-0 flex-1" style={typeScale.small}>
+                    {t(ACTION_LABEL[action])}
+                  </Typography.Paragraph>
+                  <SettingsPicker<string>
+                    value={draft[row.kind][row.id]?.[action] ?? INHERIT_VALUE}
+                    options={[{ value: INHERIT_VALUE, label: t("trust.inheritShort") }, ...ruleOptions]}
+                    enabled={!locked}
+                    dark={dark}
+                    label={t(ACTION_LABEL[action])}
+                    onChange={(next) => {
+                      void haptics.selection();
+                      const rule = TRUST_RULES.find((entry) => entry === next) ?? null;
+                      onChange((current) => withOverride(current, row.kind, row.id, action, rule));
+                    }}
+                  />
+                </View>
+              ))}
+            </View>
+          ))
+        )}
+
+        {/* New override card */}
+        <SettingsSection title={t("trust.override.newTitle")} footer={t("trust.override.addDescription")}>
+          <SettingsRow
+            disclosure={false}
+            trailing={
+              <SettingsPicker<TrustOverrideLevel>
+                value={overrideLevel}
+                options={overrideLevelOptions}
+                enabled={!locked}
+                dark={dark}
+                label={t("trust.override.level")}
+                onChange={(next) => {
+                  void haptics.selection();
+                  setOverrideLevel(next);
+                  setOverrideTargetId("");
+                }}
+              />
+            }
+          >
+            <Typography.Paragraph style={typeScale.small}>{t("trust.override.level")}</Typography.Paragraph>
+          </SettingsRow>
+          <SettingsRow
+            disclosure={false}
+            trailing={
+              <SettingsPicker<string>
+                value={effectiveOverrideTarget}
+                options={overrideTargetOptions}
+                enabled={!locked && overrideTargets.length > 0}
+                dark={dark}
+                label={t("trust.budget.pick")}
+                onChange={(next) => {
+                  void haptics.selection();
+                  setOverrideTargetId(next === NONE_VALUE ? "" : next);
+                }}
+              />
+            }
+          >
+            <Typography.Paragraph style={typeScale.small}>{t("trust.budget.pick")}</Typography.Paragraph>
+          </SettingsRow>
+          <SettingsRow
+            disclosure={false}
+            trailing={
+              <Button
+                variant="secondary"
+                size="sm"
+                isDisabled={locked || !overrideTargetId}
+                onPress={() => {
+                  if (!overrideTargetId) return;
+                  void haptics.impact("soft");
+                  onChange((current) => withOverride(current, overrideLevel, overrideTargetId, "pay", "ask"));
+                  setOverrideTargetId("");
+                }}
+              >
+                <Button.Label>{t("common.add")}</Button.Label>
+              </Button>
+            }
+          >
+            <Typography.Paragraph style={typeScale.small}>{t("trust.override.add")}</Typography.Paragraph>
+          </SettingsRow>
+        </SettingsSection>
       </View>
     </View>
   );
 }
 
-function SandboxRow({ label, enabled }: { label: string; enabled: boolean }) {
-  const { t } = useText();
-  return (
-    <View className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2">
-      <Typography.Paragraph style={typeScale.small}>{label}</Typography.Paragraph>
-      <Typography.Paragraph
-        weight="semibold"
-        className={enabled ? "text-success-text" : "text-muted"}
-        style={typeScale.caption}
-      >
-        {enabled ? t("workspace.debug.on") : t("workspace.debug.off")}
-      </Typography.Paragraph>
-    </View>
-  );
-}
-
-function BudgetReadOnlyCard({
+function BudgetCard({
   budget,
   spend,
+  disabled,
+  fgColor,
+  dangerTextColor,
   agentName,
   spaceName,
   formatNumber,
+  onEdit,
+  onRemove,
 }: {
   budget: TrustBudget;
   spend: TrustPolicyView["spend"];
+  disabled: boolean;
+  fgColor: string;
+  dangerTextColor: string;
   agentName: (id: string) => string;
   spaceName: (id: string) => string;
   formatNumber: (value: number) => string;
+  onEdit: () => void;
+  onRemove: () => void;
 }) {
   const { t } = useText();
   const matchingSpend = spend.filter(
@@ -1110,54 +1878,371 @@ function BudgetReadOnlyCard({
   const title = [budget.platform, t(SCOPE_LABEL[budget.scope]), targetName].filter(Boolean).join(" · ");
 
   return (
-    <View className="gap-1.5 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-      <Typography.Paragraph weight="semibold" style={typeScale.small}>
-        {title}
-      </Typography.Paragraph>
-      <View className="flex-row flex-wrap gap-3">
-        {budget.perDay !== undefined ? (
-          <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
-            {`${t("trust.budget.perDay")}: ${formatNumber(budget.perDay)} ${budget.currency}`}
+    <View className="gap-2 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+      <View className="flex-row items-start justify-between gap-2">
+        <View className="min-w-0 flex-1 gap-1">
+          <Typography.Paragraph weight="semibold" style={typeScale.small}>
+            {title}
           </Typography.Paragraph>
-        ) : null}
-        {budget.total !== undefined ? (
-          <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
-            {`${t("trust.budget.total")}: ${formatNumber(budget.total)} ${budget.currency}`}
+          <View className="flex-row flex-wrap gap-3">
+            {budget.perDay !== undefined ? (
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                {`${t("trust.budget.perDay")}: ${formatNumber(budget.perDay)} ${budget.currency}`}
+              </Typography.Paragraph>
+            ) : null}
+            {budget.total !== undefined ? (
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                {`${t("trust.budget.total")}: ${formatNumber(budget.total)} ${budget.currency}`}
+              </Typography.Paragraph>
+            ) : null}
+          </View>
+          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+            {t("trust.budget.spent", {
+              today: formatNumber(spentToday),
+              total: formatNumber(spentTotal),
+              currency: budget.currency,
+            })}
           </Typography.Paragraph>
-        ) : null}
+        </View>
       </View>
-      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-        {t("trust.budget.spent", {
-          today: formatNumber(spentToday),
-          total: formatNumber(spentTotal),
-          currency: budget.currency,
-        })}
-      </Typography.Paragraph>
+      <View className="flex-row items-center justify-end gap-2 border-t border-grouped-border pt-2">
+        <Button variant="secondary" size="sm" isDisabled={disabled} onPress={onEdit}>
+          <Pencil size={13} color={fgColor} strokeWidth={2} />
+          <Button.Label>{t("common.edit")}</Button.Label>
+        </Button>
+        <Button variant="ghost" size="sm" isDisabled={disabled} onPress={onRemove}>
+          <Trash2 size={13} color={dangerTextColor} strokeWidth={2} />
+          <Button.Label className="text-danger-text">{t("trust.budget.remove")}</Button.Label>
+        </Button>
+      </View>
     </View>
+  );
+}
+
+function BudgetEditorModal({
+  mode,
+  initialBudget,
+  spaces,
+  managers,
+  agents,
+  agentName,
+  spaceName,
+  dark,
+  dangerTextColor,
+  onClose,
+  onSave,
+  onRemove,
+}: {
+  mode: "add" | "edit";
+  initialBudget: TrustBudget;
+  spaces: readonly { id: string; name: string }[];
+  managers: readonly MobileAgent[];
+  agents: readonly MobileAgent[];
+  agentName: (id: string) => string;
+  spaceName: (id: string) => string;
+  dark: boolean;
+  dangerTextColor: string;
+  onClose: () => void;
+  onSave: (budget: TrustBudget) => void;
+  onRemove?: () => void;
+}) {
+  const { t } = useText();
+  const insets = useSafeAreaInsets();
+  const [platformText, setPlatformText] = useState(initialBudget.platform);
+  const [scope, setScope] = useState<TrustBudgetScope>(initialBudget.scope);
+  const [scopeId, setScopeId] = useState<string>(initialBudget.scopeId ?? "");
+  const [perDayText, setPerDayText] = useState(initialBudget.perDay === undefined ? "" : String(initialBudget.perDay));
+  const [totalText, setTotalText] = useState(initialBudget.total === undefined ? "" : String(initialBudget.total));
+  const [currencyText, setCurrencyText] = useState(initialBudget.currency);
+
+  const scopeOptions = useMemo(
+    () => TRUST_BUDGET_SCOPES.map((value) => ({ value, label: t(SCOPE_LABEL[value]) })),
+    [t],
+  );
+  const targets = scope === "space" ? spaces : scope === "team" ? managers : agents;
+  const hasSavedTargetOutsideList = Boolean(scopeId && !targets.some((entry) => entry.id === scopeId));
+  const effectiveTarget = scopeId || NONE_VALUE;
+  const targetOptions = [
+    { value: NONE_VALUE, label: t("trust.budget.pick") },
+    ...(hasSavedTargetOutsideList
+      ? [{ value: scopeId, label: scope === "space" ? spaceName(scopeId) : agentName(scopeId) }]
+      : []),
+    ...targets.map((entry) => ({ value: entry.id, label: entry.name })),
+  ];
+
+  const perDayParsed = parseBudgetAmount(perDayText);
+  const totalParsed = parseBudgetAmount(totalText);
+  const hasLimit = perDayParsed.value !== undefined || totalParsed.value !== undefined;
+  const hasTarget = scope === "all" || effectiveTarget !== NONE_VALUE;
+  const canSave = !perDayParsed.invalid && !totalParsed.invalid && hasLimit && hasTarget;
+
+  const commit = () => {
+    if (!canSave) return;
+    void haptics.impact("soft");
+    const platform = platformText.trim().toLowerCase().slice(0, TRUST_LIMITS.platform) || "*";
+    const currency = currencyText.trim().toUpperCase().slice(0, TRUST_LIMITS.currency) || "USD";
+    const next: TrustBudget = {
+      id: initialBudget.id,
+      scope,
+      ...(scope !== "all" && effectiveTarget !== NONE_VALUE ? { scopeId: effectiveTarget } : {}),
+      platform,
+      ...(perDayParsed.value === undefined ? {} : { perDay: perDayParsed.value }),
+      ...(totalParsed.value === undefined ? {} : { total: totalParsed.value }),
+      currency,
+    };
+    onSave(next);
+  };
+
+  return (
+    <KeyboardAvoidingView
+      behavior={isIOS ? "padding" : "height"}
+      className="flex-1 bg-sheet"
+      style={{ paddingTop: isIOS ? 0 : insets.top }}
+    >
+      <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+        <Button variant="ghost" size="sm" onPress={onClose}>
+          <Button.Label>{t("common.cancel")}</Button.Label>
+        </Button>
+        <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+          {mode === "add" ? t("trust.budgets.add") : t("common.edit")}
+        </Typography.Paragraph>
+        <Button variant="primary" size="sm" isDisabled={!canSave} onPress={commit}>
+          <Button.Label>{t("common.done")}</Button.Label>
+        </Button>
+      </View>
+
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="gap-4 px-4 py-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+      >
+        <SheetFormField
+          label={t("trust.budget.platform")}
+          placeholder={t("trust.budget.platformHint")}
+          value={platformText}
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={TRUST_LIMITS.platform}
+          onChangeText={setPlatformText}
+        />
+
+        <SettingsSection>
+          <SettingsRow
+            disclosure={false}
+            trailing={
+              <SettingsPicker<TrustBudgetScope>
+                value={scope}
+                options={scopeOptions}
+                enabled
+                dark={dark}
+                label={t("trust.budget.scope")}
+                onChange={(nextScope) => {
+                  void haptics.selection();
+                  setScope(nextScope);
+                  setScopeId("");
+                }}
+              />
+            }
+          >
+            <Typography.Paragraph style={typeScale.small}>{t("trust.budget.scope")}</Typography.Paragraph>
+          </SettingsRow>
+
+          {scope !== "all" ? (
+            <SettingsRow
+              disclosure={false}
+              trailing={
+                <SettingsPicker<string>
+                  value={effectiveTarget}
+                  options={targetOptions}
+                  enabled={targets.length > 0}
+                  dark={dark}
+                  label={t(SCOPE_LABEL[scope])}
+                  onChange={(nextId) => {
+                    void haptics.selection();
+                    setScopeId(nextId === NONE_VALUE ? "" : nextId);
+                  }}
+                />
+              }
+            >
+              <Typography.Paragraph style={typeScale.small}>{t(SCOPE_LABEL[scope])}</Typography.Paragraph>
+            </SettingsRow>
+          ) : null}
+        </SettingsSection>
+
+        <SheetFormField
+          label={t("trust.budget.perDay")}
+          value={perDayText}
+          keyboardType="decimal-pad"
+          onChangeText={setPerDayText}
+        />
+
+        <SheetFormField
+          label={t("trust.budget.total")}
+          value={totalText}
+          keyboardType="decimal-pad"
+          onChangeText={setTotalText}
+        />
+
+        <SheetFormField
+          label={t("trust.budget.currency")}
+          value={currencyText}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          maxLength={TRUST_LIMITS.currency}
+          onChangeText={setCurrencyText}
+        />
+
+        {onRemove ? (
+          <SettingsSection>
+            <SettingsRow
+              disclosure={false}
+              leading={<Trash2 size={16} color={dangerTextColor} strokeWidth={1.8} />}
+              onPress={onRemove}
+            >
+              <Typography.Paragraph className="text-danger-text">{t("trust.budget.remove")}</Typography.Paragraph>
+            </SettingsRow>
+          </SettingsSection>
+        ) : null}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function NumericInputRow({
+  label,
+  value,
+  resetVersion,
+  nullable = false,
+  million = false,
+  min = 0,
+  max,
+  integerOnly = false,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number | null;
+  resetVersion: number;
+  nullable?: boolean;
+  million?: boolean;
+  min?: number;
+  max?: number;
+  integerOnly?: boolean;
+  disabled: boolean;
+  onChange: (next: number | null) => void;
+}) {
+  const mutedColor = String(useThemeColor("muted"));
+  const formatValue = useCallback(
+    (entry: number | null) => {
+      if (entry === null) return "";
+      return million ? String(entry / MILLION) : String(entry);
+    },
+    [million],
+  );
+  const parseInput = useCallback(
+    (raw: string): number | null | "invalid" => {
+      const trimmed = raw.trim().replace(",", ".");
+      if (!trimmed) return nullable ? null : "invalid";
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0) return "invalid";
+      const scaled = million ? Math.round(parsed * MILLION) : parsed;
+      if (integerOnly && !Number.isInteger(scaled)) return "invalid";
+      if (scaled < min) return "invalid";
+      if (max !== undefined && scaled > max) return "invalid";
+      return scaled;
+    },
+    [integerOnly, max, million, min, nullable],
+  );
+
+  const [text, setText] = useState(() => formatValue(value));
+  const lastValueRef = useRef(value);
+  const lastResetRef = useRef(resetVersion);
+
+  useEffect(() => {
+    const resetChanged = lastResetRef.current !== resetVersion;
+    const valueChanged = lastValueRef.current !== value;
+    if (resetChanged || valueChanged) {
+      lastResetRef.current = resetVersion;
+      lastValueRef.current = value;
+      setText((current) => {
+        if (resetChanged) return formatValue(value);
+        const parsed = parseInput(current);
+        return parsed === "invalid" || parsed !== value ? formatValue(value) : current;
+      });
+    }
+  }, [formatValue, parseInput, resetVersion, value]);
+
+  return (
+    <SettingsRow
+      disclosure={false}
+      trailing={
+        <TextInput
+          accessibilityLabel={label}
+          value={text}
+          editable={!disabled}
+          keyboardType={integerOnly ? "number-pad" : "decimal-pad"}
+          placeholder="—"
+          placeholderTextColor={mutedColor}
+          onChangeText={(next) => {
+            setText(next);
+            const parsed = parseInput(next);
+            if (parsed !== "invalid") {
+              lastValueRef.current = parsed;
+              onChange(parsed);
+            }
+          }}
+          onBlur={() => setText(formatValue(value))}
+          className="min-h-9 min-w-20 rounded-xl bg-control/70 px-3 py-1.5 text-right text-foreground"
+          style={{ opacity: disabled ? 0.5 : 1 }}
+        />
+      }
+    >
+      <Typography.Paragraph style={typeScale.small}>{label}</Typography.Paragraph>
+    </SettingsRow>
   );
 }
 
 function GuardrailsSection({
   view,
+  draft,
+  resetVersion,
   loading,
-  error,
+  saving,
   online,
+  dark,
+  error,
+  saveError,
   resumingKey,
+  allowingEventId,
+  canAllowOnce,
   nameOf,
   formatClock,
   windowLabel,
+  onChange,
   onResume,
+  onAllowOnce,
   onRetry,
 }: {
   view: GuardrailsView | null;
+  draft: GuardrailPolicy | null;
+  resetVersion: number;
   loading: boolean;
-  error: string | null;
+  saving: boolean;
   online: boolean;
+  dark: boolean;
+  error: string | null;
+  saveError: string | null;
   resumingKey: string | null;
+  allowingEventId: string | null;
+  canAllowOnce: boolean;
   nameOf: (scope: "agent" | "space", id: string) => string;
   formatClock: (value: string | number) => string;
   windowLabel: (window: SubscriptionWindowMeter) => string;
+  onChange: (update: (policy: GuardrailPolicy) => GuardrailPolicy) => void;
   onResume: (scope: "agent" | "space", id: string, label: string) => void;
+  onAllowOnce: (eventId: string, label: string) => void;
   onRetry: () => void;
 }) {
   const { t, format } = useText();
@@ -1165,8 +2250,9 @@ function GuardrailsSection({
 
   if (error) return <ErrorCard message={error} onRetry={onRetry} />;
   if (loading && !view) return <LoadingBlock />;
-  if (!view) return null;
+  if (!view || !draft) return null;
 
+  const locked = saving || !online;
   const kpi = (kinds: readonly GuardrailEventKind[]) => kinds.reduce((sum, kind) => sum + (view.kpis[kind] ?? 0), 0);
 
   const busiest = view.usage
@@ -1189,8 +2275,54 @@ function GuardrailsSection({
     .sort((left, right) => right.ratio - left.ratio)
     .slice(0, 20);
 
+  const renderLimitGroup = (
+    title: string,
+    limits: GuardrailFullLimits,
+    onLimitsChange: (next: GuardrailFullLimits) => void,
+  ) => (
+    <SettingsSection title={title}>
+      {GUARDRAIL_LIMIT_KEYS.map((key) => (
+        <NumericInputRow
+          key={key}
+          label={t(LIMIT_LABEL[key])}
+          value={limits[key]}
+          resetVersion={resetVersion}
+          nullable
+          million={key === "tokensPerDay"}
+          max={GUARDRAIL_BOUNDS[key]}
+          disabled={locked}
+          onChange={(next) => onLimitsChange({ ...limits, [key]: next })}
+        />
+      ))}
+    </SettingsSection>
+  );
+
+  const renderRunGroup = (
+    title: string,
+    limits: GuardrailRunLimits,
+    onLimitsChange: (next: GuardrailRunLimits) => void,
+  ) => (
+    <SettingsSection title={title}>
+      {GUARDRAIL_RUN_KEYS.map((key) => (
+        <NumericInputRow
+          key={key}
+          label={t(RUN_LABEL[key])}
+          value={limits[key]}
+          resetVersion={resetVersion}
+          nullable
+          million={key === "maxTokens"}
+          max={GUARDRAIL_BOUNDS[key]}
+          disabled={locked}
+          onChange={(next) => onLimitsChange({ ...limits, [key]: next })}
+        />
+      ))}
+    </SettingsSection>
+  );
+
   return (
     <View className="gap-4">
+      {saveError ? <InlineAlert message={saveError} /> : null}
+
       {/* Last 7 days KPIs */}
       <View className="gap-2">
         <Typography.Heading type="h4" className="px-1">
@@ -1242,7 +2374,7 @@ function GuardrailsSection({
                   <Button
                     variant="secondary"
                     size="sm"
-                    isDisabled={resumingKey !== null || !online}
+                    isDisabled={resumingKey !== null || allowingEventId !== null || !online}
                     onPress={() => onResume(pause.scope, pause.id, label)}
                   >
                     <Play size={12} color={fgColor} strokeWidth={2} />
@@ -1426,7 +2558,122 @@ function GuardrailsSection({
         )}
       </View>
 
-      {/* Recent guardrail events */}
+      {/* Editable Guardrail limits */}
+      <View className="gap-3">
+        <View className="gap-0.5 px-1">
+          <Typography.Heading type="h4">{t("trust.guardrails.limits")}</Typography.Heading>
+          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+            {t("trust.guardrails.limitsDescription")}
+          </Typography.Paragraph>
+        </View>
+
+        <SettingsSection footer={t("trust.guardrails.enabledDescription")}>
+          <SettingsRow disclosure={false}>
+            <SettingsSwitch
+              label={t("trust.guardrails.enabled")}
+              value={draft.enabled}
+              disabled={locked}
+              dark={dark}
+              onValueChange={(enabled) => {
+                void haptics.selection();
+                onChange((current) => ({ ...current, enabled }));
+              }}
+            />
+          </SettingsRow>
+        </SettingsSection>
+
+        {renderLimitGroup(t("trust.guardrails.agentDefaults"), draft.agentDefaults, (agentDefaults) =>
+          onChange((current) => ({ ...current, agentDefaults })),
+        )}
+
+        {renderLimitGroup(t("trust.guardrails.spaceDefaults"), draft.spaceDefaults, (spaceDefaults) =>
+          onChange((current) => ({ ...current, spaceDefaults })),
+        )}
+
+        {renderRunGroup(t("trust.guardrails.turnBreaker"), draft.turn, (turn) =>
+          onChange((current) => ({ ...current, turn })),
+        )}
+
+        {renderRunGroup(t("trust.guardrails.routineBreaker"), draft.routine, (routine) =>
+          onChange((current) => ({ ...current, routine })),
+        )}
+
+        <SettingsSection title={t("trust.guardrails.group.alerts")}>
+          <NumericInputRow
+            label={t("trust.guardrails.warnPercent")}
+            value={draft.warnPercent}
+            resetVersion={resetVersion}
+            min={10}
+            max={99}
+            integerOnly
+            disabled={locked}
+            onChange={(value) => value !== null && onChange((current) => ({ ...current, warnPercent: value }))}
+          />
+          <NumericInputRow
+            label={t("trust.guardrails.moneyHours")}
+            value={draft.moneyApprovalHours}
+            resetVersion={resetVersion}
+            min={1}
+            max={24 * 14}
+            integerOnly
+            disabled={locked}
+            onChange={(value) => value !== null && onChange((current) => ({ ...current, moneyApprovalHours: value }))}
+          />
+          <SettingsRow disclosure={false}>
+            <SettingsSwitch
+              label={t("trust.guardrails.injection")}
+              value={draft.injection.enabled}
+              disabled={locked}
+              dark={dark}
+              onValueChange={(enabled) => {
+                void haptics.selection();
+                onChange((current) => ({ ...current, injection: { enabled } }));
+              }}
+            />
+          </SettingsRow>
+        </SettingsSection>
+
+        <SettingsSection title={t("trust.guardrails.group.stuck")}>
+          <SettingsRow disclosure={false}>
+            <SettingsSwitch
+              label={t("trust.guardrails.stuck")}
+              value={draft.stuck.enabled}
+              disabled={locked}
+              dark={dark}
+              onValueChange={(enabled) => {
+                void haptics.selection();
+                onChange((current) => ({ ...current, stuck: { ...current.stuck, enabled } }));
+              }}
+            />
+          </SettingsRow>
+          <NumericInputRow
+            label={t("trust.guardrails.stuckRepeats")}
+            value={draft.stuck.repeats}
+            resetVersion={resetVersion}
+            min={2}
+            max={100}
+            integerOnly
+            disabled={locked}
+            onChange={(value) =>
+              value !== null && onChange((current) => ({ ...current, stuck: { ...current.stuck, repeats: value } }))
+            }
+          />
+          <NumericInputRow
+            label={t("trust.guardrails.pingPong")}
+            value={draft.stuck.pingPong}
+            resetVersion={resetVersion}
+            min={4}
+            max={200}
+            integerOnly
+            disabled={locked}
+            onChange={(value) =>
+              value !== null && onChange((current) => ({ ...current, stuck: { ...current.stuck, pingPong: value } }))
+            }
+          />
+        </SettingsSection>
+      </View>
+
+      {/* Recent guardrail events (with Allow once for blocked injection actions) */}
       <View className="gap-2">
         <Typography.Heading type="h4" className="px-1">
           {t("trust.guardrails.events")}
@@ -1439,18 +2686,44 @@ function GuardrailsSection({
           </View>
         ) : (
           <View className="gap-2">
-            {view.events.slice(0, 30).map((event) => (
-              <View
-                key={event.id}
-                className="gap-0.5 rounded-grouped bg-grouped px-3.5 py-3"
-                style={{ borderCurve: "continuous" }}
-              >
-                <Typography.Paragraph style={typeScale.small}>{event.summary}</Typography.Paragraph>
-                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                  {formatClock(event.at)}
-                </Typography.Paragraph>
-              </View>
-            ))}
+            {view.events.slice(0, 30).map((event) => {
+              const showAllowOnce =
+                canAllowOnce &&
+                event.kind === "injection-blocked" &&
+                Boolean(event.blocked) &&
+                !event.blocked?.allowedAt;
+              return (
+                <View
+                  key={event.id}
+                  className="gap-1.5 rounded-grouped bg-grouped px-3.5 py-3"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <Typography.Paragraph style={typeScale.small}>{event.summary}</Typography.Paragraph>
+                  {event.blocked?.reason ? (
+                    <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                      {event.blocked.reason}
+                    </Typography.Paragraph>
+                  ) : null}
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                      {formatClock(event.at)}
+                    </Typography.Paragraph>
+                    {showAllowOnce ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        isDisabled={allowingEventId !== null || resumingKey !== null || !online}
+                        onPress={() => onAllowOnce(event.id, event.blocked?.label || event.summary)}
+                      >
+                        <Button.Label>
+                          {allowingEventId === event.id ? t("common.loading") : t("workspace.today.injectionAllow")}
+                        </Button.Label>
+                      </Button>
+                    ) : null}
+                  </View>
+                </View>
+              );
+            })}
           </View>
         )}
       </View>
@@ -1460,144 +2733,275 @@ function GuardrailsSection({
 
 function FailoverSection({
   view,
+  draft,
+  resetVersion,
   loading,
+  saving,
+  online,
+  dark,
   error,
+  saveError,
+  fgColor,
+  mutedColor,
+  dangerTextColor,
   agentName,
   formatClock,
+  onChange,
   onOpenAgent,
   onRetry,
 }: {
   view: GuardrailsView | null;
+  draft: GuardrailPolicy | null;
+  resetVersion: number;
   loading: boolean;
+  saving: boolean;
+  online: boolean;
+  dark: boolean;
   error: string | null;
+  saveError: string | null;
+  fgColor: string;
+  mutedColor: string;
+  dangerTextColor: string;
   agentName: (id: string) => string;
   formatClock: (value: string | number) => string;
+  onChange: (update: (policy: GuardrailPolicy) => GuardrailPolicy) => void;
   onOpenAgent: (agentId: string) => void;
   onRetry: () => void;
 }) {
   const { t } = useText();
+  const [offFor, setOffFor] = useState<ProviderOffDuration>("always");
+  const [selectedChainModel, setSelectedChainModel] = useState<string>("");
+
+  const offForOptions = useMemo(
+    () => (["always", "hour", "today"] as const).map((value) => ({ value, label: t(OFF_FOR_LABEL[value]) })),
+    [t],
+  );
 
   if (error) return <ErrorCard message={error} onRetry={onRetry} />;
   if (loading && !view) return <LoadingBlock />;
-  if (!view) return null;
+  if (!view || !draft) return null;
 
-  const { failover } = view.policy;
+  const locked = saving || !online;
   const models = view.models ?? [];
-  const defaultChain = failover.chains?.default ?? [];
-  const modelChains = Object.entries(failover.chains?.byModel ?? {});
-  const disabledProviders = (view.policy.disabledProviders ?? []).filter(
-    (entry) => entry.spaceId === undefined && (entry.until === undefined || Date.parse(entry.until) > Date.now()),
-  );
+  const chains = draft.failover.chains ?? {};
+  const defaultChain = chains.default ?? [];
+  const byModel = chains.byModel ?? {};
 
-  const modelLabel = (choice: GuardrailChainChoice) => {
-    const found = models.find((model) => model.provider === choice.provider && model.id === choice.model);
-    return found ? `${found.name} (${t(PROVIDER_LABEL[choice.provider])})` : `${choice.provider}/${choice.model}`;
+  const setChains = (next: { default?: GuardrailChainChoice[]; byModel?: Record<string, GuardrailChainChoice[]> }) =>
+    onChange((current) => ({ ...current, failover: { ...current.failover, chains: next } }));
+
+  const setDefaultChain = (chain: GuardrailChainChoice[]) => {
+    const { default: _unused, ...rest } = chains;
+    setChains(chain.length > 0 ? { ...rest, default: chain } : rest);
+  };
+
+  const setModelChain = (modelId: string, chain: GuardrailChainChoice[]) => {
+    const { [modelId]: _unused, ...others } = byModel;
+    const nextByModel = chain.length > 0 ? { ...others, [modelId]: chain } : others;
+    const { byModel: _old, ...rest } = chains;
+    setChains(Object.keys(nextByModel).length > 0 ? { ...rest, byModel: nextByModel } : rest);
+  };
+
+  const providerOff = (provider: GuardrailProvider) =>
+    (draft.disabledProviders ?? []).find(
+      (entry) =>
+        entry.provider === provider &&
+        entry.spaceId === undefined &&
+        (entry.until === undefined || Date.parse(entry.until) > Date.now()),
+    );
+
+  const setProviderOff = (provider: GuardrailProvider, off: boolean) => {
+    const untilIso = (): string | undefined => {
+      if (offFor === "hour") return new Date(Date.now() + 3_600_000).toISOString();
+      if (offFor === "today") {
+        const end = new Date();
+        end.setHours(23, 59, 59, 999);
+        return end.toISOString();
+      }
+      return undefined;
+    };
+    const until = untilIso();
+    onChange((current) => {
+      const rest = (current.disabledProviders ?? []).filter(
+        (entry) => !(entry.provider === provider && entry.spaceId === undefined),
+      );
+      const next = off ? [...rest, { provider, ...(until === undefined ? {} : { until }) }] : rest;
+      const { disabledProviders: _old, ...others } = current;
+      return next.length > 0 ? { ...others, disabledProviders: next } : others;
+    });
   };
 
   const modelNameById = (id: string) => models.find((model) => model.id === id)?.name ?? id;
+  const pickModelOptions = [
+    { value: NONE_VALUE, label: t("trust.guardrails.chain.pickModel") },
+    ...models.map((model) => ({ value: model.id, label: model.name })),
+  ];
+  const activeChainModel = models.some((model) => model.id === selectedChainModel) ? selectedChainModel : NONE_VALUE;
+  const otherConfiguredModels = Object.keys(byModel).filter((modelId) => modelId !== activeChainModel);
 
   return (
     <View className="gap-4">
-      {/* Failover configuration summary */}
-      <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-        <Typography.Heading type="h4">{t("trust.guardrails.group.failover")}</Typography.Heading>
-        <SandboxRow label={t("trust.guardrails.failover")} enabled={failover.enabled} />
-        <SandboxRow label={t("trust.guardrails.allowApiKey")} enabled={failover.allowApiKey} />
-        <View className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2">
-          <Typography.Paragraph style={typeScale.small}>{t("trust.guardrails.failoverThreshold")}</Typography.Paragraph>
-          <Typography.Paragraph weight="semibold" style={typeScale.small}>
-            {`${failover.thresholdPercent}%`}
-          </Typography.Paragraph>
-        </View>
-      </View>
+      {saveError ? <InlineAlert message={saveError} /> : null}
 
-      {/* Disabled providers (if any) */}
-      {disabledProviders.length > 0 ? (
-        <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-          <Typography.Heading type="h4">{t("trust.guardrails.group.providers")}</Typography.Heading>
-          {GUARDRAIL_PROVIDERS.map((provider) => {
-            const off = disabledProviders.find((entry) => entry.provider === provider);
-            if (!off) return null;
-            return (
-              <View key={provider} className="gap-0.5 border-t border-grouped-border pt-2">
-                <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                  {t(PROVIDER_LABEL[provider])}
-                </Typography.Paragraph>
-                <Typography.Paragraph className="text-warning-text" style={typeScale.caption}>
-                  {off.until
+      {/* Provider kill-switches */}
+      <SettingsSection title={t("trust.guardrails.group.providers")}>
+        <SettingsRow
+          disclosure={false}
+          trailing={
+            <SettingsPicker<ProviderOffDuration>
+              value={offFor}
+              options={offForOptions}
+              enabled={!locked}
+              dark={dark}
+              label={t("trust.guardrails.providers.offFor")}
+              onChange={(next) => {
+                void haptics.selection();
+                setOffFor(next);
+              }}
+            />
+          }
+        >
+          <Typography.Paragraph style={typeScale.small}>{t("trust.guardrails.providers.offFor")}</Typography.Paragraph>
+        </SettingsRow>
+        {GUARDRAIL_PROVIDERS.map((provider) => {
+          const off = providerOff(provider);
+          return (
+            <SettingsRow
+              key={provider}
+              disclosure={false}
+              supportingText={
+                off
+                  ? off.until
                     ? t("trust.guardrails.providers.offUntil", { time: formatClock(off.until) })
-                    : t("trust.guardrails.providers.offAlways")}
-                </Typography.Paragraph>
-              </View>
-            );
-          })}
-        </View>
-      ) : null}
+                    : t("trust.guardrails.providers.offAlways")
+                  : undefined
+              }
+            >
+              <SettingsSwitch
+                label={t(PROVIDER_LABEL[provider])}
+                value={!off}
+                disabled={locked}
+                dark={dark}
+                onValueChange={(on) => {
+                  void haptics.selection();
+                  setProviderOff(provider, !on);
+                }}
+              />
+            </SettingsRow>
+          );
+        })}
+      </SettingsSection>
+
+      {/* Failover configuration */}
+      <SettingsSection title={t("trust.guardrails.group.failover")}>
+        <SettingsRow disclosure={false}>
+          <SettingsSwitch
+            label={t("trust.guardrails.failover")}
+            value={draft.failover.enabled}
+            disabled={locked}
+            dark={dark}
+            onValueChange={(enabled) => {
+              void haptics.selection();
+              onChange((current) => ({ ...current, failover: { ...current.failover, enabled } }));
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow disclosure={false}>
+          <SettingsSwitch
+            label={t("trust.guardrails.allowApiKey")}
+            value={draft.failover.allowApiKey}
+            disabled={locked}
+            dark={dark}
+            onValueChange={(allowApiKey) => {
+              void haptics.selection();
+              onChange((current) => ({ ...current, failover: { ...current.failover, allowApiKey } }));
+            }}
+          />
+        </SettingsRow>
+        <NumericInputRow
+          label={t("trust.guardrails.failoverThreshold")}
+          value={draft.failover.thresholdPercent}
+          resetVersion={resetVersion}
+          min={50}
+          max={100}
+          integerOnly
+          disabled={locked}
+          onChange={(value) =>
+            value !== null &&
+            onChange((current) => ({ ...current, failover: { ...current.failover, thresholdPercent: value } }))
+          }
+        />
+      </SettingsSection>
 
       {/* Default failover chain */}
-      <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-        <Typography.Heading type="h4">{t("trust.guardrails.chain.default")}</Typography.Heading>
-        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-          {t("trust.guardrails.chain.defaultHelp")}
-        </Typography.Paragraph>
-        {defaultChain.length > 0 ? (
-          <View className="gap-1.5 pt-1">
-            {defaultChain.map((choice, index) => (
-              <View
-                key={`${choice.provider}:${choice.model}`}
-                className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2"
-              >
-                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                  {t("trust.guardrails.chain.step", { n: String(index + 1) })}
-                </Typography.Paragraph>
-                <Typography.Paragraph
-                  weight="medium"
-                  numberOfLines={1}
-                  className="min-w-0 flex-1 text-right"
-                  style={typeScale.small}
-                >
-                  {modelLabel(choice)}
-                </Typography.Paragraph>
-              </View>
-            ))}
-          </View>
-        ) : null}
-      </View>
+      <FailoverChainEditor
+        title={t("trust.guardrails.chain.default")}
+        description={t("trust.guardrails.chain.defaultHelp")}
+        chain={defaultChain}
+        models={models}
+        disabled={locked}
+        dark={dark}
+        fgColor={fgColor}
+        mutedColor={mutedColor}
+        dangerTextColor={dangerTextColor}
+        onChange={setDefaultChain}
+      />
 
       {/* Per-model failover chains */}
-      {modelChains.length > 0 ? (
-        <View className="gap-2.5">
-          <Typography.Heading type="h4" className="px-1">
-            {t("trust.guardrails.chain.forModel")}
-          </Typography.Heading>
-          {modelChains.map(([modelId, chain]) => (
-            <View
+      {models.length > 0 || otherConfiguredModels.length > 0 ? (
+        <View className="gap-3">
+          {models.length > 0 ? (
+            <SettingsSection title={t("trust.guardrails.chain.forModel")}>
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker<string>
+                    value={activeChainModel}
+                    options={pickModelOptions}
+                    enabled={!locked}
+                    dark={dark}
+                    label={t("trust.guardrails.chain.forModel")}
+                    onChange={(next) => {
+                      void haptics.selection();
+                      setSelectedChainModel(next === NONE_VALUE ? "" : next);
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph style={typeScale.small}>
+                  {t("trust.guardrails.chain.pickModel")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            </SettingsSection>
+          ) : null}
+
+          {activeChainModel !== NONE_VALUE ? (
+            <FailoverChainEditor
+              title={`${t("trust.guardrails.chain.modelOrder")} · ${modelNameById(activeChainModel)}`}
+              chain={byModel[activeChainModel] ?? []}
+              models={models}
+              disabled={locked}
+              dark={dark}
+              fgColor={fgColor}
+              mutedColor={mutedColor}
+              dangerTextColor={dangerTextColor}
+              onChange={(chain) => setModelChain(activeChainModel, chain)}
+            />
+          ) : null}
+
+          {otherConfiguredModels.map((modelId) => (
+            <FailoverChainEditor
               key={modelId}
-              className="gap-1.5 rounded-grouped bg-grouped p-4"
-              style={{ borderCurve: "continuous" }}
-            >
-              <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                {modelNameById(modelId)}
-              </Typography.Paragraph>
-              {chain.map((choice, index) => (
-                <View
-                  key={`${modelId}-${choice.provider}:${choice.model}`}
-                  className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2"
-                >
-                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                    {t("trust.guardrails.chain.step", { n: String(index + 1) })}
-                  </Typography.Paragraph>
-                  <Typography.Paragraph
-                    weight="medium"
-                    numberOfLines={1}
-                    className="min-w-0 flex-1 text-right"
-                    style={typeScale.small}
-                  >
-                    {modelLabel(choice)}
-                  </Typography.Paragraph>
-                </View>
-              ))}
-            </View>
+              title={modelNameById(modelId)}
+              chain={byModel[modelId] ?? []}
+              models={models}
+              disabled={locked}
+              dark={dark}
+              fgColor={fgColor}
+              mutedColor={mutedColor}
+              dangerTextColor={dangerTextColor}
+              onChange={(chain) => setModelChain(modelId, chain)}
+            />
           ))}
         </View>
       ) : null}
@@ -1657,6 +3061,202 @@ function FailoverSection({
           ))}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function FailoverChainEditor({
+  title,
+  description,
+  chain,
+  models,
+  disabled,
+  dark,
+  fgColor,
+  mutedColor,
+  dangerTextColor,
+  onChange,
+}: {
+  title: string;
+  description?: string;
+  chain: readonly GuardrailChainChoice[];
+  models: readonly { id: string; name: string; provider: GuardrailProvider }[];
+  disabled: boolean;
+  dark: boolean;
+  fgColor: string;
+  mutedColor: string;
+  dangerTextColor: string;
+  onChange: (next: GuardrailChainChoice[]) => void;
+}) {
+  const { t } = useText();
+  const colorScheme = dark ? "dark" : "light";
+
+  const choiceLabel = useCallback(
+    (choice: GuardrailChainChoice) => {
+      const found = models.find((model) => model.provider === choice.provider && model.id === choice.model);
+      return found ? `${found.name} (${t(PROVIDER_LABEL[choice.provider])})` : `${choice.provider}/${choice.model}`;
+    },
+    [models, t],
+  );
+
+  const parseKey = useCallback(
+    (key: string): GuardrailChainChoice | null => {
+      const found = models.find((model) => chainChoiceKey(model.provider, model.id) === key);
+      return found ? { provider: found.provider, model: found.id } : null;
+    },
+    [models],
+  );
+
+  const move = (index: number, delta: -1 | 1) => {
+    const nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= chain.length) return;
+    void haptics.selection();
+    const next = [...chain];
+    const [moved] = next.splice(index, 1);
+    if (!moved) return;
+    next.splice(nextIndex, 0, moved);
+    onChange(next);
+  };
+
+  const baseOptions = useMemo(
+    () =>
+      models.map((model) => ({
+        value: chainChoiceKey(model.provider, model.id),
+        label: `${model.name} (${t(PROVIDER_LABEL[model.provider])})`,
+      })),
+    [models, t],
+  );
+
+  const addableActions = useMemo<MenuAction[]>(() => {
+    const chosenKeys = new Set(chain.map((step) => chainChoiceKey(step.provider, step.model)));
+    return models
+      .filter((model) => !chosenKeys.has(chainChoiceKey(model.provider, model.id)))
+      .map((model) => ({
+        id: chainChoiceKey(model.provider, model.id),
+        title: `${model.name} (${t(PROVIDER_LABEL[model.provider])})`,
+      }));
+  }, [chain, models, t]);
+
+  return (
+    <View className="gap-2.5 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
+      <View className="gap-0.5">
+        <Typography.Heading type="h4">{title}</Typography.Heading>
+        {description ? (
+          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+            {description}
+          </Typography.Paragraph>
+        ) : null}
+      </View>
+
+      {chain.map((step, index) => {
+        const key = chainChoiceKey(step.provider, step.model);
+        const otherKeys = new Set(
+          chain.filter((_, idx) => idx !== index).map((entry) => chainChoiceKey(entry.provider, entry.model)),
+        );
+        const availableOptions = baseOptions.filter((option) => !otherKeys.has(option.value));
+        const options = availableOptions.some((option) => option.value === key)
+          ? availableOptions
+          : [{ value: key, label: choiceLabel(step) }, ...availableOptions];
+        const canUp = !disabled && index > 0;
+        const canDown = !disabled && index < chain.length - 1;
+
+        return (
+          <View key={key} className="gap-2 border-t border-grouped-border pt-2.5">
+            <View className="flex-row items-center justify-between gap-2">
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("trust.guardrails.chain.step", { n: String(index + 1) })}
+              </Typography.Paragraph>
+              <SettingsPicker<string>
+                value={key}
+                options={options}
+                enabled={!disabled && options.length > 1}
+                dark={dark}
+                label={t("trust.guardrails.chain.step", { n: String(index + 1) })}
+                onChange={(nextKey) => {
+                  const choice = parseKey(nextKey);
+                  if (!choice) return;
+                  void haptics.selection();
+                  onChange(chain.map((entry, idx) => (idx === index ? choice : entry)));
+                }}
+              />
+            </View>
+            <View className="flex-row items-center justify-end gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                isDisabled={!canUp}
+                accessibilityLabel={t("trust.guardrails.chain.up")}
+                onPress={() => move(index, -1)}
+              >
+                <ChevronUp size={14} color={canUp ? fgColor : mutedColor} strokeWidth={2} />
+                <Button.Label>{t("trust.guardrails.chain.up")}</Button.Label>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                isDisabled={!canDown}
+                accessibilityLabel={t("trust.guardrails.chain.down")}
+                onPress={() => move(index, 1)}
+              >
+                <ChevronDown size={14} color={canDown ? fgColor : mutedColor} strokeWidth={2} />
+                <Button.Label>{t("trust.guardrails.chain.down")}</Button.Label>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                isDisabled={disabled}
+                onPress={() => {
+                  void haptics.impact("soft");
+                  onChange(chain.filter((_, idx) => idx !== index));
+                }}
+              >
+                <Trash2 size={13} color={dangerTextColor} strokeWidth={2} />
+                <Button.Label className="text-danger-text">{t("trust.guardrails.chain.remove")}</Button.Label>
+              </Button>
+            </View>
+          </View>
+        );
+      })}
+
+      {chain.length < GUARDRAIL_CHAIN_LIMIT && addableActions.length > 0 && !disabled ? (
+        <View className="border-t border-grouped-border pt-2.5">
+          <MenuView
+            colorScheme={colorScheme}
+            actions={addableActions}
+            onPressAction={({ nativeEvent }) => {
+              const choice = parseKey(nativeEvent.event);
+              if (!choice) return;
+              void haptics.impact("soft");
+              onChange([...chain, choice]);
+            }}
+          >
+            <View
+              accessible
+              accessibilityRole="button"
+              className="flex-row items-center justify-center gap-1.5 rounded-xl bg-control px-3 py-2"
+            >
+              <Plus size={14} color={fgColor} strokeWidth={2} />
+              <Typography.Paragraph weight="medium" style={typeScale.small}>
+                {t("trust.guardrails.chain.add")}
+              </Typography.Paragraph>
+            </View>
+          </MenuView>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function InlineAlert({ message }: { message: string }) {
+  return (
+    <View
+      accessibilityRole="alert"
+      className="rounded-grouped border border-danger bg-grouped px-4 py-3"
+      style={{ borderCurve: "continuous" }}
+    >
+      <Typography.Paragraph className="text-danger-text" style={typeScale.small}>
+        {message}
+      </Typography.Paragraph>
     </View>
   );
 }

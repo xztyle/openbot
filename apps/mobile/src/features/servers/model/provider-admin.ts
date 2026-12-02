@@ -7,6 +7,9 @@ import {
   agentProviderDescriptor,
   agentProviderName,
   type ConnectProviderAccountInput,
+  type CustomProviderResult,
+  type CustomProviderSummary,
+  type DeleteCustomProviderInput,
   type HostProviderAccounts,
   isAgentProvider,
   isForeignProviderId,
@@ -25,6 +28,7 @@ import {
   type RemoveProviderAccountInput,
   type RenameProviderAccountInput,
   type ResetProviderUsageInput,
+  type SaveCustomProviderInput,
   type SetProviderAccountPoolInput,
   type SignInRelayStatus,
 } from "@openbot/contracts/ipc";
@@ -276,6 +280,11 @@ export function createProviderAdmin(request: TeamApiRequest, capabilities: reado
     setAccountPool: (input: SetProviderAccountPoolInput): Promise<void> => host.setAccountPool(input),
     usageResets: (provider: AgentProviderId): Promise<ProviderUsageResets[]> => host.usageResets(provider),
     resetUsage: (input: ResetProviderUsageInput): Promise<ProviderUsageResetOutcome> => host.resetUsage(input),
+    listCustomProviders: (): Promise<CustomProviderSummary[]> => host.listCustomProviders(),
+    saveCustomProvider: (input: SaveCustomProviderInput): Promise<CustomProviderResult> =>
+      host.saveCustomProvider(input),
+    deleteCustomProvider: (input: DeleteCustomProviderInput): Promise<CustomProviderResult> =>
+      host.deleteCustomProvider(input),
   };
 }
 

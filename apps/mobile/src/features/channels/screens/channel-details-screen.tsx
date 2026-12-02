@@ -1570,7 +1570,9 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               {workspace().isForkHost(serverId) ? (
                 <SettingsRow
                   disabled={busy}
-                  onPress={() => router.push({ pathname: "/business/artifacts", params: { serverId } })}
+                  onPress={() =>
+                    router.push({ pathname: "/business/artifacts", params: { serverId, channelId: current.id } })
+                  }
                 >
                   <Typography.Paragraph>{t("workspace.view.artifacts")}</Typography.Paragraph>
                 </SettingsRow>

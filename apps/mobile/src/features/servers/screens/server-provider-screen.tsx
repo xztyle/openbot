@@ -116,6 +116,21 @@ export function ServerProviderScreen() {
   // running: the host marks the provider `connecting` until the sign-in ends.
   const state = row?.status?.state;
   const connecting = row?.status?.connectionState === "connecting";
+  const runtimeBusy = row ? providerRuntimeBusy(row) : false;
+  const runtimePhase = row?.runtime?.phase;
+  const prevRuntimeBusy = useRef(runtimeBusy);
+  const prevRuntimePhase = useRef(runtimePhase);
+  // Refresh provider status immediately when a runtime download or update settles so status never stays stale.
+  useEffect(() => {
+    const finished =
+      (prevRuntimeBusy.current && !runtimeBusy) ||
+      (prevRuntimePhase.current !== undefined && prevRuntimePhase.current !== "ready" && runtimePhase === "ready");
+    prevRuntimeBusy.current = runtimeBusy;
+    prevRuntimePhase.current = runtimePhase;
+    if (!finished) return;
+    void refreshStatus();
+    void refreshAccounts();
+  }, [runtimeBusy, runtimePhase, refreshStatus, refreshAccounts]);
   const [reconnecting, setReconnecting] = useState(false);
   const [sawConnecting, setSawConnecting] = useState(false);
   useEffect(() => {
@@ -447,14 +462,18 @@ export function ServerProviderScreen() {
             disabled={busy}
             onPress={() =>
               void run("runtime", async () => {
-                await applyRuntimes(
-                  await (runtimeAction === "cancel"
-                    ? admin.cancelDownload(runtime.provider)
-                    : runtimeAction === "check"
-                      ? admin.checkUpdates()
-                      : admin.download(runtime.provider)),
-                );
+                const nextSnapshot = await (runtimeAction === "cancel"
+                  ? admin.cancelDownload(runtime.provider)
+                  : runtimeAction === "check"
+                    ? admin.checkUpdates()
+                    : admin.download(runtime.provider));
+                await applyRuntimes(nextSnapshot);
                 setChecked(runtimeAction === "check");
+                const nextPhase = nextSnapshot.providers[runtime.provider]?.phase;
+                if (runtimeAction !== "check" && nextPhase !== "downloading" && nextPhase !== "finishing") {
+                  await refreshStatus();
+                  await refreshAccounts();
+                }
               })
             }
           >

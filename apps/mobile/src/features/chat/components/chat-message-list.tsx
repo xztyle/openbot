@@ -4,17 +4,21 @@ import { expandAttachmentReferences, withoutAttachmentReferences } from "@openbo
 import { expandChatTagReferences } from "@openbot/contracts/chat-tag-references";
 import type { AttachmentSummary, BrowserTakeoverRequest } from "@openbot/contracts/ipc";
 import { markdownPlainText } from "@openbot/contracts/markdown-preview-text";
+import type { AgentActivitySource } from "@openbot/contracts/owner-conversation";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { createWorkspaceLinkUrl } from "@openbot/team-client/workspace-location";
 import * as Clipboard from "expo-clipboard";
 import { router, useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import type { LucideIcon } from "lucide-react-native";
+import Activity from "lucide-react-native/icons/activity";
 import Bookmark from "lucide-react-native/icons/bookmark";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import CalendarPlus from "lucide-react-native/icons/calendar-plus";
 import CalendarX2 from "lucide-react-native/icons/calendar-x-2";
 import Check from "lucide-react-native/icons/check";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CirclePause from "lucide-react-native/icons/circle-pause";
 import CircleX from "lucide-react-native/icons/circle-x";
@@ -79,14 +83,19 @@ import { CHAT_ROW_GAP, type ChatMotion } from "@/features/chat/components/use-ch
 import { useMessageArrivals } from "@/features/chat/components/use-message-arrivals";
 import type { QuestionPromptController } from "@/features/chat/components/use-question-prompt";
 import {
+  type BackgroundFoldMessage,
   type ChatBubbleMessage,
   type ChatMessage,
   chatRowIndex,
+  type DayDividerMessage,
   type ExchangeGroup,
   type ExchangeMarker,
+  expandBackgroundFolds,
   groupExchangeMarkers,
   indexChatMessages,
   type RoutineMarkerEvent,
+  type UnreadDividerMessage,
+  withUnreadDivider,
 } from "@/features/chat/model/chat-messages";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useAgentColorMessages } from "@/features/settings/model/message-color";
@@ -162,6 +171,25 @@ const LIST_STYLE = { flex: 1 };
 const LIST_PADDING = 16;
 /** A user's message is at most this part of the list width, as `max-w-[88%]` on its row. */
 const USER_BUBBLE_WIDTH = 0.88;
+/** Completed agent replies beyond either threshold start collapsed with Show more / Show less. */
+const LONG_MESSAGE_CHAR_THRESHOLD = 1_800;
+const LONG_MESSAGE_LINE_THRESHOLD = 28;
+const LONG_MESSAGE_COLLAPSED_MAX_HEIGHT = 360;
+/** Persists reader expand/collapse choices across scroll and revisits during the session. */
+const expandedLongMessageIds = new Set<string>();
+const expandedBackgroundFoldIds = new Set<string>();
+
+function isLongMessageBody(text: string): boolean {
+  if (text.length > LONG_MESSAGE_CHAR_THRESHOLD) return true;
+  let lines = 1;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 10) {
+      lines += 1;
+      if (lines > LONG_MESSAGE_LINE_THRESHOLD) return true;
+    }
+  }
+  return false;
+}
 
 /** The list keeps the sizes it measured by message, so rows that stay keep their place when the data changes. */
 function rowKey(message: VisibleMessage): string {
@@ -346,6 +374,10 @@ interface ChatMessageListProps {
   /** A message from search. The chat opens at its row. */
   focusMessageId?: string | null;
   onFocusPlaced?: () => void;
+  /** First unread message ID captured when opening a chat with unread messages. */
+  firstUnreadMessageId?: string | null;
+  /** Number of unread messages from `firstUnreadMessageId` onward, when known. */
+  unreadCount?: number;
   /** Channel-specific message actions (reactions, edit, delete, pin, save, mark unread, copy link, steps). */
   channelActions?: ChannelMessageHandlers;
 }
@@ -369,6 +401,7 @@ interface MessageRowShared {
   isChannel: boolean;
   canSend: boolean;
   accentColor: string;
+  accentTextColor: string;
   muted: ViewStyle["backgroundColor"];
   themeMuted: string;
   foreground: ViewStyle["backgroundColor"];
@@ -423,6 +456,7 @@ interface MessageRowShared {
     openThreadRoot: (threadRootId: string) => void;
     jumpToMessage: (messageId: string) => void;
     openExchangeDetail: (message: ExchangeMarker) => void;
+    toggleBackgroundFold: (foldKey: string) => void;
     selectText: (message: ChatBubbleMessage) => void;
     selectionChange: (selected: string) => void;
     nativeSelection: (message: ChatBubbleMessage, selected: string) => void;
@@ -529,6 +563,185 @@ function ContextResetMarkerRow({ muted }: { muted: ViewStyle["backgroundColor"] 
         {t("mobile.chat.contextReset")}
       </Typography.Paragraph>
       <View className="h-px flex-1" style={{ backgroundColor: muted, opacity: 0.35 }} />
+    </View>
+  );
+}
+
+function sameLocalCalendarDay(left: Date, right: Date): boolean {
+  return (
+    left.getFullYear() === right.getFullYear() &&
+    left.getMonth() === right.getMonth() &&
+    left.getDate() === right.getDate()
+  );
+}
+
+/** Centered muted date pill with hairlines between messages on different local calendar days. */
+function DayDividerRow({ message, muted }: { message: DayDividerMessage; muted: ViewStyle["backgroundColor"] }) {
+  const { t, format } = useText();
+  const label = useMemo(() => {
+    const now = new Date();
+    const day = new Date(message.timestamp);
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (sameLocalCalendarDay(day, now)) return t("workspace.day.today");
+    if (sameLocalCalendarDay(day, yesterday)) return t("workspace.day.yesterday");
+    const sameYear = day.getFullYear() === now.getFullYear();
+    return format.date(day, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      ...(sameYear ? {} : { year: "numeric" }),
+    });
+  }, [format, message.timestamp, t]);
+
+  return (
+    <View accessible accessibilityRole="header" accessibilityLabel={label} className="flex-row items-center gap-3 py-2">
+      <View className="h-px flex-1" style={{ backgroundColor: muted, opacity: 0.25 }} />
+      <View className="rounded-full bg-control/50 px-3 py-0.5">
+        <Typography.Paragraph type="body-xs" className="font-medium" style={{ color: muted }}>
+          {label}
+        </Typography.Paragraph>
+      </View>
+      <View className="h-px flex-1" style={{ backgroundColor: muted, opacity: 0.25 }} />
+    </View>
+  );
+}
+
+/** Accent hairline rendered above the first unread message when opening an unread chat. */
+function UnreadDividerRow({
+  message,
+  accentColor,
+  accentTextColor,
+}: {
+  message: UnreadDividerMessage;
+  accentColor: string;
+  accentTextColor: string;
+}) {
+  const { t } = useText();
+  const label =
+    message.count && message.count > 0
+      ? t("workspace.app.channel.newMessages", { count: message.count })
+      : t("workspace.divider.new");
+  return (
+    <View accessible accessibilityRole="header" accessibilityLabel={label} className="flex-row items-center gap-3 py-2">
+      <View className="h-px flex-1" style={{ backgroundColor: accentColor, opacity: 0.55 }} />
+      <View
+        className="rounded-full border px-3 py-0.5"
+        style={{ backgroundColor: `${accentColor}1f`, borderColor: `${accentColor}4d` }}
+      >
+        <Typography.Paragraph type="body-xs" className="font-semibold" style={{ color: accentTextColor }}>
+          {label}
+        </Typography.Paragraph>
+      </View>
+      <View className="h-px flex-1" style={{ backgroundColor: accentColor, opacity: 0.55 }} />
+    </View>
+  );
+}
+
+function backgroundSourceName(
+  source: AgentActivitySource,
+  agentsById: ReadonlyMap<string, MobileAgent>,
+  t: ReturnType<typeof useText>["t"],
+): string {
+  switch (source.kind) {
+    case "agent":
+      return agentsById.get(source.agentId)?.name ?? t("mobile.chat.exchange.unavailableAgent");
+    case "routine":
+      return t("mobile.agent.record.routine");
+    case "motion":
+      return t("mobile.chat.marker.notice.motionEvent");
+    case "mail":
+      return t("mobile.chat.marker.notice.inboundMail");
+    case "atelier":
+      return t("mobile.chat.marker.notice.operatorNote");
+  }
+}
+
+/** Collapsible summary row for a burst of 2+ consecutive background/routine/autonomous agent turns. */
+function BackgroundFoldRow({
+  fold,
+  expanded,
+  agentsById,
+  muted,
+  onToggle,
+}: {
+  fold: BackgroundFoldMessage;
+  expanded: boolean;
+  agentsById: ReadonlyMap<string, MobileAgent>;
+  muted: ViewStyle["backgroundColor"];
+  onToggle: (foldKey: string) => void;
+}) {
+  const { t, format } = useText();
+  const mutedStr = String(muted);
+  const sourcesText = useMemo(() => {
+    const names = [...new Set(fold.sources.map((source) => backgroundSourceName(source, agentsById, t)))];
+    if (names.length === 0) return "";
+    return names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ");
+  }, [agentsById, fold.sources, t]);
+
+  const timeText = useMemo(() => {
+    const endIso = fold.createdAt ?? fold.startTimestamp;
+    if (!endIso) return null;
+    const endDate = new Date(endIso);
+    if (Number.isNaN(endDate.getTime())) return null;
+    const endFormatted = format.date(endDate, { timeStyle: "short" });
+    if (fold.startTimestamp && fold.startTimestamp !== endIso) {
+      const startDate = new Date(fold.startTimestamp);
+      if (!Number.isNaN(startDate.getTime())) {
+        const startFormatted = format.date(startDate, { timeStyle: "short" });
+        if (startFormatted !== endFormatted) return `${startFormatted}–${endFormatted}`;
+      }
+    }
+    return endFormatted;
+  }, [fold.createdAt, fold.startTimestamp, format]);
+
+  const summary = [
+    t("mobile.agent.noise.title"),
+    t("workspace.agentTalk.count", { count: fold.items.length }),
+    sourcesText,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const actionLabel = t(expanded ? "workspace.message.showLess" : "workspace.message.showMore");
+
+  return (
+    <View className="w-full items-center py-1.5">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={`${summary}. ${actionLabel}`}
+        onPress={() => {
+          void haptics.selection();
+          onToggle(fold.foldKey);
+        }}
+        className="max-w-full flex-row flex-wrap items-center justify-center gap-1.5 rounded-full bg-control/45 px-3.5 py-1.5"
+        style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+      >
+        {fold.working ? (
+          <LoaderCircle size={14} color={mutedStr} strokeWidth={2} />
+        ) : (
+          <Activity size={14} color={mutedStr} strokeWidth={2} />
+        )}
+        <Typography.Paragraph type="body-xs" className="shrink font-medium" style={{ color: muted }}>
+          {summary}
+        </Typography.Paragraph>
+        {fold.working ? (
+          <Typography.Paragraph type="body-xs" style={{ color: muted }}>
+            {t("workspace.org.state.working")}
+          </Typography.Paragraph>
+        ) : null}
+        {timeText ? (
+          <Typography.Paragraph type="body-xs" style={{ color: muted, opacity: 0.85 }}>
+            {timeText}
+          </Typography.Paragraph>
+        ) : null}
+        <ChevronDown
+          size={14}
+          color={mutedStr}
+          strokeWidth={2}
+          style={{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }}
+        />
+      </Pressable>
     </View>
   );
 }
@@ -725,6 +938,7 @@ const MessageRow = memo(function MessageRow({
   threadRoot,
   saved = false,
   followedThread = false,
+  backgroundFoldExpanded = false,
   questionForm,
   upload,
   outbox,
@@ -746,6 +960,8 @@ const MessageRow = memo(function MessageRow({
   saved?: boolean;
   /** True when the reader follows the thread rooted at this message. */
   followedThread?: boolean;
+  /** True when a `background-fold` row is currently expanded. */
+  backgroundFoldExpanded?: boolean;
   /** Set only on the row of the question it controls. */
   questionForm?: QuestionPromptController;
   /** Set only on the row whose files are uploading. */
@@ -759,6 +975,7 @@ const MessageRow = memo(function MessageRow({
   const { t } = useText();
   const [selectionHeight, setSelectionHeight] = useState(0);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [longExpanded, setLongExpanded] = useState(() => expandedLongMessageIds.has(message.id));
   // Native text views keep a selection until they draw again. When the chat ends the selection
   // from outside, such as with a tap elsewhere, the next generation draws them without it.
   const [selectionGeneration, setSelectionGeneration] = useState(0);
@@ -846,8 +1063,19 @@ const MessageRow = memo(function MessageRow({
         ? message.condensedOriginal
         : message.body
       : "";
+  const cleanBody = message.kind === "message" ? withoutAttachmentReferences(shownBody) : "";
+  const collapsibleLong =
+    message.kind === "message" &&
+    message.author === "agent" &&
+    !message.streaming &&
+    !isStreamingReply(message) &&
+    !message.deletedAt &&
+    !showOriginal &&
+    !waiting &&
+    isLongMessageBody(cleanBody);
+  const collapsedLong = collapsibleLong && !longExpanded && !selecting;
   const renderedBodyBubble =
-    message.kind === "message" && withoutAttachmentReferences(shownBody).trim() ? (
+    message.kind === "message" && cleanBody.trim() ? (
       <ChatBubble
         agent={message.author === "agent"}
         collapsed={waiting}
@@ -871,7 +1099,10 @@ const MessageRow = memo(function MessageRow({
             the same place. */}
         <View style={overlaySelecting ? { minHeight: selectionHeight } : undefined}>
           <View
-            style={overlaySelecting ? { opacity: 0 } : undefined}
+            style={[
+              overlaySelecting ? { opacity: 0 } : undefined,
+              collapsedLong ? { maxHeight: LONG_MESSAGE_COLLAPSED_MAX_HEIGHT, overflow: "hidden" } : undefined,
+            ]}
             accessibilityElementsHidden={overlaySelecting}
             importantForAccessibility={overlaySelecting ? "no-hide-descendants" : "auto"}
           >
@@ -885,7 +1116,7 @@ const MessageRow = memo(function MessageRow({
                     : (shared.agentId ?? null)
                   : null
               }
-              body={withoutAttachmentReferences(shownBody)}
+              body={cleanBody}
               streaming={isStreamingReply(message)}
               finished={!isStreamingReply(message)}
               selectable={message.author === "user"}
@@ -904,13 +1135,59 @@ const MessageRow = memo(function MessageRow({
             />
           ) : null}
         </View>
+        {collapsibleLong && !selecting ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: !collapsedLong }}
+            accessibilityLabel={t(collapsedLong ? "workspace.message.showMore" : "workspace.message.showLess")}
+            hitSlop={6}
+            onPress={() => {
+              void haptics.selection();
+              setLongExpanded((value) => {
+                const next = !value;
+                if (next) expandedLongMessageIds.add(message.id);
+                else expandedLongMessageIds.delete(message.id);
+                return next;
+              });
+            }}
+            className="mt-2 flex-row items-center gap-1 self-start border-t border-border/60 pt-2"
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          >
+            <Typography.Paragraph type="body-xs" className="font-semibold" style={{ color: shared.accentTextColor }}>
+              {t(collapsedLong ? "workspace.message.showMore" : "workspace.message.showLess")}
+            </Typography.Paragraph>
+            {collapsedLong ? (
+              <ChevronDown size={14} color={shared.accentTextColor} strokeWidth={2} />
+            ) : (
+              <ChevronUp size={14} color={shared.accentTextColor} strokeWidth={2} />
+            )}
+          </Pressable>
+        ) : null}
         {message.condensedOriginal ? (
           <ChatCondensedNote showingOriginal={showOriginal} onToggle={() => setShowOriginal((value) => !value)} />
         ) : null}
       </ChatBubble>
     ) : null;
   const rendered =
-    message.kind === "routine" ? (
+    message.kind === "day-divider" ? (
+      <DayDividerRow key={message.id} message={message} muted={muted} />
+    ) : message.kind === "unread-divider" ? (
+      <UnreadDividerRow
+        key={message.id}
+        message={message}
+        accentColor={shared.accentColor}
+        accentTextColor={shared.accentTextColor}
+      />
+    ) : message.kind === "background-fold" ? (
+      <BackgroundFoldRow
+        key={message.id}
+        fold={message}
+        expanded={backgroundFoldExpanded}
+        agentsById={agentsById}
+        muted={muted}
+        onToggle={actions.toggleBackgroundFold}
+      />
+    ) : message.kind === "routine" ? (
       <RoutineMarkerRow
         key={message.id}
         message={message}
@@ -1346,6 +1623,7 @@ interface RowContextValue {
   messagesById: ReadonlyMap<string, ChatMessage>;
   savedMessageIds: ReadonlySet<string> | undefined;
   followedThreadIds: ReadonlySet<string> | undefined;
+  expandedBackgroundFolds: ReadonlySet<string>;
   highlightedMessageId: string | null;
   promptController: QuestionPromptController | undefined;
   upload: ChatUpload | null | undefined;
@@ -1394,6 +1672,9 @@ function ChatRow({ message }: { message: VisibleMessage }) {
         }
         saved={row.savedMessageIds?.has(message.id) ?? false}
         followedThread={row.followedThreadIds?.has(message.id) ?? false}
+        backgroundFoldExpanded={
+          message.kind === "background-fold" ? row.expandedBackgroundFolds.has(message.foldKey) : false
+        }
         questionForm={message.id === row.promptController?.messageId ? row.promptController : undefined}
         upload={row.upload?.messageId === message.id ? row.upload : undefined}
         outbox={row.outboxStatuses?.get(message.id)}
@@ -1539,6 +1820,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   onDismissSelection,
   focusMessageId = null,
   onFocusPlaced,
+  firstUnreadMessageId = null,
+  unreadCount,
   channelActions,
 }: ChatMessageListProps) {
   const { t, sourceText } = useText();
@@ -1583,16 +1866,19 @@ export const ChatMessageList = memo(function ChatMessageList({
       );
     }
   }, [approvals, agentsById, target.name, t]);
-  const [userForegroundColor, themeForegroundColor, themeMutedColor, accentColorVar] = useCSSVariable([
-    "--openbot-text-on-light",
-    "--openbot-text-primary",
-    "--openbot-text-muted",
-    "--openbot-accent",
-  ]);
+  const [userForegroundColor, themeForegroundColor, themeMutedColor, accentColorVar, accentTextColorVar] =
+    useCSSVariable([
+      "--openbot-text-on-light",
+      "--openbot-text-primary",
+      "--openbot-text-muted",
+      "--openbot-accent",
+      "--openbot-accent-text",
+    ]);
   const userForeground = String(userForegroundColor);
   const themeForeground = String(themeForegroundColor);
   const themeMuted = String(themeMutedColor);
   const accentColor = String(accentColorVar);
+  const accentTextColor = String(accentTextColorVar);
   const reducedMotion = useReducedMotion();
   const textReveal = useMotionPreference("textReveal");
   const animateMessages = isFocused && online && appActive;
@@ -1643,10 +1929,33 @@ export const ChatMessageList = memo(function ChatMessageList({
     return { backgroundColor: `rgb(${r}, ${g}, ${b})` };
   });
 
-  const visibleMessages = useMemo(
-    () => groupExchangeMarkers(messages.filter((message) => message.kind !== "thinking")),
-    [messages],
+  const [expandedBackgroundFolds, setExpandedBackgroundFolds] = useState<ReadonlySet<string>>(
+    () => new Set(expandedBackgroundFoldIds),
   );
+  // Auto-expand any collapsed background fold that contains a focused search message.
+  useEffect(() => {
+    if (!focusMessageId) return;
+    const match = messages.find(
+      (message) =>
+        message.kind === "background-fold" &&
+        !expandedBackgroundFoldIds.has(message.foldKey) &&
+        chatRowIndex(message.items, focusMessageId) >= 0,
+    );
+    if (match?.kind === "background-fold") {
+      expandedBackgroundFoldIds.add(match.foldKey);
+      setExpandedBackgroundFolds(new Set(expandedBackgroundFoldIds));
+    }
+  }, [focusMessageId, messages]);
+
+  const visibleMessages = useMemo<VisibleMessage[]>(() => {
+    const expanded = expandBackgroundFolds(messages, expandedBackgroundFolds);
+    const nonThinking = expanded.filter(
+      (message): message is Exclude<ChatMessage, { kind: "thinking" }> => message.kind !== "thinking",
+    );
+    const grouped = groupExchangeMarkers(nonThinking, firstUnreadMessageId);
+    const withUnread = withUnreadDivider(grouped, firstUnreadMessageId, unreadCount);
+    return withUnread === grouped ? grouped : [...withUnread];
+  }, [messages, expandedBackgroundFolds, firstUnreadMessageId, unreadCount]);
   // Every image of the loaded messages, in chat order, for the viewer's carousel.
   const images = useMemo(() => conversationImages(visibleMessages), [visibleMessages]);
   // On Android the first commit of the chat has no rows, so the open animation starts at once. The
@@ -1800,6 +2109,11 @@ export const ChatMessageList = memo(function ChatMessageList({
         if (row) actionHandlers.current.triggerHighlight(row.id);
       },
       openExchangeDetail: (message) => setOpenExchangeState({ conversationKey: conversationKeyRef.current, message }),
+      toggleBackgroundFold: (foldKey) => {
+        if (expandedBackgroundFoldIds.has(foldKey)) expandedBackgroundFoldIds.delete(foldKey);
+        else expandedBackgroundFoldIds.add(foldKey);
+        setExpandedBackgroundFolds(new Set(expandedBackgroundFoldIds));
+      },
       selectText: (message) => actionHandlers.current.onSelectText?.(message),
       selectionChange: (selected) => actionHandlers.current.onSelectionChange?.(selected),
       nativeSelection: (message, selected) => actionHandlers.current.onNativeSelection?.(message, selected),
@@ -1874,6 +2188,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       isChannel: target.kind === "channel",
       canSend,
       accentColor,
+      accentTextColor,
       muted,
       themeMuted,
       foreground,
@@ -1922,6 +2237,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       showChannelSteps,
       canSend,
       accentColor,
+      accentTextColor,
       muted,
       themeMuted,
       foreground,
@@ -1964,8 +2280,10 @@ export const ChatMessageList = memo(function ChatMessageList({
   // list does not render every row again.
   const promptController = questionForm?.messageId ? questionForm : undefined;
   const responseIds = useMemo(() => new Set(rows.slice(tailIndex + 1).map((row) => row.id)), [rows, tailIndex]);
-  // The opening rows do not start at the first message of the chat.
-  const firstUserId = rowsShown && tailIndex === 0 && !hasOlder ? (rows[0]?.id ?? null) : null;
+  // The opening rows do not start at the first message of the chat. Ignore leading dividers.
+  const firstContentIndex = rows.findIndex((row) => row.kind !== "day-divider" && row.kind !== "unread-divider");
+  const firstUserId =
+    rowsShown && tailIndex >= 0 && tailIndex === firstContentIndex && !hasOlder ? (rows[tailIndex]?.id ?? null) : null;
   const rowContext = useMemo<RowContextValue>(
     () => ({
       shared,
@@ -1978,6 +2296,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       messagesById,
       savedMessageIds,
       followedThreadIds,
+      expandedBackgroundFolds,
       highlightedMessageId,
       promptController,
       upload,
@@ -1995,6 +2314,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       messagesById,
       savedMessageIds,
       followedThreadIds,
+      expandedBackgroundFolds,
       highlightedMessageId,
       promptController,
       upload,

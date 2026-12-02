@@ -9,6 +9,7 @@ import Plus from "lucide-react-native/icons/plus";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useUniwind } from "uniwind";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
+import { TrailingValue } from "@/features/servers/components/trailing-value";
 import { mcpServerDetail } from "@/features/servers/model/mcp-server-draft";
 import { useServerMcp } from "@/features/servers/model/use-server-mcp";
 import {
@@ -19,7 +20,11 @@ import {
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
-import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useMobileWorkspace,
+  useMobileWorkspaceActions,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
 import { haptics } from "@/shared/lib/haptics";
@@ -37,6 +42,7 @@ export function ServerMcpScreen() {
   const muted = String(useThemeColor("muted"));
   const { serverId } = useLocalSearchParams<{ serverId: string }>();
   const { isForkHost } = useMobileWorkspaceActions();
+  const canRelay = useMobileWorkspaceSelector((workspace) => workspace.canRelayMcpSignIn(serverId));
   const { server, canManage, list, signIns } = useServerMcp(serverId);
   if (!server || !canManage)
     return (
@@ -44,11 +50,39 @@ export function ServerMcpScreen() {
         <SettingsNote>{t(server ? "mobile.server.mcp.unavailable" : "mobile.server.unavailable")}</SettingsNote>
       </SettingsContent>
     );
-  const signedIn = new Set(signIns.data?.filter((state) => state.signedIn).map((state) => state.mcpServerId));
+  const signInById = new Map((signIns.data ?? []).map((state) => [state.mcpServerId, state]));
+  const needsSignInServers = (list.data ?? []).filter(
+    (config) => config.transport === "http" && Boolean(signInById.get(config.id)?.needsSignIn),
+  );
   const forkHost = isForkHost(serverId);
   return (
     <SettingsContent>
       <AddAction onPress={() => router.push({ pathname: "/server-settings/mcp-server", params: { serverId } })} />
+      {needsSignInServers.length > 0 ? (
+        <SettingsSection
+          title={t("mcp.status.signInNeeded")}
+          footer={canRelay ? t("mobile.marketplace.app.signInIntro") : t("mobile.server.mcp.signInOnComputer")}
+        >
+          {needsSignInServers.map((config) => (
+            <SettingsRow
+              key={config.id}
+              supportingText={mcpServerDetail(config)}
+              trailing={<TrailingValue value={t("mcp.panel.signIn")} tone="warning" />}
+              accessibilityLabel={t("mcp.panel.signInTo", { name: config.name })}
+              onPress={() =>
+                router.push({
+                  pathname: "/server-settings/mcp-server",
+                  params: { serverId, mcpServerId: config.id, ...(canRelay ? { startSignIn: "1" } : {}) },
+                })
+              }
+            >
+              <Typography.Paragraph numberOfLines={1} className="text-accent">
+                {t("mcp.panel.signInTo", { name: config.name })}
+              </Typography.Paragraph>
+            </SettingsRow>
+          ))}
+        </SettingsSection>
+      ) : null}
       <SettingsSection
         footer={
           list.isError
@@ -64,14 +98,19 @@ export function ServerMcpScreen() {
           </SettingsRow>
         ) : null}
         {list.data?.map((config) => {
-          const status = signedIn.has(config.id)
-            ? t("mobile.server.mcp.signedIn")
-            : t(config.enabled ? "mobile.server.mcp.enabled" : "mobile.server.mcp.disabled");
+          const signInState = signInById.get(config.id);
+          const needsSignIn = config.transport === "http" && Boolean(signInState?.needsSignIn);
+          const isSignedIn = config.transport === "http" && Boolean(signInState?.signedIn) && !needsSignIn;
+          const status = needsSignIn
+            ? t("mcp.status.signInNeeded")
+            : isSignedIn
+              ? t("mobile.server.mcp.signedIn")
+              : t(config.enabled ? "mobile.server.mcp.enabled" : "mobile.server.mcp.disabled");
           return (
             <SettingsRow
               key={config.id}
               supportingText={mcpServerDetail(config)}
-              trailing={<Typography.Paragraph className="text-grouped-secondary">{status}</Typography.Paragraph>}
+              trailing={<TrailingValue value={status} tone={needsSignIn ? "warning" : undefined} />}
               accessibilityLabel={t("mobile.server.mcp.rowLabel", { name: config.name, status })}
               onPress={() =>
                 router.push({ pathname: "/server-settings/mcp-server", params: { serverId, mcpServerId: config.id } })

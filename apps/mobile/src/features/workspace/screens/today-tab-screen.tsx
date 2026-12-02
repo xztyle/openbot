@@ -1,14 +1,19 @@
+import { attachmentMimeTypeForName } from "@openbot/contracts/attachment-files";
 import {
+  type AttachmentSummary,
   canAdministerServer,
   type InsightGoalPace,
   insightGoalPace,
+  type WorkspaceArtifactFile,
   type WorkspaceArtifactRecord,
   type WorkspaceFleet,
   type WorkspaceFleetAgent,
   type WorkspaceInsight,
 } from "@openbot/contracts/ipc";
+import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { goalGap, greetingKey } from "@openbot/team-client/today-helpers";
 import * as Crypto from "expo-crypto";
+import { File } from "expo-file-system";
 import { router, useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -23,13 +28,25 @@ import Target from "lucide-react-native/icons/target";
 import X from "lucide-react-native/icons/x";
 import Zap from "lucide-react-native/icons/zap";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Linking, Pressable, RefreshControl, View } from "react-native";
+import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, withUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { useAttachmentFile } from "@/features/chat/components/attachment-preview";
+import { isViewableImage } from "@/features/chat/components/chat-image-viewer";
+import { ImageViewer, type ImageViewerPage } from "@/features/chat/components/image-viewer";
+import { mediaFile, writeMediaFileAsync } from "@/features/chat/components/use-media-file";
+import {
+  attachmentCodeLanguage,
+  attachmentPreviewKind,
+  PREVIEW_TEXT_LIMIT,
+} from "@/features/chat/model/attachment-file-preview";
+import { type CodePreviewEntry, storeCodePreview } from "@/features/chat/model/code-preview-store";
 import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { FocusMenu } from "@/features/owner-away/components/focus-menu";
 import { WhenBackSection } from "@/features/owner-away/components/when-back-section";
@@ -55,6 +72,37 @@ import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 
 const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
+
+function artifactFileAttachment(file: WorkspaceArtifactFile): AttachmentSummary {
+  const rawMime = file.mimeType.trim();
+  const inferredMime =
+    !rawMime || rawMime === "application/octet-stream"
+      ? /\.html?$/iu.test(file.name)
+        ? "text/html"
+        : attachmentMimeTypeForName(file.name)
+      : rawMime;
+  const mimeType = inferredMime || "application/octet-stream";
+  const isImage = mimeType.startsWith("image/") && mimeType !== "image/svg+xml";
+  const previewKind = isImage
+    ? "image"
+    : mimeType === "application/pdf"
+      ? "pdf"
+      : mimeType.startsWith("text/") ||
+          mimeType === "application/json" ||
+          mimeType === "message/rfc822" ||
+          /\.(md|markdown)$/iu.test(file.name)
+        ? "text"
+        : "none";
+  return {
+    id: file.id,
+    name: file.name,
+    size: file.size,
+    kind: isImage ? "image" : "file",
+    mimeType,
+    previewKind,
+    previewUrl: null,
+  };
+}
 
 interface CachedInsightEntry {
   data: WorkspaceInsight;
@@ -110,7 +158,7 @@ function formatElapsedMs(ms: number, t: ReturnType<typeof useText>["t"]): string
  * ticket chips and Stop, Briefing (spend, goals, latest briefing), and recent Shipped artifacts.
  */
 export function TodayTabScreen() {
-  const { t, format } = useText();
+  const { t, format, sourceText } = useText();
   const insets = useSafeAreaInsets();
   const { session } = useMobileSession();
   const actions = useMobileWorkspaceActions();
@@ -176,6 +224,22 @@ export function TodayTabScreen() {
   const artifacts = artifactsState.serverId === serverId ? artifactsState.data : [];
   const [refreshing, setRefreshing] = useState(false);
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [openingArtifactId, setOpeningArtifactId] = useState<string | null>(null);
+  const [viewingImage, setViewingImage] = useState<ImageViewerPage | null>(null);
+  const openingArtifactRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    void serverId;
+    setViewingImage(null);
+  }, [serverId]);
 
   const pollFleet = useCallback(async () => {
     try {
@@ -415,8 +479,64 @@ export function TodayTabScreen() {
   );
 
   const openArtifact = useCallback(
-    (artifact: WorkspaceArtifactRecord) => {
+    async (artifact: WorkspaceArtifactRecord) => {
       void haptics.impact("soft");
+      if (artifact.file) {
+        const attachment = artifactFileAttachment(artifact.file);
+        if (isViewableImage(attachment)) {
+          setViewingImage({ key: attachment.id, attachment, origin: null, originRadius: 0 });
+          return;
+        }
+        const previewKind = attachment.size > MOBILE_ATTACHMENT_BYTES ? null : attachmentPreviewKind(attachment);
+        if (previewKind) {
+          if (openingArtifactRef.current) return;
+          openingArtifactRef.current = true;
+          setOpeningArtifactId(artifact.id);
+          try {
+            const existing = mediaFile(serverId, attachment);
+            const uri =
+              existing.exists && existing.size === attachment.size
+                ? existing.uri
+                : await actions
+                    .downloadAttachment(serverId, attachment.id)
+                    .then((downloaded) => writeMediaFileAsync(serverId, attachment, downloaded.base64));
+            const entry: CodePreviewEntry = {
+              kind: previewKind,
+              source: "",
+              file: { uri, name: attachment.name, mimeType: attachment.mimeType },
+            };
+            if (previewKind === "html") {
+              entry.source = await new File(uri).text();
+              entry.language = "html";
+            } else if (previewKind === "markdown" || previewKind === "text") {
+              const text = await new File(uri).text();
+              entry.source = text.slice(0, PREVIEW_TEXT_LIMIT);
+              entry.truncated = text.length > PREVIEW_TEXT_LIMIT;
+              entry.language = previewKind === "markdown" ? "markdown" : attachmentCodeLanguage(attachment.name);
+            }
+            if (!mountedRef.current || activeServerIdRef.current !== serverId) return;
+            const previewId = storeCodePreview(entry);
+            router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+          } catch (error) {
+            if (!mountedRef.current || activeServerIdRef.current !== serverId) return;
+            void haptics.notification("error");
+            showFailureAlert(
+              error,
+              "turn",
+              t("mobile.chat.attachment.openFailed"),
+              error instanceof Error ? sourceText(error.message) : t("mobile.chat.tryAgain"),
+            );
+          } finally {
+            openingArtifactRef.current = false;
+            if (mountedRef.current) {
+              setOpeningArtifactId((current) => (current === artifact.id ? null : current));
+            }
+          }
+          return;
+        }
+        router.push({ pathname: "/business/artifacts", params: { serverId, artifactId: artifact.id } });
+        return;
+      }
       if (artifact.url) {
         void Linking.openURL(artifact.url).catch(() => {
           const text = currentText();
@@ -434,7 +554,7 @@ export function TodayTabScreen() {
         router.push({ pathname: "/chat/[agentId]", params: { agentId: artifact.agentId } });
       }
     },
-    [actions.spacesStore, serverId],
+    [actions, serverId, sourceText, t],
   );
 
   const firstName = firstNameOf(session?.user.name, session?.user.email);
@@ -875,13 +995,18 @@ export function TodayTabScreen() {
               <View className="gap-2">
                 {shippedItems.map((artifact) => {
                   const agent = artifact.agentId ? agentsById.get(artifact.agentId) : undefined;
+                  const opening = openingArtifactId === artifact.id;
                   return (
                     <Pressable
                       key={artifact.id}
                       accessibilityRole="button"
-                      onPress={() => openArtifact(artifact)}
+                      disabled={opening}
+                      onPress={() => void openArtifact(artifact)}
                       className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
-                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
+                      style={({ pressed }) => ({
+                        opacity: pressed || opening ? 0.65 : 1,
+                        borderCurve: "continuous",
+                      })}
                     >
                       {agent ? (
                         <BloubAvatar
@@ -905,9 +1030,13 @@ export function TodayTabScreen() {
                       >
                         {artifact.title}
                       </Typography.Paragraph>
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {formatUpdatedAt(new Date(artifact.updatedAt).toISOString(), format)}
-                      </Typography.Paragraph>
+                      {opening ? (
+                        <ActivityIndicator size="small" />
+                      ) : (
+                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                          {formatUpdatedAt(new Date(artifact.updatedAt).toISOString(), format)}
+                        </Typography.Paragraph>
+                      )}
                     </Pressable>
                   );
                 })}
@@ -916,7 +1045,37 @@ export function TodayTabScreen() {
           ) : null}
         </View>
       </StyledKeyboardAwareScrollView>
+
+      {viewingImage ? (
+        <TodayImageViewer serverId={serverId} page={viewingImage} onDismissed={() => setViewingImage(null)} />
+      ) : null}
     </View>
+  );
+}
+
+function TodayImageViewer({
+  serverId,
+  page,
+  onDismissed,
+}: {
+  serverId: string;
+  page: ImageViewerPage;
+  onDismissed: () => void;
+}) {
+  const hiddenSource = useSharedValue<string | null>(null);
+  const pages = useMemo(() => [page], [page]);
+  const file = useAttachmentFile(serverId, page.attachment, true);
+  return (
+    <ImageViewer
+      serverId={serverId}
+      pages={pages}
+      initialIndex={0}
+      hiddenSource={hiddenSource}
+      busy={file.busy}
+      onShare={file.share}
+      onSave={file.saveToPhotos}
+      onDismissed={onDismissed}
+    />
   );
 }
 

@@ -1,10 +1,13 @@
-import type {
-  ModelSavingsSnapshot,
-  PerformanceGrade,
-  PerformanceReview,
-  PlaybookProposal,
-  RolePlaybook,
-  RolePlaybooksSnapshot,
+import {
+  isPlaybookSlug,
+  type ModelSavingsSnapshot,
+  type PerformanceGrade,
+  type PerformanceReview,
+  PLAYBOOK_CONTENT_LIMIT,
+  type PlaybookCandidate,
+  type PlaybookProposal,
+  type RolePlaybook,
+  type RolePlaybooksSnapshot,
 } from "@openbot/contracts/agent-efficiency";
 import {
   addedLines,
@@ -31,13 +34,16 @@ import { useThemeColor } from "heroui-native/hooks";
 import BookOpen from "lucide-react-native/icons/book-open";
 import Brain from "lucide-react-native/icons/brain";
 import ClipboardCheck from "lucide-react-native/icons/clipboard-check";
+import Download from "lucide-react-native/icons/download";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useUniwind } from "uniwind";
+import { useCSSVariable, useUniwind } from "uniwind";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
@@ -50,6 +56,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { mobileDeviceSeenStore, useDeviceSeenIds } from "@/shared/lib/device-seen-storage";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
@@ -170,32 +177,35 @@ function keyLines(prefix: string, lines: readonly string[]): { key: string; text
   });
 }
 
+type PlaybookModalState =
+  | { mode: "closed" }
+  | { mode: "view"; playbookId: string }
+  | { mode: "edit"; id?: string; slug: string; roles: string; content: string };
+
 function playbookDiffLines(
   existing: RolePlaybook | undefined,
   proposal: PlaybookProposal,
-): { key: string; text: string }[] {
+): { lines: { key: string; text: string }[]; isDiff: boolean } {
   if (!existing) {
-    return keyLines(
-      proposal.id,
-      proposal.content
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .slice(0, DIFF_PREVIEW_LINES),
-    );
+    return {
+      lines: keyLines(
+        proposal.id,
+        proposal.content.split("\n").map((line) => line.trimEnd()),
+      ),
+      isDiff: false,
+    };
   }
   const removed = removedLines(existing.content, proposal.content).map((line) => `- ${line}`);
   const added = addedLines(existing.content, proposal.content).map((line) => `+ ${line}`);
   const combined = [...removed, ...added];
-  if (combined.length > 0) return keyLines(proposal.id, combined.slice(0, DIFF_PREVIEW_LINES));
-  return keyLines(
-    proposal.id,
-    proposal.content
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .slice(0, DIFF_PREVIEW_LINES),
-  );
+  if (combined.length > 0) return { lines: keyLines(proposal.id, combined), isDiff: true };
+  return {
+    lines: keyLines(
+      proposal.id,
+      proposal.content.split("\n").map((line) => line.trimEnd()),
+    ),
+    isDiff: false,
+  };
 }
 
 function gradeBadgeClasses(grade: PerformanceGrade): { container: string; text: string } {
@@ -343,7 +353,15 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
   const headerHeight = useContext(HeaderHeightContext) ?? 0;
-  const muted = String(useThemeColor("muted"));
+  const [mutedColor, foregroundColor, accentForegroundColor] = useThemeColor([
+    "muted",
+    "foreground",
+    "accent-foreground",
+  ]);
+  const muted = String(mutedColor);
+  const fgColor = String(foregroundColor);
+  const accentFgColor = String(accentForegroundColor);
+  const dangerTextColor = String(useCSSVariable("--openbot-danger-text"));
   const params = useLocalSearchParams<{ serverId?: string; tab?: string }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
@@ -369,6 +387,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const [weeklyEnabled, setWeeklyEnabled] = useState(true);
   const [savings, setSavings] = useState<ModelSavingsSnapshot | null>(null);
   const [playbooks, setPlaybooks] = useState<RolePlaybooksSnapshot | null>(null);
+  const [playbookModal, setPlaybookModal] = useState<PlaybookModalState>({ mode: "closed" });
+  const [playbookModalError, setPlaybookModalError] = useState<string | null>(null);
+  const [expandedProposalIds, setExpandedProposalIds] = useState<Record<string, boolean>>({});
+  const [fullContentProposalIds, setFullContentProposalIds] = useState<Record<string, boolean>>({});
   const [learningItems, setLearningItems] = useState<LearningReviewItem[] | null>(null);
   const [learningSettings, setLearningSettings] = useState<LearningSettings | null>(null);
   const [learningError, setLearningError] = useState<string | null>(null);
@@ -420,6 +442,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     setReviews(null);
     setSavings(null);
     setPlaybooks(null);
+    setPlaybookModal({ mode: "closed" });
+    setPlaybookModalError(null);
+    setExpandedProposalIds({});
+    setFullContentProposalIds({});
     setLearningItems(null);
     setLearningSettings(null);
     setLearningError(null);
@@ -637,6 +663,137 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     [busyId, calls, errorMessage, serverId, t],
   );
 
+  const openNewPlaybook = useCallback(() => {
+    void haptics.impact("soft");
+    setPlaybookModalError(null);
+    setPlaybookModal({ mode: "edit", slug: "", roles: "", content: "" });
+  }, []);
+
+  const openViewPlaybook = useCallback((book: RolePlaybook) => {
+    void haptics.impact("soft");
+    setPlaybookModalError(null);
+    setPlaybookModal({ mode: "view", playbookId: book.id });
+  }, []);
+
+  const openEditPlaybook = useCallback((book: RolePlaybook) => {
+    void haptics.impact("soft");
+    setPlaybookModalError(null);
+    setPlaybookModal({
+      mode: "edit",
+      id: book.id,
+      slug: book.slug,
+      roles: book.roles.join(", "),
+      content: book.content,
+    });
+  }, []);
+
+  const closePlaybookModal = useCallback(() => {
+    if (busyId === "playbook-save" || busyId?.startsWith("playbook-remove:")) return;
+    setPlaybookModal({ mode: "closed" });
+    setPlaybookModalError(null);
+  }, [busyId]);
+
+  const handleSavePlaybook = useCallback(async () => {
+    if (playbookModal.mode !== "edit" || busyId) return;
+    const normalizedSlug = playbookModal.slug.trim().toLowerCase();
+    const roles = playbookModal.roles
+      .split(",")
+      .map((role) => role.trim())
+      .filter(Boolean);
+    if (!isPlaybookSlug(normalizedSlug) || roles.length === 0 || !playbookModal.content.trim()) {
+      setPlaybookModalError(t("efficiency.playbooks.saveFailed"));
+      return;
+    }
+    setBusyId("playbook-save");
+    setPlaybookModalError(null);
+    try {
+      const nextSnapshot = await calls().savePlaybook({
+        ...(playbookModal.id ? { id: playbookModal.id } : {}),
+        slug: normalizedSlug,
+        roles,
+        content: playbookModal.content,
+      });
+      setPlaybooks(nextSnapshot);
+      void refreshDecisionQueue(serverId);
+      void haptics.notification("success");
+      setPlaybookModal({ mode: "closed" });
+    } catch (cause) {
+      void haptics.notification("error");
+      setPlaybookModalError(errorMessage(cause, t("efficiency.playbooks.saveFailed")));
+    } finally {
+      setBusyId(null);
+    }
+  }, [busyId, calls, errorMessage, playbookModal, serverId, t]);
+
+  const executeRemovePlaybook = useCallback(
+    async (playbookId: string) => {
+      if (busyId) return;
+      setBusyId(`playbook-remove:${playbookId}`);
+      setPlaybookModalError(null);
+      try {
+        const nextSnapshot = await calls().removePlaybook(playbookId);
+        setPlaybooks(nextSnapshot);
+        void refreshDecisionQueue(serverId);
+        void haptics.notification("success");
+        setPlaybookModal((current) => {
+          if (current.mode === "view" && current.playbookId === playbookId) return { mode: "closed" };
+          if (current.mode === "edit" && current.id === playbookId) return { mode: "closed" };
+          return current;
+        });
+      } catch (cause) {
+        void haptics.notification("error");
+        const message = errorMessage(cause, t("efficiency.playbooks.saveFailed"));
+        if (playbookModal.mode !== "closed") {
+          setPlaybookModalError(message);
+        } else {
+          Alert.alert(t("efficiency.playbooks.saveFailed"), message);
+        }
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [busyId, calls, errorMessage, playbookModal.mode, serverId, t],
+  );
+
+  const confirmRemovePlaybook = useCallback(
+    (book: { id: string; slug: string }) => {
+      void haptics.notification("warning");
+      Alert.alert(t("efficiency.playbooks.remove"), book.slug, [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("efficiency.playbooks.remove"),
+          style: "destructive",
+          onPress: () => void executeRemovePlaybook(book.id),
+        },
+      ]);
+    },
+    [executeRemovePlaybook, t],
+  );
+
+  const handleImportCandidate = useCallback(
+    async (candidate: PlaybookCandidate) => {
+      const agentId = candidate.agentIds[0];
+      if (!agentId || busyId) return;
+      setBusyId(`import:${candidate.slug}`);
+      try {
+        const nextSnapshot = await calls().importPlaybook({
+          agentId,
+          slug: candidate.slug,
+          roles: [candidate.suggestedRole ?? candidate.slug],
+        });
+        setPlaybooks(nextSnapshot);
+        void refreshDecisionQueue(serverId);
+        void haptics.notification("success");
+      } catch (cause) {
+        void haptics.notification("error");
+        Alert.alert(t("efficiency.playbooks.saveFailed"), errorMessage(cause, t("efficiency.playbooks.saveFailed")));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [busyId, calls, errorMessage, serverId, t],
+  );
+
   const handleUpdateLearningSettings = useCallback(
     (change: Partial<LearningSettings>) => {
       if (!learningSettings) return;
@@ -807,13 +964,24 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const renderPlaybooksTab = () => {
     const proposals = playbooks?.proposals ?? [];
     const books = playbooks?.playbooks ?? [];
+    const candidates = playbooks?.candidates ?? [];
     const bookById = new Map(books.map((book) => [book.id, book]));
 
     return (
       <View className="gap-5">
-        <Typography.Paragraph className="px-1 text-text-secondary" style={typeScale.preview}>
-          {t("efficiency.playbooks.hint")}
-        </Typography.Paragraph>
+        <View className="gap-3">
+          <Typography.Paragraph className="px-1 text-text-secondary" style={typeScale.preview}>
+            {t("efficiency.playbooks.hint")}
+          </Typography.Paragraph>
+          {playbooks !== null ? (
+            <View className="flex-row items-center">
+              <Button variant="primary" size="sm" isDisabled={busyId !== null} onPress={openNewPlaybook}>
+                <Plus size={14} color={accentFgColor} strokeWidth={2} />
+                <Button.Label>{t("efficiency.playbooks.new")}</Button.Label>
+              </Button>
+            </View>
+          ) : null}
+        </View>
 
         {loadingEfficiency && playbooks === null ? (
           <View className="items-center py-10">
@@ -828,7 +996,12 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                 </Typography.Paragraph>
                 {proposals.map((proposal) => {
                   const target = bookById.get(proposal.playbookId);
-                  const diffLines = playbookDiffLines(target, proposal);
+                  const diff = playbookDiffLines(target, proposal);
+                  const hasMoreLines = diff.lines.length > DIFF_PREVIEW_LINES;
+                  const isExpanded = Boolean(expandedProposalIds[proposal.id]);
+                  const showFullContent = Boolean(fullContentProposalIds[proposal.id]);
+                  const visibleLines =
+                    isExpanded || !hasMoreLines ? diff.lines : diff.lines.slice(0, DIFF_PREVIEW_LINES);
                   const isBusy = busyId === proposal.id;
                   return (
                     <View key={proposal.id} className="gap-2.5 rounded-2xl bg-grouped p-4">
@@ -851,11 +1024,12 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                       {proposal.note ? (
                         <Typography.Paragraph style={typeScale.preview}>{proposal.note}</Typography.Paragraph>
                       ) : null}
-                      {diffLines.length > 0 ? (
+                      {visibleLines.length > 0 ? (
                         <View className="gap-1 rounded-xl bg-background/80 p-3">
-                          {diffLines.map((line) => (
+                          {visibleLines.map((line) => (
                             <Typography.Paragraph
                               key={line.key}
+                              selectable
                               className={
                                 line.text.startsWith("+ ")
                                   ? "text-accent-text"
@@ -865,9 +1039,57 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                               }
                               style={typeScale.caption}
                             >
-                              {line.text}
+                              {line.text || " "}
                             </Typography.Paragraph>
                           ))}
+                        </View>
+                      ) : null}
+                      {hasMoreLines || diff.isDiff ? (
+                        <View className="flex-row flex-wrap items-center gap-2">
+                          {hasMoreLines ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onPress={() => {
+                                void haptics.selection();
+                                setExpandedProposalIds((current) => ({
+                                  ...current,
+                                  [proposal.id]: !current[proposal.id],
+                                }));
+                              }}
+                            >
+                              <Button.Label>
+                                {t(isExpanded ? "workspace.message.showLess" : "workspace.message.showMore")}
+                              </Button.Label>
+                            </Button>
+                          ) : null}
+                          {diff.isDiff ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onPress={() => {
+                                void haptics.selection();
+                                setFullContentProposalIds((current) => ({
+                                  ...current,
+                                  [proposal.id]: !current[proposal.id],
+                                }));
+                              }}
+                            >
+                              <Button.Label>
+                                {t(showFullContent ? "workspace.today.lessDetail" : "workspace.today.moreDetail")}
+                              </Button.Label>
+                            </Button>
+                          ) : null}
+                        </View>
+                      ) : null}
+                      {diff.isDiff && showFullContent ? (
+                        <View className="gap-1.5 rounded-xl bg-background/80 p-3">
+                          <Typography.Paragraph weight="medium" className="text-muted" style={typeScale.small}>
+                            {t("efficiency.playbooks.content")}
+                          </Typography.Paragraph>
+                          <Typography.Paragraph selectable className="text-text-secondary" style={typeScale.caption}>
+                            {proposal.content}
+                          </Typography.Paragraph>
                         </View>
                       ) : null}
                       <View className="flex-row flex-wrap items-center gap-2 pt-1">
@@ -894,7 +1116,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               </View>
             ) : null}
 
-            {books.length === 0 && proposals.length === 0 ? (
+            {books.length === 0 && proposals.length === 0 && candidates.length === 0 ? (
               <View className="items-center gap-3 rounded-2xl bg-grouped px-6 py-10">
                 <BookOpen size={26} color={muted} strokeWidth={1.6} />
                 <Typography.Paragraph align="center" className="text-text-secondary">
@@ -906,39 +1128,115 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                 <Typography.Paragraph weight="semibold" className="px-1 text-muted" style={typeScale.caption}>
                   {t("efficiency.playbooks.title")}
                 </Typography.Paragraph>
-                {books.map((book) => (
-                  <View key={book.id} className="gap-1.5 rounded-2xl bg-grouped p-4">
-                    <View className="flex-row items-center justify-between gap-2">
-                      <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
-                        {book.slug}
-                      </Typography.Paragraph>
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("efficiency.playbooks.agents", { count: book.agentIds.length })}
-                      </Typography.Paragraph>
-                    </View>
-                    <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-                      {book.roles.join(", ")}
-                    </Typography.Paragraph>
-                    {book.agentIds.length > 0 ? (
-                      <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                        {book.agentIds.map((id) => (
-                          <Pressable
-                            key={id}
-                            accessibilityRole="button"
-                            accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(id) })}
-                            onPress={() => openAgentChat(id)}
-                            className="rounded-full bg-control px-2.5 py-0.5"
-                            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                          >
-                            <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
-                              {agentName(id)}
-                            </Typography.Paragraph>
-                          </Pressable>
-                        ))}
+                {books.map((book) => {
+                  const isRemoving = busyId === `playbook-remove:${book.id}`;
+                  return (
+                    <View key={book.id} className="gap-2 rounded-2xl bg-grouped p-4">
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => openViewPlaybook(book)}
+                        className="gap-1"
+                        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                      >
+                        <View className="flex-row items-center justify-between gap-2">
+                          <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
+                            {book.slug}
+                          </Typography.Paragraph>
+                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                            {t("efficiency.playbooks.agents", { count: book.agentIds.length })}
+                          </Typography.Paragraph>
+                        </View>
+                        <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+                          {book.roles.join(", ")}
+                        </Typography.Paragraph>
+                      </Pressable>
+                      {book.agentIds.length > 0 ? (
+                        <View className="flex-row flex-wrap items-center gap-1.5">
+                          {book.agentIds.map((id) => (
+                            <Pressable
+                              key={id}
+                              accessibilityRole="button"
+                              accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(id) })}
+                              onPress={() => openAgentChat(id)}
+                              className="rounded-full bg-control px-2.5 py-0.5"
+                              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                            >
+                              <Typography.Paragraph
+                                weight="medium"
+                                className="text-accent-text"
+                                style={typeScale.small}
+                              >
+                                {agentName(id)}
+                              </Typography.Paragraph>
+                            </Pressable>
+                          ))}
+                        </View>
+                      ) : null}
+                      <View className="flex-row flex-wrap items-center gap-2 pt-1">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          isDisabled={busyId !== null}
+                          onPress={() => openEditPlaybook(book)}
+                        >
+                          <Pencil size={13} color={fgColor} strokeWidth={2} />
+                          <Button.Label>{t("efficiency.playbooks.edit")}</Button.Label>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          isDisabled={busyId !== null}
+                          onPress={() => confirmRemovePlaybook(book)}
+                        >
+                          <Button.Label className="text-danger-text">
+                            {isRemoving ? t("common.removing") : t("efficiency.playbooks.remove")}
+                          </Button.Label>
+                        </Button>
                       </View>
-                    ) : null}
-                  </View>
-                ))}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {candidates.length > 0 ? (
+              <View className="gap-3">
+                <Typography.Paragraph weight="semibold" className="px-1 text-muted" style={typeScale.caption}>
+                  {t("efficiency.playbooks.candidates")}
+                </Typography.Paragraph>
+                {candidates.map((candidate) => {
+                  const isImporting = busyId === `import:${candidate.slug}`;
+                  return (
+                    <View key={candidate.slug} className="gap-2.5 rounded-2xl bg-grouped p-4">
+                      <View className="gap-0.5">
+                        <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
+                          {t("efficiency.playbooks.candidate", {
+                            slug: candidate.slug,
+                            count: candidate.agentIds.length,
+                          })}
+                        </Typography.Paragraph>
+                        {candidate.suggestedRole ? (
+                          <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                            {candidate.suggestedRole}
+                          </Typography.Paragraph>
+                        ) : null}
+                      </View>
+                      <View className="flex-row items-center">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          isDisabled={busyId !== null || !candidate.agentIds[0]}
+                          onPress={() => void handleImportCandidate(candidate)}
+                        >
+                          <Download size={14} color={fgColor} strokeWidth={2} />
+                          <Button.Label>
+                            {isImporting ? t("common.saving") : t("efficiency.playbooks.make")}
+                          </Button.Label>
+                        </Button>
+                      </View>
+                    </View>
+                  );
+                })}
               </View>
             ) : null}
           </>
@@ -1653,6 +1951,257 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           </>
         )}
       </ScrollView>
+
+      {/* Playbook View / Edit / Create Modal */}
+      {(() => {
+        const viewedPlaybook =
+          playbookModal.mode === "view"
+            ? (playbooks?.playbooks.find((item) => item.id === playbookModal.playbookId) ?? null)
+            : null;
+        const modalVisible = playbookModal.mode === "edit" || viewedPlaybook !== null;
+        const isSavingPlaybook = busyId === "playbook-save";
+        const isRemovingPlaybook =
+          playbookModal.mode === "view"
+            ? busyId === `playbook-remove:${playbookModal.playbookId}`
+            : playbookModal.mode === "edit" && playbookModal.id
+              ? busyId === `playbook-remove:${playbookModal.id}`
+              : false;
+        const canSavePlaybook =
+          playbookModal.mode === "edit" &&
+          busyId === null &&
+          playbookModal.slug.trim().length > 0 &&
+          playbookModal.roles
+            .split(",")
+            .map((role) => role.trim())
+            .filter(Boolean).length > 0 &&
+          playbookModal.content.trim().length > 0;
+
+        return (
+          <Modal
+            visible={modalVisible}
+            animationType="slide"
+            presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+            onRequestClose={closePlaybookModal}
+          >
+            <KeyboardAvoidingView
+              behavior={isIOS ? "padding" : "height"}
+              className="flex-1 bg-sheet"
+              style={{ paddingTop: isIOS ? 0 : insets.top }}
+            >
+              {playbookModal.mode === "view" && viewedPlaybook ? (
+                <>
+                  <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+                    <Button variant="ghost" size="sm" isDisabled={isRemovingPlaybook} onPress={closePlaybookModal}>
+                      <Button.Label>{t("common.close")}</Button.Label>
+                    </Button>
+                    <Typography.Paragraph
+                      weight="semibold"
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 px-2 text-center"
+                      style={typeScale.barTitle}
+                    >
+                      {viewedPlaybook.slug}
+                    </Typography.Paragraph>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      isDisabled={busyId !== null}
+                      onPress={() => openEditPlaybook(viewedPlaybook)}
+                    >
+                      <Button.Label>{t("efficiency.playbooks.edit")}</Button.Label>
+                    </Button>
+                  </View>
+
+                  <ScrollView
+                    className="flex-1"
+                    contentContainerClassName="gap-5 px-4 py-4"
+                    contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+                  >
+                    {playbookModalError ? (
+                      <Typography.Paragraph
+                        accessibilityRole="alert"
+                        className="px-1 text-danger-text"
+                        style={typeScale.small}
+                      >
+                        {playbookModalError}
+                      </Typography.Paragraph>
+                    ) : null}
+
+                    <View className="gap-2 rounded-grouped bg-grouped p-4">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
+                          {viewedPlaybook.slug}
+                        </Typography.Paragraph>
+                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                          {t("efficiency.playbooks.agents", { count: viewedPlaybook.agentIds.length })}
+                        </Typography.Paragraph>
+                      </View>
+                      <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+                        {viewedPlaybook.roles.join(", ")}
+                      </Typography.Paragraph>
+                      {viewedPlaybook.agentIds.length > 0 ? (
+                        <View className="flex-row flex-wrap items-center gap-1.5 pt-1">
+                          {viewedPlaybook.agentIds.map((id) => (
+                            <Pressable
+                              key={id}
+                              accessibilityRole="button"
+                              accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(id) })}
+                              onPress={() => {
+                                closePlaybookModal();
+                                openAgentChat(id);
+                              }}
+                              className="rounded-full bg-control px-2.5 py-0.5"
+                              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                            >
+                              <Typography.Paragraph
+                                weight="medium"
+                                className="text-accent-text"
+                                style={typeScale.small}
+                              >
+                                {agentName(id)}
+                              </Typography.Paragraph>
+                            </Pressable>
+                          ))}
+                        </View>
+                      ) : null}
+                    </View>
+
+                    <View className="gap-2">
+                      <Typography type="body-xs" className="px-4 text-grouped-secondary">
+                        {t("efficiency.playbooks.content")}
+                      </Typography>
+                      <View className="rounded-grouped bg-grouped p-4">
+                        <Typography.Paragraph selectable style={typeScale.caption}>
+                          {viewedPlaybook.content}
+                        </Typography.Paragraph>
+                      </View>
+                    </View>
+
+                    <SettingsSection>
+                      <SettingsRow
+                        disclosure={false}
+                        disabled={busyId !== null}
+                        leading={<Trash2 size={17} color={dangerTextColor} strokeWidth={1.8} />}
+                        onPress={() => confirmRemovePlaybook(viewedPlaybook)}
+                      >
+                        <Typography.Paragraph className="text-danger-text">
+                          {isRemovingPlaybook ? t("common.removing") : t("efficiency.playbooks.remove")}
+                        </Typography.Paragraph>
+                      </SettingsRow>
+                    </SettingsSection>
+                  </ScrollView>
+                </>
+              ) : playbookModal.mode === "edit" ? (
+                <>
+                  <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      isDisabled={isSavingPlaybook || isRemovingPlaybook}
+                      onPress={closePlaybookModal}
+                    >
+                      <Button.Label>{t("efficiency.playbooks.cancel")}</Button.Label>
+                    </Button>
+                    <Typography.Paragraph
+                      weight="semibold"
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 px-2 text-center"
+                      style={typeScale.barTitle}
+                    >
+                      {playbookModal.id ? playbookModal.slug : t("efficiency.playbooks.new")}
+                    </Typography.Paragraph>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      isDisabled={!canSavePlaybook}
+                      onPress={() => void handleSavePlaybook()}
+                    >
+                      <Button.Label>
+                        {isSavingPlaybook ? t("common.saving") : t("efficiency.playbooks.save")}
+                      </Button.Label>
+                    </Button>
+                  </View>
+
+                  <ScrollView
+                    className="flex-1"
+                    contentContainerClassName="gap-4 px-4 py-4"
+                    contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+                    keyboardDismissMode="interactive"
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {playbookModalError ? (
+                      <Typography.Paragraph
+                        accessibilityRole="alert"
+                        className="px-1 text-danger-text"
+                        style={typeScale.small}
+                      >
+                        {playbookModalError}
+                      </Typography.Paragraph>
+                    ) : null}
+
+                    <SheetFormField
+                      label={t("efficiency.playbooks.slug")}
+                      isRequired
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      autoFocus={playbookModal.id === undefined}
+                      editable={!isSavingPlaybook && !isRemovingPlaybook && playbookModal.id === undefined}
+                      value={playbookModal.slug}
+                      onChangeText={(slug) => {
+                        setPlaybookModalError(null);
+                        setPlaybookModal((current) => (current.mode === "edit" ? { ...current, slug } : current));
+                      }}
+                    />
+
+                    <SheetFormField
+                      label={t("efficiency.playbooks.roles")}
+                      isRequired
+                      editable={!isSavingPlaybook && !isRemovingPlaybook}
+                      value={playbookModal.roles}
+                      onChangeText={(roles) => {
+                        setPlaybookModalError(null);
+                        setPlaybookModal((current) => (current.mode === "edit" ? { ...current, roles } : current));
+                      }}
+                    />
+
+                    <SheetFormField
+                      label={t("efficiency.playbooks.content")}
+                      isRequired
+                      multiline
+                      editable={!isSavingPlaybook && !isRemovingPlaybook}
+                      maxLength={PLAYBOOK_CONTENT_LIMIT}
+                      value={playbookModal.content}
+                      onChangeText={(content) => {
+                        setPlaybookModalError(null);
+                        setPlaybookModal((current) => (current.mode === "edit" ? { ...current, content } : current));
+                      }}
+                    />
+
+                    {playbookModal.id ? (
+                      <SettingsSection>
+                        <SettingsRow
+                          disclosure={false}
+                          disabled={busyId !== null}
+                          leading={<Trash2 size={17} color={dangerTextColor} strokeWidth={1.8} />}
+                          onPress={() => {
+                            if (playbookModal.id) {
+                              confirmRemovePlaybook({ id: playbookModal.id, slug: playbookModal.slug });
+                            }
+                          }}
+                        >
+                          <Typography.Paragraph className="text-danger-text">
+                            {isRemovingPlaybook ? t("common.removing") : t("efficiency.playbooks.remove")}
+                          </Typography.Paragraph>
+                        </SettingsRow>
+                      </SettingsSection>
+                    ) : null}
+                  </ScrollView>
+                </>
+              ) : null}
+            </KeyboardAvoidingView>
+          </Modal>
+        );
+      })()}
     </View>
   );
 }

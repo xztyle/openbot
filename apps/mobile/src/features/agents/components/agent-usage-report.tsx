@@ -86,11 +86,22 @@ export function AgentUsageReport({
       ? format.number(value, { notation: "compact", maximumFractionDigits: 1 })
       : format.currencyUsd(value, { maximumSignificantDigits: 2 });
   const totals = result.totals;
-  // The backend share and order are of processed tokens, cache reads included, so the rows take theirs again.
-  const share = (row: { processedTokens: number; cachedInput: number | null }) =>
-    analyticsTokens(totals) ? analyticsTokens(row) / analyticsTokens(totals) : 0;
-  const byTokens = <T extends { processedTokens: number; cachedInput: number | null }>(rows: readonly T[]) =>
-    [...rows].sort((a, b) => analyticsTokens(b) - analyticsTokens(a));
+  const costMode = metric === "estimatedCostUsd";
+  const totalTokens = analyticsTokens(totals);
+  const totalCost = totals.estimatedCostUsd ?? 0;
+  // The backend share and order are of processed tokens, cache reads included, so the rows follow the active metric.
+  const metricAmount = (row: {
+    processedTokens: number;
+    cachedInput: number | null;
+    estimatedCostUsd: number | null;
+  }) => (costMode ? (row.estimatedCostUsd ?? 0) : analyticsTokens(row));
+  const share = (row: { processedTokens: number; cachedInput: number | null; estimatedCostUsd: number | null }) => {
+    if (costMode) return totalCost > 0 ? (row.estimatedCostUsd ?? 0) / totalCost : 0;
+    return totalTokens > 0 ? analyticsTokens(row) / totalTokens : 0;
+  };
+  const byMetric = <T extends { processedTokens: number; cachedInput: number | null; estimatedCostUsd: number | null }>(
+    rows: readonly T[],
+  ) => [...rows].sort((a, b) => metricAmount(b) - metricAmount(a) || analyticsTokens(b) - analyticsTokens(a));
   const partial = totals.missingUsageTurns || totals.incompleteRecords || totals.unpricedRecords;
   return (
     <View className="gap-5">
@@ -225,7 +236,7 @@ export function AgentUsageReport({
       {agents ? (
         <SettingsSection title={t("mobile.server.usage.agents")}>
           {agents.length ? (
-            byTokens(agents).map((agent) => (
+            byMetric(agents).map((agent) => (
               <SettingsRow
                 key={agent.agentId}
                 onPress={onSelectAgent ? () => onSelectAgent(agent.agentId) : undefined}
@@ -255,29 +266,32 @@ export function AgentUsageReport({
       ) : null}
       <SettingsSection title={t("mobile.agent.usage.models")}>
         {result.models.length ? (
-          byTokens(result.models).map((model) => (
-            <View key={`${model.provider}:${model.model}`} className="gap-2 p-4">
-              <Typography>{model.model || t("mobile.agent.usage.unknownModel")}</Typography>
-              <Typography type="body-xs" className="text-grouped-secondary">
-                {t("mobile.agent.usage.modelLine", {
-                  provider: providerName(model.provider),
-                  tokens: number(analyticsTokens(model)),
-                  cost: money(model.estimatedCostUsd),
-                })}
-              </Typography>
-              <View className="h-1 overflow-hidden rounded-full bg-grouped-border">
-                <UsageBar
-                  className="h-full bg-accent"
-                  style={{ width: `${Math.min(100, Math.max(0, share(model) * 100))}%` }}
-                />
+          byMetric(result.models).map((model) => {
+            const percent = format.percent(share(model), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+            return (
+              <View key={`${model.provider}:${model.model}`} className="gap-2 p-4">
+                <Typography>{model.model || t("mobile.agent.usage.unknownModel")}</Typography>
+                <Typography type="body-xs" className="text-grouped-secondary">
+                  {t("mobile.agent.usage.modelLine", {
+                    provider: providerName(model.provider),
+                    tokens: number(analyticsTokens(model)),
+                    cost: money(model.estimatedCostUsd),
+                  })}
+                </Typography>
+                <View className="h-1 overflow-hidden rounded-full bg-grouped-border">
+                  <UsageBar
+                    className="h-full bg-accent"
+                    style={{ width: `${Math.min(100, Math.max(0, share(model) * 100))}%` }}
+                  />
+                </View>
+                <Typography type="body-xs" className="text-grouped-secondary">
+                  {costMode
+                    ? `${percent} · ${t("mobile.agent.usage.cost")}`
+                    : t("mobile.agent.usage.share", { percent })}
+                </Typography>
               </View>
-              <Typography type="body-xs" className="text-grouped-secondary">
-                {t("mobile.agent.usage.share", {
-                  percent: format.percent(share(model), { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
-                })}
-              </Typography>
-            </View>
-          ))
+            );
+          })
         ) : (
           <SettingsRow>
             <Typography.Paragraph className="text-grouped-secondary">

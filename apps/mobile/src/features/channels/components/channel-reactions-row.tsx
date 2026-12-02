@@ -1,12 +1,13 @@
-import { MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
+import { MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
 import type { ChannelReactionView } from "@openbot/team-client/workspace-channel-model";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import SmilePlus from "lucide-react-native/icons/face-slightly-smiling-plus";
 import Plus from "lucide-react-native/icons/plus";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
+import { EmojiPickerModal } from "@/features/chat/components/emoji-picker-modal";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -32,7 +33,11 @@ export function ChannelReactionsRow({
   const { t, format } = useText();
   const [mutedColor, accentColor] = useThemeColor(["muted", "accent"]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [moreEmoji, setMoreEmoji] = useState(false);
+  const [fullPickerOpen, setFullPickerOpen] = useState(false);
+  const reactedSet = useMemo(
+    () => new Set(reactions.filter((item) => item.reacted).map((item) => item.emoji)),
+    [reactions],
+  );
 
   if (reactions.length === 0 && !showAddButton) return null;
 
@@ -43,11 +48,9 @@ export function ChannelReactionsRow({
     if (disabled || !onToggleReaction) return;
     void haptics.selection();
     setPickerOpen(false);
-    setMoreEmoji(false);
+    setFullPickerOpen(false);
     onToggleReaction(emoji);
   };
-
-  const reactedSet = new Set(reactions.filter((item) => item.reacted).map((item) => item.emoji));
 
   return (
     <View className={`gap-1 ${align === "end" ? "items-end self-end" : "items-start self-start"}`}>
@@ -90,7 +93,6 @@ export function ChannelReactionsRow({
             onPress={() => {
               void haptics.selection();
               setPickerOpen((open) => !open);
-              setMoreEmoji(false);
             }}
             className="size-8 items-center justify-center rounded-full"
             style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -108,7 +110,7 @@ export function ChannelReactionsRow({
           className="flex-row flex-wrap items-center rounded-3xl bg-control/60 px-1"
           style={{ borderCurve: "continuous" }}
         >
-          {[...MESSAGE_REACTIONS, ...(moreEmoji ? MORE_MESSAGE_REACTIONS : [])].map((emoji) => {
+          {MESSAGE_REACTIONS.map((emoji) => {
             const active = reactedSet.has(emoji);
             return (
               <Button
@@ -123,20 +125,28 @@ export function ChannelReactionsRow({
               </Button>
             );
           })}
-          {moreEmoji ? null : (
-            <Button
-              isIconOnly
-              variant="ghost"
-              accessibilityLabel={t("workspace.reaction.more")}
-              onPress={() => {
-                void haptics.selection();
-                setMoreEmoji(true);
-              }}
-            >
-              <Plus size={18} color={muted} />
-            </Button>
-          )}
+          <Button
+            isIconOnly
+            variant="ghost"
+            accessibilityLabel={t("workspace.reaction.more")}
+            onPress={() => {
+              void haptics.selection();
+              setPickerOpen(false);
+              setFullPickerOpen(true);
+            }}
+          >
+            <Plus size={18} color={muted} />
+          </Button>
         </Animated.View>
+      ) : null}
+
+      {fullPickerOpen && onToggleReaction ? (
+        <EmojiPickerModal
+          visible
+          selectedEmojis={reactedSet}
+          onSelect={toggle}
+          onClose={() => setFullPickerOpen(false)}
+        />
       ) : null}
     </View>
   );

@@ -1,4 +1,4 @@
-import { type ConversationReaction, MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
+import { type ConversationReaction, MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
@@ -14,6 +14,7 @@ import { showFailureAlert } from "@/features/analytics/failure-reports";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
+import { EmojiPickerModal } from "./emoji-picker-modal";
 import { useCopyMessage } from "./use-copy-message";
 import { useHistoryShown } from "./use-history-shown";
 
@@ -94,7 +95,7 @@ export function ChatMessageActions({
   const muted = String(mutedColor);
   const { copy, copied } = useCopyMessage(copyText);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [moreEmoji, setMoreEmoji] = useState(false);
+  const [fullPickerOpen, setFullPickerOpen] = useState(false);
   // The reader's reaction shows at once. The host sends the saved list after it, and that list wins.
   const [pending, setPending] = useState<{
     emoji: string | null;
@@ -108,11 +109,12 @@ export function ChatMessageActions({
         ]
       : (reactions ?? []);
   const own = shown.find((reaction) => reaction.actor.kind === "user")?.emoji ?? null;
+  const ownSet = useMemo(() => (own ? new Set([own]) : undefined), [own]);
 
   const react = (emoji: string | null) => {
     if (!onReact) return;
     setPickerOpen(false);
-    setMoreEmoji(false);
+    setFullPickerOpen(false);
     setPending({ emoji, over: reactions });
     void haptics.selection();
     onReact(emoji).catch((error: unknown) => {
@@ -179,7 +181,6 @@ export function ChatMessageActions({
             onPress={() => {
               void haptics.selection();
               setPickerOpen((open) => !open);
-              setMoreEmoji(false);
             }}
           >
             <SmilePlus size={ICON_SIZE} color={muted} />
@@ -224,7 +225,7 @@ export function ChatMessageActions({
           className="flex-row flex-wrap items-center rounded-3xl bg-control/60 px-1"
           style={{ borderCurve: "continuous" }}
         >
-          {[...MESSAGE_REACTIONS, ...(moreEmoji ? MORE_MESSAGE_REACTIONS : [])].map((emoji) => (
+          {MESSAGE_REACTIONS.map((emoji) => (
             <Button
               key={emoji}
               isIconOnly
@@ -236,20 +237,27 @@ export function ChatMessageActions({
               <Typography className="text-xl">{emoji}</Typography>
             </Button>
           ))}
-          {moreEmoji ? null : (
-            <Button
-              isIconOnly
-              variant="ghost"
-              accessibilityLabel={t("mobile.chat.message.moreEmoji")}
-              onPress={() => {
-                void haptics.selection();
-                setMoreEmoji(true);
-              }}
-            >
-              <Plus size={ICON_SIZE} color={muted} />
-            </Button>
-          )}
+          <Button
+            isIconOnly
+            variant="ghost"
+            accessibilityLabel={t("mobile.chat.message.moreEmoji")}
+            onPress={() => {
+              void haptics.selection();
+              setPickerOpen(false);
+              setFullPickerOpen(true);
+            }}
+          >
+            <Plus size={ICON_SIZE} color={muted} />
+          </Button>
         </Animated.View>
+      ) : null}
+      {fullPickerOpen && onReact ? (
+        <EmojiPickerModal
+          visible
+          selectedEmojis={ownSet}
+          onSelect={(emoji) => react(emoji === own ? null : emoji)}
+          onClose={() => setFullPickerOpen(false)}
+        />
       ) : null}
     </View>
   );

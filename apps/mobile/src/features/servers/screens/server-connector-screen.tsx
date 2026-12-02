@@ -8,15 +8,36 @@ import {
   BITWARDEN_CONNECTOR_PASSWORD_LIMIT,
   BITWARDEN_CONNECTOR_URL_LIMIT,
 } from "@openbot/contracts/team-protocol/bitwarden-connector-v1";
+import type { BrowserViewInput } from "@openbot/contracts/team-protocol/browser-view-v1";
 import { bitwardenConnectorRequest, googleFlowConnectorRequest } from "@openbot/team-client/team-admin-requests";
 import type { UseQueryResult } from "@tanstack/react-query";
+import * as Clipboard from "expo-clipboard";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { Spinner, Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
+import ClipboardList from "lucide-react-native/icons/clipboard-list";
 import Film from "lucide-react-native/icons/film";
-import { useState } from "react";
-import { Alert, View } from "react-native";
+import Hand from "lucide-react-native/icons/hand";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import X from "lucide-react-native/icons/x";
+import { useEffect, useRef, useState } from "react";
+import {
+  Alert,
+  Modal,
+  Pressable,
+  TextInput,
+  type TextInputInstance,
+  type TextInputKeyPressEvent,
+  View,
+} from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
+import { BrowserLiveStage } from "@/features/browser/components/browser-live-stage";
+import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
+import { useBrowserLiveView } from "@/features/browser/components/use-browser-live-view";
+import { namedKeyInputs, pasteInput, textChangeInputs, typedTextInputs } from "@/features/browser/model/browser-keys";
+import type { LiveViewMode } from "@/features/browser/model/live-view-gestures";
 import { ConnectorError, ConnectorHeader } from "@/features/servers/components/connector-header";
 import { GitHubConnectorPage } from "@/features/servers/components/github-connector-page";
 import { MessagingConnectorPage } from "@/features/servers/components/messaging-connector-page";
@@ -34,13 +55,27 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/features/settings/components/settings-content";
-import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
+import { typeScale } from "@/shared/lib/type-scale";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
 
 const DEFAULT_BITWARDEN_SERVER_URL = "https://vault.bitwarden.com";
+const KEYBOARD_SENTINEL = "\u200B";
+const TYPED_PASTE_MAX_LENGTH = 2_000;
+
+function stripKeyboardSentinel(value: string): string {
+  return value.startsWith(KEYBOARD_SENTINEL) ? value.slice(KEYBOARD_SENTINEL.length) : value;
+}
+
+function keyboardBufferInputs(before: string, after: string): BrowserViewInput[] {
+  if (before === KEYBOARD_SENTINEL && after === "") return namedKeyInputs("Backspace");
+  return textChangeInputs(stripKeyboardSentinel(before), stripKeyboardSentinel(after));
+}
 
 /** Server settings › Connectors › one connector of a joined server, for an owner or admin. */
 export function ServerConnectorScreen() {
@@ -299,6 +334,8 @@ function GoogleFlowConnectorPage({
 }) {
   const { t, format, sourceText, errorMessage } = useText();
   const { teamApi } = useMobileWorkspaceActions();
+  const { browserViewSupport } = useMobileWorkspace();
+  const browserAllowed = useBrowserFeature();
   const foreground = useThemeColor("foreground");
   const accent = String(useCSSVariable("--openbot-accent"));
   const action = useConnectorAction(query.refetch);
@@ -306,8 +343,16 @@ function GoogleFlowConnectorPage({
   const [address, setAddress] = useState<string | null>(null);
   const [transcribeKey, setTranscribeKey] = useState("");
   const [model, setModel] = useState<string | null>(null);
+  const [liveViewOpen, setLiveViewOpen] = useState(false);
   const status = query.data;
   const host = server.name;
+  const signingIn = status?.state === "signing-in";
+  const signInTabId = signingIn ? (status?.signInTabId ?? null) : null;
+
+  useEffect(() => {
+    if (!signInTabId) setLiveViewOpen(false);
+  }, [signInTabId]);
+
   if (!status)
     return (
       <SettingsContent>
@@ -322,9 +367,11 @@ function GoogleFlowConnectorPage({
   const kind = googleFlowStatusKind(status);
   const connected = status.state === "connected";
   const canSignIn = status.state === "not-connected" || status.state === "expired" || status.state === "error";
-  const signingIn = status.state === "signing-in";
   const saving = status.state === "saving";
   const manage = status.canManage;
+  const online = server.state === "online";
+  const viewSupport = online ? browserViewSupport(server.id) : null;
+  const canOpenLiveView = Boolean(browserAllowed && viewSupport?.view && signInTabId);
   const addressValue = address ?? status.keys.transcribeUrl ?? "";
   const modelValue = model ?? status.keys.transcribeModel ?? "";
   const extrasDirty =
@@ -458,8 +505,27 @@ function GoogleFlowConnectorPage({
           {signingIn || saving ? (
             <SettingsSection
               title={t("connector.googleFlow.signInTitle")}
-              footer={t(saving ? "connector.googleFlow.savingHelp" : "connector.googleFlow.signInNoView")}
+              footer={t(
+                saving
+                  ? "connector.googleFlow.savingHelp"
+                  : canOpenLiveView
+                    ? "connector.googleFlow.signInHelp"
+                    : "connector.googleFlow.signInNoView",
+              )}
             >
+              {canOpenLiveView && signInTabId ? (
+                <View className="px-4 py-3">
+                  <Button
+                    variant="primary"
+                    onPress={() => {
+                      void haptics.selection();
+                      setLiveViewOpen(true);
+                    }}
+                  >
+                    <Button.Label>{t("mobile.browser.open")}</Button.Label>
+                  </Button>
+                </View>
+              ) : null}
               <SettingsRow disclosure={false} trailing={<Spinner size="sm" color={accent} />}>
                 <Typography.Paragraph className="text-grouped-secondary">
                   {t("connector.googleFlow.signingIn")}
@@ -583,6 +649,240 @@ function GoogleFlowConnectorPage({
           ) : null}
         </>
       )}
+      {signInTabId && canOpenLiveView ? (
+        <GoogleFlowLiveViewModal
+          visible={liveViewOpen}
+          serverId={server.id}
+          tabId={signInTabId}
+          online={online}
+          clipboardSupported={Boolean(viewSupport?.clipboard)}
+          canCancel={manage}
+          onClose={() => setLiveViewOpen(false)}
+          onCancelSignIn={() => {
+            setLiveViewOpen(false);
+            call("cancelSignIn");
+          }}
+        />
+      ) : null}
     </SettingsContent>
+  );
+}
+
+/** Full-screen live browser view for the host's private Google Flow sign-in tab. */
+function GoogleFlowLiveViewModal({
+  visible,
+  serverId,
+  tabId,
+  online,
+  clipboardSupported,
+  canCancel,
+  onClose,
+  onCancelSignIn,
+}: {
+  visible: boolean;
+  serverId: string;
+  tabId: string;
+  online: boolean;
+  clipboardSupported: boolean;
+  canCancel: boolean;
+  onClose: () => void;
+  onCancelSignIn: () => void;
+}) {
+  const { t, sourceText } = useText();
+  const insets = useSafeAreaInsets();
+  const appForeground = useAppForeground();
+  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
+  const accent = String(useCSSVariable("--openbot-accent"));
+  const iconColor = String(foreground);
+  const mutedColor = String(muted);
+  const accentForegroundColor = String(accentForeground);
+  const live = useBrowserLiveView(serverId, tabId, visible && online && appForeground, () => undefined);
+  const [mode, setMode] = useState<LiveViewMode>("trackpad");
+  const [keyboardShown, setKeyboardShown] = useState(false);
+  const [keyboardText, setKeyboardText] = useState(KEYBOARD_SENTINEL);
+  const [notice, setNotice] = useState<string | null>(null);
+  const typed = useRef(KEYBOARD_SENTINEL);
+  const keyboardField = useRef<TextInputInstance>(null);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2_200);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  function sendAll(inputs: readonly BrowserViewInput[]) {
+    for (const input of inputs) live.send(input);
+  }
+
+  function handleChangeText(next: string) {
+    sendAll(keyboardBufferInputs(typed.current, next));
+    if (next === "") {
+      typed.current = KEYBOARD_SENTINEL;
+      setKeyboardText(KEYBOARD_SENTINEL);
+      return;
+    }
+    const normalized = next.startsWith(KEYBOARD_SENTINEL) ? next : `${KEYBOARD_SENTINEL}${next}`;
+    typed.current = normalized;
+    setKeyboardText(normalized);
+  }
+
+  function handleKeyPress(event: TextInputKeyPressEvent) {
+    if (event.nativeEvent.key === "Backspace" && typed.current === KEYBOARD_SENTINEL) {
+      sendAll(namedKeyInputs("Backspace"));
+    }
+  }
+
+  async function pasteFromPhone() {
+    void haptics.selection();
+    try {
+      const text = await Clipboard.getStringAsync();
+      if (!text) {
+        setNotice(t("mobile.browser.notice.clipboardEmpty"));
+        return;
+      }
+      if (clipboardSupported) {
+        live.send(pasteInput(text));
+      } else {
+        sendAll(typedTextInputs(text.slice(0, TYPED_PASTE_MAX_LENGTH)));
+      }
+      void haptics.notification("success");
+    } catch {
+      setNotice(t("mobile.browser.notice.pasteFailed"));
+    }
+  }
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+      <KeyboardAvoidingView behavior="padding" className="flex-1 bg-background">
+        <View
+          className="flex-row items-center justify-between border-b border-grouped-border bg-sheet px-4 pb-3"
+          style={{ paddingTop: insets.top + 10 }}
+        >
+          <Typography.Paragraph
+            weight="semibold"
+            numberOfLines={1}
+            className="min-w-0 flex-1 pr-3"
+            style={typeScale.barTitle}
+          >
+            {t("connector.googleFlow.signInTitle")}
+          </Typography.Paragraph>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("common.close")}
+            hitSlop={10}
+            onPress={() => {
+              keyboardField.current?.blur();
+              onClose();
+            }}
+          >
+            <X size={22} color={mutedColor} />
+          </Pressable>
+        </View>
+
+        <View className="relative flex-1 bg-background">
+          <BrowserLiveStage
+            image={live.image}
+            frame={live.frame}
+            cursor={live.cursor}
+            mode={mode}
+            drawnSequence={live.drawnSequence}
+            send={live.send}
+            accessibilityLabel={t("mobile.browser.liveView", { title: t("connector.googleFlow.signInTitle") })}
+          />
+          {live.status.kind !== "live" ? (
+            <View className="absolute inset-0 items-center justify-center gap-3 bg-background/85 px-6">
+              {live.status.kind === "connecting" ? <Spinner size="md" color={accent} /> : null}
+              <Typography.Paragraph align="center" className="text-grouped-secondary">
+                {live.status.kind === "connecting"
+                  ? t("mobile.browser.status.connecting")
+                  : live.status.kind === "offline"
+                    ? t("mobile.browser.status.offline")
+                    : live.status.reason
+                      ? sourceText(live.status.reason)
+                      : t("mobile.browser.status.ended")}
+              </Typography.Paragraph>
+              {live.status.kind === "ended" ? (
+                <Button variant="secondary" size="sm" onPress={live.reconnect}>
+                  <Button.Label>{t("mobile.browser.reconnect")}</Button.Label>
+                </Button>
+              ) : null}
+            </View>
+          ) : null}
+          {notice ? (
+            <View pointerEvents="none" className="absolute bottom-3 left-4 right-4 items-center">
+              <View className="rounded-full bg-grouped px-3.5 py-1.5">
+                <Typography.Paragraph type="body-xs" className="text-foreground">
+                  {notice}
+                </Typography.Paragraph>
+              </View>
+            </View>
+          ) : null}
+        </View>
+
+        {/* Hidden input forwards native keyboard typing, Backspace, and Enter to the remote page. */}
+        <TextInput
+          ref={keyboardField}
+          accessibilityLabel={t("mobile.browser.keyboard.field")}
+          autoCapitalize="none"
+          autoCorrect={false}
+          blurOnSubmit={false}
+          caretHidden
+          value={keyboardText}
+          onChangeText={handleChangeText}
+          onKeyPress={handleKeyPress}
+          onSubmitEditing={() => sendAll(namedKeyInputs("Enter"))}
+          onFocus={() => setKeyboardShown(true)}
+          onBlur={() => setKeyboardShown(false)}
+          style={{ position: "absolute", width: 1, height: 1, opacity: 0 }}
+        />
+
+        <View
+          className="flex-row items-center justify-between gap-2 border-t border-grouped-border bg-sheet px-4 pt-2.5"
+          style={{ paddingBottom: keyboardShown ? 10 : Math.max(12, insets.bottom) }}
+        >
+          <View className="flex-row items-center gap-2">
+            <Button
+              size="sm"
+              variant={keyboardShown ? "primary" : "secondary"}
+              isIconOnly
+              accessibilityLabel={t(keyboardShown ? "mobile.browser.keyboard.hide" : "mobile.browser.keyboard.show")}
+              onPress={() => {
+                void haptics.selection();
+                if (keyboardShown) keyboardField.current?.blur();
+                else keyboardField.current?.focus();
+              }}
+            >
+              <Keyboard size={18} color={keyboardShown ? accentForegroundColor : iconColor} />
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              isIconOnly
+              accessibilityLabel={t("mobile.browser.pasteFromPhone")}
+              onPress={() => void pasteFromPhone()}
+            >
+              <ClipboardList size={18} color={iconColor} />
+            </Button>
+            <Button
+              size="sm"
+              variant={mode === "trackpad" ? "secondary" : "ghost"}
+              isIconOnly
+              accessibilityLabel={t("mobile.browser.trackpadMode")}
+              onPress={() => {
+                void haptics.selection();
+                setMode((current) => (current === "trackpad" ? "direct" : "trackpad"));
+              }}
+            >
+              <Hand size={18} color={mode === "trackpad" ? accent : iconColor} />
+            </Button>
+          </View>
+          {canCancel ? (
+            <Button size="sm" variant="ghost" onPress={onCancelSignIn}>
+              <Button.Label className="text-danger-text">{t("common.cancel")}</Button.Label>
+            </Button>
+          ) : null}
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }

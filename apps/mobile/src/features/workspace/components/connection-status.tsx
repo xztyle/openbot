@@ -1,38 +1,34 @@
-import { REMOTE_RETRY_LIMIT } from "@openbot/team-client";
 import { Typography } from "heroui-native";
 import { View } from "react-native";
 
-import { ConnectionCountdown } from "@/features/workspace/components/connection-countdown";
-import { AnimatedCounter } from "@/features/workspace/components/connection-counter";
 import { ConnectionStatusReveal } from "@/features/workspace/components/connection-status-reveal";
 import { useHostRestart, useProviderStatus } from "@/features/workspace/components/use-live-workspace";
+import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { useLiveServerRecovery } from "@/features/workspace/context/server-recovery-countdown";
 import type { HostRestartBannerState } from "@/features/workspace/model/live-workspace-store";
-import {
-  recoveryAttempt,
-  recoveryCountdown,
-  serverStatusLabel,
-  showsOnline,
-} from "@/features/workspace/model/server-status";
+import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { useText } from "@/shared/lib/text";
+
+/** Quiet stale-data hint threshold: only hint while showing a local copy older than 5 minutes. */
+const STALE_COPY_HINT_MS = 5 * 60_000;
 
 function ConnectionStatusText({
   server: shown,
   note,
   hostRestart,
   providerBlocked,
+  staleCopy,
 }: {
   server: MobileServer;
   note: string | null;
   hostRestart: HostRestartBannerState | null;
   providerBlocked: boolean;
+  staleCopy: boolean;
 }) {
   const { t, sourceText } = useText();
   const server = useLiveServerRecovery(shown);
-  const recovery = server.recoveryStatus;
   const updating = hostRestart !== null;
-  const reconnecting = !updating && recovery && recovery.phase !== "online" && recovery.phase !== "suspended";
   const title = updating
     ? hostRestart.state === "waiting"
       ? t("mobile.workspace.status.waitingRestart")
@@ -41,32 +37,18 @@ function ConnectionStatusText({
         : t("mobile.workspace.status.updating")
     : providerBlocked && showsOnline(server)
       ? t("mobile.workspace.status.providerBlocked")
-      : reconnecting
-        ? t("mobile.workspace.status.reconnecting")
+      : staleCopy
+        ? t("mobile.workspace.status.offline")
         : serverStatusLabel(server, t);
-  const detail = updating
-    ? null
-    : providerBlocked && showsOnline(server)
+  const detail =
+    updating || (providerBlocked && showsOnline(server)) || staleCopy
       ? null
-      : reconnecting
-        ? t("mobile.workspace.status.attempt", { attempt: recoveryAttempt(recovery), limit: REMOTE_RETRY_LIMIT })
-        : server.connectionMessage && sourceText(server.connectionMessage);
-  const remainingSeconds = reconnecting ? recoveryCountdown(recovery) : null;
-  // The chat keeps to the attempt and the countdown. The failure that caused a retry is in the support log.
+      : server.connectionMessage && sourceText(server.connectionMessage);
 
   return (
     <View
       accessible
-      accessibilityLabel={[
-        title,
-        detail,
-        remainingSeconds !== null && remainingSeconds > 0
-          ? t("mobile.workspace.status.retryIn", { seconds: remainingSeconds })
-          : null,
-        note,
-      ]
-        .filter(Boolean)
-        .join(". ")}
+      accessibilityLabel={[title, detail, note].filter(Boolean).join(". ")}
       className="items-center px-5 pb-1 pt-1"
     >
       <View className="flex-row items-center justify-center">
@@ -76,19 +58,10 @@ function ConnectionStatusText({
           numberOfLines={1}
           maxFontSizeMultiplier={1.2}
         >
-          {reconnecting ? `${title} · ` : detail ? `${title} · ${detail}` : title}
+          {detail ? `${title} · ${detail}` : title}
         </Typography.Paragraph>
-        {reconnecting ? (
-          <>
-            <AnimatedCounter value={String(recoveryAttempt(recovery))} />
-            <Typography.Paragraph type="body-xs" className="text-text-secondary" maxFontSizeMultiplier={1.2}>
-              /{REMOTE_RETRY_LIMIT}
-            </Typography.Paragraph>
-          </>
-        ) : null}
-        <ConnectionCountdown seconds={remainingSeconds} />
       </View>
-      {note ? (
+      {note && !staleCopy ? (
         <Typography.Paragraph
           type="body-xs"
           align="center"
@@ -103,24 +76,37 @@ function ConnectionStatusText({
   );
 }
 
-/** Under the reconnect status: what the chat waits for, such as its history. */
+/**
+ * Silent reconnect (owner rule): never shows a "Reconnecting" banner or bar.
+ * Surfaces only host restart, provider block, fatal protocol errors, or a tiny quiet hint when
+ * displayed cached data is old (> 5 min).
+ */
 export function ConnectionStatus({ server, note = null }: { server: MobileServer | undefined; note?: string | null }) {
   const hostRestart = useHostRestart(server?.id);
   const providerStatus = useProviderStatus(server?.id);
+  const showingCopy = useMobileWorkspaceSelector((current) => current.showingCopy);
+  const copySavedAt = useMobileWorkspaceSelector((current) => current.copySavedAt);
   const providerBlocked = providerStatus?.phase === "blocked";
-  const showBanner =
+  const fatalError = server?.state === "error";
+  const staleCopy = Boolean(
     server &&
-    (hostRestart !== null ||
-      (providerBlocked && showsOnline(server)) ||
-      (!server.initialConnectionPending && !showsOnline(server)));
+      showingCopy &&
+      copySavedAt !== null &&
+      Date.now() - copySavedAt >= STALE_COPY_HINT_MS &&
+      !showsOnline(server),
+  );
+  const showBanner = Boolean(
+    server && (hostRestart !== null || (providerBlocked && showsOnline(server)) || fatalError || staleCopy),
+  );
   return (
-    <ConnectionStatusReveal value={showBanner ? server : null} collapseOnHide>
+    <ConnectionStatusReveal value={showBanner && server ? server : null} collapseOnHide>
       {(displayed) => (
         <ConnectionStatusText
           server={displayed}
           note={note}
           hostRestart={hostRestart}
           providerBlocked={providerBlocked}
+          staleCopy={staleCopy}
         />
       )}
     </ConnectionStatusReveal>

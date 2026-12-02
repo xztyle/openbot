@@ -76,6 +76,7 @@ import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
+import { recordConnectTiming } from "@/features/support/model/connect-timing";
 import {
   useAgentActivity,
   useAgentWaitReason,
@@ -883,6 +884,13 @@ export function WorkspaceChatTabScreen() {
     (serverDirectoryState === "loading" && servers.length === 0) ||
     (hasSelectedServer && activeServer.initialConnectionPending && !showingCopy);
   const listReady = !showLoader && !isLoaderPresent;
+
+  useEffect(() => {
+    if (!listReady || !hasSelectedServer) return;
+    if (agents.length > 0 || channelsState.channels.length > 0 || online) {
+      recordConnectTiming("first_content_painted", showingCopy ? "local_copy" : "live", true);
+    }
+  }, [agents.length, channelsState.channels.length, hasSelectedServer, listReady, online, showingCopy]);
 
   useScreenLoadingLabel(
     "/chat",

@@ -4,7 +4,7 @@ import { isQueueEditRoute, QueueEditRejectedError } from "@openbot/contracts/tea
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import { sourceText } from "@openbot/i18n/source";
 import type { RemoteTeamDirectoryClient } from "@openbot/team-client";
-import { remoteWorkspaceReadTimeout, runTeamEffect } from "@openbot/team-client";
+import { remoteHostFingerprint, remoteWorkspaceReadTimeout, runTeamEffect } from "@openbot/team-client";
 import { hostRefusal } from "@openbot/team-client/host-refusal";
 import {
   createRemoteCommandMailbox,
@@ -26,6 +26,7 @@ import type {
   BrowserViewBridgeOpen,
   RemoteBrowserViewSession,
 } from "@/features/browser/model/browser-view-bridge";
+import { recordConnectTiming } from "@/features/support/model/connect-timing";
 import { supportLog, supportLogUrl } from "@/features/support/model/support-log";
 import { InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { referencedError } from "@/features/workspace/model/referenced-error";
@@ -110,16 +111,31 @@ const BRIDGE_DOM: DOMProps = {
  */
 export const RemoteTeamTransport = memo(
   forwardRef<RemoteTeamTransportRef, RemoteTeamTransportProps>(function RemoteTeamTransport(props, ref) {
-    const { refreshProfile } = useMobileSession();
+    const { refreshProfile, session } = useMobileSession();
+    const accountScope = session
+      ? remoteHostFingerprint(JSON.stringify([new URL(session.apiUrl).origin, session.user.id]))
+      : "signed-out";
     const latest = useRef({ props, refreshProfile });
     latest.current = { props, refreshProfile };
 
     const bridge = useRef<RemoteTeamBridgeHandle>(null);
+    // Sync active state imperatively in the child effect (before ServerConnection starts reconnects)
+    // so the WebView peer is already active when the first foreground `connect` arrives.
+    useEffect(() => {
+      const setActive = bridge.current?.setActive;
+      if (typeof setActive === "function") setActive(props.active);
+    }, [props.active]);
     // A command goes to the page once. A page that is not ready yet gets it when it reports ready.
     const deliverCommands = useCallback((commands: RemoteTeamCommand[]) => {
       // The handle has the method only after the page has registered it.
       const teamCommands = bridge.current?.teamCommands;
-      if (typeof teamCommands === "function" && commands.length > 0) teamCommands(commands);
+      if (typeof teamCommands === "function" && commands.length > 0) {
+        if (latest.current.props.active && commands.some((command) => command.type === "connect")) {
+          const setActive = bridge.current?.setActive;
+          if (typeof setActive === "function") setActive(true);
+        }
+        teamCommands(commands);
+      }
     }, []);
     const mailboxRef = useRef<ReturnType<typeof createRemoteCommandMailbox> | null>(null);
     if (!mailboxRef.current) mailboxRef.current = createRemoteCommandMailbox((command) => deliverCommands([command]));
@@ -271,7 +287,12 @@ export const RemoteTeamTransport = memo(
     );
 
     // A page that loads again, such as after Android ends its renderer, has none of the commands.
-    const handleReady = useCallback(async () => deliverCommands(mailbox.outstanding()), [deliverCommands, mailbox]);
+    const handleReady = useCallback(async () => {
+      recordConnectTiming("bridge_ready", undefined, true);
+      const setActive = bridge.current?.setActive;
+      if (typeof setActive === "function") setActive(latest.current.props.active);
+      deliverCommands(mailbox.outstanding());
+    }, [deliverCommands, mailbox]);
     const handleCommandResult = useCallback(
       async (result: RemoteTeamCommandResult) => {
         mailbox.receive(result);
@@ -292,12 +313,21 @@ export const RemoteTeamTransport = memo(
       },
       onAccountServersChanged: async () => latest.current.props.onMembershipChanged?.(),
       onConnectionUpdate: async (update: RemoteTeamConnectionUpdate) => latest.current.props.onConnectionUpdate(update),
-      onDiagnostic: async ({ hostId, step, detail }: RemoteTeamDiagnostic) =>
+      onDiagnostic: async ({ hostId, step, detail }: RemoteTeamDiagnostic) => {
+        if (
+          step === "signal-open" ||
+          step === "channels-open" ||
+          step === "authenticated" ||
+          (step === "peer-state" && detail === "connected")
+        ) {
+          recordConnectTiming(step === "peer-state" ? "webrtc_connected" : step.replace("-", "_"), detail, true);
+        }
         supportLog.add(
           step === "failed" ? "warn" : "info",
           "connection",
           `${hostId} peer ${step}${detail ? `: ${detail}` : ""}`,
-        ),
+        );
+      },
       onNetworkRestored: async () => latest.current.props.onNetworkRestored?.(),
       onTeamEvent: async (hostId: string, event: AgentEvent | TeamRealtimeEvent) =>
         latest.current.props.onTeamEvent(hostId, event),
@@ -307,6 +337,7 @@ export const RemoteTeamTransport = memo(
       <RemoteTeamBridge
         ref={bridge}
         active={props.active}
+        accountScope={accountScope}
         dom={BRIDGE_DOM}
         onCommandResult={handleCommandResult}
         onReady={handleReady}

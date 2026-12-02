@@ -9,7 +9,17 @@ import { AGENT_TASKS_ROUTES } from "@openbot/contracts/team-protocol/agent-tasks
 const BACKGROUND_READS: readonly { method: string; route: RegExp }[] = [
   { method: "POST", route: new RegExp(`^${AGENT_TASKS_ROUTES.list}$`) },
   { method: "GET", route: new RegExp(`^${TEAM_API_ROUTES.analytics}$`) },
-  { method: "GET", route: /^\/v1\/agents\/[^/]+\/(avatar|routines|routines\/[^/]+\/runs)$/ },
+  { method: "GET", route: new RegExp(`^${TEAM_API_ROUTES.browser.tabs}$`) },
+  { method: "GET", route: /^\/v1\/agents\/[^/]+\/(avatar|queue|routines|routines\/[^/]+\/runs)$/ },
+  // Tab pollers and workspace panel reads must wait behind the open chat and agent list.
+  { method: "POST", route: /^\/v1\/owner\/away(?:\/active)?$/ },
+  {
+    method: "POST",
+    route: /^\/v1\/workspace\/(?:loops|insight|fleet|artifacts|dm-agents|activity|saved|learning\/queue)$/,
+  },
+  { method: "POST", route: /^\/v1\/guardrails\/view$/ },
+  { method: "POST", route: /^\/v1\/trust\/approvals$/ },
+  { method: "POST", route: /^\/v1\/admin\/workspace\/settings$/ },
 ];
 
 /**

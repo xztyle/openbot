@@ -1,6 +1,8 @@
 import {
+  type ChannelPage,
   type ChannelSummary,
   type ConversationPage,
+  decodeChannelPage,
   decodeChannelSummaries,
   decodeWorkspaceSpaces,
   type SidebarLayoutSnapshot,
@@ -39,8 +41,15 @@ export interface MobileWorkspaceCopy {
   sidebarLayout: SidebarLayoutSnapshot | null;
   channels: ChannelSummary[];
   spaces: WorkspaceSpaces | null;
-  /** The newest messages of the last chats, the open chat first. */
+  /** The newest messages of the last agent chats, the open chat first. */
   pages: ConversationPage[];
+  /** The newest messages of the last channels, the open channel first. */
+  channelPages?: ChannelPage[];
+}
+
+export interface StoredMobileWorkspaceCopy {
+  copy: MobileWorkspaceCopy;
+  savedAt: number;
 }
 
 /** The chats that the copy keeps, and the messages of each. */
@@ -104,6 +113,14 @@ const storage: WorkspaceCacheStorage = {
   },
   removeItem: (key) => {
     pending.set(key, null);
+    // Delete from disk synchronously so a sign-out or server switch leaves nothing behind even if
+    // the OS terminates the app immediately after.
+    try {
+      const target = fileOf(key);
+      if (target.exists) target.delete();
+    } catch {
+      // The queued persist call retries removal if the synchronous delete failed.
+    }
     persist(key);
   },
   keys: () => {
@@ -169,6 +186,7 @@ function optional<T>(decode: () => T, fallback: T): T {
 function decodeCopy(data: DynamicRecord): MobileWorkspaceCopy {
   const host = decodeHost(data.host);
   const pages = Array.isArray(data.pages) ? data.pages : [];
+  const channelPages = Array.isArray(data.channelPages) ? data.channelPages : [];
   return {
     host,
     capabilities: decodeIds(data.capabilities),
@@ -178,6 +196,7 @@ function decodeCopy(data: DynamicRecord): MobileWorkspaceCopy {
     channels: optional(() => decodeChannelSummaries(data.channels), []),
     spaces: optional(() => (data.spaces === null ? null : decodeWorkspaceSpaces(data.spaces)), null),
     pages: pages.flatMap((page) => optional(() => [decodeConversationPage(page)], [])),
+    channelPages: channelPages.flatMap((page) => optional(() => [decodeChannelPage(page)], [])),
   };
 }
 
@@ -188,24 +207,39 @@ function storedAgent(agent: RemoteAgent) {
 }
 
 /**
- * The saved copy of this account. With a `hostId`, only the copy of that server; with null, the
- * copy of any server.
+ * The saved copy of this account with its save timestamp. With a `hostId`, only the copy of that
+ * server; with null, the copy of any server.
  */
-export function readMobileWorkspaceCopy(accountId: string, hostId: string | null): MobileWorkspaceCopy | null {
+export function readMobileWorkspaceCopyWithMeta(
+  accountId: string,
+  hostId: string | null,
+): StoredMobileWorkspaceCopy | null {
   try {
     const copy = readWorkspaceCache(storage, accountId, hostId, decodeCopy);
     if (!copy || (hostId !== null && copy.data.host.hostId !== hostId)) return null;
-    return copy.data;
+    return { copy: copy.data, savedAt: copy.savedAt };
   } catch (error) {
     supportLog.add("warn", "app", `Workspace copy read failed: ${supportLogValue(error)}`);
     return null;
   }
 }
 
+/**
+ * The saved copy of this account. With a `hostId`, only the copy of that server; with null, the
+ * copy of any server.
+ */
+export function readMobileWorkspaceCopy(accountId: string, hostId: string | null): MobileWorkspaceCopy | null {
+  return readMobileWorkspaceCopyWithMeta(accountId, hostId)?.copy ?? null;
+}
+
 /** Keeps the copy. A copy too large for the storage keeps the lists without the chats. */
 export function writeMobileWorkspaceCopy(accountId: string, copy: MobileWorkspaceCopy): void {
   const stored = { ...copy, agents: copy.agents.map(storedAgent) };
-  writeWorkspaceCache(storage, accountId, copy.host.hostId, stored, (large) => ({ ...large, pages: [] }));
+  writeWorkspaceCache(storage, accountId, copy.host.hostId, stored, (large) => ({
+    ...large,
+    pages: [],
+    channelPages: [],
+  }));
 }
 
 /** Removes the copy of one account, or of every account (a sign-out) when `accountId` is null. */

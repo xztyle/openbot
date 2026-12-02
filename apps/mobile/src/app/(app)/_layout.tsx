@@ -236,18 +236,32 @@ function AuthenticatedStack() {
         openFromOutside(agentId, serverId ?? undefined);
         return;
       }
-      void workspace()
-        .channelStore.whenListed(serverId, NOTIFICATION_CHANNEL_WAIT_MS)
-        .then((state) => {
-          const channel = state.channels.find(
-            (item) => !item.archived && item.threads?.some((thread) => thread.threadId === threadId),
-          );
-          if (!channel) {
-            openFromOutside(agentId, serverId);
-            return;
-          }
-          openChannelFromNotification(serverId, channel.id, null, null);
-        });
+      const ws = workspace();
+      const cachedState = ws.channelStore.get(serverId);
+      const cachedChannel = cachedState.channels.find(
+        (item) => !item.archived && item.threads?.some((thread) => thread.threadId === threadId),
+      );
+      if (cachedChannel) {
+        openChannelFromNotification(serverId, cachedChannel.id, null, null);
+        return;
+      }
+      const targetServer = ws.servers.find((server) => server.id === serverId);
+      // Paint from the local copy right away on cold start or while connecting instead of blocking
+      // navigation up to 8 s for the live channel list.
+      if (cachedState.channels.length > 0 || targetServer?.state !== "online") {
+        openFromOutside(agentId, serverId);
+        return;
+      }
+      void ws.channelStore.whenListed(serverId, NOTIFICATION_CHANNEL_WAIT_MS).then((state) => {
+        const channel = state.channels.find(
+          (item) => !item.archived && item.threads?.some((thread) => thread.threadId === threadId),
+        );
+        if (!channel) {
+          openFromOutside(agentId, serverId);
+          return;
+        }
+        openChannelFromNotification(serverId, channel.id, null, null);
+      });
     },
     [closeDrawer, focusServer, openChannelFromNotification, openFromOutside, workspace],
   );

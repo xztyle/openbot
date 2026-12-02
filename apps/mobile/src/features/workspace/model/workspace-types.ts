@@ -278,6 +278,8 @@ export interface MobileWorkspaceContextValue {
    * connects. False after its first load, and on any other server.
    */
   showingCopy: boolean;
+  /** Epoch ms when the displayed local copy was saved, or null when live. */
+  copySavedAt: number | null;
   agents: MobileAgent[];
   activeServer: MobileServer;
   activeAgents: MobileAgent[];
@@ -705,6 +707,7 @@ type MobileWorkspaceStateKey =
   | "serverDirectoryState"
   | "serverDirectoryError"
   | "showingCopy"
+  | "copySavedAt"
   | "agents"
   | "activeServer"
   | "activeAgents"

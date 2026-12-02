@@ -102,6 +102,28 @@ if (typeof AppState?.addEventListener === "function") {
   });
 }
 
+/**
+ * Reads the persisted sidebar file synchronously once at startup so the first cached frame renders
+ * with the saved space, starred items, and section collapse state instead of jumping after load.
+ */
+function hydrateSidebarFileSync(): void {
+  if (fileHydrationDone) return;
+  try {
+    const file = new File(Paths.document, SIDEBAR_STORAGE_FILE);
+    if (file.exists) {
+      const loaded = decodeStringRecord(JSON.parse(file.textSync()));
+      for (const [key, value] of Object.entries(loaded)) {
+        if (sidebarRemovedKeys.has(key) || key in sidebarMemory) continue;
+        sidebarMemory[key] = value;
+      }
+    }
+    fileHydrationDone = true;
+    fileHydrationPromise = Promise.resolve();
+  } catch {
+    // Fall back to async hydration if synchronous disk access is unavailable.
+  }
+}
+
 async function doHydrateSidebarFile(): Promise<void> {
   try {
     const file = new File(Paths.document, SIDEBAR_STORAGE_FILE);
@@ -273,7 +295,10 @@ export class MobileSidebarStore {
     this.#usesFileStorage = options.storage === undefined;
     this.#storage = options.storage ?? sidebarFilePort;
     this.#seenStore = options.seenStore ?? mobileDeviceSeenStore;
-    if (this.#usesFileStorage) void hydrateSidebarFileOnce();
+    if (this.#usesFileStorage) {
+      hydrateSidebarFileSync();
+      if (!fileHydrationDone) void hydrateSidebarFileOnce();
+    }
   }
 
   #storageKey(serverId: string): string {

@@ -19,6 +19,7 @@ import {
   type MobileSession,
   MobileSessionExpiredError,
   readMobileSession,
+  readMobileSessionSync,
   registerMobileSessionExpiredHandler,
   retryMobileSessionRevocations,
   updateMobileProfile,
@@ -48,8 +49,11 @@ interface MobileSessionContextValue {
 const MobileSessionContext = createContext<MobileSessionContextValue | null>(null);
 
 export function MobileSessionProvider({ children }: PropsWithChildren) {
-  const [sessionState, setSessionState] = useState<MobileSession | null | undefined>(undefined);
-  const sessionRef = useRef<MobileSession | null>(null);
+  const [initialRead] = useState(() => readMobileSessionSync());
+  const [sessionState, setSessionState] = useState<MobileSession | null | undefined>(() =>
+    initialRead.resolved ? initialRead.session : undefined,
+  );
+  const sessionRef = useRef<MobileSession | null>(initialRead.resolved ? initialRead.session : null);
   const sessionScope = useRef(0);
   const foreground = useAppForeground();
   const foregroundRef = useRef(foreground);
@@ -57,6 +61,12 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
   const validation = useRef<ReturnType<typeof createRemoteAccountRefresh> | null>(null);
   const refreshProfileRef = useRef<() => Promise<void>>(async () => undefined);
   const refreshProfile = useCallback(() => refreshProfileRef.current(), []);
+
+  useEffect(() => {
+    if (initialRead.resolved && initialRead.session) {
+      mobileAnalytics.setUser(initialRead.session.user);
+    }
+  }, [initialRead]);
 
   const setCurrentSession = useCallback((session: MobileSession | null) => {
     if (sessionRef.current?.sessionToken !== session?.sessionToken || sessionRef.current?.apiUrl !== session?.apiUrl) {
@@ -101,6 +111,7 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     let active = true;
     const scope = sessionScope.current;
     void untilForeground().then(loadAnalyticsPreference);
+    if (initialRead.resolved) return () => undefined;
     const read = () =>
       readMobileSession().then((stored) => {
         if (active && scope === sessionScope.current) setCurrentSession(stored);
@@ -115,7 +126,7 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     return () => {
       active = false;
     };
-  }, [setCurrentSession]);
+  }, [initialRead.resolved, setCurrentSession]);
 
   const credentialToken = sessionState?.sessionToken;
   const credentialApiUrl = sessionState?.apiUrl;

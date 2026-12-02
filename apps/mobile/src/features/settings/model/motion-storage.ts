@@ -13,6 +13,17 @@ function storedValue(): string {
   return JSON.stringify(Object.fromEntries(MOTION_PREFERENCE_NAMES.map((name) => [name, state[name]])));
 }
 
+export function hydrateMotionPreferencesSync(): boolean {
+  if (useMotionPreferences.getState().ready) return true;
+  try {
+    const stored = SecureStore.getItem(key);
+    useMotionPreferences.setState({ ...decodeMotionPreferences(stored), ready: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadMotionPreferences(): Promise<void> {
   if (useMotionPreferences.getState().ready) return;
   try {

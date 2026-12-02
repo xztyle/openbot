@@ -281,6 +281,31 @@ function mobileEmailError(
   );
 }
 
+/**
+ * Reads the saved session synchronously at startup when the keychain is open and no cleanup or
+ * revocation is required. Returns `{ resolved: false }` whenever the async startup path must run.
+ */
+export function readMobileSessionSync(): { resolved: true; session: MobileSession | null } | { resolved: false } {
+  try {
+    const stored = LockedKeychain.getItem(MOBILE_SESSION_KEY);
+    if (!stored) {
+      void retryMobileSessionRevocations();
+      return { resolved: true, session: null };
+    }
+    const storedRevocations = LockedKeychain.getItem(MOBILE_REVOCATIONS_KEY);
+    const value = JSON.parse(stored);
+    const credential = decodeStoredMobileCredential(value);
+    if (decodePendingRevocations(storedRevocations).some((pending) => sameCredential(pending, credential))) {
+      return { resolved: false };
+    }
+    const session = decodeStoredMobileSession(value);
+    void retryMobileSessionRevocations();
+    return { resolved: true, session };
+  } catch {
+    return { resolved: false };
+  }
+}
+
 export async function readMobileSession(): Promise<MobileSession | null> {
   void retryMobileSessionRevocations();
   return serializeMobileSessionStorage(() => readStoredSessionAndRevokeInvalid(false));

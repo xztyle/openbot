@@ -24,18 +24,21 @@ export function useServerMembers(serverId: string) {
   const server = servers.find((candidate) => candidate.id === serverId);
   const canManage = canAdministerServer(server?.role);
   const locked = useRef(false);
+  const serverOnline = server?.state === "online";
   const members = useQuery({
     queryKey: queryKeys.serverMembers(queryScope, serverId),
-    enabled: Boolean(server),
+    enabled: Boolean(server) && serverOnline,
     retry: false,
-    gcTime: 0,
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
     queryFn: () => runTeamEffect(teamDirectory.listMembers(serverId)),
   });
   const invites = useQuery({
     queryKey: queryKeys.serverInvites(queryScope, serverId),
-    enabled: canManage,
+    enabled: canManage && serverOnline,
     retry: false,
-    gcTime: 0,
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
     queryFn: () => runTeamEffect(teamDirectory.listInvites(serverId)),
   });
   const action = useMutation({

@@ -1,8 +1,10 @@
 import {
   type AgentEvent,
+  CHANNEL_CHATS_CAPABILITY,
   type ConversationPage,
   type CreateAgentInput,
   canAdministerServer,
+  decodeChannelPage,
   isQueuedMessageReceipt,
   MCP_SERVERS_CAPABILITY,
   type RespondToApprovalInput,
@@ -19,6 +21,7 @@ import { AGENT_MEMORY_LIMIT_CAPABILITY } from "@openbot/contracts/team-protocol/
 import { AGENT_PUBLISH_CAPABILITY } from "@openbot/contracts/team-protocol/agent-publish-v1";
 import { AGENT_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/agent-update-v1";
 import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
+import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { CONNECTORS_CAPABILITY } from "@openbot/contracts/team-protocol/connectors-v1";
 import { TEAM_AGENT_CREATE_MODEL_CAPABILITY } from "@openbot/contracts/team-protocol/current";
 import { EVENT_CHECK_API_CAPABILITY } from "@openbot/contracts/team-protocol/event-check-api-v1";
@@ -82,7 +85,7 @@ import {
 import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
 import { Effect } from "effect";
 import * as Crypto from "expo-crypto";
-import { type PropsWithChildren, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type PropsWithChildren, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
@@ -93,6 +96,7 @@ import { MobileChannelStore } from "@/features/channels/model/channel-store";
 import { useLiveActivity } from "@/features/live-activity/use-live-activity";
 import { usePushNotifications } from "@/features/push-notifications/use-push-notifications";
 import { QuickActionsSync } from "@/features/quick-actions/quick-actions-sync";
+import { markConnectCycle, recordConnectTiming } from "@/features/support/model/connect-timing";
 import { fetch } from "@/features/support/model/logged-fetch";
 import { supportLog, supportLogValue } from "@/features/support/model/support-log";
 import type { RemoteTeamTransportRef } from "@/features/workspace/components/remote-team-transport";
@@ -142,7 +146,13 @@ import {
   SIDEBAR_LAYOUT_CAPABILITY,
   supportsBrowserView,
 } from "@/features/workspace/model/server-capabilities";
-import { serverAccent } from "@/features/workspace/model/server-order";
+import {
+  decodeDefaultServer,
+  decodeServerOrder,
+  defaultServerKey,
+  serverAccent,
+  serverOrderKey,
+} from "@/features/workspace/model/server-order";
 import {
   applyServerRecovery,
   sameServerRecovery,
@@ -153,12 +163,12 @@ import {
 import { withoutTaskTurns } from "@/features/workspace/model/task-cache";
 import { applyApprovalEvent, applyBrowserEvent, syncEventQueries } from "@/features/workspace/model/team-events";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
-import { trustedHostKeys } from "@/features/workspace/model/trusted-host-keys";
+import { getTrustedHostKeySync, trustedHostKeys } from "@/features/workspace/model/trusted-host-keys";
 import {
   COPY_CHAT_MESSAGES,
   COPY_CHATS,
   clearMobileWorkspaceCopy,
-  readMobileWorkspaceCopy,
+  readMobileWorkspaceCopyWithMeta,
   workspaceCopyAccount,
   writeMobileWorkspaceCopy,
 } from "@/features/workspace/model/workspace-copy";
@@ -279,9 +289,6 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   useEffect(() => () => queryClient.removeQueries({ queryKey: queryKeys.chatQueue() }), [queryClient]);
   const presenceSignatures = useRef(new Map<string, string>());
   const [memberCountByServer, setMemberCountByServer] = useState<Readonly<Record<string, number>>>({});
-  const [capabilitiesByServer, setCapabilitiesByServer] = useState<ReadonlyMap<string, readonly string[]>>(
-    () => new Map(),
-  );
   if (!session) throw new Error("MobileWorkspaceProvider requires a signed-in mobile session.");
   const queryScope = useMemo<QueryScope>(
     () => [session.apiUrl, session.user.id, sessionScope],
@@ -300,34 +307,106 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       }),
     [session.apiUrl, session.sessionToken, session.user.id, session.host],
   );
+  const preferenceStore = useMemo(
+    () =>
+      createWorkspacePreferences(session.apiUrl, session.user.id, {
+        // The keychain that a locked phone can read (`locked-keychain.ts`), with the session.
+        get: (key) => LockedKeychain.getItem(key),
+        set: (key, value) => LockedKeychain.setItem(key, value),
+      }),
+    [session.apiUrl, session.user.id],
+  );
   /** The account of the local copy (`workspace-copy.ts`). */
   const copyAccount = useMemo(
     () => workspaceCopyAccount(session.apiUrl, session.user.id),
     [session.apiUrl, session.user.id],
   );
+  const pairedHostId = session.host?.hostId;
+  /**
+   * Reads the local copy synchronously before the first render so the initial frame paints the
+   * cached server, agents, channels, spaces, and open chats without flashing a loading screen.
+   * Also verifies the pinned host key synchronously when the keychain is open so the connection
+   * starts on frame 0 in parallel with the account directory and session checks.
+   */
+  const [initialCopy] = useState(() => {
+    let preferredHostId: string | null = null;
+    try {
+      const def = decodeDefaultServer(
+        LockedKeychain.getItem(defaultServerKey(session.apiUrl, session.user.id)),
+        pairedHostId,
+      );
+      const order = decodeServerOrder(LockedKeychain.getItem(serverOrderKey(session.apiUrl, session.user.id)));
+      preferredHostId = def ?? order[0] ?? null;
+    } catch {
+      preferredHostId = pairedHostId ?? null;
+    }
+    const stored = readMobileWorkspaceCopyWithMeta(copyAccount, preferredHostId);
+    if (!stored) return null;
+    const { copy, savedAt } = stored;
+    const host = copy.host;
+    const serverId = host.hostId;
+    const pinned = getTrustedHostKeySync(session.apiUrl, session.user.id, serverId);
+    if (pinned !== undefined && pinned !== host.devicePublicKey) {
+      supportLog.add("warn", "app", "The saved server key does not match the copy; the copy is removed");
+      clearMobileWorkspaceCopy(copyAccount);
+      return null;
+    }
+    let initialPrefs: RemoteWorkspacePreferences | null = null;
+    try {
+      initialPrefs = reconcileAgentPins(preferenceStore, serverId, copy.agents);
+    } catch (error) {
+      supportLog.add("warn", "app", `Saved preferences read failed: ${supportLogValue(error)}`);
+      try {
+        initialPrefs = preferenceStore.read(serverId);
+      } catch {
+        initialPrefs = null;
+      }
+    }
+    return {
+      copy,
+      savedAt,
+      serverId,
+      server: serverFromHost(host, serverKind(serverId, pairedHostId)),
+      projectedAgents: copy.agents.map((agent) => projectAgent(serverId, agent)),
+      initialPrefs,
+      needsKeyCheck: pinned === undefined,
+    };
+  });
+  const [capabilitiesByServer, setCapabilitiesByServer] = useState<ReadonlyMap<string, readonly string[]>>(() =>
+    initialCopy ? new Map([[initialCopy.serverId, initialCopy.copy.capabilities]]) : new Map(),
+  );
   /** The server that shows the local copy until its first load. */
-  const [copyServerId, setCopyServerId] = useState<string | null>(null);
+  const [copyServerId, setCopyServerId] = useState<string | null>(() => initialCopy?.serverId ?? null);
   const copyServerIdRef = useRef(copyServerId);
   copyServerIdRef.current = copyServerId;
+  const [copySavedAt, setCopySavedAt] = useState<number | null>(() => initialCopy?.savedAt ?? null);
   /** The server of the copy until the keychain confirms its key. It does not connect before. */
-  const [uncheckedCopyId, setUncheckedCopyId] = useState<string | null>(null);
+  const [uncheckedCopyId, setUncheckedCopyId] = useState<string | null>(() =>
+    initialCopy?.needsKeyCheck ? initialCopy.serverId : null,
+  );
   /** The server list of the account service has come at least once. */
   const directoryAnswered = useRef(false);
   /** The agents of each server as the host sent them, for the local copy. */
-  const serverSummaries = useRef(new Map<string, RemoteAgent[]>());
+  const serverSummaries = useRef(
+    new Map<string, RemoteAgent[]>(initialCopy ? [[initialCopy.serverId, initialCopy.copy.agents]] : []),
+  );
   const connections = useRef(new Map<string, ServerConnectionHandle>());
   const [connectionWaits] = useState(() => new ConnectionWaits());
   const loadGeneration = useRef(0);
   const directoryGeneration = useRef(0);
   const foreground = useAppForeground();
-  const [servers, setServers] = useState<MobileServer[]>([]);
+  const [servers, setServers] = useState<MobileServer[]>(() => (initialCopy ? [initialCopy.server] : []));
   const [serverDirectoryState, setServerDirectoryState] = useState<MobileServerDirectoryState>("loading");
   const [serverDirectoryError, setServerDirectoryError] = useState<string | null>(null);
   const serversRef = useRef(servers);
   serversRef.current = servers;
   const [sidebarByServer, setSidebarByServer] = useState<
     Record<string, { layout: SidebarLayoutSnapshot | null; error: string | null }>
-  >({});
+  >(() =>
+    initialCopy?.copy.sidebarLayout
+      ? { [initialCopy.serverId]: { layout: initialCopy.copy.sidebarLayout, error: null } }
+      : {},
+  );
   const sidebarByServerRef = useRef(sidebarByServer);
   sidebarByServerRef.current = sidebarByServer;
   const applySidebarLayout = useCallback((serverId: string, layout: SidebarLayoutSnapshot) => {
@@ -341,14 +420,20 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       return { ...current, [serverId]: { layout: nextLayout, error: null } };
     });
   }, []);
-  const [agents, setAgents] = useState<MobileAgent[]>([]);
+  const [agents, setAgents] = useState<MobileAgent[]>(() => initialCopy?.projectedAgents ?? []);
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   // Keep former agent IDs too, so leaving also removes cached chats of deleted agents.
-  const serverAgentIds = useRef(new Map<string, Set<string>>());
+  const serverAgentIds = useRef(
+    new Map<string, Set<string>>(
+      initialCopy ? [[initialCopy.serverId, new Set(initialCopy.copy.agents.map((agent) => agent.id))]] : [],
+    ),
+  );
   const removedServers = useRef(new Set<string>());
   const readRefresh = useMemo(() => createRemoteReadRefresh(), []);
-  const serverCapabilities = useRef(new Map<string, readonly string[]>());
+  const serverCapabilities = useRef(
+    new Map<string, readonly string[]>(initialCopy ? [[initialCopy.serverId, initialCopy.copy.capabilities]] : []),
+  );
   const { serverOrder, defaultServerId, orderedServers, sortByPreference, reorderServers } = useServerOrder(
     session.apiUrl,
     session.user.id,
@@ -356,7 +441,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     servers,
   );
   // The app opens on the first server of the list. The directory corrects a saved server that is gone.
-  const [activeServerId, setActiveServerId] = useState<string | null>(() => defaultServerId ?? serverOrder[0] ?? null);
+  const [activeServerId, setActiveServerId] = useState<string | null>(
+    () => initialCopy?.serverId ?? defaultServerId ?? serverOrder[0] ?? null,
+  );
   const activeServerIdRef = useRef(activeServerId);
   activeServerIdRef.current = activeServerId;
   const conversationStore = useMemo(
@@ -370,23 +457,18 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   useEffect(() => () => conversationStore.dispose(), [conversationStore]);
   const [liveState] = useState(() => new LiveWorkspaceStore());
   useEffect(() => () => liveState.dispose(), [liveState]);
-  const preferenceStore = useMemo(
-    () =>
-      createWorkspacePreferences(session.apiUrl, session.user.id, {
-        // The keychain that a locked phone can read (`locked-keychain.ts`), with the session.
-        get: (key) => LockedKeychain.getItem(key),
-        set: (key, value) => LockedKeychain.setItem(key, value),
-      }),
-    [session.apiUrl, session.user.id],
+  const [preferences, setPreferences] = useState<Record<string, RemoteWorkspacePreferences>>(() =>
+    initialCopy?.initialPrefs ? { [initialCopy.serverId]: initialCopy.initialPrefs } : {},
   );
-  const [preferences, setPreferences] = useState<Record<string, RemoteWorkspacePreferences>>({});
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
   /**
    * The hidden agents of each server that serves `agent-hidden-v1`. The host owns this list, and each
    * device of the server shows it. A server without the capability has no entry.
    */
-  const [hostHidden, setHostHidden] = useState<Record<string, string[]>>({});
+  const [hostHidden, setHostHidden] = useState<Record<string, string[]>>(() =>
+    initialCopy?.copy.hiddenAgentIds ? { [initialCopy.serverId]: initialCopy.copy.hiddenAgentIds } : {},
+  );
   const hostHiddenRef = useRef(hostHidden);
   hostHiddenRef.current = hostHidden;
   // The local list stays: it is the only list of an older host, and an agent hidden on this phone
@@ -446,6 +528,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const copied = copyServerIdRef.current;
       if (copied !== null && serverIds.has(copied)) {
         setCopyServerId(null);
+        setCopySavedAt(null);
         setUncheckedCopyId(null);
       }
       const removedAgentIds = new Set<string>();
@@ -570,6 +653,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
             ),
           );
           if (generation !== directoryGeneration.current) return;
+          recordConnectTiming("hosts_ready", `${hosts.length} host(s)`, true);
           installHosts(hosts);
           setServerDirectoryState("ready");
         }),
@@ -755,6 +839,18 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     channelStore.retainServers(servers.map((server) => server.id));
   }, [servers, channelStore]);
+  // Seed the external stores synchronously from the initial local copy before children mount so the
+  // very first frame renders cached channels, channel pages, spaces, and open agent chats.
+  const seededInitialStores = useRef(false);
+  if (!seededInitialStores.current && initialCopy) {
+    seededInitialStores.current = true;
+    const { serverId, copy } = initialCopy;
+    channelStore.configure(serverId, copy.capabilities);
+    channelStore.seed(serverId, copy.channels);
+    if (copy.channelPages?.length) channelStore.seedPages(serverId, copy.channelPages);
+    if (copy.spaces) spacesStore.seed(serverId, copy.spaces);
+    for (const page of copy.pages) conversationStore.seed(page);
+  }
 
   const replaceServerAgents = useCallback(
     (serverId: string, summaries: RemoteAgent[]) => {
@@ -901,6 +997,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       });
     }
     const channels = channelStore.get(server.id);
+    const channelPages = channelStore.keptPages(server.id, COPY_CHATS, COPY_CHAT_MESSAGES);
     const spaces = spacesStore.get(server.id);
     writeMobileWorkspaceCopy(copyAccount, {
       host: {
@@ -920,6 +1017,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       channels: channels.listed ? channels.channels : [],
       spaces: spaces.available ? spaces.data : null,
       pages,
+      channelPages,
     });
   }, [copyAccount, sortByPreference, conversationStore, channelStore, spacesStore]);
   const copySaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -937,12 +1035,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       context.stage = "connection";
       // Events sent while the connection was down are lost, so open chats read their page again.
       conversationStore.markStale();
+      if (serverId === activeServerIdRef.current) recordConnectTiming("connect_started", undefined, true);
       await client.connect(serverId, publicKey);
       if (!context.isCurrent()) return;
-      // The chats that a screen shows are read first: their requests leave before the roster's, so
-      // their answers are not behind the roster on the ordered request channel. The reads that only
-      // fill the rest of the screen wait for them, `BACKGROUND_READS_HOLD_MS` at most.
-      const openReads = conversationStore
+      // The chats that a screen shows (agent DMs and channels) are read first: their requests leave
+      // before the roster's, so their answers are not behind the roster on the ordered channel.
+      // Background reads wait for them (`BACKGROUND_READS_HOLD_MS` at most).
+      const known = serverCapabilities.current.get(serverId);
+      const openDmReads = conversationStore
         .observedIds()
         .filter((agentId) => agentsRef.current.some((agent) => agent.id === agentId && agent.serverId === serverId))
         .map((agentId) =>
@@ -962,7 +1062,30 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               supportLog.add("warn", "connection", `Open chat read failed for ${agentId}: ${supportLogValue(error)}`);
             }),
         );
-      const openChatsRead = Promise.all(openReads);
+      const openChannelReads = known?.includes(CHANNEL_CHATS_CAPABILITY)
+        ? channelStore.observedChannelIds(serverId).map((channelId) =>
+            channelStore
+              .loadOpenChannel(
+                serverId,
+                channelId,
+                () => client.request("POST", CHANNEL_ROUTES.read, decodeChannelPage, { channelId }),
+                context.isCurrent,
+              )
+              .catch((error: unknown) => {
+                supportLog.add(
+                  "warn",
+                  "connection",
+                  `Open channel read failed for ${channelId}: ${supportLogValue(error)}`,
+                );
+              }),
+          )
+        : [];
+      const openReads = [...openDmReads, ...openChannelReads];
+      const openChatsRead = Promise.all(openReads).then(() => {
+        if (openReads.length > 0 && serverId === activeServerIdRef.current) {
+          recordConnectTiming("open_chat_ready", `${openReads.length} chat(s)`, true);
+        }
+      });
       client.holdBackgroundReads(openChatsRead);
       const afterOpenChats =
         openReads.length === 0
@@ -980,9 +1103,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const compatibilityRead = client.request("GET", TEAM_API_ROUTES.compatibility, decodeTeamProtocolSupportWide);
       // On a reconnect the capabilities of the last connection are known, so the workspace reads go
       // out with the compatibility read and do not wait one more round trip. Their results apply only
-      // after the check. The read state routes through `refreshConversationReads` so it shares
-      // `readLoads` deduplication with event-driven read refreshes.
-      const known = serverCapabilities.current.get(serverId);
+      // after the check. When an open chat is loading, unread counts wait behind the open chat.
       const loadReads = () =>
         refreshConversationReads(serverId, {
           read: () => client.request("GET", TEAM_API_ROUTES.agents.conversationReads, decodeConversationReads),
@@ -990,9 +1111,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           immediate: true,
         });
       const early = known
-        ? { capabilities: known, reads: startWorkspaceReads(client, known), conversationReads: loadReads() }
+        ? {
+            capabilities: known,
+            reads: startWorkspaceReads(client, known),
+            conversationReads: openReads.length === 0 ? loadReads() : null,
+          }
         : null;
-      early?.conversationReads.catch(() => undefined);
+      early?.conversationReads?.catch(() => undefined);
       const compatibility = await compatibilityRead;
       if (!context.isCurrent()) return;
       supportLog.add(
@@ -1057,7 +1182,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         early && sameCapabilities(early.capabilities, compatibility.capabilities)
           ? early.reads
           : startWorkspaceReads(client, compatibility.capabilities);
-      const conversationReads = early?.conversationReads ?? loadReads();
+      const conversationReads =
+        early?.conversationReads ?? (openReads.length === 0 ? loadReads() : afterOpenChats.then(() => loadReads()));
       // The sections, the agents and the read state do not depend on each other, so they load together.
       // The first read that fails names the stage.
       let failed = false;
@@ -1105,6 +1231,9 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         sections,
       ]);
       if (!context.isCurrent()) return;
+      if (serverId === activeServerIdRef.current) {
+        recordConnectTiming("workspace_ready", `${summaries.length} agent(s)`, true);
+      }
       // The server is usable now, so the reconnect status does not wait for every cached chat. They
       // load again after it, the open chat first. Skip chats already up to date on this connection
       // and join any load already started by an open chat (`refresh = false`) to avoid duplicate RPCs.
@@ -1160,45 +1289,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   );
 
   /**
-   * Draws the last screen of the server that a start opens from the local copy, before the first
-   * frame and before any answer. The server connects when the keychain confirms the key of the copy,
-   * beside the server list. A list without the server, or another pinned key, removes the copy.
+   * Fallback key check when the keychain was locked during synchronous initial hydration.
+   * Confirms the copy's pinned key before allowing its connection to start.
    */
-  const copyRead = useRef(false);
-  const pairedHostId = session.host?.hostId;
   const hostKeys = useMemo(() => trustedHostKeys(session.apiUrl, session.user.id), [session.apiUrl, session.user.id]);
-  useLayoutEffect(() => {
-    if (copyRead.current) return;
-    copyRead.current = true;
-    if (serversRef.current.length > 0) return;
-    const copy = readMobileWorkspaceCopy(copyAccount, activeServerIdRef.current);
-    if (!copy) return;
+  useEffect(() => {
+    if (!initialCopy?.needsKeyCheck) return;
+    const { serverId, copy } = initialCopy;
     const host = copy.host;
-    const serverId = host.hostId;
-    removedServers.current.delete(serverId);
-    setServers([serverFromHost(host, serverKind(serverId, pairedHostId))]);
-    setActiveServerId(serverId);
-    serverCapabilities.current.set(serverId, copy.capabilities);
-    setCapabilitiesByServer(new Map([[serverId, copy.capabilities]]));
-    try {
-      const saved = preferenceStore.read(serverId);
-      setPreferences((current) => ({ ...current, [serverId]: saved }));
-    } catch (error) {
-      supportLog.add("warn", "app", `Saved preferences read failed: ${supportLogValue(error)}`);
-    }
-    if (copy.hiddenAgentIds)
-      applyHostHidden(
-        serverId,
-        copy.hiddenAgentIds.map((agentId) => ({ agentId })),
-      );
-    if (copy.sidebarLayout) applySidebarLayout(serverId, copy.sidebarLayout);
-    replaceServerAgents(serverId, copy.agents);
-    channelStore.configure(serverId, copy.capabilities);
-    channelStore.seed(serverId, copy.channels);
-    if (copy.spaces) spacesStore.seed(serverId, copy.spaces);
-    for (const page of copy.pages) conversationStore.seed(page);
-    setCopyServerId(serverId);
-    setUncheckedCopyId(serverId);
     // A keychain that cannot be read now, such as on a phone not unlocked since its start, keeps the
     // copy without a connection until the server list confirms the server.
     void hostKeys.get(serverId).then(
@@ -1217,19 +1315,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       },
       () => undefined,
     );
-  }, [
-    copyAccount,
-    pairedHostId,
-    hostKeys,
-    preferenceStore,
-    applyHostHidden,
-    applySidebarLayout,
-    replaceServerAgents,
-    channelStore,
-    spacesStore,
-    conversationStore,
-    dropServerState,
-  ]);
+  }, [copyAccount, dropServerState, hostKeys, initialCopy]);
 
   const registerConnection = useCallback((hostId: string, handle: ServerConnectionHandle | null) => {
     if (handle) connections.current.set(hostId, handle);
@@ -1315,7 +1401,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       // The status repeats each second while it waits, so each failed attempt asks once.
       if (status.phase === "online") {
         // The host has answered: its lists and chats replace the local copy.
-        if (copyServerIdRef.current === hostId) setCopyServerId(null);
+        if (copyServerIdRef.current === hostId) {
+          setCopyServerId(null);
+          setCopySavedAt(null);
+        }
         wakeAttempts.current.delete(hostId);
         liveState.update("hostRestartByServer", (current) =>
           current[hostId]?.state === "restarting" ? { ...current, [hostId]: null } : current,
@@ -1361,14 +1450,19 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   }, [focusUse, foreground, activeServerOnline, activeServerId]);
   useEffect(() => () => focusUse.dispose(), [focusUse]);
 
+  const wasBackgrounded = useRef(false);
   useEffect(() => {
     if (!foreground) {
+      wasBackgrounded.current = true;
       saveCopy();
       loadGeneration.current += 1;
       conversationStore.cancelRequests();
       conversationStore.flush();
       // The peer refuses requests in the background too. The next return starts a new quiet time.
       connectionWaits.dropAll(new Error(sourceText("error.remote.appInBackground")));
+    } else if (wasBackgrounded.current) {
+      wasBackgrounded.current = false;
+      markConnectCycle("foreground");
     }
     directoryRefresh.setActive(foreground);
   }, [foreground, directoryRefresh, conversationStore, connectionWaits, saveCopy]);
@@ -1842,6 +1936,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         if (id !== activeServerIdRef.current) {
           clearMobileWorkspaceCopy(copyAccount);
           setCopyServerId(null);
+          setCopySavedAt(null);
         }
         setActiveServerId(id);
       },
@@ -2285,6 +2380,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       serverDirectoryState,
       serverDirectoryError,
       showingCopy,
+      copySavedAt: showingCopy ? copySavedAt : null,
       agents,
       activeServer,
       activeAgents,
@@ -2359,6 +2455,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     serverDirectoryState,
     serverDirectoryError,
     showingCopy,
+    copySavedAt,
     agents,
     servers,
     activeServer,

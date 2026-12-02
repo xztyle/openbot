@@ -10,6 +10,10 @@
 // 3. Control: a session with a rollout is read again after each provider start.
 // 4. The next message to the agent of case 1 cannot resume its session (`no rollout found`), so it
 //    starts a new session and runs, rather than fail each time.
+// 5. A session that Atelier archived in Codex (`thread/archive`, after a replacement or a failover
+//    return) has its rollout in `archived_sessions`. Codex 0.172 answers a paged read of it with
+//    `invalid paginated history lineage ... missing source rollout`. The backfill shows no error and
+//    does not read it again after the provider restarts. Atelier's own transcript is kept.
 // `bun run test:codex-missing-rollout`. Writes .openbot-build/codex-missing-rollout-e2e/report.json.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -93,6 +97,8 @@ const answer = (message) => {
       return write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
     case "thread/unsubscribe": return write({ id: message.id, result: { status: "unsubscribed" } });
     case "thread/turns/list":
+      if ((control().archived || []).includes(params.threadId))
+        return write({ id: message.id, error: { code: -32600, message: "invalid paginated history lineage for " + params.threadId + ": missing source rollout" } });
       if (!loaded.has(params.threadId) && !hasRollout(params.threadId))
         return write({ id: message.id, error: { code: -32600, message: "thread not loaded: " + params.threadId } });
       return write({ id: message.id, result: {
@@ -149,10 +155,20 @@ interface ProtocolLine {
 
 interface Report {
   passed: boolean;
-  threads?: { refused: string; account: string; complete: string };
+  threads?: { refused: string; account: string; complete: string; archived: string };
   accountHomeUsedForAccountTurn?: boolean;
-  firstStart?: { refusedReads: number; accountReadsOnSharedProcess: number; completeReads: number };
-  providerRestart?: { refusedReads: number; accountReadsOnSharedProcess: number; completeReads: number };
+  firstStart?: {
+    refusedReads: number;
+    accountReadsOnSharedProcess: number;
+    completeReads: number;
+    archivedReads: number;
+  };
+  providerRestart?: {
+    refusedReads: number;
+    accountReadsOnSharedProcess: number;
+    completeReads: number;
+    archivedReads: number;
+  };
   backfillErrors?: { agent: string; message: string }[];
   refusedNextTurn?: { resumeRefused: boolean; newThread: string | null; turnStarted: boolean; errors: string[] };
   error?: string;
@@ -297,7 +313,28 @@ try {
     return session && asked && idle(app, refused.id) ? session : null;
   });
   writeFileSync(controlPath, JSON.stringify({}));
-  report.threads = { refused: refusedThread, account: accountThread, complete: completeThread };
+
+  // A session with a saved rollout that Codex then archived: the read of it fails as in Codex 0.172.
+  const archived = await runCauseEffect(
+    app.agents.createAgent({
+      name: "Archived",
+      description: "Has a session that Atelier archived in Codex.",
+      avatarSeed: "archived",
+      avatarHue: null,
+      initialMessage: "First message.",
+    }),
+  );
+  const archivedThread = await waitFor("the archived turn to end", () => {
+    const session = app.store.activeProviderSession(archived.id)?.externalSessionId;
+    return session && idle(app, archived.id) ? session : null;
+  });
+  writeFileSync(controlPath, JSON.stringify({ archived: [archivedThread] }));
+  report.threads = {
+    refused: refusedThread,
+    account: accountThread,
+    complete: completeThread,
+    archived: archivedThread,
+  };
 
   // Quit, then start the app again on the same profile.
   await runCauseEffect(app.agents.stop());
@@ -314,6 +351,7 @@ try {
       refusedReads: lines.filter((line) => line.threadId === refusedThread).length,
       accountReadsOnSharedProcess: lines.filter((line) => line.threadId === accountThread).length,
       completeReads: lines.filter((line) => line.threadId === completeThread).length,
+      archivedReads: lines.filter((line) => line.threadId === archivedThread).length,
     };
   };
   const shared = await waitFor("the shared Codex process", () =>
@@ -358,6 +396,8 @@ try {
     report.accountHomeUsedForAccountTurn &&
     report.firstStart.refusedReads === 1 &&
     report.firstStart.accountReadsOnSharedProcess === 0 &&
+    report.firstStart.archivedReads === 1 &&
+    report.providerRestart.archivedReads === 0 &&
     report.providerRestart.refusedReads === 0 &&
     report.providerRestart.accountReadsOnSharedProcess === 0 &&
     report.providerRestart.completeReads === 1 &&

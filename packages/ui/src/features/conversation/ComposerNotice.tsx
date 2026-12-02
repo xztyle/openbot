@@ -1,6 +1,6 @@
 import { type AgentProviderId, agentProviderName } from "@openbot/contracts/agent-providers";
 import type { AppFormat } from "@openbot/i18n";
-import { Button, ErrorReference, TriangleAlert } from "@openbot/ui";
+import { Button, ErrorReference, PlainErrorText, TriangleAlert } from "@openbot/ui";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, Show } from "solid-js";
 import { createCodeSignInFallback } from "../../components/createCodeSignInFallback";
@@ -23,6 +23,8 @@ export function ComposerNotice(props: {
   tone?: "warning" | "danger";
   title?: string | undefined;
   body: string;
+  /** Shown instead of `body`: a plain sentence with the technical text closed below it. */
+  plain?: { text: string; technical: string } | undefined;
   /** The code of the failure the body states. */
   reference?: string | null | undefined;
   action?: JSX.Element;
@@ -40,7 +42,13 @@ export function ComposerNotice(props: {
           data-conversation-key={props.conversationKey ?? undefined}
           role="status"
         >
-          <NoticeContent title={props.title} body={props.body} reference={props.reference} action={props.action} />
+          <NoticeContent
+            title={props.title}
+            body={props.body}
+            plain={props.plain}
+            reference={props.reference}
+            action={props.action}
+          />
         </div>
       }
     >
@@ -56,7 +64,13 @@ export function ComposerNotice(props: {
             dismiss()();
           }}
         >
-          <NoticeContent title={props.title} body={props.body} reference={props.reference} action={props.action} />
+          <NoticeContent
+            title={props.title}
+            body={props.body}
+            plain={props.plain}
+            reference={props.reference}
+            action={props.action}
+          />
           <Button
             variant="ghost"
             type="button"
@@ -78,6 +92,7 @@ export function ComposerNotice(props: {
 function NoticeContent(props: {
   title?: string | undefined;
   body: string;
+  plain?: { text: string; technical: string } | undefined;
   reference?: string | null | undefined;
   action?: JSX.Element;
 }) {
@@ -86,7 +101,13 @@ function NoticeContent(props: {
       <TriangleAlert class="composer-notice-icon" aria-hidden="true" />
       <div class="composer-notice-copy">
         <Show when={props.title}>{(title) => <strong>{title()}</strong>}</Show>
-        <p>{props.body}</p>
+        <Show when={props.plain} fallback={<p>{props.body}</p>}>
+          {(plain) => (
+            <div class="composer-notice-plain">
+              <PlainErrorText text={plain().text} technical={plain().technical} />
+            </div>
+          )}
+        </Show>
         <ErrorReference reference={props.reference} />
       </div>
       <Show when={props.action}>{props.action}</Show>

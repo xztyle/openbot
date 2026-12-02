@@ -280,7 +280,7 @@ export class CodexAppServerClient extends EventEmitter<ClientEvents> {
    * history.
    *
    * `thread/archive` moves the rollout to `archived_sessions` and unloads the thread when it is
-   * loaded. `thread/turns/list` and `thread/items/list` still read it, so a history import works,
+   * loaded. Codex 0.172 no longer reads it: a paged read answers `invalid paginated history lineage` (`isCodexMissingRollout`), and the import skips it. Older Codex still read it,
    * and a resume unarchives it first (`ThreadLifecycle.resumeThread`). A thread that is already
    * archived, or that has no rollout, answers `no rollout found`.
    */

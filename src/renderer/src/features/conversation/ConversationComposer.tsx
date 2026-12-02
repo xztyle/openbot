@@ -105,6 +105,7 @@ export function ConversationComposer() {
     currentChatError,
     currentChatErrorReference,
     currentChatErrorRun,
+    currentChatErrorPlain,
     currentDraft,
     dismissCurrentChatErrors,
     installedSkills,
@@ -695,6 +696,7 @@ export function ConversationComposer() {
             {(message) => (
               <ComposerErrorBanner
                 message={message()}
+                plain={currentChatErrorPlain() ?? undefined}
                 title={currentChatErrorRun() ?? undefined}
                 tone={unreadableContent() ? "warning" : "danger"}
                 reference={currentChatErrorReference()}

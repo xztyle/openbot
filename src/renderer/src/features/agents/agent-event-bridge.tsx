@@ -346,8 +346,11 @@ export function AgentEventBridge() {
           const provider = event.provider ? providerDisplayName(event.provider) : null;
           const run =
             provider && event.model ? currentText().t("agent.error.run", { provider, model: event.model }) : provider;
+          // A provider's own words show as a plain sentence, with its text behind closed details.
+          const plainError = plainAgentError(event.message);
+          const plain = plainError.technical ? { text: plainError.text, technical: plainError.technical } : null;
           setConversationErrorRuns((current) => {
-            if (run) return { ...current, [key]: { message, run } };
+            if (run || plain) return { ...current, [key]: { message, run: run ?? null, plain } };
             if (!(key in current)) return current;
             const { [key]: _replaced, ...next } = current;
             return next;

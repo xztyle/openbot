@@ -148,7 +148,7 @@ export function createStableConversationState(
   const [conversationErrors, setConversationErrors] = createSignal<Record<string, string>>({});
   /** The provider and model of the run behind each conversation error, keyed like `conversationErrors`. */
   const [conversationErrorRuns, setConversationErrorRuns] = createSignal<
-    Record<string, { message: string; run: string }>
+    Record<string, { message: string; run: string | null; plain: { text: string; technical: string } | null }>
   >({});
   createEffect(
     () => {

@@ -16,6 +16,8 @@ import { ComposerNotice } from "./ComposerNotice";
  */
 export function ComposerErrorBanner(props: {
   message: string;
+  /** A provider's own error as a plain sentence, with its text behind closed technical details. */
+  plain?: { text: string; technical: string } | undefined;
   title?: string | undefined;
   tone?: "warning" | "danger";
   /** The code of the failure behind the message. */
@@ -34,6 +36,7 @@ export function ComposerErrorBanner(props: {
       tone={props.tone ?? "danger"}
       title={props.title}
       body={props.message}
+      plain={props.plain}
       reference={props.reference}
       conversationKey={props.conversationKey}
       action={props.action}

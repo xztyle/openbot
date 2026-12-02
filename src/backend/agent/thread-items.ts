@@ -47,7 +47,11 @@ export function isArchivedThreadError(error: unknown): boolean {
  * `thread/turns/list` with this error then, and with the history of a thread that has a rollout.
  */
 export function isCodexMissingRollout(error: unknown): boolean {
-  return error instanceof AppServerError && error.code === -32600 && error.message.startsWith("thread not loaded:");
+  if (!(error instanceof AppServerError)) return false;
+  if (error.code === -32600 && error.message.startsWith("thread not loaded:")) return true;
+  // Codex 0.172 answers a paged read of a thread whose rollout it moved to `archived_sessions`
+  // (`thread/archive`) with this error. OpenBot's own transcript stays the source of truth.
+  return /\binvalid paginated history lineage\b.*\bmissing source rollout\b/i.test(error.message);
 }
 
 /**

@@ -390,6 +390,14 @@ export function createConversationViewScope(props: ConversationProps) {
     const entry = conversationErrorRuns()[composerDraftKey(target)];
     return entry?.message === message ? entry.run : null;
   });
+  /** The plain sentence and closed technical text of a provider's own error, when the shown one is that. */
+  const currentChatErrorPlain = createMemo(() => {
+    const target = currentTarget();
+    const message = currentChatError();
+    if (!target || !message) return null;
+    const entry = conversationErrorRuns()[composerDraftKey(target)];
+    return entry?.message === message ? entry.plain : null;
+  });
   const queue = createQueueStore({ props, hiddenAwaitingReplyIds });
   const { activeDeliveries, orderedQueuedDeliveries, presentedQueueDeliveries, othersWaiting, queuePanelVisible } =
     queue;
@@ -1863,6 +1871,7 @@ export function createConversationViewScope(props: ConversationProps) {
     currentChatError,
     currentChatErrorReference,
     currentChatErrorRun,
+    currentChatErrorPlain,
     currentChatConversationKey,
     dismissCurrentChatErrors,
     dismissAwaitingReplies,

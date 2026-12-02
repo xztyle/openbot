@@ -1323,6 +1323,10 @@ export function createWebWorkspace(
           : initialAgentId(agentIds, layout ?? { agentOrder: [] }, saved);
       const opened = first ? select(first, early?.id === first ? early : undefined) : Promise.resolve();
       early?.drop();
+      // The unread counts, the member and presence are small, and views such as Unreads list what
+      // they hold when they open, so they go now, after the open chat's request.
+      loadReads();
+      loadMember(current);
       // The reads that only fill the rest of the screen go after the open chat's page, so they do not
       // hold its answer on the ordered request channel. A chat that takes long does not hold them
       // for more than `BACKGROUND_READS_WAIT_MS`.
@@ -1331,7 +1335,7 @@ export function createWebWorkspace(
         clearTimeout(background);
         if (disposed || current !== generation || backgroundStarted === current) return;
         backgroundStarted = current;
-        loadBackground(capabilities, agentIds, current, openingLayout);
+        loadBackground(capabilities, agentIds, openingLayout);
       };
       background = setTimeout(startBackground, BACKGROUND_READS_WAIT_MS);
       void opened.finally(startBackground);
@@ -1400,16 +1404,20 @@ export function createWebWorkspace(
       },
     };
   }
-  /** The reads that fill the rest of the screen after a connect: panels, queues, unread counts, the member and presence. */
+  /**
+   * The large reads that fill the rest of the screen after a connect: the panels (browser tabs,
+   * layout, hidden agents) and every queue. They wait for the open chat's page.
+   */
   function loadBackground(
     capabilities: readonly string[],
     agentIds: readonly string[],
-    current: number,
     layout: SidebarLayoutSnapshot | null,
   ): void {
     void loadPanels([...capabilities], [...agentIds], 0, layout);
     loadAllQueues(agentIds);
-    loadReads();
+  }
+  /** The small reads of a connect that views list when they open: the member and presence. */
+  function loadMember(current: number): void {
     void runtime
       .currentMemberId?.()
       .then((memberId) => {

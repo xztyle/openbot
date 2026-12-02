@@ -167,11 +167,14 @@ function counted<T extends object>(target: T, prefix: string, calls: Record<stri
         calls[name] = (calls[name] ?? 0) + 1;
         if (key === "listHosts" && HOSTS_MS)
           return new Promise((wait) => setTimeout(wait, HOSTS_MS)).then(() => value.apply(target, args));
-        if (!LATENCY && !LINK) return value.apply(target, args);
-        const answer = new Promise((wait) => setTimeout(wait, LATENCY)).then(() => value.apply(target, args));
-        // A connect and the host list are not answers on the request channel.
+        const answer =
+          LATENCY || LINK
+            ? new Promise((wait) => setTimeout(wait, LATENCY)).then(() => value.apply(target, args))
+            : value.apply(target, args);
+        // A connect and the host list are not answers on the request channel; a value that is not a
+        // promise is not an answer either.
         if (key === "connect" || key === "listHosts" || key === "dispose" || key === "disconnect") return answer;
-        return answer.then((result) => overLink(name, result));
+        return answer instanceof Promise ? answer.then((result) => overLink(name, result)) : answer;
       },
     });
   }

@@ -6,22 +6,25 @@ import {
   formatSupportLogEntry,
   parseSupportLog,
   type SupportLogLevel,
+  serializeSupportLog,
   supportLog,
   supportLogValue,
   withRequestLog,
 } from "./support-log";
 
 const CACHE_FILE = "support-log-v1.json";
-// A write converts the whole log to JSON on the JavaScript thread. A move to the background and a
-// fatal error write at once, so a longer wait loses only the entries of a native crash.
+// Periodic and background writes run asynchronously off the JS thread. Only fatal crashes write synchronously.
 const PERSIST_DELAY_MS = 10_000;
 let installed = false;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 // The file holds the earlier launch until its entries are in the log, so no write may replace it first.
 let restored = false;
+let restorePromise: Promise<void> | null = null;
+let writeDirty = false;
+let writeLoopActive = false;
 
-/** Reads the earlier launch at once. A move to the background or an error can come before the idle read. */
-function restoreNow(): void {
+/** Reads the earlier launch synchronously. Reserved for fatal crash persistence. */
+function restoreNowSync(): void {
   if (restored) return;
   restored = true;
   try {
@@ -32,44 +35,82 @@ function restoreNow(): void {
   }
 }
 
-/** Reads the earlier launch after the first screen, so the parse and the redaction do not delay it. */
-function restoreWhenIdle(): void {
-  requestIdleCallback(() => {
-    if (restored) return;
-    const file = new File(Paths.cache, CACHE_FILE);
-    let text: Promise<string>;
+/** Reads the earlier launch asynchronously once, without blocking the JS thread. */
+function restoreAsync(): Promise<void> {
+  if (restored) return Promise.resolve();
+  restorePromise ??= (async () => {
     try {
-      text = file.exists ? file.text() : Promise.resolve("");
+      const file = new File(Paths.cache, CACHE_FILE);
+      if (!file.exists) {
+        restored = true;
+        return;
+      }
+      const value = await file.text();
+      if (restored) return;
+      restored = true;
+      if (value) supportLog.restore(parseSupportLog(value));
     } catch {
       restored = true;
-      return;
     }
-    void text.then(
-      (value) => {
-        if (restored) return;
-        restored = true;
-        if (value) supportLog.restore(parseSupportLog(value));
-      },
-      () => {
-        restored = true;
-      },
-    );
-  });
+  })();
+  return restorePromise;
 }
 
-function persist(): void {
+/** Reads the earlier launch after the first screen so parsing does not delay startup. */
+function restoreWhenIdle(): void {
+  const start = () => {
+    void restoreAsync();
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(start);
+  else setTimeout(start, 0);
+}
+
+async function runPersistLoop(): Promise<void> {
+  try {
+    await restoreAsync();
+    while (writeDirty) {
+      writeDirty = false;
+      const payload = serializeSupportLog(supportLog.entries());
+      const tmp = new File(Paths.cache, `${CACHE_FILE}.tmp`);
+      const target = new File(Paths.cache, CACHE_FILE);
+      await tmp.write(payload);
+      await tmp.move(target, { overwrite: true });
+    }
+  } catch {
+    // The log on the screen and the saved file still work without the cache copy.
+  } finally {
+    writeLoopActive = false;
+    if (writeDirty) void persistAsync();
+  }
+}
+
+function persistAsync(): Promise<void> {
   if (persistTimer !== null) clearTimeout(persistTimer);
   persistTimer = null;
-  restoreNow();
+  writeDirty = true;
+  if (writeLoopActive) return Promise.resolve();
+  writeLoopActive = true;
+  return runPersistLoop();
+}
+
+/** Synchronous flush reserved exclusively for fatal crash handling. */
+function persistSync(): void {
+  if (persistTimer !== null) clearTimeout(persistTimer);
+  persistTimer = null;
+  writeDirty = false;
+  restoreNowSync();
   try {
-    new File(Paths.cache, CACHE_FILE).writeSync(JSON.stringify(supportLog.entries()));
+    new File(Paths.cache, CACHE_FILE).writeSync(serializeSupportLog(supportLog.entries()));
   } catch {
     // The log on the screen and the saved file still work without the cache copy.
   }
 }
 
 function schedulePersist(): void {
-  persistTimer ??= setTimeout(persist, PERSIST_DELAY_MS);
+  persistTimer ??= setTimeout(() => {
+    persistTimer = null;
+    void persistAsync();
+  }, PERSIST_DELAY_MS);
 }
 
 function appVersion(): string {
@@ -104,7 +145,7 @@ export function clearSupportLog(): void {
   // The cleared entries of the earlier launch must not come back with a later read.
   restored = true;
   supportLog.clear();
-  persist();
+  void persistAsync();
 }
 
 function captureConsole(): void {
@@ -129,8 +170,8 @@ function captureErrors(): void {
   const previous = ErrorUtils.getGlobalHandler();
   ErrorUtils.setGlobalHandler((error, isFatal) => {
     supportLog.add("error", "app", `${isFatal ? "Fatal error" : "Uncaught error"}: ${supportLogValue(error)}`);
-    // A fatal error ends the app before the delayed write runs.
-    if (isFatal) persist();
+    // A fatal error ends the app before the delayed async write can complete.
+    if (isFatal) persistSync();
     previous(error, isFatal);
   });
 }
@@ -157,13 +198,13 @@ export function installSupportLog(): void {
   if (installed) return;
   installed = true;
   restoreWhenIdle();
-  supportLog.subscribe(schedulePersist);
+  supportLog.subscribePersist(schedulePersist);
   supportLog.add("info", "app", `Started OpenBot ${appVersion()} on ${systemName()}`);
   captureConsole();
   captureErrors();
   captureFetch();
   AppState.addEventListener("change", (state) => {
     supportLog.add("info", "app", `App state: ${state}`);
-    if (state === "background") persist();
+    if (state === "background" || state === "inactive") void persistAsync();
   });
 }

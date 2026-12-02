@@ -4,7 +4,7 @@ import { isQueueEditRoute, QueueEditRejectedError } from "@openbot/contracts/tea
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import { sourceText } from "@openbot/i18n/source";
 import type { RemoteTeamDirectoryClient } from "@openbot/team-client";
-import { runTeamEffect } from "@openbot/team-client";
+import { remoteWorkspaceReadTimeout, runTeamEffect } from "@openbot/team-client";
 import { hostRefusal } from "@openbot/team-client/host-refusal";
 import {
   createRemoteCommandMailbox,
@@ -72,7 +72,14 @@ interface RemoteTeamTransportProps {
 type RemoteTeamCommandInput =
   | { type: "connect"; hostId: string; hostPublicKey: string }
   | { type: "disconnect" }
-  | { type: "request"; method: string; path: string; body: TeamProtocolV2Json; upload?: RemoteFileUpload };
+  | {
+      type: "request";
+      method: string;
+      path: string;
+      body: TeamProtocolV2Json;
+      upload?: RemoteFileUpload;
+      timeoutMs?: number;
+    };
 
 // One object, not a new one for each render.
 const BRIDGE_DOM: DOMProps = {
@@ -135,11 +142,21 @@ export const RemoteTeamTransport = memo(
         onUploadProgress?: (fraction: number) => void,
       ): Promise<RemoteTeamCommandResult> => {
         const id = Crypto.randomUUID();
+        const timeoutMs =
+          next.type === "request" ? (next.timeoutMs ?? remoteWorkspaceReadTimeout(next.method, next.path)) : undefined;
         const command: RemoteTeamCommand =
           next.type === "connect"
             ? { id, type: "connect", hostId: next.hostId, hostPublicKey: next.hostPublicKey }
             : next.type === "request"
-              ? { id, type: "request", method: next.method, path: next.path, body: next.body, upload: next.upload }
+              ? {
+                  id,
+                  type: "request",
+                  method: next.method,
+                  path: next.path,
+                  body: next.body,
+                  upload: next.upload,
+                  ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                }
               : { id, type: "disconnect" };
         if (!onUploadProgress) return mailbox.send(command);
         uploadListeners.current.set(id, onUploadProgress);
@@ -177,7 +194,8 @@ export const RemoteTeamTransport = memo(
           onUploadProgress?: (fraction: number) => void,
         ): Promise<T> => {
           const started = Date.now();
-          const send = () => enqueue({ type: "request", method, path, body, upload }, onUploadProgress);
+          const timeoutMs = remoteWorkspaceReadTimeout(method, path);
+          const send = () => enqueue({ type: "request", method, path, body, upload, timeoutMs }, onUploadProgress);
           const result = await (isBackgroundRead(method, path) ? backgroundLane(send) : send());
           // Method, path, status and time only. Never the body or the upload.
           const request = `${hostIdRef.current ?? "unknown server"} ${method} ${supportLogUrl(path)}`;

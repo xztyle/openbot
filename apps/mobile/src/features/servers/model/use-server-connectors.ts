@@ -1,28 +1,58 @@
-import { canAdministerServer, type MessagingPlatform } from "@openbot/contracts/ipc";
+import {
+  type BitwardenConnectorStatus,
+  canAdministerServer,
+  type GoogleFlowConnectorStatus,
+  type HostGitHubConnectorStatus,
+  type MessagingOverview,
+  type MessagingPlatform,
+  type OnePasswordConnectorStatus,
+} from "@openbot/contracts/ipc";
 import { BITWARDEN_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/bitwarden-connector-v1";
 import { GOOGLE_FLOW_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/google-flow-connector-v1";
 import { bitwardenConnectorRequest, googleFlowConnectorRequest } from "@openbot/team-client/team-admin-requests";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useIsFocused } from "expo-router";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
-import type { ServerConnectorId } from "@/features/servers/model/connectors";
+import { connectionKind, googleFlowStatusKind, type ServerConnectorId } from "@/features/servers/model/connectors";
 import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
 import { haptics } from "@/shared/lib/haptics";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
 
 /**
- * How often a page reads the connections while it shows. A host sends no event for a connection, and
- * a connect ends in the browser or in Telegram, as on the desktop.
+ * How often a transitional connector is polled while its page is focused and in the foreground.
+ * Settled connectors do not poll; returning from an external browser or Telegram triggers a single
+ * refresh instead.
  */
 const POLL_MS = 3_000;
 
+function isMessagingTransitional(data: MessagingOverview | undefined): boolean {
+  return Boolean(data?.connections.some((connection) => connectionKind(connection) === "setup"));
+}
+
+function isGitHubTransitional(data: HostGitHubConnectorStatus | undefined): boolean {
+  return data?.state === "pending";
+}
+
+function isOnePasswordTransitional(data: OnePasswordConnectorStatus | undefined): boolean {
+  return data?.state === "connecting" || data?.state === "choose-account";
+}
+
+function isBitwardenTransitional(data: BitwardenConnectorStatus | undefined): boolean {
+  return Boolean(data?.connecting);
+}
+
+function isGoogleFlowTransitional(data: GoogleFlowConnectorStatus | undefined): boolean {
+  return data !== undefined && googleFlowStatusKind(data) === "connecting";
+}
+
 /**
  * The connectors of one joined server, as Server settings › Connectors and each connector page show
- * them. The pages use the same queries, so a change on one page shows on the others. Only the page
- * on screen reads them again.
+ * them. The pages use the same queries, so a change on one page shows on the others. Only a
+ * connector that is actively transitioning polls while focused in the foreground.
  */
 export function useServerConnectors(serverId: string, poll: ServerConnectorId | "all" | null) {
   const { servers, agents, canManageConnectors, canManageOnePasswordConnector } = useMobileWorkspace();
@@ -36,6 +66,7 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
   } = useMobileWorkspaceActions();
   const queryScope = useQueryScope();
   const focused = useIsFocused();
+  const foreground = useAppForeground();
   const server = servers.find((candidate) => candidate.id === serverId);
   const canAdmin = Boolean(server && showsOnline(server) && canAdministerServer(server.role));
   const connectors = canManageConnectors(serverId);
@@ -43,14 +74,16 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
   const bitwardenAvailable = canAdmin && hasServerCapability(serverId, BITWARDEN_CONNECTOR_CAPABILITY);
   const googleFlowAvailable = canAdmin && hasServerCapability(serverId, GOOGLE_FLOW_CONNECTOR_CAPABILITY);
   const forkAdminAvailable = canAdmin && isForkHost(serverId);
-  /** Only the connector that the page on screen shows is read again. */
-  const refetchInterval = (id: ServerConnectorId): number | false =>
-    focused && (poll === "all" || poll === id) ? POLL_MS : false;
+  /** Only poll at 3s when focused, foregrounded, and the connector is actively transitioning. */
+  const pollWhile =
+    <T>(id: ServerConnectorId, isTransitional: (data: T | undefined) => boolean) =>
+    (query: { state: { data: T | undefined } }): number | false =>
+      focused && foreground && (poll === "all" || poll === id) && isTransitional(query.state.data) ? POLL_MS : false;
   const messaging = (platform: MessagingPlatform) => ({
     queryKey: queryKeys.serverConnector(queryScope, serverId, platform),
     enabled: connectors,
     retry: false,
-    refetchInterval: refetchInterval(platform),
+    refetchInterval: pollWhile<MessagingOverview>(platform, isMessagingTransitional),
     queryFn: () => loadMessagingConnections(platform, serverId),
   });
   const slack = useQuery(messaging("slack"));
@@ -60,30 +93,47 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
     queryKey: queryKeys.serverConnector(queryScope, serverId, "github"),
     enabled: connectors,
     retry: false,
-    refetchInterval: refetchInterval("github"),
+    refetchInterval: pollWhile<HostGitHubConnectorStatus>("github", isGitHubTransitional),
     queryFn: () => githubConnector("githubStatus", serverId),
   });
   const onePassword = useQuery({
     queryKey: queryKeys.serverConnector(queryScope, serverId, "onepassword"),
     enabled: onePasswordAvailable,
     retry: false,
-    refetchInterval: refetchInterval("onepassword"),
+    refetchInterval: pollWhile<OnePasswordConnectorStatus>("onepassword", isOnePasswordTransitional),
     queryFn: () => loadOnePasswordConnector(serverId),
   });
   const bitwarden = useQuery({
     queryKey: queryKeys.serverConnector(queryScope, serverId, "bitwarden"),
     enabled: bitwardenAvailable,
     retry: false,
-    refetchInterval: refetchInterval("bitwarden"),
+    refetchInterval: pollWhile<BitwardenConnectorStatus>("bitwarden", isBitwardenTransitional),
     queryFn: () => runTeamRequest(bitwardenConnectorRequest(teamApi(serverId), "status")),
   });
   const googleFlow = useQuery({
     queryKey: queryKeys.serverConnector(queryScope, serverId, "google-flow"),
     enabled: googleFlowAvailable,
     retry: false,
-    refetchInterval: refetchInterval("google-flow"),
+    refetchInterval: pollWhile<GoogleFlowConnectorStatus>("google-flow", isGoogleFlowTransitional),
     queryFn: () => runTeamRequest(googleFlowConnectorRequest(teamApi(serverId), "status")),
   });
+  const wasForeground = useRef(foreground);
+  const refetchOnReturn = useRef(() => {});
+  refetchOnReturn.current = () => {
+    if (!focused || poll === null) return;
+    if ((poll === "all" || poll === "slack") && connectors) void slack.refetch();
+    if ((poll === "all" || poll === "discord") && connectors) void discord.refetch();
+    if ((poll === "all" || poll === "telegram") && connectors) void telegram.refetch();
+    if ((poll === "all" || poll === "github") && connectors) void github.refetch();
+    if ((poll === "all" || poll === "onepassword") && onePasswordAvailable) void onePassword.refetch();
+    if ((poll === "all" || poll === "bitwarden") && bitwardenAvailable) void bitwarden.refetch();
+    if ((poll === "all" || poll === "google-flow") && googleFlowAvailable) void googleFlow.refetch();
+  };
+  useEffect(() => {
+    const resumed = foreground && !wasForeground.current;
+    wasForeground.current = foreground;
+    if (resumed) refetchOnReturn.current();
+  }, [foreground]);
   return {
     server,
     /** The agents of this server, to find each orchestrator. */

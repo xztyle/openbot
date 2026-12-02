@@ -18,6 +18,7 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
     playback?.enabled ? (playback.progress.get(playback.id) ?? 0) : plan.words.length,
   );
   const [flushed, setFlushed] = useState(false);
+  const [finishedPlayback, setFinishedPlayback] = useState(false);
   const callbacks = useRef(playback);
   const currentPlan = useRef(plan);
   useEffect(() => {
@@ -28,14 +29,16 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
   const id = playback?.id;
   const progress = playback?.progress;
   useEffect(() => {
-    if (enabled) return;
+    if (enabled && !finishedPlayback) return;
     setVisible(plan.words.length);
     if (id && progress) progress.set(id, plan.words.length);
-  }, [enabled, id, progress, plan.words.length]);
+  }, [enabled, finishedPlayback, id, progress, plan.words.length]);
   useEffect(() => {
     if (!enabled || !id || !progress) {
+      setFinishedPlayback(false);
       return;
     }
+    setFinishedPlayback(false);
     let position = progress.get(id) ?? 0;
     let played = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -53,12 +56,14 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
         progress.set(id, position);
         setVisible(position);
         setFlushed(true);
+        setFinishedPlayback(true);
         callbacks.current.onFlush();
         return;
       }
       const word = words[position];
       if (word === undefined) {
         if (callbacks.current?.complete) {
+          setFinishedPlayback(true);
           if (played) callbacks.current.onComplete();
           return;
         }
@@ -77,5 +82,5 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
     timer = setTimeout(tick, 32);
     return () => clearTimeout(timer);
   }, [enabled, id, progress]);
-  return { tokens: enabled ? plan.at(visible) : plan.at(plan.words.length), flushed };
+  return { tokens: enabled && !finishedPlayback ? plan.at(visible) : plan.at(plan.words.length), flushed };
 }

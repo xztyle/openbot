@@ -40,7 +40,7 @@ import { themeHeaderFontOptions, themeNavigationFonts } from "@/shared/lib/app-f
 import { useReducedMotion } from "@/shared/lib/motion";
 import { nativeSplash } from "@/shared/lib/native-splash";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
-import { queryClient } from "@/shared/lib/query-client";
+import { installQueryFocusManager, queryClient } from "@/shared/lib/query-client";
 import { useText } from "@/shared/lib/text";
 import { untilForeground } from "@/shared/lib/until-foreground";
 import { SplashContentReadyContext, useSplashGate } from "@/shared/lib/use-splash-gate";
@@ -50,6 +50,7 @@ export const unstable_settings = {
 };
 
 installSupportLog();
+installQueryFocusManager();
 installQuickActions();
 installAppLock();
 installNotificationHandler();

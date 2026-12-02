@@ -89,20 +89,26 @@ export function useMarketplaceCatalog({ query, filter }: { query: string; filter
  * What the active server already has from the Marketplace: the agents added from a listing, the skills
  * of each agent, and the MCP servers that a plugin installs as. A member reads no MCP list, so apps
  * show as not installed for a member; a member cannot install them either.
+ *
+ * Pass `includeSkills: false` when per-agent installed skills are not needed (such as on the
+ * overview or an agent/app listing) to avoid N-agent `loadAgentSkills` RPC bursts.
  */
-export function useMarketplaceInstalled(serverId: string) {
+export function useMarketplaceInstalled(serverId: string, options: { includeSkills?: boolean } = {}) {
+  const { includeSkills = true } = options;
   const allAgents = useMobileWorkspaceSelector((workspace) => workspace.agents);
   const manageSkills = useMobileWorkspaceSelector((workspace) => workspace.canManageAgentSkills(serverId));
   const { loadAgentSkills } = useMobileWorkspaceActions();
   const queryScope = useQueryScope();
   const agents = useMemo(() => allAgents.filter((agent) => agent.serverId === serverId), [allAgents, serverId]);
   const skillLists = useQueries({
-    queries: agents.map((agent) => ({
-      // The agent page reads the same query, so both show the same list.
-      ...agentSkillsQuery(queryScope, serverId, agent.id, manageSkills, loadAgentSkills),
-      staleTime: 60_000,
-      retry: false,
-    })),
+    queries: includeSkills
+      ? agents.map((agent) => ({
+          // The agent page reads the same query, so both show the same list.
+          ...agentSkillsQuery(queryScope, serverId, agent.id, manageSkills, loadAgentSkills),
+          staleTime: 60_000,
+          retry: false,
+        }))
+      : [],
   });
   const { list: mcpServers } = useMcpServerList(serverId);
   const skillsByAgent = useMemo(() => {

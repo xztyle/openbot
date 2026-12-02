@@ -22,18 +22,19 @@ import Animated, {
 import { SvgXml } from "react-native-svg";
 import { useUniwind } from "uniwind";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import {
+  DISCONNECTED_APPEARANCE,
+  useConnectionAppearance,
+} from "@/features/workspace/components/use-connection-appearance";
+import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
+import { useScreenFocusedWhile } from "@/shared/lib/use-screen-focused-while";
 
 function brandFromUniwindTheme(themeName: string): Brand {
   if (themeName.startsWith("modern-")) return "modern";
   if (themeName.startsWith("riso-")) return "riso";
   return "craft";
 }
-
-import {
-  DISCONNECTED_APPEARANCE,
-  useConnectionAppearance,
-} from "@/features/workspace/components/use-connection-appearance";
-import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
 
 const SMALL_FACE_MAX_SIZE = 24;
 const FACE_SVG_CACHE_LIMIT = 400;
@@ -172,7 +173,10 @@ export const AtelierFace = memo(function AtelierFace({
   const resolvedBrand: Brand = brand ?? brandFromUniwindTheme(uniwindTheme);
   const reducedMotion = useReducedMotion();
   const facesMotion = useMotionPreference("agentFaces");
-  const shouldAnimate = animated && !disconnected && !reducedMotion && facesMotion;
+  const canAnimate = animated && !disconnected && !reducedMotion && facesMotion;
+  const focused = useScreenFocusedWhile(canAnimate);
+  const foreground = useAppForeground();
+  const shouldAnimate = canAnimate && focused && foreground;
   const connection = useConnectionAppearance(disconnected);
 
   const resolvedStyle = resolveStyle(id, style ?? undefined);

@@ -4,17 +4,45 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import Copy from "lucide-react-native/icons/copy";
-import { memo, useEffect, useRef, useState } from "react";
-import { type ColorValue, ScrollView, useWindowDimensions, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ColorValue, type LayoutChangeEvent, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { ScrollView as GestureScrollView } from "react-native-gesture-handler";
 import { useCSSVariable } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { type CodeToken, cachedHighlight, codeLanguageLabel, highlightCode } from "../model/code-highlight";
+import { useChatMessageSwipeGesture } from "./chat-message-gesture";
 import { useListSettled } from "./use-list-settled";
 
 /** A streaming block grows each frame. Highlight it at most this often; the new tail stays plain until then. */
 const STREAMING_HIGHLIGHT_INTERVAL_MS = 250;
+
+interface CodeTokenRun {
+  text: string;
+  color: ColorValue | undefined;
+  offset: number;
+}
+
+/** Merges adjacent tokens that resolve to the same color to minimize nested native text spans. */
+function groupCodeTokenRuns(
+  tokens: readonly CodeToken[],
+  colors: Partial<Record<ShjToken, ColorValue>>,
+  foreground: ColorValue,
+): CodeTokenRun[] {
+  const runs: CodeTokenRun[] = [];
+  for (const token of tokens) {
+    const resolved = token.type ? colors[token.type] : undefined;
+    const color = resolved && resolved !== foreground ? resolved : undefined;
+    const last = runs.at(-1);
+    if (last && last.color === color) {
+      last.text += token.text;
+    } else {
+      runs.push({ text: token.text, color, offset: token.offset });
+    }
+  }
+  return runs;
+}
 
 interface ChatCodeBlockProps {
   text: string;
@@ -40,6 +68,27 @@ const CodeBlockBody = memo(function CodeBlockBody({
   const { fontScale } = useWindowDimensions();
   const { t } = useText();
   const { foreground, muted, colors } = useCodeTokenColors();
+  const swipeGesture = useChatMessageSwipeGesture();
+  const scrollMetrics = useRef({ viewport: 0, content: 0 });
+  const [scrollable, setScrollable] = useState(false);
+  const updateScrollable = useCallback(() => {
+    const next = scrollMetrics.current.content > scrollMetrics.current.viewport + 1;
+    setScrollable((current) => (current === next ? current : next));
+  }, []);
+  const handleScrollLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      scrollMetrics.current.viewport = event.nativeEvent.layout.width;
+      updateScrollable();
+    },
+    [updateScrollable],
+  );
+  const handleContentSizeChange = useCallback(
+    (contentWidth: number) => {
+      scrollMetrics.current.content = contentWidth;
+      updateScrollable();
+    },
+    [updateScrollable],
+  );
   const [highlight, setHighlight] = useState<{ text: string; language?: string; tokens: CodeToken[] } | null>(() => {
     const tokens = cachedHighlight(text, language);
     return tokens ? { text, language, tokens } : null;
@@ -75,12 +124,15 @@ const CodeBlockBody = memo(function CodeBlockBody({
       if (timer !== null) clearTimeout(timer);
     };
   }, [text, language, finished, highlightAllowed]);
-  const tokens =
-    !highlight || highlight.language !== language || !text.startsWith(highlight.text)
-      ? [{ text, offset: 0 }]
-      : highlight.text === text
-        ? highlight.tokens
-        : [...highlight.tokens, { text: text.slice(highlight.text.length), offset: highlight.text.length }];
+  const tokenRuns = useMemo(() => {
+    const tokens =
+      !highlight || highlight.language !== language || !text.startsWith(highlight.text)
+        ? [{ text, offset: 0 }]
+        : highlight.text === text
+          ? highlight.tokens
+          : [...highlight.tokens, { text: text.slice(highlight.text.length), offset: highlight.text.length }];
+    return groupCodeTokenRuns(tokens, colors, foreground);
+  }, [highlight, language, text, colors, foreground]);
   const copied = copiedText === text;
   async function copy() {
     try {
@@ -92,6 +144,37 @@ const CodeBlockBody = memo(function CodeBlockBody({
       showFailureAlert(error, "turn", t("mobile.chat.code.copyFailed"), t("mobile.chat.copyFailedMessage"));
     }
   }
+  const scrollStyle = {
+    flexGrow: 0,
+    flexShrink: 0,
+    height: text.split("\n").length * 20 * fontScale + 20,
+    maxWidth: "100%" as const,
+  };
+  const scrollContentStyle = {
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    paddingBottom: 14,
+    alignItems: "flex-start" as const,
+  };
+  // Nested native Text spans inherit monospace font, size, and line-height from Typography.Code
+  // without mounting a HeroUI Typography component per syntax token.
+  const codeContent = (
+    <Typography.Code
+      selectable={selectable}
+      className="bg-transparent p-0"
+      style={{ color: foreground, fontSize: 14, lineHeight: 20 }}
+    >
+      {tokenRuns.map((run) =>
+        run.color ? (
+          <Text key={run.offset} style={{ color: run.color }}>
+            {run.text}
+          </Text>
+        ) : (
+          run.text
+        ),
+      )}
+    </Typography.Code>
+  );
   return (
     <View className="overflow-hidden bg-control/50" style={{ borderRadius: 18, borderCurve: "continuous" }}>
       <View className="flex-row items-center justify-between gap-3 pl-3 pr-1 pt-1">
@@ -108,32 +191,31 @@ const CodeBlockBody = memo(function CodeBlockBody({
           {copied ? <Check size={14} color={String(muted)} /> : <Copy size={14} color={String(muted)} />}
         </Button>
       </View>
-      <ScrollView
-        horizontal
-        bounces={false}
-        style={{ flexGrow: 0, flexShrink: 0, height: text.split("\n").length * 20 * fontScale + 20, maxWidth: "100%" }}
-        contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 6, paddingBottom: 14, alignItems: "flex-start" }}
-      >
-        <Typography.Code
-          selectable={selectable}
-          className="bg-transparent p-0"
-          style={{ color: foreground, fontSize: 14, lineHeight: 20 }}
+      {swipeGesture ? (
+        <GestureScrollView
+          horizontal
+          bounces={false}
+          nestedScrollEnabled
+          disallowInterruption={scrollable}
+          block={scrollable ? swipeGesture : undefined}
+          onLayout={handleScrollLayout}
+          onContentSizeChange={handleContentSizeChange}
+          style={scrollStyle}
+          contentContainerStyle={scrollContentStyle}
         >
-          {tokens.map((token) => (
-            <Typography.Code
-              key={token.offset}
-              className="bg-transparent p-0"
-              style={{
-                color: token.type ? (colors[token.type] ?? foreground) : foreground,
-                fontSize: 14,
-                lineHeight: 20,
-              }}
-            >
-              {token.text}
-            </Typography.Code>
-          ))}
-        </Typography.Code>
-      </ScrollView>
+          {codeContent}
+        </GestureScrollView>
+      ) : (
+        <ScrollView
+          horizontal
+          bounces={false}
+          nestedScrollEnabled
+          style={scrollStyle}
+          contentContainerStyle={scrollContentStyle}
+        >
+          {codeContent}
+        </ScrollView>
+      )}
     </View>
   );
 });
@@ -146,19 +228,22 @@ export function useCodeTokenColors() {
     "--openbot-warning-text",
     "--openbot-danger-text",
   ]).map(String);
-  const colors: Partial<Record<ShjToken, ColorValue>> = {
-    kwd: keyword,
-    type: keyword,
-    class: keyword,
-    func: keyword,
-    str: string,
-    insert: string,
-    num: number,
-    bool: number,
-    esc: number,
-    cmnt: muted,
-    deleted: error,
-    err: error,
-  };
+  const colors = useMemo<Partial<Record<ShjToken, ColorValue>>>(
+    () => ({
+      kwd: keyword,
+      type: keyword,
+      class: keyword,
+      func: keyword,
+      str: string,
+      insert: string,
+      num: number,
+      bool: number,
+      esc: number,
+      cmnt: muted,
+      deleted: error,
+      err: error,
+    }),
+    [keyword, string, number, muted, error],
+  );
   return { foreground, muted, colors };
 }

@@ -6,6 +6,7 @@ import type {
   ChannelExternalAuthor,
   ChannelMessage,
   ChannelPin,
+  ChannelReaction,
   ChannelRoutingConversationEvent,
   ChannelTask,
   ConversationMessage,
@@ -38,17 +39,17 @@ import {
   agentNoteOf,
   type ChannelAgentNoteView,
   type ChannelDirectory,
+  type ChannelDirectoryAgent,
+  type ChannelDirectoryPerson,
   type ChannelFoldableRow,
   type ChannelReactionView,
   condensedOriginalText,
   foldProgressRows,
   isStepEntry,
-  memberById,
-  messageAuthor,
   peopleNames,
-  reactionViews,
   visibleEntry,
   withoutRestatedResults,
+  workspacePersonName,
 } from "@openbot/team-client/workspace-channel-model";
 
 export type RoutineMarkerEvent = RoutineConversationEventAction | RoutineRunStatus;
@@ -694,17 +695,113 @@ interface ChannelProjectionRow extends ChannelFoldableRow {
   note: ChannelAgentNoteView | null;
 }
 
+interface IndexedChannelDirectory {
+  directory: ChannelDirectory;
+  agentsById: ReadonlyMap<string, ChannelDirectoryAgent>;
+  peopleById: ReadonlyMap<string, ChannelDirectoryPerson>;
+  peopleList: readonly string[];
+}
+
+interface CachedChannelProjection {
+  directory: ChannelDirectory | undefined;
+  memberId: string | null;
+  note: ChannelAgentNoteView | null;
+  message: ChatMessage;
+}
+
+interface CachedProgressFold {
+  key: string;
+  progress: readonly ChannelMessage[];
+  row: Extract<ChatMessage, { kind: "progress-fold" }>;
+}
+
+const indexedDirectories = new WeakMap<ChannelDirectory, IndexedChannelDirectory>();
+const projectedChannelMessages = new WeakMap<ChannelMessage, CachedChannelProjection>();
+const projectedProgressFolds = new WeakMap<ChatBubbleMessage, CachedProgressFold>();
+
+function indexChannelDirectory(directory: ChannelDirectory): IndexedChannelDirectory {
+  let indexed = indexedDirectories.get(directory);
+  if (!indexed) {
+    const agentsById = new Map<string, ChannelDirectoryAgent>();
+    for (const agent of directory.agents) {
+      if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+    }
+    const peopleById = new Map<string, ChannelDirectoryPerson>();
+    for (const person of directory.people) {
+      if (!peopleById.has(person.id)) peopleById.set(person.id, person);
+    }
+    indexed = {
+      directory,
+      agentsById,
+      peopleById,
+      peopleList: peopleNames(directory),
+    };
+    indexedDirectories.set(directory, indexed);
+  }
+  return indexed;
+}
+
+function resolveIndexedMemberName(indexed: IndexedChannelDirectory, id: string, fallbackName?: string): string {
+  const agent = indexed.agentsById.get(id);
+  if (agent) return agent.name;
+  const person = indexed.peopleById.get(id);
+  if (indexed.directory.isReader(id)) {
+    return indexed.directory.reader.name || person?.name || workspacePersonName({ name: fallbackName }) || id;
+  }
+  if (person) return person.name;
+  const stored = indexed.directory.names?.[id] ?? fallbackName;
+  return (stored && workspacePersonName({ username: stored })) || id;
+}
+
+function resolveIndexedAuthorName(indexed: IndexedChannelDirectory, entry: ChannelMessage): string {
+  if (entry.externalAuthor) return entry.externalAuthor.name;
+  if (entry.author.kind === "member") return resolveIndexedMemberName(indexed, entry.author.id, entry.author.name);
+  return indexed.agentsById.get(entry.author.id)?.name || entry.author.name;
+}
+
+function resolveIndexedReactions(
+  indexed: IndexedChannelDirectory,
+  reactions: readonly ChannelReaction[] | undefined,
+): ChannelReactionView[] {
+  return (reactions ?? []).map((reaction) => ({
+    emoji: reaction.emoji,
+    count: reaction.actors.length,
+    reacted: reaction.actors.some((actor) => actor.kind === "member" && indexed.directory.isReader(actor.id)),
+    actors: reaction.actors.map((actor) => resolveIndexedMemberName(indexed, actor.id)),
+  }));
+}
+
+function sameAgentNote(a: ChannelAgentNoteView | null, b: ChannelAgentNoteView | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.summary === b.summary &&
+    a.expandable === b.expandable &&
+    a.to.length === b.to.length &&
+    a.to.every((id, index) => id === b.to[index])
+  );
+}
+
 function projectChannelMessage(
   entry: ChannelMessage,
+  memberId: string | null,
   self: boolean,
   latestRuns: ReadonlySet<string>,
-  directory: ChannelDirectory | undefined,
+  indexed: IndexedChannelDirectory | undefined,
   note: ChannelAgentNoteView | null,
 ): ChatMessage | null {
   const routine = routineMarker(entry.message);
+  if (routine?.runId && !latestRuns.has(entry.message.id)) return null;
+
+  const directory = indexed?.directory;
+  const cached = projectedChannelMessages.get(entry);
+  if (cached && cached.directory === directory && cached.memberId === memberId && sameAgentNote(cached.note, note)) {
+    return cached.message;
+  }
+
+  let projected: ChatMessage;
   if (routine) {
-    if (routine.runId && !latestRuns.has(entry.message.id)) return null;
-    return {
+    projected = {
       id: entry.id,
       kind: "routine",
       routineId: routine.routineId,
@@ -712,13 +809,12 @@ function projectChannelMessage(
       label: routine.label,
       routineName: routine.routineName,
     };
-  }
-  if (entry.message.questionPrompt) {
+  } else if (entry.message.questionPrompt) {
     const uiBlock =
       entry.message.uiBlock && entry.superseded && entry.message.uiBlock.state.status === "pending"
         ? { ...entry.message.uiBlock, state: { ...entry.message.uiBlock.state, status: "expired" as const } }
         : entry.message.uiBlock;
-    return {
+    projected = {
       id: entry.id,
       kind: "question",
       turnId: entry.message.turnId,
@@ -729,80 +825,112 @@ function projectChannelMessage(
       ...(uiBlock ? { uiBlock } : {}),
       ...(entry.author.name ? { speakerName: entry.author.name } : {}),
     };
-  }
-  if (entry.message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE) {
-    return {
+  } else if (entry.message.itemType === CONVERSATION_SUBAGENTS_ITEM_TYPE) {
+    projected = {
       id: entry.id,
       kind: "subagents",
       subagents: entry.message.subagents ?? [],
       fallbackText: entry.message.text,
     };
+  } else {
+    // A plan card of channel work shows as in an agent chat.
+    const plan = entry.author.kind === "agent" ? projectPlan(entry.message) : null;
+    if (plan) {
+      projected = { ...plan, id: entry.id };
+    } else {
+      const speaker: ChannelMessage["author"] = {
+        kind: entry.author.kind,
+        id: entry.author.id,
+        name: (indexed ? resolveIndexedAuthorName(indexed, entry) : null) || entry.author.name,
+      };
+      const card = entry.author.kind === "agent" && !entry.deletedAt ? chatCardOf(entry.message.text) : null;
+      const condensedOriginal = entry.deletedAt ? undefined : (condensedOriginalText(entry) ?? undefined);
+      const channelReactions = indexed
+        ? resolveIndexedReactions(indexed, entry.reactions)
+        : (entry.reactions ?? []).map((reaction) => ({
+            emoji: reaction.emoji,
+            count: reaction.actors.length,
+            reacted: false,
+            actors: reaction.actors.map((actor) => actor.id),
+          }));
+      const agentNote = note
+        ? {
+            from: speaker.name,
+            to: note.to.map((id) => (indexed ? resolveIndexedMemberName(indexed, id) : id)),
+            summary: note.summary,
+            expandable: note.expandable,
+          }
+        : undefined;
+
+      projected = {
+        id: entry.id,
+        kind: "message",
+        author: self ? "user" : "agent",
+        speaker,
+        superseded: entry.superseded,
+        ...(card ? { cardId: card.cardId } : {}),
+        body: entry.deletedAt ? "" : card ? card.text : entry.message.text,
+        streaming: entry.message.status === "streaming",
+        status: entry.message.status,
+        replyToMessageId: entry.message.replyToMessageId,
+        attachments: entry.deletedAt ? undefined : entry.message.attachments,
+        ...(entry.message.voiceRecording && !entry.deletedAt ? { voiceRecording: entry.message.voiceRecording } : {}),
+        ...visualReply(entry.message),
+        imageGeneration: entry.deletedAt ? undefined : entry.message.imageGeneration,
+        createdAt: entry.message.createdAt,
+        ...(channelReactions.length > 0 ? { channelReactions } : {}),
+        ...(entry.threadSummary?.replyCount
+          ? { thread: { replyCount: entry.threadSummary.replyCount, lastReplyAt: entry.threadSummary.lastReplyAt } }
+          : {}),
+        ...(condensedOriginal ? { condensedOriginal } : {}),
+        ...(agentNote ? { agentNote } : {}),
+        ...(entry.editedAt ? { editedAt: entry.editedAt } : {}),
+        ...(entry.deletedAt ? { deletedAt: entry.deletedAt } : {}),
+        ...(entry.pinned
+          ? {
+              pinned: entry.pinned,
+              ...(indexed ? { pinnedByName: resolveIndexedMemberName(indexed, entry.pinned.by.id) } : {}),
+            }
+          : {}),
+        ...(entry.alsoInChannel ? { alsoInChannel: true } : {}),
+        ...(entry.threadRootId ? { threadRootId: entry.threadRootId } : {}),
+        ...(entry.externalAuthor ? { externalAuthor: entry.externalAuthor } : {}),
+        isOwn: self,
+        hasStepsCandidate: entry.author.kind === "agent" && !entry.deletedAt && !note,
+      };
+    }
   }
-  // A plan card of channel work shows as in an agent chat.
-  const plan = entry.author.kind === "agent" ? projectPlan(entry.message) : null;
-  if (plan) return { ...plan, id: entry.id };
 
-  const resolvedAuthor = directory ? messageAuthor(directory, entry) : null;
-  const speaker: ChannelMessage["author"] = {
-    kind: entry.author.kind,
-    id: entry.author.id,
-    name: resolvedAuthor?.name || entry.author.name,
-  };
-  const card = entry.author.kind === "agent" && !entry.deletedAt ? chatCardOf(entry.message.text) : null;
-  const condensedOriginal = entry.deletedAt ? undefined : (condensedOriginalText(entry) ?? undefined);
-  const channelReactions = directory
-    ? reactionViews(directory, entry.reactions)
-    : (entry.reactions ?? []).map((reaction) => ({
-        emoji: reaction.emoji,
-        count: reaction.actors.length,
-        reacted: false,
-        actors: reaction.actors.map((actor) => actor.id),
-      }));
-  const agentNote = note
-    ? {
-        from: speaker.name,
-        to: note.to.map((id) => (directory ? memberById(directory, id).name : id)),
-        summary: note.summary,
-        expandable: note.expandable,
-      }
-    : undefined;
+  projectedChannelMessages.set(entry, { directory, memberId, note, message: projected });
+  return projected;
+}
 
-  return {
-    id: entry.id,
-    kind: "message",
-    author: self ? "user" : "agent",
-    speaker,
-    superseded: entry.superseded,
-    ...(card ? { cardId: card.cardId } : {}),
-    body: entry.deletedAt ? "" : card ? card.text : entry.message.text,
-    streaming: entry.message.status === "streaming",
-    status: entry.message.status,
-    replyToMessageId: entry.message.replyToMessageId,
-    attachments: entry.deletedAt ? undefined : entry.message.attachments,
-    ...(entry.message.voiceRecording && !entry.deletedAt ? { voiceRecording: entry.message.voiceRecording } : {}),
-    ...visualReply(entry.message),
-    imageGeneration: entry.deletedAt ? undefined : entry.message.imageGeneration,
-    createdAt: entry.message.createdAt,
-    ...(channelReactions.length > 0 ? { channelReactions } : {}),
-    ...(entry.threadSummary?.replyCount
-      ? { thread: { replyCount: entry.threadSummary.replyCount, lastReplyAt: entry.threadSummary.lastReplyAt } }
-      : {}),
-    ...(condensedOriginal ? { condensedOriginal } : {}),
-    ...(agentNote ? { agentNote } : {}),
-    ...(entry.editedAt ? { editedAt: entry.editedAt } : {}),
-    ...(entry.deletedAt ? { deletedAt: entry.deletedAt } : {}),
-    ...(entry.pinned
-      ? {
-          pinned: entry.pinned,
-          ...(directory ? { pinnedByName: memberById(directory, entry.pinned.by.id).name } : {}),
-        }
-      : {}),
-    ...(entry.alsoInChannel ? { alsoInChannel: true } : {}),
-    ...(entry.threadRootId ? { threadRootId: entry.threadRootId } : {}),
-    ...(entry.externalAuthor ? { externalAuthor: entry.externalAuthor } : {}),
-    isOwn: self,
-    hasStepsCandidate: entry.author.kind === "agent" && !entry.deletedAt && !note,
+function progressFoldRow(
+  key: string,
+  head: ChatBubbleMessage,
+  progress: readonly ChannelMessage[],
+): Extract<ChatMessage, { kind: "progress-fold" }> {
+  const cached = projectedProgressFolds.get(head);
+  if (
+    cached &&
+    cached.key === key &&
+    cached.progress.length === progress.length &&
+    cached.progress.every((item, index) => item === progress[index])
+  ) {
+    return cached.row;
+  }
+  const row: Extract<ChatMessage, { kind: "progress-fold" }> = {
+    id: key,
+    kind: "progress-fold",
+    head,
+    entries: progress.map((item) => ({
+      id: item.id,
+      text: item.message.text,
+      createdAt: item.message.createdAt,
+    })),
   };
+  projectedProgressFolds.set(head, { key, progress, row });
+  return row;
 }
 
 function sameProgressGroup(previous: ChannelMessage | undefined, current: ChannelMessage): boolean {
@@ -822,6 +950,7 @@ export function projectChannelMessages(
   options?: ProjectChannelMessagesOptions,
 ): ChatMessage[] {
   const directory = options?.directory;
+  const indexed = directory ? indexChannelDirectory(directory) : undefined;
   const deduped = withoutRestatedResults(messages, options?.membersAnswer ?? true);
   const latestRuns = latestRoutineRunMessages(deduped.map((entry) => entry.message));
   const visible = deduped.filter((entry) => {
@@ -849,7 +978,7 @@ export function projectChannelMessages(
 
   const tasksById = new Map((options?.tasks ?? []).map((task) => [task.id, task]));
   const agents = directory?.agents ?? [];
-  const people = directory ? peopleNames(directory) : [];
+  const people = indexed?.peopleList ?? [];
 
   const rows: ChannelProjectionRow[] = visible.map((entry, index) => {
     const note = agentNoteOf(entry, agents, tasksById, people);
@@ -871,21 +1000,10 @@ export function projectChannelMessages(
       entry.author.kind === "member" &&
       !entry.externalAuthor &&
       (directory ? directory.isReader(entry.author.id) : entry.author.id === memberId);
-    const projected = projectChannelMessage(entry, self, latestRuns, directory, row.note);
+    const projected = projectChannelMessage(entry, memberId, self, latestRuns, indexed, row.note);
     if (!projected) return [];
     if (row.progress?.length && projected.kind === "message") {
-      return [
-        {
-          id: row.key,
-          kind: "progress-fold",
-          head: projected,
-          entries: row.progress.map((item) => ({
-            id: item.id,
-            text: item.message.text,
-            createdAt: item.message.createdAt,
-          })),
-        },
-      ];
+      return [progressFoldRow(row.key, projected, row.progress)];
     }
     return [projected];
   });

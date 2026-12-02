@@ -14,6 +14,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
 };
 
 let folderCleared = false;
+let mediaWriteSequence = 0;
 
 /**
  * The folder of downloaded files. A file stays on this phone only for the launch that showed it:
@@ -48,6 +49,30 @@ export function mediaFile(serverId: string, attachment: AttachmentSummary) {
   return new File(mediaFolder(), segment(serverId), segment(attachment.id), name);
 }
 
+/** Writes a Base64 attachment payload asynchronously via a temporary file and atomic move. */
+export async function writeMediaFileAsync(
+  serverId: string,
+  attachment: AttachmentSummary,
+  base64: string,
+): Promise<string> {
+  const file = mediaFile(serverId, attachment);
+  if (file.exists && file.size === attachment.size) return file.uri;
+  file.parentDirectory.create({ intermediates: true, idempotent: true });
+  const temporary = new File(file.parentDirectory, `${file.name}.${++mediaWriteSequence}.tmp`);
+  try {
+    await temporary.write(base64, { encoding: "base64" });
+    await temporary.move(file, { overwrite: true });
+    return file.uri;
+  } catch (error) {
+    try {
+      if (temporary.exists) temporary.delete();
+    } catch {
+      // Ignore cleanup errors for a failed write.
+    }
+    throw error;
+  }
+}
+
 /**
  * A host file as a local file. A file from an earlier download is used again when it is whole.
  * `enabled` is false while the card passes in a fast fling, or until the user asks for the file.
@@ -61,9 +86,7 @@ export function useMediaFile(serverId: string, attachment: AttachmentSummary, en
       const file = mediaFile(serverId, attachment);
       if (file.exists && file.size === attachment.size) return file.uri;
       const data = await downloadAttachment(serverId, attachment.id);
-      file.parentDirectory.create({ intermediates: true, idempotent: true });
-      file.writeSync(data.base64, { encoding: "base64" });
-      return file.uri;
+      return writeMediaFileAsync(serverId, attachment, data.base64);
     },
     retry: false,
     staleTime: Infinity,

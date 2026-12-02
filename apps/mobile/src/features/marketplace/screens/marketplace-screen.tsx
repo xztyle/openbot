@@ -47,7 +47,8 @@ export function MarketplaceScreen() {
   const [query, setQuery] = useState("");
   const [focused, setFocused] = useState(false);
   const catalog = useMarketplaceCatalog({ query, filter });
-  const installed = useMarketplaceInstalled(serverId);
+  const includeSkills = filter.kind === "skill" || (filter.installed && filter.kind === null);
+  const installed = useMarketplaceInstalled(serverId, { includeSkills });
   const title = t("mobile.app.route.marketplace");
   const listing = (item: MarketplaceListing) => {
     // The name goes along, so the sheet has its title before the listing loads.

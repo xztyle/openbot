@@ -14,11 +14,12 @@ import MessageCircle from "lucide-react-native/icons/message-circle";
 import Paperclip from "lucide-react-native/icons/paperclip";
 import X from "lucide-react-native/icons/x";
 import { useEffect, useRef, useState } from "react";
-import { Modal, Pressable, ScrollView, View, type ViewStyle } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, View, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { ChatLinkPressable } from "@/features/agents/components/chat-link-pressable";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { shareLocalAttachment } from "@/features/chat/components/attachment-preview";
 import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
 import type { ChatMessage, ExchangeGroup, ExchangeMarker } from "@/features/chat/model/chat-messages";
 import { type MobileAgent, useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
@@ -34,6 +35,7 @@ interface MarkerContext {
   agentsById: ReadonlyMap<string, MobileAgent>;
   muted: ViewStyle["backgroundColor"];
   serverId?: string;
+  onOpenDetail?: (message: ExchangeMarker) => void;
 }
 
 /**
@@ -65,12 +67,12 @@ export function ChatExchangeMarker({
   agentsById,
   muted,
   serverId,
+  onOpenDetail,
 }: MarkerContext & { message: ExchangeMarker | RoutingMarker }) {
   const { t, format } = useText();
   const [foreground, border] = useThemeColor(["foreground", "border"]);
   const workspace = useMobileWorkspaceReader();
   const [open, setOpen] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
 
   const label =
     message.kind === "channel-routing"
@@ -129,24 +131,14 @@ export function ChatExchangeMarker({
         forkHost={forkHost}
         primaryParticipant={primaryParticipant}
         format={format}
-        onExpand={() => {
-          void haptics.selection();
-          setModalOpen(true);
-        }}
-      />
-    ) : null;
-
-  const detailModal =
-    message.kind === "exchange" && modalOpen ? (
-      <ExchangeDetailModal
-        message={message}
-        label={label}
-        agents={agents}
-        agentsById={agentsById}
-        counterparts={resolvedParticipants}
-        serverId={resolvedServerId}
-        forkHost={forkHost}
-        onClose={() => setModalOpen(false)}
+        onExpand={
+          onOpenDetail
+            ? () => {
+                void haptics.selection();
+                onOpenDetail(message);
+              }
+            : undefined
+        }
       />
     ) : null;
 
@@ -170,7 +162,6 @@ export function ChatExchangeMarker({
         </View>
         {open ? <View className="flex-row flex-wrap items-center justify-center gap-2">{badges}</View> : null}
         {previewCard}
-        {detailModal}
       </View>
     );
   }
@@ -204,7 +195,6 @@ export function ChatExchangeMarker({
           {badges}
         </View>
         {previewCard}
-        {detailModal}
       </View>
     );
   }
@@ -229,6 +219,7 @@ export function ChatExchangeGroup({
   agentsById,
   muted,
   serverId,
+  onOpenDetail,
 }: MarkerContext & { group: ExchangeGroup }) {
   const { t } = useText();
   const [open, setOpen] = useState(false);
@@ -266,6 +257,7 @@ export function ChatExchangeGroup({
               agentsById={agentsById}
               muted={muted}
               serverId={serverId}
+              onOpenDetail={onOpenDetail}
             />
           ))
         : null}
@@ -294,11 +286,13 @@ function ExchangePreviewCard({
   forkHost: boolean;
   primaryParticipant: MobileAgent | undefined;
   format: ReturnType<typeof useText>["format"];
-  onExpand: () => void;
+  onExpand?: () => void;
 }) {
   const { t } = useText();
   const preview = truncatedPreview(message.body);
-  const attachmentCount = message.attachments?.length ?? 0;
+  const attachments = message.attachments ?? [];
+  const attachmentCount = attachments.length;
+  const hasDetail = Boolean(preview.text) || attachmentCount > 0;
   const timestamp = message.createdAt
     ? format.date(new Date(message.createdAt), { dateStyle: "medium", timeStyle: "short" })
     : null;
@@ -327,12 +321,7 @@ function ExchangePreviewCard({
       ) : null}
 
       {preview.text ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("workspace.message.showMore")}
-          onPress={onExpand}
-          style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}
-        >
+        <View>
           <ChatMarkdown
             body={preview.text}
             color={foreground}
@@ -344,11 +333,22 @@ function ExchangePreviewCard({
             serverId={serverId}
             agentId={message.exchange.senderAgentId}
           />
-        </Pressable>
+        </View>
+      ) : attachmentCount > 0 ? (
+        <View className="gap-1">
+          {attachments.slice(0, 3).map((attachment) => (
+            <View key={attachment.id} className="flex-row items-center gap-1.5">
+              <Paperclip size={13} color={String(muted)} strokeWidth={2} />
+              <Typography.Paragraph type="body-sm" numberOfLines={1} className="min-w-0 flex-1 text-foreground">
+                {attachment.name}
+              </Typography.Paragraph>
+            </View>
+          ))}
+        </View>
       ) : null}
 
       <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
-        {preview.text ? (
+        {hasDetail && onExpand ? (
           <Button size="sm" variant="tertiary" onPress={onExpand}>
             <Maximize2 size={13} color={String(foreground)} strokeWidth={2} />
             <Button.Label>{t("workspace.message.showMore")}</Button.Label>
@@ -389,30 +389,30 @@ function ExchangePreviewCard({
   );
 }
 
-function ExchangeDetailModal({
+/**
+ * Full-screen detail modal for one inter-agent exchange message. Hoisted to `ChatMessageList` so
+ * scrolling, windowing, or collapsing the originating row never unmounts an open modal.
+ */
+export function ExchangeDetailModal({
   message,
-  label,
   agents,
   agentsById,
-  counterparts,
   serverId,
-  forkHost,
   onClose,
 }: {
   message: ExchangeMarker;
-  label: string;
   agents: MobileAgent[];
   agentsById: ReadonlyMap<string, MobileAgent>;
-  counterparts: MobileAgent[];
   serverId: string | undefined;
-  forkHost: boolean;
   onClose: () => void;
 }) {
-  const { t, format } = useText();
+  const { t, format, errorMessage } = useText();
   const insets = useSafeAreaInsets();
+  const workspace = useMobileWorkspaceReader();
   const [foreground, muted, border, background] = useThemeColor(["foreground", "muted", "border", "background"]);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openingAttachmentsRef = useRef(new Set<string>());
   useEffect(
     () => () => {
       if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -420,9 +420,19 @@ function ExchangeDetailModal({
     [],
   );
 
+  const label = exchangeLabel(message.exchange, t);
+  const counterpartIds = exchangeAgentIds(message.exchange);
+  const counterparts = counterpartIds.flatMap((id) => {
+    const agent = agentsById.get(id);
+    return agent ? [agent] : [];
+  });
+  const resolvedServerId = serverId ?? counterparts[0]?.serverId;
+  const forkHost = resolvedServerId ? workspace().isForkHost(resolvedServerId) : false;
+
   const sender = agentsById.get(message.exchange.senderAgentId);
   const recipients = message.exchange.recipientAgentIds.map((id) => agentsById.get(id));
-  const attachmentCount = message.attachments?.length ?? 0;
+  const attachments = message.attachments ?? [];
+  const attachmentCount = attachments.length;
   const timestamp = message.createdAt
     ? format.date(new Date(message.createdAt), { dateStyle: "medium", timeStyle: "short" })
     : null;
@@ -443,9 +453,38 @@ function ExchangeDetailModal({
       });
   };
 
+  const handleOpenAttachment = (attachmentId: string) => {
+    if (!resolvedServerId || openingAttachmentsRef.current.has(attachmentId)) return;
+    openingAttachmentsRef.current.add(attachmentId);
+    void haptics.selection();
+    void (async () => {
+      try {
+        const downloaded = await workspace().downloadAttachment(resolvedServerId, attachmentId);
+        await shareLocalAttachment(downloaded);
+      } catch (error: unknown) {
+        void haptics.notification("error");
+        showFailureAlert(
+          error,
+          "turn",
+          t("mobile.chat.attachment.openFailed"),
+          errorMessage(error, t("mobile.chat.tryAgain")),
+        );
+      } finally {
+        openingAttachmentsRef.current.delete(attachmentId);
+      }
+    })();
+  };
+
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1" style={{ backgroundColor: background, paddingBottom: Math.max(insets.bottom, 16) }}>
+      <View
+        className="flex-1"
+        style={{
+          backgroundColor: background,
+          paddingTop: Platform.OS === "android" ? insets.top : 0,
+          paddingBottom: Math.max(insets.bottom, 16),
+        }}
+      >
         <View
           className="flex-row items-center justify-between gap-3 border-b px-4 py-3"
           style={{ borderBottomColor: border }}
@@ -531,17 +570,56 @@ function ExchangeDetailModal({
               selectable
               animationEnabled={false}
               agents={agents}
-              serverId={serverId}
+              serverId={resolvedServerId}
               agentId={message.exchange.senderAgentId}
             />
-          ) : (
+          ) : null}
+
+          {attachmentCount > 0 ? (
+            <View className="gap-2">
+              {attachments.map((attachment) =>
+                resolvedServerId ? (
+                  <Pressable
+                    key={attachment.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("mobile.chat.attachment.openOrSave", { name: attachment.name })}
+                    onPress={() => handleOpenAttachment(attachment.id)}
+                    className="flex-row items-center gap-2.5 rounded-2xl border bg-control/35 px-3 py-2.5"
+                    style={({ pressed }) => ({
+                      borderColor: border,
+                      borderCurve: "continuous",
+                      opacity: pressed ? 0.65 : 1,
+                    })}
+                  >
+                    <Paperclip size={15} color={String(muted)} strokeWidth={2} />
+                    <Typography.Paragraph type="body-sm" numberOfLines={1} className="min-w-0 flex-1 text-foreground">
+                      {attachment.name}
+                    </Typography.Paragraph>
+                  </Pressable>
+                ) : (
+                  <View
+                    key={attachment.id}
+                    className="flex-row items-center gap-2.5 rounded-2xl border bg-control/35 px-3 py-2.5"
+                    style={{ borderColor: border, borderCurve: "continuous" }}
+                  >
+                    <Paperclip size={15} color={String(muted)} strokeWidth={2} />
+                    <Typography.Paragraph type="body-sm" numberOfLines={1} className="min-w-0 flex-1 text-foreground">
+                      {attachment.name}
+                    </Typography.Paragraph>
+                  </View>
+                ),
+              )}
+            </View>
+          ) : null}
+
+          {!bodyText && attachmentCount === 0 ? (
             <Typography.Paragraph type="body-sm" className="text-muted">
               {t("mobile.chat.reply.unavailable")}
             </Typography.Paragraph>
-          )}
+          ) : null}
         </ScrollView>
 
-        {counterparts.length > 0 || (forkHost && serverId) ? (
+        {counterparts.length > 0 || (forkHost && resolvedServerId) ? (
           <View className="flex-row flex-wrap items-center gap-2 border-t px-4 pt-3" style={{ borderTopColor: border }}>
             {counterparts.map((agent) => (
               <Button
@@ -563,7 +641,7 @@ function ExchangeDetailModal({
                 </Button.Label>
               </Button>
             ))}
-            {forkHost && serverId ? (
+            {forkHost && resolvedServerId ? (
               <Button
                 size="sm"
                 variant="ghost"
@@ -572,7 +650,9 @@ function ExchangeDetailModal({
                   onClose();
                   router.push({
                     pathname: "/business/between-agents",
-                    params: counterparts[0] ? { serverId, agentId: counterparts[0].id } : { serverId },
+                    params: counterparts[0]
+                      ? { serverId: resolvedServerId, agentId: counterparts[0].id }
+                      : { serverId: resolvedServerId },
                   });
                 }}
               >

@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
+import { useScreenFocusedWhile } from "@/shared/lib/use-screen-focused-while";
 
 interface ChatSubagentsCardProps {
   subagents: readonly ConversationSubagent[];
@@ -64,16 +65,19 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
   const { t } = useText();
   const [mutedColor, successColor, dangerColor, borderColor] = useThemeColor(["muted", "success", "danger", "border"]);
   const runningCount = subagents.filter((item) => item.status === "running").length;
-  const [open, setOpen] = useState(runningCount > 0);
+  const hasRunning = runningCount > 0;
+  const [open, setOpen] = useState(hasRunning);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [now, setNow] = useState(() => Date.now());
+  const timerActive = open && hasRunning;
+  const focused = useScreenFocusedWhile(timerActive);
 
   useEffect(() => {
-    if (runningCount === 0) return;
+    if (!timerActive || !focused) return;
     setNow(Date.now());
     const interval = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(interval);
-  }, [runningCount]);
+  }, [timerActive, focused]);
 
   if (subagents.length === 0) {
     if (!fallbackText.trim()) return null;

@@ -2,6 +2,7 @@ import { BlurTargetView, BlurView } from "expo-blur";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { StyleSheet, type ViewInstance } from "react-native";
 import Animated, {
+  cancelAnimation,
   Easing,
   ReduceMotion,
   useAnimatedStyle,
@@ -38,15 +39,27 @@ export function BlurReveal<T>({
   const reduceMotion = useReducedMotion();
   const progress = useSharedValue(0);
   const visible = value !== null;
+  const displayed = value ?? retained;
+  const hasContent = displayed !== null;
+  const [blurMounted, setBlurMounted] = useState(!reduceMotion && visible);
 
   useEffect(() => {
     if (value !== null) setRetained(value);
   }, [value]);
 
   useEffect(() => {
+    if (!hasContent) {
+      cancelAnimation(progress);
+      progress.set(0);
+      setBlurMounted(false);
+      return;
+    }
     let cancelled = false;
-    const clearRetained = () => {
-      if (!cancelled) setRetained(null);
+    if (!reduceMotion) setBlurMounted(true);
+    const finishTransition = () => {
+      if (cancelled) return;
+      setBlurMounted(false);
+      if (!visible && collapseOnHide) setRetained(null);
     };
     progress.set(
       withDelay(
@@ -59,7 +72,7 @@ export function BlurReveal<T>({
             reduceMotion: ReduceMotion.System,
           },
           (finished) => {
-            if (finished && !visible && collapseOnHide) scheduleOnRN(clearRetained);
+            if (finished) scheduleOnRN(finishTransition);
           },
         ),
         ReduceMotion.System,
@@ -67,8 +80,9 @@ export function BlurReveal<T>({
     );
     return () => {
       cancelled = true;
+      cancelAnimation(progress);
     };
-  }, [collapseOnHide, enterDelay, enterDuration, exitDuration, progress, visible]);
+  }, [collapseOnHide, enterDelay, enterDuration, exitDuration, hasContent, progress, reduceMotion, visible]);
 
   const contentStyle = useAnimatedStyle(() => ({
     opacity: progress.get(),
@@ -77,7 +91,6 @@ export function BlurReveal<T>({
   const blurStyle = useAnimatedStyle(() => ({
     opacity: reduceMotion ? 0 : 1 - progress.get(),
   }));
-  const displayed = value ?? retained;
   if (displayed === null) return null;
 
   return (
@@ -88,7 +101,7 @@ export function BlurReveal<T>({
       style={contentStyle}
     >
       <BlurTargetView ref={target}>{children(displayed)}</BlurTargetView>
-      {!reduceMotion ? (
+      {!reduceMotion && blurMounted ? (
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, blurStyle]}>
           <BlurView
             blurTarget={target}

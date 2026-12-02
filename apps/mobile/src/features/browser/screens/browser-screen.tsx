@@ -7,7 +7,7 @@ import type { BrowserViewContextMenu, BrowserViewInput } from "@openbot/contract
 import { hostBrowserControlCalls } from "@openbot/team-client/host-feature-clients";
 import * as Clipboard from "expo-clipboard";
 import { GlassView } from "expo-glass-effect";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
@@ -48,7 +48,7 @@ import {
 import {
   useMobileWorkspace,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgent, MobileBrowserViewSupport } from "@/features/workspace/model/workspace-types";
 import { type MenuAction, type MenuComponentRef, MenuView } from "@/shared/components/menu-view";
@@ -72,9 +72,24 @@ const CONTROL_SIZE = 48;
 const CONTROL_OFFSET = 8;
 /** A paste on a host without the clipboard capability goes as keystrokes, so it is kept short. */
 const TYPED_PASTE_MAX_LENGTH = 2_000;
-/** The hidden field is emptied past this length, so its text never grows with a long session. */
+/** The hidden field resets after a brief pause past this length so its text never grows unbounded. */
 const KEYBOARD_FIELD_MAX_LENGTH = 256;
+/** Hard cap when the user types continuously past `KEYBOARD_FIELD_MAX_LENGTH` without pausing. */
+const KEYBOARD_FIELD_HARD_MAX_LENGTH = KEYBOARD_FIELD_MAX_LENGTH * 2;
+/** Pause after typing past the soft limit before resetting the hidden keyboard buffer. */
+const KEYBOARD_RESET_IDLE_MS = 400;
+/** Zero-width sentinel so Android IME Backspace on an empty field always triggers `onChangeText`. */
+const KEYBOARD_SENTINEL = "\u200B";
 const NOTICE_MS = 2_200;
+
+function stripKeyboardSentinel(value: string): string {
+  return value.startsWith(KEYBOARD_SENTINEL) ? value.slice(KEYBOARD_SENTINEL.length) : value;
+}
+
+function keyboardBufferInputs(before: string, after: string): BrowserViewInput[] {
+  if (before === KEYBOARD_SENTINEL && after === "") return namedKeyInputs("Backspace");
+  return textChangeInputs(stripKeyboardSentinel(before), stripKeyboardSentinel(after));
+}
 /** A new tab opens this page, as on the desktop. */
 const NEW_TAB_URL = "https://www.google.com";
 /** The fade of a control that hides in place, as in `ChatGlassButton`. */
@@ -113,15 +128,13 @@ export function BrowserScreen() {
     agents.find((candidate) => candidate.id === id && (!serverId || candidate.serverId === serverId));
   const agent = onServer(selectedId) ?? null;
   const choices = (agentIds?.split(",") ?? []).flatMap((id) => onServer(id) ?? []);
-  // Reconnect mounts the view again, with a new session, the same pointer mode and the same tab.
-  const [attempt, setAttempt] = useState(0);
   const [chosenTabId, setChosenTabId] = useState(tabId);
   return (
     <>
       {agent ? (
         <BrowserView
           // Another agent has its own tabs and its own live view.
-          key={`${agent.id}:${attempt}`}
+          key={agent.id}
           agent={agent}
           choices={choices.length > 1 ? choices : []}
           onChooseAgent={(id) => {
@@ -130,7 +143,6 @@ export function BrowserScreen() {
           }}
           preferredTabId={chosenTabId}
           onChooseTab={setChosenTabId}
-          onReconnect={() => setAttempt((value) => value + 1)}
         />
       ) : (
         <View className="flex-1 bg-background" />
@@ -145,7 +157,6 @@ function BrowserView({
   onChooseAgent,
   preferredTabId,
   onChooseTab,
-  onReconnect,
 }: {
   agent: MobileAgent;
   /** The agents of a channel whose browser the person can switch to. Empty for one agent. */
@@ -154,7 +165,6 @@ function BrowserView({
   /** The tab to show when it is the agent's, such as the tab of a takeover or the tab the user chose. */
   preferredTabId?: string;
   onChooseTab: (tabId: string | undefined) => void;
-  onReconnect: () => void;
 }) {
   const { t, sourceText, format, errorMessage } = useText();
   const insets = useSafeAreaInsets();
@@ -165,15 +175,18 @@ function BrowserView({
   const appearance = isDarkTheme(theme) ? "dark" : "light";
   const iconColor = String(foreground);
   const accentColor = String(accent);
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const { servers, browserViewSupport, respondToBrowserTakeover, controlBrowserTab, conversationStore } =
     useMobileWorkspace();
   const server = servers.find((candidate) => candidate.id === agent.serverId);
   const online = server?.state === "online";
   const support = online ? browserViewSupport(agent.serverId) : NO_SUPPORT;
-  const supportsUserControl = online && read().hasServerCapability(agent.serverId, BROWSER_USER_CONTROL_CAPABILITY);
-  const supportsPageState = online && read().hasServerCapability(agent.serverId, BROWSER_PAGE_STATE_CAPABILITY);
+  const supportsUserControl = useMobileWorkspaceSelector(
+    (current) => online && current.hasServerCapability(agent.serverId, BROWSER_USER_CONTROL_CAPABILITY),
+  );
+  const supportsPageState = useMobileWorkspaceSelector(
+    (current) => online && current.hasServerCapability(agent.serverId, BROWSER_PAGE_STATE_CAPABILITY),
+  );
   const browserControlCalls = useMemo(
     () => hostBrowserControlCalls(() => actions.teamApi(agent.serverId)),
     [actions, agent.serverId],
@@ -185,6 +198,7 @@ function BrowserView({
   const tab = useAgentBrowserTab(agent.serverId, agent.id, preferredTabId, threadId);
   // The view stays open under the help sheet, and closes while the app is in the background.
   const appForeground = useAppForeground();
+  const screenFocused = useIsFocused();
   // The menu needs the clipboard and the input, which need the view: it is read when a menu comes.
   const contextMenu = useRef<(menu: BrowserViewContextMenu) => void>(() => undefined);
   const live = useBrowserLiveView(
@@ -196,7 +210,10 @@ function BrowserView({
   const [mode, setMode] = useState<LiveViewMode>(rememberedMode);
   const stage = useRef<BrowserLiveStageHandle>(null);
   const keyboardField = useRef<TextInputInstance>(null);
-  const typed = useRef("");
+  const [keyboardText, setKeyboardText] = useState(KEYBOARD_SENTINEL);
+  const typed = useRef(KEYBOARD_SENTINEL);
+  const pendingClearFrom = useRef<string | null>(null);
+  const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [keyboardShown, setKeyboardShown] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [openingTab, setOpeningTab] = useState(false);
@@ -216,10 +233,11 @@ function BrowserView({
   const [heldTabIds, setHeldTabIds] = useState<string[]>([]);
   const [pageStates, setPageStates] = useState<BrowserPageState[]>([]);
   const [controlBusy, setControlBusy] = useState(false);
+  const [handBackBusy, setHandBackBusy] = useState(false);
   const [pageLoading, setPageLoading] = useState(false);
 
   const syncControlAndPageState = useCallback(async () => {
-    if (!online || !tab) return;
+    if (!online || !tab || !appForeground || !screenFocused) return;
     const tasks: Promise<void>[] = [];
     if (supportsUserControl) {
       tasks.push(
@@ -238,12 +256,12 @@ function BrowserView({
       );
     }
     if (tasks.length > 0) await Promise.all(tasks);
-  }, [browserControlCalls, online, supportsPageState, supportsUserControl, tab]);
+  }, [appForeground, browserControlCalls, online, screenFocused, supportsPageState, supportsUserControl, tab]);
 
+  const activeTabId = tab?.id ?? null;
   useEffect(() => {
-    setPageLoading(false);
-    void syncControlAndPageState();
-  }, [syncControlAndPageState]);
+    if (activeTabId !== null) setPageLoading(false);
+  }, [activeTabId]);
 
   useEffect(() => {
     if (!pageLoading) return;
@@ -251,9 +269,10 @@ function BrowserView({
     return () => clearTimeout(timer);
   }, [pageLoading]);
 
-  useForegroundPoll({
-    enabled: Boolean(online && tab && (supportsUserControl || supportsPageState)),
+  const controlPoll = useForegroundPoll({
+    enabled: Boolean(online && tab && appForeground && screenFocused && (supportsUserControl || supportsPageState)),
     intervalMs: 3_000,
+    key: tab ? `${agent.serverId}:${tab.id}` : undefined,
     tag: "browser-control",
     run: syncControlAndPageState,
   });
@@ -261,13 +280,42 @@ function BrowserView({
   const isHoldingControl = Boolean(tab && heldTabIds.includes(tab.id));
   const currentPageState = tab ? (pageStates.find((candidate) => candidate.tabId === tab.id) ?? null) : null;
 
-  // The connection came back: a view that ended with it opens again.
-  const wasOnline = useRef(online);
+  // Restore the zero-width sentinel after empty-field Backspace so Android IME Backspace fires again.
   useEffect(() => {
-    const reconnected = online && !wasOnline.current;
-    wasOnline.current = online;
-    if (reconnected && (live.status.kind === "ended" || live.status.kind === "offline")) onReconnect();
-  }, [online, live.status.kind, onReconnect]);
+    if (keyboardText !== "") return;
+    typed.current = KEYBOARD_SENTINEL;
+    setKeyboardText(KEYBOARD_SENTINEL);
+  }, [keyboardText]);
+
+  useEffect(
+    () => () => {
+      if (clearTimer.current !== null) {
+        clearTimeout(clearTimer.current);
+        clearTimer.current = null;
+      }
+    },
+    [],
+  );
+
+  const resetKeyboardBuffer = useCallback(() => {
+    if (clearTimer.current !== null) {
+      clearTimeout(clearTimer.current);
+      clearTimer.current = null;
+    }
+    pendingClearFrom.current = typed.current;
+    typed.current = KEYBOARD_SENTINEL;
+    setKeyboardText(KEYBOARD_SENTINEL);
+  }, []);
+
+  const clearKeyboardSession = useCallback(() => {
+    if (clearTimer.current !== null) {
+      clearTimeout(clearTimer.current);
+      clearTimer.current = null;
+    }
+    pendingClearFrom.current = null;
+    typed.current = KEYBOARD_SENTINEL;
+    setKeyboardText(KEYBOARD_SENTINEL);
+  }, []);
 
   // The phone keyboard types on a tab. When the last tab closes, it closes too.
   useEffect(() => {
@@ -344,7 +392,7 @@ function BrowserView({
     void haptics.impact("soft");
     setPageLoading(true);
     void controlBrowserTab(agent.serverId, { type: "navigate", tabId: tab.id, direction })
-      .then(() => syncControlAndPageState())
+      .then(() => controlPoll.trigger())
       .catch(() => {
         setPageLoading(false);
         fail(t("mobile.browser.notice.navigateFailed"));
@@ -356,7 +404,7 @@ function BrowserView({
     void haptics.impact("soft");
     setPageLoading(true);
     void controlBrowserTab(agent.serverId, { type: "reload", tabId: tab.id })
-      .then(() => syncControlAndPageState())
+      .then(() => controlPoll.trigger())
       .catch(() => {
         setPageLoading(false);
         fail(t("mobile.browser.notice.navigateFailed"));
@@ -492,7 +540,8 @@ function BrowserView({
   }, [pageMenu]);
 
   const handBack = async () => {
-    if (!takeover) return;
+    if (!takeover || handBackBusy) return;
+    setHandBackBusy(true);
     try {
       await respondToBrowserTakeover(agent.serverId, { requestId: takeover.requestId, decision: "complete" });
       void haptics.notification("success");
@@ -500,6 +549,8 @@ function BrowserView({
     } catch {
       void haptics.notification("error");
       setNotice(t("mobile.browser.notice.handBackFailed"));
+    } finally {
+      setHandBackBusy(false);
     }
   };
 
@@ -626,7 +677,7 @@ function BrowserView({
                   variant="secondary"
                   onPress={() => {
                     void haptics.impact("soft");
-                    onReconnect();
+                    live.reconnect();
                   }}
                 >
                   <Button.Label>{t("mobile.browser.reconnect")}</Button.Label>
@@ -893,37 +944,55 @@ function BrowserView({
         </MenuView>
       </View>
 
-      {showControls && supportsUserControl && !takeover ? (
+      {takeover || (showControls && supportsUserControl) ? (
         <View
           pointerEvents="box-none"
           className="absolute inset-x-0 z-20 items-center"
           style={{ top: insets.top + CONTROL_OFFSET + CONTROL_SIZE + 8 }}
         >
-          <ChatGlassButton
-            accessibilityLabel={t(
-              isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver",
-            )}
-            className="h-10 items-center justify-center px-4"
-            fallbackBackground={fieldBackground}
-            liquidGlassAvailable={liquidGlass}
-            disabled={controlBusy}
-            onPress={() => void toggleUserControl()}
-          >
-            <View className="flex-row items-center gap-2">
-              {isHoldingControl ? (
+          {takeover ? (
+            <ChatGlassButton
+              accessibilityLabel={t("mobile.chat.browserSecret.done")}
+              className="h-10 items-center justify-center px-4"
+              fallbackBackground={fieldBackground}
+              liquidGlassAvailable={liquidGlass}
+              disabled={handBackBusy}
+              onPress={() => void handBack()}
+            >
+              <View className="flex-row items-center gap-2">
                 <Check color={accentColor} size={16} strokeWidth={2.2} />
-              ) : (
-                <Hand color={iconColor} size={16} strokeWidth={2} />
+                <Typography.Paragraph weight="semibold" type="body-sm" className="text-accent">
+                  {t("mobile.chat.browserSecret.done")}
+                </Typography.Paragraph>
+              </View>
+            </ChatGlassButton>
+          ) : (
+            <ChatGlassButton
+              accessibilityLabel={t(
+                isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver",
               )}
-              <Typography.Paragraph
-                weight="semibold"
-                type="body-sm"
-                className={isHoldingControl ? "text-accent" : "text-foreground"}
-              >
-                {t(isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver")}
-              </Typography.Paragraph>
-            </View>
-          </ChatGlassButton>
+              className="h-10 items-center justify-center px-4"
+              fallbackBackground={fieldBackground}
+              liquidGlassAvailable={liquidGlass}
+              disabled={controlBusy}
+              onPress={() => void toggleUserControl()}
+            >
+              <View className="flex-row items-center gap-2">
+                {isHoldingControl ? (
+                  <Check color={accentColor} size={16} strokeWidth={2.2} />
+                ) : (
+                  <Hand color={iconColor} size={16} strokeWidth={2} />
+                )}
+                <Typography.Paragraph
+                  weight="semibold"
+                  type="body-sm"
+                  className={isHoldingControl ? "text-accent" : "text-foreground"}
+                >
+                  {t(isHoldingControl ? "mobile.chat.browserSecret.done" : "mobile.chat.browserSecret.takeOver")}
+                </Typography.Paragraph>
+              </View>
+            </ChatGlassButton>
+          )}
         </View>
       ) : null}
 
@@ -942,19 +1011,51 @@ function BrowserView({
         smartInsertDelete={false}
         spellCheck={false}
         textContentType="none"
+        value={keyboardText}
         style={{ position: "absolute", left: -100, top: 0, width: 1, height: 1, opacity: 0 }}
-        onFocus={() => setKeyboardShown(true)}
-        onBlur={() => setKeyboardShown(false)}
+        onFocus={() => {
+          clearKeyboardSession();
+          setKeyboardShown(true);
+        }}
+        onBlur={() => {
+          clearKeyboardSession();
+          setKeyboardShown(false);
+        }}
         onChangeText={(text) => {
-          sendKeys(textChangeInputs(typed.current, text));
+          if (clearTimer.current !== null) {
+            clearTimeout(clearTimer.current);
+            clearTimer.current = null;
+          }
+          const clearingFrom = pendingClearFrom.current;
+          if (clearingFrom !== null) {
+            const isPreClearEvent =
+              text.length >= KEYBOARD_FIELD_MAX_LENGTH / 2 &&
+              (text.startsWith(clearingFrom.slice(0, -1)) || clearingFrom.startsWith(text));
+            if (isPreClearEvent) {
+              sendKeys(keyboardBufferInputs(clearingFrom, text));
+              pendingClearFrom.current = text;
+              return;
+            }
+            pendingClearFrom.current = null;
+            if (text === KEYBOARD_SENTINEL) {
+              typed.current = KEYBOARD_SENTINEL;
+              return;
+            }
+          }
+          sendKeys(keyboardBufferInputs(typed.current, text));
           typed.current = text;
-          if (text.length > KEYBOARD_FIELD_MAX_LENGTH) {
-            keyboardField.current?.clear();
-            typed.current = "";
+          setKeyboardText(text);
+          if (text.length >= KEYBOARD_FIELD_HARD_MAX_LENGTH) {
+            resetKeyboardBuffer();
+          } else if (text.length > KEYBOARD_FIELD_MAX_LENGTH) {
+            clearTimer.current = setTimeout(() => {
+              clearTimer.current = null;
+              resetKeyboardBuffer();
+            }, KEYBOARD_RESET_IDLE_MS);
           }
         }}
         onKeyPress={(event: TextInputKeyPressEvent) => {
-          // Backspace in an empty field changes no text, so the change handler never hears it.
+          // Fallback for platforms where Backspace arrives during the brief empty-buffer frame.
           if (event.nativeEvent.key === "Backspace" && typed.current === "") sendKeys(namedKeyInputs("Backspace"));
         }}
       />

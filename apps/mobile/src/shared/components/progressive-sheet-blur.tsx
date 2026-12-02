@@ -1,20 +1,19 @@
-import MaskedView from "@react-native-masked-view/masked-view";
-import { BlurView } from "expo-blur";
+import { useThemeColor } from "heroui-native/hooks";
 import { memo, useId } from "react";
-import { type StyleProp, StyleSheet, useColorScheme, View, type ViewStyle } from "react-native";
+import { type StyleProp, StyleSheet, View, type ViewStyle } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
+import { useCSSVariable } from "uniwind";
 
-// Overlapping weak blurs approximate a radius ramp. Each layer is transparent
-// before the physical view edge, so clipping cannot leave a visible seam.
-const OUTER_BLUR_LAYER_END = 0.94;
-const BLUR_LAYER_ENDS = [OUTER_BLUR_LAYER_END, 0.8, 0.66, 0.52, 0.38, 0.24];
-// The dark system material is lighter than the dark surface, so a masked
-// surface color pulls the blurred edge back to the surface's tone.
-const DARK_SHEET_TINT_OPACITY = 0.7;
-const FADE_STOPS = Array.from({ length: 17 }, (_, index) => {
-  const progress = index / 16;
-  return { progress, opacity: 1 - progress * progress * (3 - 2 * progress) };
-});
+// Smooth cubic falloff that reaches zero before the view edge, avoiding a clipping seam
+// without stacking multiple MaskedView + BlurView compositor passes.
+const FADE_STOPS = [
+  { offset: 0, opacity: 1 },
+  { offset: 0.24, opacity: 0.85 },
+  { offset: 0.48, opacity: 0.5 },
+  { offset: 0.7, opacity: 0.19 },
+  { offset: 0.88, opacity: 0.028 },
+  { offset: 0.96, opacity: 0 },
+] as const;
 
 export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
   style,
@@ -23,32 +22,16 @@ export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
 }: {
   style: StyleProp<ViewStyle>;
   edge?: "top" | "bottom";
-  /** The color of the dark tint: a sheet, or the canvas of a full screen. */
+  /** The color of the edge fade: a sheet, or the canvas of a full screen. */
   surface?: "canvas" | "sheet";
 }) {
-  const id = useId().replaceAll(":", "");
-  const colorScheme = useColorScheme();
-
-  function fadeMask(maskId: string, end: number) {
-    return (
-      <Svg width="100%" height="100%">
-        <Defs>
-          <LinearGradient
-            id={maskId}
-            x1="0%"
-            x2="0%"
-            y1={edge === "top" ? "0%" : "100%"}
-            y2={edge === "top" ? "100%" : "0%"}
-          >
-            {FADE_STOPS.map(({ progress, opacity }) => (
-              <Stop key={progress} offset={progress * end} stopColor="#000000" stopOpacity={opacity} />
-            ))}
-          </LinearGradient>
-        </Defs>
-        <Rect width="100%" height="100%" fill={`url(#${maskId})`} />
-      </Svg>
-    );
-  }
+  const gradientId = `sheet-edge-${useId().replaceAll(":", "")}`;
+  const background = useThemeColor("background");
+  const sheetBackground = useCSSVariable("--openbot-bg-sheet");
+  const stopColor =
+    surface === "sheet" && typeof sheetBackground === "string" && sheetBackground.length > 0
+      ? sheetBackground
+      : background;
 
   return (
     <View
@@ -57,22 +40,22 @@ export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
       importantForAccessibility="no-hide-descendants"
       style={style}
     >
-      {BLUR_LAYER_ENDS.map((end, index) => {
-        const maskId = `sheet-blur-${id}-${index}`;
-        return (
-          <MaskedView key={end} style={StyleSheet.absoluteFill} maskElement={fadeMask(maskId, end)}>
-            <BlurView tint="systemUltraThinMaterial" intensity={12} style={StyleSheet.absoluteFill} />
-          </MaskedView>
-        );
-      })}
-      {colorScheme === "dark" ? (
-        <MaskedView style={StyleSheet.absoluteFill} maskElement={fadeMask(`sheet-tint-${id}`, OUTER_BLUR_LAYER_END)}>
-          <View
-            className={surface === "sheet" ? "flex-1 bg-sheet" : "flex-1 bg-background"}
-            style={{ opacity: DARK_SHEET_TINT_OPACITY }}
-          />
-        </MaskedView>
-      ) : null}
+      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
+        <Defs>
+          <LinearGradient
+            id={gradientId}
+            x1="0%"
+            x2="0%"
+            y1={edge === "top" ? "0%" : "100%"}
+            y2={edge === "top" ? "100%" : "0%"}
+          >
+            {FADE_STOPS.map(({ offset, opacity }) => (
+              <Stop key={offset} offset={offset} stopColor={stopColor} stopOpacity={opacity} />
+            ))}
+          </LinearGradient>
+        </Defs>
+        <Rect width="100%" height="100%" fill={`url(#${gradientId})`} />
+      </Svg>
     </View>
   );
 });

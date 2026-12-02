@@ -24,6 +24,8 @@ import type { ChatMessage, ChatPlanStepState } from "@/features/chat/model/chat-
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { useText } from "@/shared/lib/text";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
+import { useScreenFocusedWhile } from "@/shared/lib/use-screen-focused-while";
 import { ThinkingTextGradient } from "./thinking-text-gradient";
 
 type PlanMessage = Extract<ChatMessage, { kind: "plan" }>;
@@ -86,14 +88,17 @@ function usePlanColors(): PlanColors {
   };
 }
 
-function SpinningArc({ colors }: { colors: PlanColors }) {
+function SpinningArc({ colors, active }: { colors: PlanColors; active: boolean }) {
   const turn = useSharedValue(0);
   useEffect(() => {
+    cancelAnimation(turn);
+    if (!active) return;
+    turn.set(0);
     turn.set(
       withRepeat(withTiming(1, { duration: 900, easing: Easing.linear, reduceMotion: ReduceMotion.System }), -1, false),
     );
     return () => cancelAnimation(turn);
-  }, [turn]);
+  }, [active, turn]);
   const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.get() * 360}deg` }] }));
   return (
     <Animated.View style={[{ width: GLYPH, height: GLYPH }, style]}>
@@ -129,8 +134,16 @@ function DoneMark({ colors }: { colors: PlanColors }) {
 }
 
 /** A dotted ring while pending, a turning arc while active, a disc with a check when done. */
-function StepMark({ state, colors }: { state: ChatPlanStepState; colors: PlanColors }) {
-  if (state === "active") return <SpinningArc colors={colors} />;
+function StepMark({
+  state,
+  colors,
+  animateActive,
+}: {
+  state: ChatPlanStepState;
+  colors: PlanColors;
+  animateActive: boolean;
+}) {
+  if (state === "active") return <SpinningArc colors={colors} active={animateActive} />;
   if (state === "done") return <DoneMark colors={colors} />;
   return (
     <Svg width={GLYPH} height={GLYPH} viewBox="0 0 16 16" fill="none">
@@ -177,6 +190,7 @@ function PlanStep({
   opening,
   colors,
   label,
+  animateActive,
 }: {
   step: PlanMessage["steps"][number];
   index: number;
@@ -184,6 +198,7 @@ function PlanStep({
   opening: SharedValue<boolean>;
   colors: PlanColors;
   label: string;
+  animateActive: boolean;
 }) {
   const start = (Math.min(index, STAGGER_ROWS) * STAGGER_MS) / OPEN_MS;
   const style = useAnimatedStyle(() => {
@@ -197,11 +212,17 @@ function PlanStep({
   return (
     <Animated.View style={style} accessible accessibilityLabel={label} className="flex-row items-start gap-3">
       <View className="h-6 justify-center">
-        <StepMark state={step.state} colors={colors} />
+        <StepMark state={step.state} colors={colors} animateActive={animateActive} />
       </View>
       <View className="min-w-0 flex-1">
         {step.state === "active" ? (
-          <ThinkingTextGradient text={step.text} type="body" enabled foreground={colors.primary} muted={colors.muted} />
+          <ThinkingTextGradient
+            text={step.text}
+            type="body"
+            enabled={animateActive}
+            foreground={colors.primary}
+            muted={colors.muted}
+          />
         ) : (
           <Typography.Paragraph
             style={{
@@ -249,6 +270,9 @@ export function ChatPlan({ message }: { message: PlanMessage }) {
   const total = message.steps.length;
   const done = message.steps.filter((step) => step.state === "done").length;
   const active = message.steps.find((step) => step.state === "active");
+  const appForeground = useAppForeground();
+  const focused = useScreenFocusedWhile(open && Boolean(active) && !reducedMotion);
+  const animateActive = open && !reducedMotion && focused && appForeground;
   const title = message.stopped ? t("mobile.chat.plan.stopped") : (message.heading ?? t("mobile.chat.plan.title"));
   // A closed list names the running step, so the work stays visible.
   const headerText = !open && active ? active.text : title;
@@ -311,6 +335,7 @@ export function ChatPlan({ message }: { message: PlanMessage }) {
                 opening={opening}
                 colors={colors}
                 label={`${t(STATE_LABELS[step.state])}, ${step.text}`}
+                animateActive={animateActive}
               />
             ))}
           </View>

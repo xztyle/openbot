@@ -4,6 +4,7 @@ import {
   isOwnQueuedMessage,
   isQueuedAgentReply,
   type QueueDelivery,
+  type QueueSnapshot,
 } from "@openbot/contracts/ipc";
 import { isQueueEditRejected } from "@openbot/contracts/team-protocol/queue-edit-v1";
 import { type MobileTextKey, sourceText } from "@openbot/i18n/mobile";
@@ -17,9 +18,14 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
+import {
+  applyMobileQueueSnapshot,
+  fetchMobileQueue,
+  scheduleMobileQueueRefresh,
+} from "@/features/workspace/model/queue-cache";
 import { currentText, useText } from "@/shared/lib/text";
 import { useHiddenReplies } from "../context/queued-messages-context";
-import { awaitingReplies } from "../model/awaiting-replies";
+import { type AwaitingReply, awaitingReplies } from "../model/awaiting-replies";
 import {
   readQueueAttachment,
   removeQueueAttachment,
@@ -38,6 +44,20 @@ import type { ChatAttachment } from "./use-chat-attachments";
 
 const EMPTY_DELIVERIES: QueueDelivery[] = [];
 const EMPTY_MESSAGES: readonly ConversationMessage[] = [];
+const EMPTY_AWAITING_REPLIES: AwaitingReply[] = [];
+const EMPTY_ATTACHMENTS: ChatAttachment[] = [];
+
+function sameAwaitingReplies(left: readonly AwaitingReply[], right: readonly AwaitingReply[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (!a || !b || a.id !== b.id || a.agentId !== b.agentId || a.state !== b.state || a.preview !== b.preview) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const DRAFT_ERROR_KEYS = {
   edit: "mobile.chat.queue.readEditFailed",
@@ -62,7 +82,7 @@ export function useChatQueue(
   const queryKey = useMemo(() => queryKeys.chatQueue(serverId, agentId), [serverId, agentId]);
   const query = useQuery({
     queryKey,
-    queryFn: () => workspace().loadQueue(agentId, serverId),
+    queryFn: () => fetchMobileQueue(queryClient, serverId, agentId, () => workspace().loadQueue(agentId, serverId)),
     enabled: online,
     // The chat reads the queue once when it opens, also when the cache holds a recent copy.
     refetchOnMount: "always",
@@ -83,6 +103,7 @@ export function useChatQueue(
       };
     }
   });
+  const [restoredError, setRestoredError] = useState<string | null>(restored.error);
   const [edit, setEdit] = useState<QueueEditDraft | null>(restored.edit);
   const editRef = useRef(edit);
   editRef.current = edit;
@@ -107,23 +128,32 @@ export function useChatQueue(
   // message: it has no edit, steer or reorder actions. The waiting block shows it instead. A teammate's
   // own message, a Motion note, a note from Atelier or a mail is not the user's either: it is the
   // agent's own activity, so the queue lists only the user's own messages (`isOwnQueuedMessage`).
-  const queued = useMemo(
-    () => orderedQueue((query.data?.deliveries ?? []).filter((item) => isOwnQueuedMessage(item))),
-    [query.data],
-  );
-  const replies = useMemo(() => orderedQueue((query.data?.deliveries ?? []).filter(isQueuedAgentReply)), [query.data]);
+  const queued = useMemo(() => {
+    const own = (query.data?.deliveries ?? EMPTY_DELIVERIES).filter((item) => isOwnQueuedMessage(item));
+    return own.length === 0 ? EMPTY_DELIVERIES : orderedQueue(own);
+  }, [query.data]);
+  const replies = useMemo(() => {
+    const agentReplies = (query.data?.deliveries ?? EMPTY_DELIVERIES).filter(isQueuedAgentReply);
+    return agentReplies.length === 0 ? EMPTY_DELIVERIES : orderedQueue(agentReplies);
+  }, [query.data]);
   // The questions come from the conversation and the answers from the queue. A teammate that is
   // still asked or working has a row before any answer arrives.
   // The person can close the rows when every teammate is done, as on desktop. A closed row that
   // works again shows.
   const { hiddenReplyIds, hideReplies } = useHiddenReplies();
-  const waiting = useMemo(
-    () =>
-      awaitingReplies(messages, replies).filter(
-        (row) => !(hiddenReplyIds.has(row.id) && (row.state === "replied" || row.state === "failed")),
-      ),
-    [messages, replies, hiddenReplyIds],
-  );
+  const waitingRef = useRef<readonly AwaitingReply[]>(EMPTY_AWAITING_REPLIES);
+  const waiting = useMemo(() => {
+    const next = awaitingReplies(messages, replies).filter(
+      (row) => !(hiddenReplyIds.has(row.id) && (row.state === "replied" || row.state === "failed")),
+    );
+    if (next.length === 0) {
+      waitingRef.current = EMPTY_AWAITING_REPLIES;
+      return EMPTY_AWAITING_REPLIES;
+    }
+    if (sameAwaitingReplies(waitingRef.current, next)) return waitingRef.current;
+    waitingRef.current = next;
+    return next;
+  }, [messages, replies, hiddenReplyIds]);
   // Persist typing after a pause, without blocking each key event. The edit identity is
   // persisted synchronously BEFORE requesting the host hold, so a restart can recover it.
   useEffect(() => {
@@ -152,19 +182,24 @@ export function useChatQueue(
     },
     [storageKey],
   );
+  const scheduleRefresh = useCallback(() => {
+    scheduleMobileQueueRefresh(queryClient, serverId, agentId);
+  }, [queryClient, serverId, agentId]);
   const refresh = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey });
-  }, [queryClient, queryKey]);
+    setError(null);
+    setRestoredError(null);
+    scheduleMobileQueueRefresh(queryClient, serverId, agentId, { immediate: true });
+  }, [queryClient, serverId, agentId]);
   // A connection that comes back reads the queue again. The chat that opens online has its read
   // from the query: a second request here would replace it.
   const wasOnline = useRef(online);
   useEffect(() => {
-    if (online && !wasOnline.current) void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+    if (online && !wasOnline.current) scheduleMobileQueueRefresh(queryClient, serverId, agentId, { immediate: true });
     wasOnline.current = online;
-  }, [online, queryClient, queryKey]);
+  }, [online, queryClient, serverId, agentId]);
 
   const run = useCallback(
-    async (action: () => Promise<void>) => {
+    async (action: () => Promise<QueueSnapshot | undefined> | Promise<void>) => {
       if (busyRef.current) return false;
       // A silent refusal leaves a screen that waits for this result with nothing to show.
       if (!online) {
@@ -174,8 +209,13 @@ export function useChatQueue(
       busyRef.current = true;
       setBusy(true);
       setError(null);
+      let updatedSnapshot = false;
       try {
-        await action();
+        const snapshot = await action();
+        if (snapshot) {
+          applyMobileQueueSnapshot(queryClient, serverId, snapshot);
+          updatedSnapshot = true;
+        }
         return true;
       } catch (cause) {
         const { t, errorMessage } = currentText();
@@ -188,10 +228,10 @@ export function useChatQueue(
       } finally {
         busyRef.current = false;
         setBusy(false);
-        refresh();
+        if (!updatedSnapshot) scheduleRefresh();
       }
     },
-    [online, refresh],
+    [online, queryClient, scheduleRefresh, serverId],
   );
   const clearEdit = useCallback(async () => {
     await SecureStore.deleteItemAsync(storageKey);
@@ -253,6 +293,7 @@ export function useChatQueue(
           setEdit(ready);
         }
         setConfirmed(true);
+        return currentQueue;
       });
     },
     [edit, run, storageKey, workspace, agentId, serverId, clearEdit],
@@ -296,7 +337,10 @@ export function useChatQueue(
     },
     [storageKey],
   );
-  const attachments = useMemo(() => (edit ? restoredQueueAttachments(edit.editId, edit.addedAttachments) : []), [edit]);
+  const attachments = useMemo(
+    () => (edit ? restoredQueueAttachments(edit.editId, edit.addedAttachments) : EMPTY_ATTACHMENTS),
+    [edit],
+  );
   const save = useCallback(
     async (text: string, files: ChatAttachment[]) => {
       if (!edit || !confirmed) return false;
@@ -304,12 +348,13 @@ export function useChatQueue(
       cancelled.current = false;
       const saved = await run(async () => {
         if (edit.pendingSave) {
-          await workspace().editQueue(agentId, serverId, edit.pendingSave);
+          const updated = await workspace().editQueue(agentId, serverId, edit.pendingSave);
           await clearEdit();
-          return;
+          return updated;
         }
         if (edit.keepAttachmentIds.length + files.length > INPUT_LIMITS.attachments)
           throw new Error(currentText().t("mobile.chat.attachment.limit", { limit: INPUT_LIMITS.attachments }));
+        let updatedQueue: QueueSnapshot | undefined;
         await uploadChatAttachments(files, {
           upload: async (file) => {
             const stored = edit.addedAttachments.find((item) => item.id === file.id);
@@ -345,11 +390,12 @@ export function useChatQueue(
             SecureStore.setItem(storageKey, JSON.stringify(next));
             editRef.current = next;
             setEdit(next);
-            await workspace().editQueue(agentId, serverId, pendingSave);
+            updatedQueue = await workspace().editQueue(agentId, serverId, pendingSave);
             return edit.delivery.id;
           },
         });
         await clearEdit();
+        return updatedQueue;
       });
       setProgress(null);
       return saved;
@@ -384,7 +430,7 @@ export function useChatQueue(
       progress,
       error:
         error ??
-        restored.error ??
+        restoredError ??
         (query.error ? text.errorMessage(query.error, text.t("mobile.chat.queue.loadFailed")) : null),
       loading: online && query.isPending,
       canEdit: canEditQueue,
@@ -410,8 +456,9 @@ export function useChatQueue(
         if (!edit) return true;
         let rejected = false;
         const released = await run(async () => {
+          let updated: QueueSnapshot;
           try {
-            await workspace().editQueue(agentId, serverId, {
+            updated = await workspace().editQueue(agentId, serverId, {
               action: "cancel",
               deliveryId: edit.delivery.id,
               editId: edit.editId,
@@ -421,6 +468,7 @@ export function useChatQueue(
             throw cause;
           }
           await clearEdit();
+          return updated;
         });
         if (!released && rejected) await clearEdit();
         return released || rejected;
@@ -462,7 +510,7 @@ export function useChatQueue(
       busy,
       progress,
       error,
-      restored.error,
+      restoredError,
       query.error,
       query.isPending,
       canEditQueue,

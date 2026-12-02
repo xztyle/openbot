@@ -1,3 +1,4 @@
+import { attachmentMimeTypeForName } from "@openbot/contracts/attachment-files";
 import { fileViewKind, hasThumbnailViewKind, isOfficeViewKind } from "@openbot/contracts/file-view-kind";
 import type {
   AttachmentSummary,
@@ -8,6 +9,7 @@ import type {
   WorkspaceDirectory,
   WorkspaceDirectoryEntry,
 } from "@openbot/contracts/ipc";
+import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import {
   type ArchiveListing,
   type ArchiveListingEntry,
@@ -16,10 +18,16 @@ import {
 import { WORKSPACE_DIRECTORY_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-directory-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { base64ToBytes } from "@openbot/team-client/base64";
-import { type HostFileDownload, hostFileCalls } from "@openbot/team-client/host-feature-clients";
+import {
+  decodeHostFileDownload,
+  type HostFileDownload,
+  hostFileCalls,
+} from "@openbot/team-client/host-feature-clients";
+import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { useQuery } from "@tanstack/react-query";
 import { File, Paths } from "expo-file-system";
-import { router } from "expo-router";
+import { router, useNavigation } from "expo-router";
+import { StackActions } from "expo-router/react-navigation";
 import * as Sharing from "expo-sharing";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -39,7 +47,6 @@ import {
   shareLocalAttachment,
   useAttachmentFile,
 } from "@/features/chat/components/attachment-preview";
-import { useAttachmentPreview } from "@/features/chat/components/use-attachment-preview";
 import {
   attachmentCodeLanguage,
   attachmentPreviewKind,
@@ -50,13 +57,17 @@ import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
+  useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { UsageSegments } from "./usage-segments";
+
+/** The route name of the full-screen preview in the app stack, `app/(app)/code-preview/[previewId].tsx`. */
+const CODE_PREVIEW_ROUTE = "code-preview/[previewId]";
 
 const CATEGORIES: { category: StorageCategory; label: MobileTextKey }[] = [
   { category: "workspaces", label: "mobile.agent.files.category.workspaces" },
@@ -121,6 +132,59 @@ function decodeArchiveJson(download: HostFileDownload): ArchiveListing | null {
   }
 }
 
+function useOpenCodePreview() {
+  // AgentFiles lives inside the agent-info formSheet stack; replace the sheet in its parent stack
+  // so the full-screen preview never pushes hidden behind the modal sheet.
+  const sheetStack = useNavigation().getParent();
+  return useCallback(
+    (previewId: string) => {
+      if (sheetStack) {
+        sheetStack.dispatch(StackActions.replace(CODE_PREVIEW_ROUTE, { previewId }));
+      } else {
+        router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+      }
+    },
+    [sheetStack],
+  );
+}
+
+async function openDownloadedFile(
+  downloaded: HostFileDownload,
+  openPreview: (previewId: string) => void,
+  options: { allowPreview?: boolean } = {},
+): Promise<void> {
+  const { allowPreview = true } = options;
+  const resolvedMimeType =
+    downloaded.mimeType && downloaded.mimeType !== "application/octet-stream"
+      ? downloaded.mimeType
+      : attachmentMimeTypeForName(downloaded.name);
+  const file: HostFileDownload = { ...downloaded, mimeType: resolvedMimeType };
+  const previewKind = allowPreview ? attachmentPreviewKind(file) : null;
+  if (previewKind) {
+    const cached = writeCacheFile(file);
+    const local = { uri: cached.uri, name: file.name, mimeType: file.mimeType };
+    const entry: CodePreviewEntry = { kind: previewKind, source: "", file: local };
+    if (previewKind === "html") {
+      entry.source = await cached.text();
+      entry.language = "html";
+    } else if (previewKind === "markdown" || previewKind === "text") {
+      const text = await cached.text();
+      entry.source = text.slice(0, PREVIEW_TEXT_LIMIT);
+      entry.truncated = text.length > PREVIEW_TEXT_LIMIT;
+      entry.language = previewKind === "markdown" ? "markdown" : attachmentCodeLanguage(file.name);
+    }
+    const previewId = storeCodePreview(entry);
+    openPreview(previewId);
+    return;
+  }
+
+  await shareLocalAttachment({
+    name: file.name,
+    mimeType: file.mimeType,
+    base64: file.base64,
+  });
+}
+
 /**
  * Opens an attachment returned by `openFileReference` or stored in files using host renditions
  * (Office -> PDF, archive listing, or direct preview/share via `expo-file-system` + `expo-sharing`).
@@ -132,6 +196,7 @@ async function openAttachmentWithRenditions({
   fileCalls,
   downloadAttachment,
   onArchive,
+  openPreview,
 }: {
   serverId: string;
   attachment: AttachmentSummary;
@@ -139,6 +204,7 @@ async function openAttachmentWithRenditions({
   fileCalls: ReturnType<typeof hostFileCalls>;
   downloadAttachment: (serverId: string, attachmentId: string) => Promise<HostFileDownload>;
   onArchive: (modal: ArchiveModalState) => void;
+  openPreview: (previewId: string) => void;
 }): Promise<void> {
   const viewKind = fileViewKind(attachment.name, attachment.mimeType);
 
@@ -179,7 +245,7 @@ async function openAttachmentWithRenditions({
             source: "",
             file: { uri: cached.uri, name: rendition.name, mimeType: rendition.mimeType },
           });
-          router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+          openPreview(previewId);
           return;
         }
         await shareDownloadedFile(rendition);
@@ -191,30 +257,7 @@ async function openAttachmentWithRenditions({
   }
 
   const downloaded = await downloadAttachment(serverId, attachment.id);
-  const previewKind = attachmentPreviewKind(attachment);
-  if (previewKind) {
-    const cached = writeCacheFile(downloaded);
-    const local = { uri: cached.uri, name: downloaded.name, mimeType: downloaded.mimeType };
-    const entry: CodePreviewEntry = { kind: previewKind, source: "", file: local };
-    if (previewKind === "html") {
-      entry.source = await cached.text();
-      entry.language = "html";
-    } else if (previewKind === "markdown" || previewKind === "text") {
-      const text = await cached.text();
-      entry.source = text.slice(0, PREVIEW_TEXT_LIMIT);
-      entry.truncated = text.length > PREVIEW_TEXT_LIMIT;
-      entry.language = previewKind === "markdown" ? "markdown" : attachmentCodeLanguage(downloaded.name);
-    }
-    const previewId = storeCodePreview(entry);
-    router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
-    return;
-  }
-
-  await shareLocalAttachment({
-    name: downloaded.name,
-    mimeType: downloaded.mimeType,
-    base64: downloaded.base64,
-  });
+  await openDownloadedFile(downloaded, openPreview, { allowPreview: attachment.size <= MOBILE_ATTACHMENT_BYTES });
 }
 
 /** Agent info > Files: stored files, workspace directory browser, and space shared folders. */
@@ -232,12 +275,14 @@ export function AgentFiles({
   onChanged: () => void;
 }) {
   const { t, format, errorMessage } = useText();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
+  const openPreview = useOpenCodePreview();
   const spaces = useServerSpaces(agent.serverId);
 
-  const isForkHost = read().isForkHost(agent.serverId);
-  const supportsWorkspaceDir = read().hasServerCapability(agent.serverId, WORKSPACE_DIRECTORY_CAPABILITY);
+  const isForkHost = useIsForkHost(agent.serverId);
+  const supportsWorkspaceDir = useMobileWorkspaceSelector((current) =>
+    current.hasServerCapability(agent.serverId, WORKSPACE_DIRECTORY_CAPABILITY),
+  );
   const fileCalls = useMemo(() => hostFileCalls(() => actions.teamApi(agent.serverId)), [actions, agent.serverId]);
 
   const [tab, setTab] = useState<AgentFilesTab>("stored");
@@ -264,6 +309,8 @@ export function AgentFiles({
   const sharedRootPath = selectedSpace ? `OpenBot/Spaces/${selectedSpace.slug}/Shared` : "OpenBot/Shared";
   const [sharedHistory, setSharedHistory] = useState<string[]>([]);
   const [sharedFolder, setSharedFolder] = useState<SharedFolderState | null>(null);
+  const sharedFolderPathRef = useRef<string | null>(null);
+  const skipNextSharedRootLoadRef = useRef(false);
   const [sharedLoading, setSharedLoading] = useState(false);
   const [sharedError, setSharedError] = useState<string | null>(null);
   const sharedReqRef = useRef(0);
@@ -300,9 +347,11 @@ export function AgentFiles({
         const target = await fileCalls.openFileReference({ agentId: agent.id, path });
         if (ticket !== sharedReqRef.current) return;
         if (target.kind === "folder") {
-          if (pushHistory && sharedFolder) {
-            setSharedHistory((prev) => [...prev, sharedFolder.path]);
+          const previousPath = sharedFolderPathRef.current;
+          if (pushHistory && previousPath) {
+            setSharedHistory((prev) => [...prev, previousPath]);
           }
+          sharedFolderPathRef.current = target.path;
           setSharedFolder({
             name: target.name,
             path: target.path,
@@ -317,6 +366,7 @@ export function AgentFiles({
             fileCalls,
             downloadAttachment: actions.downloadAttachment,
             onArchive: setArchiveModal,
+            openPreview,
           });
         }
       } catch (caught: unknown) {
@@ -327,21 +377,31 @@ export function AgentFiles({
         if (ticket === sharedReqRef.current) setSharedLoading(false);
       }
     },
-    [actions.downloadAttachment, agent.id, agent.serverId, errorMessage, fileCalls, isForkHost, sharedFolder, t],
+    [actions.downloadAttachment, agent.id, agent.serverId, errorMessage, fileCalls, isForkHost, openPreview, t],
   );
+  const loadSharedFolderRef = useRef(loadSharedFolder);
+  loadSharedFolderRef.current = loadSharedFolder;
+
+  const loadWorkspaceDirectoryRef = useRef(loadWorkspaceDirectory);
+  loadWorkspaceDirectoryRef.current = loadWorkspaceDirectory;
 
   useEffect(() => {
-    if (tab === "workspace" && workspaceDir === null && supportsWorkspaceDir) {
-      void loadWorkspaceDirectory(".");
+    if (tab === "workspace" && workspaceDir === null && !workspaceLoading && !workspaceError && supportsWorkspaceDir) {
+      void loadWorkspaceDirectoryRef.current(".");
     }
-  }, [loadWorkspaceDirectory, supportsWorkspaceDir, tab, workspaceDir]);
+  }, [supportsWorkspaceDir, tab, workspaceDir, workspaceError, workspaceLoading]);
 
   useEffect(() => {
     if (tab !== "shared" || !isForkHost) return;
+    if (skipNextSharedRootLoadRef.current) {
+      skipNextSharedRootLoadRef.current = false;
+      return;
+    }
     setSharedHistory([]);
+    sharedFolderPathRef.current = null;
     setSharedFolder(null);
-    void loadSharedFolder(sharedRootPath, false);
-  }, [isForkHost, loadSharedFolder, sharedRootPath, tab]);
+    void loadSharedFolderRef.current(sharedRootPath, false);
+  }, [isForkHost, sharedRootPath, tab]);
 
   const openReferencedPath = useCallback(
     async (path: string) => {
@@ -350,13 +410,18 @@ export function AgentFiles({
       try {
         const target = await fileCalls.openFileReference({ agentId: agent.id, path });
         if (target.kind === "folder") {
+          sharedFolderPathRef.current = target.path;
+          setSharedHistory([]);
           setSharedFolder({
             name: target.name,
             path: target.path,
             entries: target.entries,
             truncated: target.truncated,
           });
-          setTab("shared");
+          if (tab !== "shared") {
+            skipNextSharedRootLoadRef.current = true;
+            setTab("shared");
+          }
           return;
         }
         await openAttachmentWithRenditions({
@@ -366,6 +431,7 @@ export function AgentFiles({
           fileCalls,
           downloadAttachment: actions.downloadAttachment,
           onArchive: setArchiveModal,
+          openPreview,
         });
       } catch (caught: unknown) {
         void haptics.notification("error");
@@ -380,7 +446,37 @@ export function AgentFiles({
         setOpeningPath(null);
       }
     },
-    [actions.downloadAttachment, agent.id, agent.serverId, fileCalls, isForkHost, openingPath],
+    [actions.downloadAttachment, agent.id, agent.serverId, fileCalls, isForkHost, openPreview, openingPath, tab],
+  );
+
+  const openWorkspaceFile = useCallback(
+    async (entry: WorkspaceDirectoryEntry) => {
+      if (openingPath) return;
+      setOpeningPath(entry.path);
+      try {
+        const query = new URLSearchParams({ botId: agent.id, path: entry.path });
+        const downloaded = await actions.teamApi(agent.serverId)(
+          "GET",
+          `${TEAM_API_ROUTES.workspaceFiles}?${query}`,
+          decodeHostFileDownload,
+        );
+        await openDownloadedFile({ ...downloaded, name: downloaded.name || entry.name }, openPreview, {
+          allowPreview: entry.size <= MOBILE_ATTACHMENT_BYTES,
+        });
+      } catch (caught: unknown) {
+        void haptics.notification("error");
+        const text = currentText();
+        showFailureAlert(
+          caught,
+          "agent",
+          text.t("mobile.chat.attachment.openFailed"),
+          text.errorMessage(caught, text.t("files.list.loadFailed")),
+        );
+      } finally {
+        setOpeningPath(null);
+      }
+    },
+    [actions, agent.id, agent.serverId, openPreview, openingPath],
   );
 
   const bytes = (category: StorageCategory) => usage.breakdown.find((entry) => entry.category === category)?.bytes ?? 0;
@@ -506,6 +602,8 @@ export function AgentFiles({
                       void loadWorkspaceDirectory(entry.path);
                     } else if (isForkHost) {
                       void openReferencedPath(entry.path);
+                    } else {
+                      void openWorkspaceFile(entry);
                     }
                   }}
                 >
@@ -656,8 +754,8 @@ export function StoredFile({
   onChanged: () => void;
 }) {
   const { t, format } = useText();
-  const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
+  const openPreview = useOpenCodePreview();
   const danger = useThemeColor("danger");
   const [deleting, setDeleting] = useState(false);
   const [renditionBusy, setRenditionBusy] = useState(false);
@@ -665,7 +763,7 @@ export function StoredFile({
 
   const image = file.kind === "image";
   const missing = file.status === "missing";
-  const isForkHost = read().isForkHost(serverId);
+  const isForkHost = useIsForkHost(serverId);
   const viewKind = fileViewKind(file.name, file.mimeType);
   const wantsRenditionThumb = !image && !missing && isForkHost && hasThumbnailViewKind(viewKind);
   const fileCalls = useMemo(() => hostFileCalls(() => actions.teamApi(serverId)), [actions, serverId]);
@@ -686,7 +784,7 @@ export function StoredFile({
   });
 
   const attachment = useAttachmentFile(serverId, file, image && !missing);
-  const preview = useAttachmentPreview(serverId, file);
+  const canPreview = file.size <= MOBILE_ATTACHMENT_BYTES && attachmentPreviewKind(file) !== null;
   const details = [
     format.fileSize(file.size),
     file.source === "generated" ? t("mobile.agent.files.fromAgent") : null,
@@ -698,7 +796,8 @@ export function StoredFile({
 
   async function openFile() {
     if (missing) return;
-    if (isForkHost && (viewKind === "archive" || isOfficeViewKind(viewKind))) {
+    const useRenditions = isForkHost && (viewKind === "archive" || isOfficeViewKind(viewKind));
+    if (useRenditions || canPreview) {
       setRenditionBusy(true);
       try {
         await openAttachmentWithRenditions({
@@ -708,16 +807,29 @@ export function StoredFile({
           fileCalls,
           downloadAttachment: actions.downloadAttachment,
           onArchive: setArchiveModal,
+          openPreview,
         });
         return;
-      } catch {
-        // Fall through to standard preview/share.
+      } catch (caught: unknown) {
+        if (useRenditions) {
+          // Fall through to standard share.
+          attachment.share();
+          return;
+        }
+        void haptics.notification("error");
+        const text = currentText();
+        showFailureAlert(
+          caught,
+          "turn",
+          text.t("mobile.chat.attachment.openFailed"),
+          text.errorMessage(caught, text.t("mobile.chat.tryAgain")),
+        );
+        return;
       } finally {
         setRenditionBusy(false);
       }
     }
-    if (preview.kind) preview.open();
-    else attachment.share();
+    attachment.share();
   }
 
   function confirmDelete() {
@@ -759,7 +871,7 @@ export function StoredFile({
   }
 
   const thumbnailUri = image ? attachment.uri : (thumbQuery.data ?? null);
-  const busy = attachment.busy || preview.opening || renditionBusy;
+  const busy = attachment.busy || renditionBusy;
 
   return (
     <>

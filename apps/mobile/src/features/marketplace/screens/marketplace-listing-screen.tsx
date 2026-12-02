@@ -191,7 +191,7 @@ function AgentPage({
   const { t, errorMessage } = useText();
   const { installMarketplaceAgent, refreshServer } = useMobileWorkspaceActions();
   const canAdd = useMobileWorkspaceSelector((workspace) => workspace.canAddMarketplaceAgents(serverId));
-  const installed = useMarketplaceInstalled(serverId);
+  const installed = useMarketplaceInstalled(serverId, { includeSkills: false });
   const canUpdate = useMobileWorkspaceSelector((workspace) => workspace.canUpdateMarketplaceAgents(serverId));
   const added = installed.agentFor(detail.id);
   // The agent that this page added or updated, before the refreshed agent list shows it. Without it,
@@ -344,7 +344,7 @@ function SkillPage({
   const [foreground] = useThemeColor(["foreground"]);
   const canManage = useMobileWorkspaceSelector((workspace) => workspace.canManageAgentSkills(serverId));
   const block = useInstallBlock(serverId, canManage);
-  const installed = useMarketplaceInstalled(serverId);
+  const installed = useMarketplaceInstalled(serverId, { includeSkills: true });
   const holders = installed.skillAgentIds(detail.id);
   const holderNames = installed.agents.filter((agent) => holders.includes(agent.id)).map((agent) => agent.name);
   const everyAgentHasIt = installed.agents.length > 0 && holders.length === installed.agents.length;
@@ -424,7 +424,7 @@ function AppPage({
   const canManage = useMobileWorkspaceSelector((workspace) => workspace.canManageMcpServers(serverId));
   const canRelay = useMobileWorkspaceSelector((workspace) => workspace.canRelayMcpSignIn(serverId));
   const block = useInstallBlock(serverId, canManage);
-  const installed = useMarketplaceInstalled(serverId);
+  const installed = useMarketplaceInstalled(serverId, { includeSkills: false });
   const app = plugin.apps[0] ?? null;
   const method = app ? pluginConnectMethod(app, canRelay) : null;
   const connect = usePluginConnect(serverId, app, method);

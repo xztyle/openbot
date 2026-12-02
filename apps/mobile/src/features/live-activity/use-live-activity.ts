@@ -62,8 +62,12 @@ const PUBLISH_DELAY_MS = 1000;
  * publishes at most once in this time.
  */
 const BACKGROUND_PUBLISH_INTERVAL_MS = 1000;
-/** Pictures drawn between two pauses, so a long agent list does not stop the interface. */
-const BLOUBS_PER_PAUSE = 4;
+/** Maximum concurrent agent photo downloads for the App Group so connect does not flood the transport. */
+const PHOTO_LOAD_CONCURRENCY = 4;
+/** Debounces push re-registration after photo batches finish so one registration is sent instead of one per photo. */
+const PUSH_REGISTER_DEBOUNCE_MS = 500;
+/** Backoff schedule for retrying failed Live Activity push registrations. */
+const REGISTER_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000] as const;
 /** The longest delay that `setTimeout` keeps. A longer one runs at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -136,14 +140,25 @@ export function useLiveActivity({
   useEffect(() => setResumed(foreground), [foreground]);
   /** Picture file names by picture name. `null` while the picture loads or when it failed. */
   const avatars = useRef(new Map<string, string | null>());
-  /** The photo files by photo name, which the host names in its updates. */
-  const [photos, setPhotos] = useState<Readonly<Record<string, string>>>({});
+  /** The photo files by photo name, read via ref so loading photos never restarts setup effects. */
+  const photosRef = useRef<Record<string, string>>({});
+  const photoQueueRef = useRef<{ serverId: string; agentId: string; avatarUrl: string; name: string }[]>([]);
+  const photoInFlightRef = useRef(0);
+  const bloubWarmQueueRef = useRef<
+    { agent: Pick<DynamicIslandAgentIdentity, "avatarSeed" | "avatarHue">; mood: LiveActivityMood }[]
+  >([]);
+  const warmedBloubsRef = useRef(new Set<string>());
+  const bloubWarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pushRegisterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const registerRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const registerRetryAttempt = useRef(0);
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   const loadAvatarRef = useRef(loadAgentAvatar);
   loadAvatarRef.current = loadAgentAvatar;
   // `publish` loads photos through this, and the photo loader publishes, so neither depends on the other.
   const loadPhotoRef = useRef<(serverId: string, agentId: string, avatarUrl: string) => void>(() => undefined);
+  const schedulePushRegisterRef = useRef<(immediate?: boolean) => void>(() => undefined);
   const postRef = useRef(post);
   postRef.current = post;
   const [request, setRequest] = useState<LiveActivityRequest | null>(null);
@@ -184,7 +199,7 @@ export function useLiveActivity({
     live?.native.removeAvatars(new Set([...avatars.current.values()].filter((file) => file !== null)));
   }, [live]);
 
-  /** The file of a drawn bloub. It draws the picture the first time. */
+  /** The file of a drawn bloub. It draws the picture lazily when an agent enters the Live Activity. */
   const bloubFile = useCallback(
     (agent: Pick<DynamicIslandAgentIdentity, "avatarSeed" | "avatarHue">, mood: LiveActivityMood): string => {
       if (!live) return "";
@@ -207,6 +222,45 @@ export function useLiveActivity({
       return written ?? "";
     },
     [live],
+  );
+
+  /** Lazily prepares the remaining moods for an agent that already entered Live Activity, one per tick. */
+  const warmBloubMoods = useCallback(
+    (agent: Pick<DynamicIslandAgentIdentity, "avatarSeed" | "avatarHue">, renderedMood: LiveActivityMood) => {
+      if (!live || disposed.current) return;
+      const key = `${agent.avatarSeed}:${String(agent.avatarHue ?? "")}`;
+      if (warmedBloubsRef.current.has(key)) return;
+      warmedBloubsRef.current.add(key);
+      for (const mood of LIVE_ACTIVITY_MOODS) {
+        if (mood === renderedMood) continue;
+        if (avatars.current.has(liveActivityBloubFile(agent.avatarSeed, agent.avatarHue, mood))) continue;
+        bloubWarmQueueRef.current.push({
+          agent: { avatarSeed: agent.avatarSeed, avatarHue: agent.avatarHue },
+          mood,
+        });
+      }
+      if (bloubWarmTimer.current !== null || bloubWarmQueueRef.current.length === 0) return;
+      const step = () => {
+        bloubWarmTimer.current = null;
+        if (disposed.current) {
+          bloubWarmQueueRef.current = [];
+          return;
+        }
+        const next = bloubWarmQueueRef.current.shift();
+        if (!next) {
+          if (avatars.current.size !== keptAvatars.current) keepAvatars();
+          return;
+        }
+        bloubFile(next.agent, next.mood);
+        if (bloubWarmQueueRef.current.length > 0) {
+          bloubWarmTimer.current = setTimeout(step, 0);
+        } else if (avatars.current.size !== keptAvatars.current) {
+          keepAvatars();
+        }
+      };
+      bloubWarmTimer.current = setTimeout(step, 0);
+    },
+    [live, bloubFile, keepAvatars],
   );
 
   /** The `force` skips the background interval, for the stale date that the app must send before iOS suspends it. */
@@ -278,8 +332,12 @@ export function useLiveActivity({
 
       function avatar(serverId: string, agent: DynamicIslandAgentIdentity, mood: LiveActivityMood): string {
         if (!live) return "";
-        // The app avatar without a photo is the bloub. Its picture is drawn once for each face.
-        if (!agent.avatarUrl) return bloubFile(agent, mood);
+        // The app avatar without a photo is the bloub. Render its active mood now and warm the rest lazily.
+        if (!agent.avatarUrl) {
+          const rendered = bloubFile(agent, mood);
+          warmBloubMoods(agent, mood);
+          return rendered;
+        }
         const name = photoName(serverId, agent.id, agent.avatarUrl);
         const saved = avatars.current.get(name);
         if (saved !== undefined) return saved ?? "";
@@ -287,34 +345,61 @@ export function useLiveActivity({
         return "";
       }
     },
-    [live, liveState, syncFor, bloubFile, keepAvatars],
+    [live, liveState, syncFor, bloubFile, warmBloubMoods, keepAvatars],
   );
 
-  /** Loads an agent photo into the App Group, then publishes again with it. */
-  const loadPhoto = useCallback(
-    (serverId: string, agentId: string, avatarUrl: string) => {
-      if (!live) return;
-      const name = photoName(serverId, agentId, avatarUrl);
-      if (avatars.current.has(name)) return;
-      avatars.current.set(name, null);
+  /** Loads agent photos into the App Group with bounded concurrency, then triggers one debounced push update. */
+  const drainPhotoQueue = useCallback(() => {
+    if (!live || disposed.current) return;
+    while (photoInFlightRef.current < PHOTO_LOAD_CONCURRENCY && photoQueueRef.current.length > 0) {
+      const task = photoQueueRef.current.shift();
+      if (!task) break;
+      photoInFlightRef.current += 1;
       void loadAvatarRef
-        .current(agentId, avatarUrl, serverId)
+        .current(task.agentId, task.avatarUrl, task.serverId)
         .then((dataUrl) => {
           if (disposed.current) return;
-          const file = live.native.saveAvatar(name, dataUrl);
-          avatars.current.set(name, file);
-          keepAvatars();
+          const file = live.native.saveAvatar(task.name, dataUrl);
+          avatars.current.set(task.name, file);
           if (!file) return;
-          setPhotos((current) => ({ ...current, [name]: file }));
+          photosRef.current = { ...photosRef.current, [task.name]: file };
+          schedulePushRegisterRef.current(false);
           if (!foregroundRef.current) publish();
           else timer.current ??= setTimeout(publish, PUBLISH_DELAY_MS);
         })
         // Without the photo the activity shows the mode symbol.
         .catch((error: unknown) => {
-          supportLog.add("warn", "app", `Live Activity photo load failed for ${agentId}: ${supportLogValue(error)}`);
+          supportLog.add(
+            "warn",
+            "app",
+            `Live Activity photo load failed for ${task.agentId}: ${supportLogValue(error)}`,
+          );
+        })
+        .finally(() => {
+          photoInFlightRef.current = Math.max(0, photoInFlightRef.current - 1);
+          if (photoQueueRef.current.length > 0 && !disposed.current) {
+            drainPhotoQueue();
+          } else if (
+            photoInFlightRef.current === 0 &&
+            !disposed.current &&
+            avatars.current.size !== keptAvatars.current
+          ) {
+            keepAvatars();
+          }
         });
+    }
+  }, [live, keepAvatars, publish]);
+
+  const loadPhoto = useCallback(
+    (serverId: string, agentId: string, avatarUrl: string) => {
+      if (!live || disposed.current) return;
+      const name = photoName(serverId, agentId, avatarUrl);
+      if (avatars.current.has(name)) return;
+      avatars.current.set(name, null);
+      photoQueueRef.current.push({ serverId, agentId, avatarUrl, name });
+      drainPhotoQueue();
     },
-    [live, keepAvatars, publish],
+    [live, drainPhotoQueue],
   );
   loadPhotoRef.current = loadPhoto;
 
@@ -357,12 +442,9 @@ export function useLiveActivity({
     };
   }, [live]);
 
-  useEffect(() => {
-    if (secret) publish();
-  }, [secret, publish]);
-
   // The widget opens the updates of the active host only, with the two keys in its layout. A host
   // that the phone used before cannot update the activity after a change of host.
+  // Republish cleanly when the secret loads or the active server switches.
   useEffect(() => {
     if (!live || !secret) return;
     const { t } = currentText();
@@ -371,7 +453,8 @@ export function useLiveActivity({
       keys && { seal: encodeLiveActivityBytes(keys.seal), tag: encodeLiveActivityBytes(keys.tag) },
       unreadableProps(t),
     );
-  }, [live, secret, activeServerId]);
+    publish(true);
+  }, [live, secret, activeServerId, publish]);
 
   useEffect(() => {
     if (!live) return;
@@ -538,88 +621,157 @@ export function useLiveActivity({
   }, [pushServerId, activityStartedAt]);
   // The request needs the connection. When it comes back, the phone tells the host again.
   const pushServerOnline = servers.some((server) => server.id === pushServerId && server.state === "online");
-  useEffect(() => {
-    if (!live) return;
-    const previous = registered.current;
-    if (previous && previous.serverId !== pushServerId) {
-      registered.current = null;
-      // The host also forgets it when the session ends, so a failed request leaves nothing behind.
-      void enqueueRegistration(() => post(previous.serverId, LIVE_ACTIVITY_PUSH_ROUTES.remove, {}));
-    }
-    // A host that restarts keeps registrations in memory only, so a new connection registers again.
-    if (!pushServerOnline && registered.current) registered.current = { ...registered.current, key: "" };
-    if (!pushServerId || !pushServerOnline || !pushToken || !secret) return;
-    let cancelled = false;
-    const serverAgents = agentsRef.current.filter((agent) => agent.serverId === pushServerId);
-    void (async () => {
-      // The host names only pictures that exist, so the phone draws each face before the host needs it.
-      let drawn = 0;
-      for (const agent of serverAgents) {
-        if (agent.avatarUrl) {
-          loadPhotoRef.current(pushServerId, agent.id, agent.avatarUrl);
-          continue;
-        }
-        for (const mood of LIVE_ACTIVITY_MOODS) {
-          if (avatars.current.has(liveActivityBloubFile(agent.avatarSeed, agent.avatarHue, mood))) continue;
-          bloubFile(agent, mood);
-          drawn += 1;
-          if (drawn % BLOUBS_PER_PAUSE === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-          if (cancelled) return;
-        }
-      }
-      keepAvatars();
+  const pushContextRef = useRef({ pushServerId, pushServerOnline, pushToken, secret, foreground });
+  pushContextRef.current = { pushServerId, pushServerOnline, pushToken, secret, foreground };
+
+  const sendPushRegistration = useCallback(
+    (targetServerId: string, awayOverride?: boolean) => {
+      if (!live || disposed.current) return;
+      const ctx = pushContextRef.current;
+      if (ctx.pushServerId !== targetServerId || !ctx.pushServerOnline || !ctx.pushToken || !ctx.secret) return;
+      const serverAgents = agentsRef.current.filter((agent) => agent.serverId === targetServerId);
+      const currentPhotos = photosRef.current;
+      const away = awayOverride ?? !ctx.foreground;
       const registration: LiveActivityPushRegistration = {
-        serverId: pushServerId,
-        token: pushToken,
+        serverId: targetServerId,
+        token: ctx.pushToken,
         environment: pushEnvironment(),
-        secret: encodeLiveActivityBytes(liveActivityHostKeys(secret, pushServerId).secret),
+        secret: encodeLiveActivityBytes(liveActivityHostKeys(ctx.secret, targetServerId).secret),
         locale: currentLocale(),
-        away: !foreground,
+        away,
         photos: serverAgents.flatMap((agent) => {
-          const file = agent.avatarUrl ? photos[photoName(pushServerId, agent.id, agent.avatarUrl)] : undefined;
+          const file = agent.avatarUrl
+            ? currentPhotos[photoName(targetServerId, agent.id, agent.avatarUrl)]
+            : undefined;
           return file ? [{ agentId: agent.id, file }] : [];
         }),
       };
       const key = JSON.stringify(registration);
-      await enqueueRegistration(async () => {
-        if (cancelled || disposed.current || registered.current?.key === key) return;
+      void enqueueRegistration(async () => {
+        const latest = pushContextRef.current;
+        if (
+          disposed.current ||
+          latest.pushServerId !== targetServerId ||
+          !latest.pushServerOnline ||
+          registered.current?.key === key
+        ) {
+          return;
+        }
         // Recorded before the request, so a change of host or a sign-out during it queues its removal.
-        registered.current = { serverId: pushServerId, key: "" };
+        registered.current = { serverId: targetServerId, key: "" };
         try {
-          await post(pushServerId, LIVE_ACTIVITY_PUSH_ROUTES.register, { ...registration });
+          await postRef.current(targetServerId, LIVE_ACTIVITY_PUSH_ROUTES.register, { ...registration });
         } catch (error: unknown) {
-          // The activity then shows its last state until the app returns, and marks it out of date.
+          // The activity then shows its last state until the retry succeeds or the app returns.
           supportLog.add(
             "warn",
             "connection",
-            `Live Activity push register failed for ${pushServerId}: ${supportLogValue(error)}`,
+            `Live Activity push register failed for ${targetServerId}: ${supportLogValue(error)}`,
           );
+          const attempt = registerRetryAttempt.current;
+          const retryCtx = pushContextRef.current;
+          if (
+            !disposed.current &&
+            retryCtx.pushServerId === targetServerId &&
+            retryCtx.pushServerOnline &&
+            attempt < REGISTER_RETRY_DELAYS_MS.length
+          ) {
+            registerRetryAttempt.current = attempt + 1;
+            const delay =
+              REGISTER_RETRY_DELAYS_MS[attempt] ?? REGISTER_RETRY_DELAYS_MS[REGISTER_RETRY_DELAYS_MS.length - 1];
+            if (registerRetryTimer.current !== null) clearTimeout(registerRetryTimer.current);
+            registerRetryTimer.current = setTimeout(() => {
+              registerRetryTimer.current = null;
+              sendPushRegistration(targetServerId);
+            }, delay);
+          }
           return;
         }
-        // A newer run of this effect sends its own registration and records it.
-        if (!cancelled && registered.current?.serverId === pushServerId) {
-          registered.current = { serverId: pushServerId, key };
+        registerRetryAttempt.current = 0;
+        if (registerRetryTimer.current !== null) {
+          clearTimeout(registerRetryTimer.current);
+          registerRetryTimer.current = null;
+        }
+        if (
+          !disposed.current &&
+          pushContextRef.current.pushServerId === targetServerId &&
+          registered.current?.serverId === targetServerId
+        ) {
+          registered.current = { serverId: targetServerId, key };
         }
       });
-    })().catch((error: unknown) => {
-      supportLog.add("warn", "app", `Live Activity setup failed for ${pushServerId}: ${supportLogValue(error)}`);
-    });
+    },
+    [live, enqueueRegistration],
+  );
+
+  const schedulePushRegister = useCallback(
+    (immediate = false, awayOverride?: boolean) => {
+      const ctx = pushContextRef.current;
+      if (!live || disposed.current || !ctx.pushServerId || !ctx.pushServerOnline || !ctx.pushToken || !ctx.secret) {
+        return;
+      }
+      const targetServerId = ctx.pushServerId;
+      if (pushRegisterTimer.current !== null) {
+        clearTimeout(pushRegisterTimer.current);
+        pushRegisterTimer.current = null;
+      }
+      if (immediate) {
+        sendPushRegistration(targetServerId, awayOverride);
+        return;
+      }
+      pushRegisterTimer.current = setTimeout(() => {
+        pushRegisterTimer.current = null;
+        sendPushRegistration(targetServerId, awayOverride);
+      }, PUSH_REGISTER_DEBOUNCE_MS);
+    },
+    [live, sendPushRegistration],
+  );
+  schedulePushRegisterRef.current = schedulePushRegister;
+
+  useEffect(() => {
+    if (!live) return;
+    if (pushRegisterTimer.current !== null) {
+      clearTimeout(pushRegisterTimer.current);
+      pushRegisterTimer.current = null;
+    }
+    if (registerRetryTimer.current !== null) {
+      clearTimeout(registerRetryTimer.current);
+      registerRetryTimer.current = null;
+    }
+    registerRetryAttempt.current = 0;
+    const previous = registered.current;
+    if (previous && previous.serverId !== pushServerId) {
+      registered.current = null;
+      // The host also forgets it when the session ends, so a failed request leaves nothing behind.
+      void enqueueRegistration(() => postRef.current(previous.serverId, LIVE_ACTIVITY_PUSH_ROUTES.remove, {}));
+    }
+    // A host that restarts keeps registrations in memory only, so a new connection registers again.
+    if (!pushServerOnline && registered.current) registered.current = { ...registered.current, key: "" };
+    if (!pushServerId || !pushServerOnline || !pushToken || !secret) return;
+    // Register right away with cached photos; newly downloaded photos trigger one debounced update.
+    // Bloub avatars render lazily when an agent actually enters Live Activity.
+    schedulePushRegister(true);
+    for (const agent of agentsRef.current) {
+      if (agent.serverId === pushServerId && agent.avatarUrl) {
+        loadPhoto(pushServerId, agent.id, agent.avatarUrl);
+      }
+    }
     return () => {
-      cancelled = true;
+      if (pushRegisterTimer.current !== null) {
+        clearTimeout(pushRegisterTimer.current);
+        pushRegisterTimer.current = null;
+      }
+      if (registerRetryTimer.current !== null) {
+        clearTimeout(registerRetryTimer.current);
+        registerRetryTimer.current = null;
+      }
     };
-  }, [
-    live,
-    pushServerId,
-    pushServerOnline,
-    pushToken,
-    secret,
-    foreground,
-    photos,
-    post,
-    bloubFile,
-    keepAvatars,
-    enqueueRegistration,
-  ]);
+  }, [live, pushServerId, pushServerOnline, pushToken, secret, loadPhoto, enqueueRegistration, schedulePushRegister]);
+
+  // Update the host immediately when the app moves between foreground and background.
+  useEffect(() => {
+    schedulePushRegister(true, !foreground);
+  }, [foreground, schedulePushRegister]);
 
   useEffect(() => {
     disposed.current = false;
@@ -627,6 +779,16 @@ export function useLiveActivity({
       disposed.current = true;
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
+      if (pushRegisterTimer.current !== null) clearTimeout(pushRegisterTimer.current);
+      pushRegisterTimer.current = null;
+      if (registerRetryTimer.current !== null) clearTimeout(registerRetryTimer.current);
+      registerRetryTimer.current = null;
+      if (bloubWarmTimer.current !== null) clearTimeout(bloubWarmTimer.current);
+      bloubWarmTimer.current = null;
+      registerRetryAttempt.current = 0;
+      photoQueueRef.current = [];
+      bloubWarmQueueRef.current = [];
+      warmedBloubsRef.current.clear();
       // Sign-out removes the workspace. The activity must not keep its agents, messages, and actions,
       // and the host of that workspace must not update the next one.
       resetLiveActivityActions();
@@ -641,7 +803,7 @@ export function useLiveActivity({
       // The files are gone, so the next mount draws and loads them again. Fast Refresh keeps the refs.
       avatars.current.clear();
       keptAvatars.current = 0;
-      setPhotos({});
+      photosRef.current = {};
       void syncFor(live.native).show(null);
     };
   }, [live, syncFor, enqueueRegistration]);

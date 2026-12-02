@@ -131,12 +131,9 @@ import { ConnectionWaits } from "@/features/workspace/model/connection-waits";
 import { conversationMessageId, decodeConversationPage } from "@/features/workspace/model/conversation";
 import { MobileConversationStore } from "@/features/workspace/model/conversation-store";
 import { LiveWorkspaceStore } from "@/features/workspace/model/live-workspace-store";
-import {
-  dropApproval,
-  InactiveRequestError,
-  reducePendingApprovals,
-} from "@/features/workspace/model/pending-approvals";
+import { dropApproval, InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { type QueryScope, queryKeys } from "@/features/workspace/model/query-keys";
+import { clearMobileQueueTimers } from "@/features/workspace/model/queue-cache";
 import {
   hasCapability,
   requireCapability,
@@ -152,7 +149,7 @@ import {
   showsOnline,
 } from "@/features/workspace/model/server-status";
 import { withoutTaskTurns } from "@/features/workspace/model/task-cache";
-import { applyBrowserEvent, syncEventQueries } from "@/features/workspace/model/team-events";
+import { applyApprovalEvent, applyBrowserEvent, syncEventQueries } from "@/features/workspace/model/team-events";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
 import { trustedHostKeys } from "@/features/workspace/model/trusted-host-keys";
 import {
@@ -307,9 +304,12 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const applySidebarLayout = useCallback((serverId: string, layout: SidebarLayoutSnapshot) => {
     if (removedServers.current.has(serverId)) return;
     setSidebarByServer((current) => {
-      const previous = current[serverId]?.layout;
+      const entry = current[serverId];
+      const previous = entry?.layout;
       if (previous && previous.revision > layout.revision) return current;
-      return { ...current, [serverId]: { layout, error: null } };
+      const nextLayout = replaceEqualDeep(previous, layout);
+      if (nextLayout === previous && entry?.error === null) return current;
+      return { ...current, [serverId]: { layout: nextLayout, error: null } };
     });
   }, []);
   const [agents, setAgents] = useState<MobileAgent[]>([]);
@@ -418,6 +418,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         deleteServerAvatars(serverId);
         connectionWaits.drop(serverId, new Error(currentText().t("mobile.workspace.error.transportNotReady")));
         readRefresh.invalidate(serverId);
+        clearMobileQueueTimers(queryClient, serverId);
+        serverCapabilities.current.delete(serverId);
         for (const id of serverAgentIds.current.get(serverId) ?? []) removedAgentIds.add(id);
         serverAgentIds.current.delete(serverId);
         presenceSignatures.current.delete(serverId);
@@ -430,11 +432,31 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         ])
           queryClient.removeQueries({ queryKey });
       }
+      setCapabilitiesByServer((current) => {
+        let changed = false;
+        for (const serverId of serverIds) {
+          if (current.has(serverId)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return current;
+        const next = new Map(current);
+        for (const serverId of serverIds) next.delete(serverId);
+        return next;
+      });
+      setMemberCountByServer((current) => withoutKeys(current, serverIds));
       setSidebarByServer((current) => withoutKeys(current, serverIds));
       setHostHidden((current) => withoutKeys(current, serverIds));
-      setAgents((current) => current.filter((agent) => !serverIds.has(agent.serverId)));
+      setAgents((current) =>
+        current.some((agent) => serverIds.has(agent.serverId))
+          ? current.filter((agent) => !serverIds.has(agent.serverId))
+          : current,
+      );
       for (const id of removedAgentIds) conversationStore.remove(id);
-      liveState.update("unreadAgentIds", (current) => current.filter((id) => !removedAgentIds.has(id)));
+      liveState.update("unreadAgentIds", (current) =>
+        current.some((id) => removedAgentIds.has(id)) ? current.filter((id) => !removedAgentIds.has(id)) : current,
+      );
       liveState.update("unreadCounts", (current) => withoutKeys(current, removedAgentIds));
       liveState.update("activityByServer", (current) => withoutKeys(current, serverIds));
       liveState.update("failedTurnsByServer", (current) => withoutKeys(current, serverIds));
@@ -457,13 +479,21 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const installHosts = useCallback(
     (hosts: RemoteTeamHost[]) => {
       const available = new Set(hosts.map((host) => host.hostId));
-      dropServerState(new Set(serversRef.current.filter((server) => !available.has(server.id)).map(({ id }) => id)));
+      const removedIds = serversRef.current.filter((server) => !available.has(server.id)).map(({ id }) => id);
+      if (removedIds.length > 0) dropServerState(new Set(removedIds));
       for (const host of hosts) removedServers.current.delete(host.hostId);
       setServers((current) => {
         const previousServers = new Map(current.map((server) => [server.id, server]));
-        return hosts.map((host) =>
-          serverFromHost(host, serverKind(host.hostId, session.host?.hostId), previousServers.get(host.hostId)),
-        );
+        const next = hosts.map((host) => {
+          const previous = previousServers.get(host.hostId);
+          return replaceEqualDeep(
+            previous,
+            serverFromHost(host, serverKind(host.hostId, session.host?.hostId), previous),
+          );
+        });
+        return next.length === current.length && next.every((server, index) => server === current[index])
+          ? current
+          : next;
       });
       setActiveServerId((current) =>
         hosts.some((host) => host.hostId === current)
@@ -802,7 +832,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       // Runtime events and snapshots own activity; workspace reads must preserve it.
       context.stage = "preferences";
       const saved = preferenceStore.read(serverId);
-      setPreferences((current) => ({ ...current, [serverId]: saved }));
+      setPreferences((current) => {
+        const next = replaceEqualDeep(current[serverId], saved);
+        return next === current[serverId] ? current : { ...current, [serverId]: next };
+      });
       context.stage = "connection";
       // Events sent while the connection was down are lost, so open chats read their page again.
       conversationStore.markStale();
@@ -812,21 +845,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const compatibilityRead = client.request("GET", TEAM_API_ROUTES.compatibility, decodeTeamProtocolSupportWide);
       // On a reconnect the capabilities of the last connection are known, so the workspace reads go
       // out with the compatibility read and do not wait one more round trip. Their results apply only
-      // after the check. The read state applies when it arrives: it does not depend on the protocol,
-      // and its refresh must start now to keep its order with the event reads.
+      // after the check. The read state routes through `refreshConversationReads` so it shares
+      // `readLoads` deduplication with event-driven read refreshes.
       const known = serverCapabilities.current.get(serverId);
       const loadReads = () =>
-        runTeamEffect(
-          readRefresh.refresh(
-            serverId,
-            () =>
-              Effect.tryPromise(() =>
-                client.request("GET", TEAM_API_ROUTES.agents.conversationReads, decodeConversationReads),
-              ),
-            applyConversationReads,
-            () => context.isCurrent() && !removedServers.current.has(serverId),
-          ),
-        );
+        refreshConversationReads(serverId, {
+          read: () => client.request("GET", TEAM_API_ROUTES.agents.conversationReads, decodeConversationReads),
+          isCurrent: context.isCurrent,
+          immediate: true,
+        });
       const early = known
         ? { capabilities: known, reads: startWorkspaceReads(client, known), conversationReads: loadReads() }
         : null;
@@ -843,6 +870,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       }
       serverCapabilities.current.set(serverId, compatibility.capabilities);
       setCapabilitiesByServer((current) => {
+        const previous = current.get(serverId);
+        if (previous && sameCapabilities(previous, compatibility.capabilities)) return current;
         const next = new Map(current);
         next.set(serverId, compatibility.capabilities);
         return next;
@@ -865,10 +894,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           .request("GET", TEAM_API_ROUTES.browser.tabs, decodeMobileBrowserTabs)
           .then((tabs) => {
             if (!context.isCurrent()) return;
-            liveState.update("browserTabs", (current) => ({
-              ...current,
-              [serverId]: { tabs, activeTabId: current[serverId]?.activeTabId ?? null },
-            }));
+            liveState.update("browserTabs", (current) => {
+              const previous = current[serverId];
+              const nextTabs = replaceEqualDeep(previous?.tabs, tabs);
+              const activeTabId = previous?.activeTabId ?? null;
+              if (previous && nextTabs === previous.tabs && previous.activeTabId === activeTabId) return current;
+              return { ...current, [serverId]: { tabs: nextTabs, activeTabId } };
+            });
           })
           .catch((error: unknown) => {
             supportLog.add("warn", "connection", `Browser tabs read failed for ${serverId}: ${supportLogValue(error)}`);
@@ -907,7 +939,11 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               }));
             },
           )
-        : setSidebarByServer((current) => ({ ...current, [serverId]: { layout: null, error: null } }));
+        : setSidebarByServer((current) => {
+            const entry = current[serverId];
+            if (entry && entry.layout === null && entry.error === null) return current;
+            return { ...current, [serverId]: { layout: null, error: null } };
+          });
       const [summaries] = await Promise.all([
         step(
           "agents",
@@ -924,15 +960,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       ]);
       if (!context.isCurrent()) return;
       // The server is usable now, so the reconnect status does not wait for every cached chat. They
-      // load again after it, the open chat first. A lost connection stops them, and the next attempt
-      // loads them again; a chat that does not load here loads when it opens.
+      // load again after it, the open chat first. Skip chats already up to date on this connection
+      // and join any load already started by an open chat (`refresh = false`) to avoid duplicate RPCs.
       const ordered = [...summaries].sort(
         (a, b) => Number(conversationStore.isObserved(b.id)) - Number(conversationStore.isObserved(a.id)),
       );
       void (async () => {
         for (const agent of ordered) {
           if (!context.isCurrent()) return;
-          if (!conversationStore.get(agent.id)) continue;
+          if (!conversationStore.get(agent.id) || conversationStore.isUpToDate(agent.id)) continue;
           await conversationStore
             .loadLatest(
               agent.id,
@@ -943,7 +979,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
                   decodeConversationPage,
                 ),
               context.isCurrent,
-              true,
+              false,
             )
             .catch((error: unknown) => {
               supportLog.add(
@@ -960,13 +996,12 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       replaceServerAgents,
       applyHostHidden,
       preferenceStore,
-      readRefresh,
+      refreshConversationReads,
       conversationStore,
       channelStore,
       sidebarStore,
       spacesStore,
       applySidebarLayout,
-      applyConversationReads,
       liveState,
     ],
   );
@@ -1061,6 +1096,12 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         liveState.update("serverErrorsByServer", (current) =>
           current[hostId] ? { ...current, [hostId]: null } : current,
         );
+        liveState.update("conversationErrorsByServer", (current) => {
+          const existing = current[hostId];
+          if (!existing || Object.keys(existing).length === 0) return current;
+          const { [hostId]: _cleared, ...rest } = current;
+          return rest;
+        });
       } else if (status.phase !== "connecting") {
         liveState.clearServerTyping(hostId);
       }
@@ -1128,14 +1169,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     (serverId: string, event: AgentEvent | TeamRealtimeEvent) => {
       if (removedServers.current.has(serverId)) return;
       // The Live Activity reads the Needs you count, so the list changes before it publishes.
-      if (event.type === "agent-attention-changed")
-        liveState.update("attentionItems", (current) => ({ ...current, [serverId]: event.items }));
+      if (event.type === "agent-attention-changed") {
+        liveState.update("attentionItems", (current) => {
+          const next = replaceEqualDeep(current[serverId], event.items);
+          return next === current[serverId] ? current : { ...current, [serverId]: next };
+        });
+      }
       applyLiveActivityEvent(serverId, event);
-      liveState.update("approvalRequests", (current) => {
-        const previous = current[serverId] ?? [];
-        const next = reducePendingApprovals(previous, event);
-        return next === previous ? current : { ...current, [serverId]: next };
-      });
+      applyApprovalEvent(liveState, serverId, event);
       applyBrowserEvent(liveState, serverId, event);
       if (event.type === "workspace-spaces-changed") {
         void spacesStore.applyHostEvent(serverId);
@@ -1151,24 +1192,29 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       }
       if (event.type === "agent-attention-changed") return;
       if (event.type === "host-restart") {
-        liveState.update("hostRestartByServer", (current) => ({
-          ...current,
-          [serverId]: event.state === "none" ? null : { state: event.state, version: event.version },
-        }));
+        liveState.update("hostRestartByServer", (current) => {
+          const nextValue = event.state === "none" ? null : { state: event.state, version: event.version };
+          const previous = current[serverId] ?? null;
+          if (previous === nextValue) return current;
+          if (previous && nextValue && previous.state === nextValue.state && previous.version === nextValue.version) {
+            return current;
+          }
+          return { ...current, [serverId]: nextValue };
+        });
         return;
       }
       if (event.type === "status") {
-        liveState.update("providerStatusByServer", (current) => ({
-          ...current,
-          [serverId]: event.status,
-        }));
+        liveState.update("providerStatusByServer", (current) => {
+          const next = replaceEqualDeep(current[serverId], event.status);
+          return next === current[serverId] ? current : { ...current, [serverId]: next };
+        });
         return;
       }
       if (event.type === "agent-input-escalations-changed") {
-        liveState.update("inputEscalationsByServer", (current) => ({
-          ...current,
-          [serverId]: event.escalations,
-        }));
+        liveState.update("inputEscalationsByServer", (current) => {
+          const next = replaceEqualDeep(current[serverId], event.escalations);
+          return next === current[serverId] ? current : { ...current, [serverId]: next };
+        });
         return;
       }
       if (event.type === "error") {
@@ -1179,22 +1225,37 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         );
         if (event.agentId) {
           const agentId = event.agentId;
-          liveState.update("conversationErrorsByServer", (current) => ({
-            ...current,
-            [serverId]: {
-              ...current[serverId],
-              [agentId]: {
-                message: event.message,
-                ...(event.provider ? { provider: event.provider } : {}),
-                ...(event.model ? { model: event.model } : {}),
+          const nextError = {
+            message: event.message,
+            ...(event.provider ? { provider: event.provider } : {}),
+            ...(event.model ? { model: event.model } : {}),
+          };
+          liveState.update("conversationErrorsByServer", (current) => {
+            const existing = current[serverId]?.[agentId];
+            if (
+              existing &&
+              existing.message === nextError.message &&
+              existing.provider === nextError.provider &&
+              existing.model === nextError.model
+            ) {
+              return current;
+            }
+            return {
+              ...current,
+              [serverId]: {
+                ...current[serverId],
+                [agentId]: nextError,
               },
-            },
-          }));
+            };
+          });
         } else {
-          liveState.update("serverErrorsByServer", (current) => ({
-            ...current,
-            [serverId]: { message: event.message },
-          }));
+          liveState.update("serverErrorsByServer", (current) => {
+            if (current[serverId]?.message === event.message) return current;
+            return {
+              ...current,
+              [serverId]: { message: event.message },
+            };
+          });
         }
         return;
       }
@@ -1380,11 +1441,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       } else if (event.type === "team-identity") {
         // The host uploads its logo to the account service under its own version, so that version
         // is also the directory key that loads the image.
-        setServers((current) =>
-          current.map((server) =>
-            server.id === serverId ? { ...server, name: event.serverName, logoKey: event.logoVersion } : server,
-          ),
-        );
+        setServers((current) => {
+          const index = current.findIndex((server) => server.id === serverId);
+          const server = current[index];
+          if (!server || (server.name === event.serverName && server.logoKey === event.logoVersion)) return current;
+          return current.map((item, at) =>
+            at === index ? { ...item, name: event.serverName, logoKey: event.logoVersion } : item,
+          );
+        });
       }
     },
     [

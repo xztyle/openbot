@@ -12,6 +12,8 @@ export interface MobileConversation extends ConversationPage {
 type ReadPage = (cursor?: string) => Promise<ConversationPage>;
 /** The size of the window that the store keeps for a chat that nobody reads. */
 const KEPT_MESSAGES = 50;
+/** Maximum number of closed (non-observed) conversations kept warm in memory. */
+const MAX_CLOSED_CONVERSATIONS = 20;
 
 /** In-memory chat windows. Only subscribers to a changed agent are notified. */
 export class MobileConversationStore {
@@ -26,6 +28,8 @@ export class MobileConversationStore {
   #latestPages = new Map<string, { firstId: string; pageInfo: ConversationPage["pageInfo"] }>();
   /** Chats whose latest page loaded on the current connection, so events keep them up to date. */
   #upToDate = new Set<string>();
+  /** LRU order of non-observed conversations currently cached in `#entries` (oldest first). */
+  #closedOrder = new Set<string>();
 
   constructor(private schedule: (flush: () => void) => () => void) {}
 
@@ -64,6 +68,7 @@ export class MobileConversationStore {
   }
 
   subscribe(agentId: string, listener: () => void) {
+    this.#closedOrder.delete(agentId);
     let listeners = this.#listeners.get(agentId);
     if (!listeners) {
       listeners = new Set();
@@ -77,13 +82,20 @@ export class MobileConversationStore {
         const entry = this.get(agentId);
         // A window around a searched message is not the chat that the next reader opens.
         if (entry?.detached) this.remove(agentId);
-        else if (entry) this.#publish(agentId, entry);
+        else if (entry) {
+          this.#publish(agentId, entry);
+          if (this.#entries.has(agentId)) {
+            this.#touchClosed(agentId);
+            this.#evictClosed();
+          }
+        }
       }
     };
   }
 
   remove(agentId: string) {
     this.#entries.delete(agentId);
+    this.#closedOrder.delete(agentId);
     this.#latestPages.delete(agentId);
     this.#upToDate.delete(agentId);
     this.#indices.delete(agentId);
@@ -100,6 +112,7 @@ export class MobileConversationStore {
     for (const [id, entry] of this.#entries) {
       if (entry.olderLoading) this.#publish(id, { ...entry, olderLoading: false }, false);
     }
+    this.#evictClosed();
   }
 
   dispose() {
@@ -109,8 +122,27 @@ export class MobileConversationStore {
     this.cancelRequests();
   }
 
+  #touchClosed(agentId: string) {
+    this.#closedOrder.delete(agentId);
+    this.#closedOrder.add(agentId);
+  }
+
+  #evictClosed() {
+    if (this.#closedOrder.size <= MAX_CLOSED_CONVERSATIONS) return;
+    for (const agentId of [...this.#closedOrder]) {
+      if (this.#closedOrder.size <= MAX_CLOSED_CONVERSATIONS) return;
+      if (this.isObserved(agentId)) {
+        this.#closedOrder.delete(agentId);
+        continue;
+      }
+      if (this.#loads.has(agentId) || this.#olderLoads.has(agentId)) continue;
+      this.remove(agentId);
+    }
+  }
+
   #publish(agentId: string, next: MobileConversation, reindex = true) {
-    const entry = this.isObserved(agentId) ? next : this.#trim(agentId, next);
+    const observed = this.isObserved(agentId);
+    const entry = observed ? next : this.#trim(agentId, next);
     if (!entry) {
       this.remove(agentId);
       return;
@@ -120,6 +152,10 @@ export class MobileConversationStore {
     this.#entries.set(agentId, entry);
     if (reindex || entry !== next)
       this.#indices.set(agentId, new Map(entry.messages.map((message, index) => [message.id, index])));
+    if (!observed) {
+      this.#touchClosed(agentId);
+      this.#evictClosed();
+    }
     for (const listener of this.#listeners.get(agentId) ?? []) listener();
   }
 
@@ -252,7 +288,10 @@ export class MobileConversationStore {
           return page;
         })
         .finally(() => {
-          if (this.#loads.get(agentId) === load) this.#loads.delete(agentId);
+          if (this.#loads.get(agentId) === load) {
+            this.#loads.delete(agentId);
+            this.#evictClosed();
+          }
         }),
     };
     this.#loads.set(agentId, load);

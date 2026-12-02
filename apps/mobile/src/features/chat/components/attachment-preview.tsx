@@ -17,16 +17,43 @@ import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
 import { createImageDimensionCache } from "../model/image-dimension-cache";
 import { type ImageDimensions, imageDimensions } from "../model/image-dimensions";
-import { mediaFile } from "./use-media-file";
+import { mediaFile, writeMediaFileAsync } from "./use-media-file";
+
+const DIMENSION_CACHE_FILE = "chat-image-dimensions-v1.json";
+let pendingDimensionPayload: string | null = null;
+let dimensionWriteActive = false;
+
+async function flushDimensionCacheWrite(): Promise<void> {
+  if (dimensionWriteActive) return;
+  dimensionWriteActive = true;
+  try {
+    while (pendingDimensionPayload !== null) {
+      const payload = pendingDimensionPayload;
+      pendingDimensionPayload = null;
+      const tmp = new File(Paths.cache, `${DIMENSION_CACHE_FILE}.tmp`);
+      const target = new File(Paths.cache, DIMENSION_CACHE_FILE);
+      await tmp.write(payload);
+      await tmp.move(target, { overwrite: true });
+    }
+  } catch {
+    // Sizes remain cached in memory for the current launch.
+  } finally {
+    dimensionWriteActive = false;
+    if (pendingDimensionPayload !== null) void flushDimensionCacheWrite();
+  }
+}
 
 // Sizes outlive the downloaded file and the launch. A chat that scrolls an image back into view,
 // or opens again, then reserves its real shape at once instead of a guess.
 const dimensionCache = createImageDimensionCache({
   read: () => {
-    const file = new File(Paths.cache, "chat-image-dimensions-v1.json");
+    const file = new File(Paths.cache, DIMENSION_CACHE_FILE);
     return file.exists ? file.textSync() : null;
   },
-  write: (text) => new File(Paths.cache, "chat-image-dimensions-v1.json").writeSync(text),
+  write: (text) => {
+    pendingDimensionPayload = text;
+    void flushDimensionCacheWrite();
+  },
 });
 
 export function rememberImageDimensions(id: string, dimensions: ImageDimensions) {
@@ -76,32 +103,30 @@ export function localAttachmentPreview(file: { mimeType: string; base64: string;
 }
 
 /**
- * A downloaded image as a file in the chat media folder. The image view gets a short file URI, not
- * a data URL of many megabytes: Android Glide copies its source text, and a large data URL ran
- * the app out of memory. A file that cannot be written leaves the data URL.
+ * Writes a downloaded attachment asynchronously into the chat media folder so React Query keeps
+ * only a short `file://` URI instead of pinning multi-megabyte Base64 payloads in memory.
  */
-function keepImageFile(serverId: string, attachment: AttachmentSummary, data: RemoteFileUpload): string | undefined {
+async function keepAttachmentFile(
+  serverId: string,
+  attachment: AttachmentSummary,
+  data: RemoteFileUpload,
+): Promise<string | undefined> {
   try {
-    const file = mediaFile(serverId, attachment);
-    if (!file.exists || file.size !== attachment.size) {
-      file.parentDirectory.create({ intermediates: true, idempotent: true });
-      file.writeSync(data.base64, { encoding: "base64" });
-    }
-    return file.uri;
+    return await writeMediaFileAsync(serverId, attachment, data.base64);
   } catch {
     return undefined;
   }
 }
 
 /**
- * An image that this launch downloaded before, as a file that is whole, when the phone also knows
- * its size. The chat then shows it again without a new download. Its data has no Base64.
+ * A file that this launch downloaded before, as a complete local copy. For images, also checks
+ * that dimensions are already cached. Its query value holds no Base64.
  */
-function keptImageFile(
+function keptAttachmentFile(
   serverId: string,
   attachment: AttachmentSummary,
 ): (RemoteFileUpload & { fileUri: string }) | null {
-  if (!attachment.mimeType.startsWith("image/") || !dimensionCache.get(attachment.id)) return null;
+  if (attachment.mimeType.startsWith("image/") && !dimensionCache.get(attachment.id)) return null;
   try {
     const file = mediaFile(serverId, attachment);
     if (!file.exists || file.size !== attachment.size) return null;
@@ -115,6 +140,15 @@ function keptImageFile(
 async function fileBase64(data: RemoteFileUpload & { fileUri?: string }): Promise<string> {
   if (data.base64 || !data.fileUri) return data.base64;
   return new File(data.fileUri).base64();
+}
+
+function existingLocalFileUri(uri: string | undefined): string | null {
+  if (!uri?.startsWith("file://")) return null;
+  try {
+    return new File(uri).exists ? uri : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -134,13 +168,18 @@ export function useAttachmentFile(serverId: string, attachment: AttachmentSummar
     queryKey: queryKeys.chatAttachment(serverId, attachment.id),
     queryFn: async (): Promise<RemoteFileUpload & { localUri?: string; fileUri?: string }> => {
       if (attachment.size > MOBILE_ATTACHMENT_BYTES) throw new Error(t("mobile.chat.attachment.tooLargeForMobile"));
-      const kept = keptImageFile(serverId, attachment);
+      const kept = keptAttachmentFile(serverId, attachment);
       if (kept) return kept;
       const data = await downloadAttachment(serverId, attachment.id);
-      return {
-        ...data,
-        fileUri: data.mimeType.startsWith("image/") ? keepImageFile(serverId, attachment, data) : undefined,
-      };
+      if (data.mimeType.startsWith("image/") && !dimensionCache.get(attachment.id)) {
+        const read = imageDimensions(data.base64);
+        if (read) rememberImageDimensions(attachment.id, read);
+      }
+      const fileUri = await keepAttachmentFile(serverId, attachment, data);
+      if (fileUri) {
+        return { name: data.name, mimeType: data.mimeType, base64: "", fileUri };
+      }
+      return data;
     },
     enabled: preview && !local && !pending,
     retry: false,
@@ -150,26 +189,33 @@ export function useAttachmentFile(serverId: string, attachment: AttachmentSummar
   const data = query.data;
   const dimensions = useMemo(() => {
     const known = dimensionCache.get(attachment.id);
-    if (known || !data?.mimeType.startsWith("image/")) return known ?? null;
+    if (known || !data?.mimeType.startsWith("image/") || !data.base64) return known ?? null;
     const read = imageDimensions(data.base64);
     if (read) rememberImageDimensions(attachment.id, read);
     return read;
   }, [attachment.id, data]);
   const localUri = local ?? query.data?.localUri;
   const uri =
-    localUri ?? query.data?.fileUri ?? (query.data ? `data:${query.data.mimeType};base64,${query.data.base64}` : null);
+    localUri ??
+    query.data?.fileUri ??
+    (query.data?.base64 ? `data:${query.data.mimeType};base64,${query.data.base64}` : null);
   async function share() {
     setSharing(true);
-    let file: File | null = null;
+    let temporary: File | null = null;
     try {
       if (!(await Sharing.isAvailableAsync())) throw new Error(t("mobile.chat.attachment.sharingUnavailable"));
       const result = query.data ? { data: query.data, error: null } : await query.refetch();
       if (result.error) throw result.error;
       if (!result.data) throw new Error(t("mobile.chat.attachment.unavailable"));
-      const name = attachment.name.replace(/[/\\\p{Cc}]/gu, "_");
-      file = new File(Paths.cache, `${Date.now()}-${name}`);
-      file.writeSync(await fileBase64(result.data), { encoding: "base64" });
-      await Sharing.shareAsync(file.uri, { mimeType: result.data.mimeType, dialogTitle: attachment.name });
+      const existingUri = existingLocalFileUri(result.data.fileUri) ?? existingLocalFileUri(result.data.localUri);
+      let shareUri = existingUri;
+      if (!shareUri) {
+        const name = attachment.name.replace(/[/\\\p{Cc}]/gu, "_");
+        temporary = new File(Paths.cache, `${Date.now()}-${name}`);
+        await temporary.write(await fileBase64(result.data), { encoding: "base64" });
+        shareUri = temporary.uri;
+      }
+      await Sharing.shareAsync(shareUri, { mimeType: result.data.mimeType, dialogTitle: attachment.name });
     } catch (error) {
       void haptics.notification("error");
       showFailureAlert(
@@ -179,14 +225,14 @@ export function useAttachmentFile(serverId: string, attachment: AttachmentSummar
         error instanceof Error ? sourceText(error.message) : t("mobile.chat.tryAgain"),
       );
     } finally {
-      if (file?.exists) file.delete();
+      if (temporary?.exists) temporary.delete();
       setSharing(false);
     }
   }
   /** Saves the image to the photo library. It reports its own failure and returns whether it saved. */
   async function saveToPhotos(): Promise<boolean> {
     setSharing(true);
-    let file: File | null = null;
+    let temporary: File | null = null;
     try {
       // Loaded on use: an app build made before this module was added has no native side for it,
       // and a top-level import would break every chat instead of this one action.
@@ -197,11 +243,16 @@ export function useAttachmentFile(serverId: string, attachment: AttachmentSummar
       const result = query.data ? { data: query.data, error: null } : await query.refetch();
       if (result.error) throw result.error;
       if (!result.data) throw new Error(t("mobile.chat.attachment.imageUnavailable"));
-      // The photo library reads the type from the extension, so the file keeps one.
-      const extension = attachmentFileExtension(attachment.name) ?? result.data.mimeType.split("/")[1] ?? "png";
-      file = new File(Paths.cache, `${Date.now()}-download.${extension}`);
-      file.writeSync(await fileBase64(result.data), { encoding: "base64" });
-      await MediaLibrary.Asset.create(file.uri);
+      const existingUri = existingLocalFileUri(result.data.fileUri);
+      let assetUri = existingUri;
+      if (!assetUri) {
+        // The photo library reads the type from the extension, so the file keeps one.
+        const extension = attachmentFileExtension(attachment.name) ?? result.data.mimeType.split("/")[1] ?? "png";
+        temporary = new File(Paths.cache, `${Date.now()}-download.${extension}`);
+        await temporary.write(await fileBase64(result.data), { encoding: "base64" });
+        assetUri = temporary.uri;
+      }
+      await MediaLibrary.Asset.create(assetUri);
       return true;
     } catch (error) {
       void haptics.notification("error");
@@ -213,7 +264,7 @@ export function useAttachmentFile(serverId: string, attachment: AttachmentSummar
       );
       return false;
     } finally {
-      if (file?.exists) file.delete();
+      if (temporary?.exists) temporary.delete();
       setSharing(false);
     }
   }
@@ -243,7 +294,7 @@ export async function shareLocalAttachment(file: { name: string; mimeType: strin
     if (!uri) {
       if (!file.base64) throw new Error(t("mobile.chat.attachment.unavailable"));
       temporary = new File(Paths.cache, `${Date.now()}-${file.name.replace(/[/\\\p{Cc}]/gu, "_")}`);
-      temporary.writeSync(file.base64, { encoding: "base64" });
+      await temporary.write(file.base64, { encoding: "base64" });
       uri = temporary.uri;
     }
     await Sharing.shareAsync(uri, { mimeType: file.mimeType, dialogTitle: file.name });

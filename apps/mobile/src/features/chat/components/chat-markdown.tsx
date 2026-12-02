@@ -5,7 +5,6 @@ import {
   fileReferenceTone,
   isFileReference,
 } from "@openbot/brand/file-reference";
-import { chatMathStart } from "@openbot/contracts/chat-math";
 import { chatPreviewKind } from "@openbot/contracts/chat-preview";
 import { chatTagReferences } from "@openbot/contracts/chat-tag-references";
 import type { MobileTranslate } from "@openbot/i18n/mobile";
@@ -19,9 +18,10 @@ import Blocks from "lucide-react-native/icons/blocks";
 import FileText from "lucide-react-native/icons/file-text";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import type { Token, Tokens } from "marked";
-import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type ColorValue,
+  type LayoutChangeEvent,
   Platform,
   Pressable,
   ScrollView,
@@ -31,6 +31,7 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
+import { ScrollView as GestureScrollView } from "react-native-gesture-handler";
 import { UITextView } from "react-native-uitextview";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -42,11 +43,7 @@ import {
   StreamingTailText,
   StreamRevealProvider,
 } from "@/features/chat/components/streaming-tail-text";
-import {
-  applyWorkspaceTargetContext,
-  navigateToWorkspaceTarget,
-  registerWorkspaceLinkBridge,
-} from "@/features/links/model/incoming-links";
+import { applyWorkspaceTargetContext, navigateToWorkspaceTarget } from "@/features/links/model/incoming-links";
 import { useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
 import { graphemes } from "@/shared/lib/graphemes";
@@ -59,6 +56,7 @@ import { createReplyReveal, finishedReplyReveal } from "../model/reply-reveal";
 import { ChatCodeBlock } from "./chat-code-block";
 import { ChatCodePreview } from "./chat-code-preview";
 import { ChatMath } from "./chat-math";
+import { useChatMessageSwipeGesture } from "./chat-message-gesture";
 import { type ReplyPlayback, useReplyPlayback } from "./use-reply-playback";
 
 interface MarkdownTokenByType {
@@ -111,6 +109,7 @@ interface TextPresentation {
   nativeSelection?: NativeSelectionTarget;
   type: "body" | "body-sm" | "h4" | "h5";
   style: TextStyle;
+  offsetStyle: TextStyle;
   codeColor: ColorValue;
   animateTail: boolean;
   /** The reply still streams, so a preview card shows code until its block is complete. */
@@ -134,25 +133,42 @@ function textSize(presentation: TextPresentation): number {
   return TEXT_SIZES[presentation.type] * presentation.fontScale;
 }
 
+/** Checks parsed inline tokens for shifted inline views (mentions, math, Android code chips). */
+function tokensNeedInlineOffset(tokens: readonly Token[], agents: readonly MobileAgent[]): boolean {
+  for (const token of tokens) {
+    if (
+      token.type === "agentMention" ||
+      token.type === "skillMention" ||
+      token.type === "memberMention" ||
+      token.type === "channelMention" ||
+      token.type === "inlineMath"
+    ) {
+      return true;
+    }
+    if (token.type === "codespan" && Platform.OS === "android") return true;
+    if (tokenIs(token, "text")) {
+      if (token.tokens) {
+        if (tokensNeedInlineOffset(token.tokens, agents)) return true;
+      } else if (
+        agents.length > 0 &&
+        token.text.includes("@") &&
+        plainMentionParts(token.text, agents).some((part) => part.agent)
+      ) {
+        return true;
+      }
+    } else if (tokenIs(token, "link")) {
+      if (tokensNeedInlineOffset(token.tokens, NO_AGENTS)) return true;
+    } else if (tokenIs(token, "strong") || tokenIs(token, "em") || tokenIs(token, "del")) {
+      if (tokensNeedInlineOffset(token.tokens, agents)) return true;
+    }
+  }
+  return false;
+}
+
 // The inline badge is shifted to align its label with native text. Reserve the
 // same space in the owning text view so its last line does not clip the capsule.
-function textContainerStyle(source: string, presentation: TextPresentation): TextStyle {
-  const hasMention =
-    chatTagReferences(source).some(
-      (reference) =>
-        reference.kind === "agent" ||
-        reference.kind === "skill" ||
-        reference.kind === "mcp" ||
-        reference.kind === "member" ||
-        reference.kind === "channel",
-    ) || plainMentionParts(source, presentation.agents).some((part) => part.agent);
-  // Inline math is moved down to the math axis in the same way.
-  const hasMath = chatMathStart(source) !== undefined;
-  // Android moves code chips down as well; see `inlineChipStyle`.
-  const hasAndroidChip = Platform.OS === "android" && source.includes("`");
-  return hasMention || hasMath || hasAndroidChip
-    ? { ...presentation.style, paddingBottom: presentation.mentionOffset, overflow: "visible" }
-    : presentation.style;
+function textContainerStyle(tokens: readonly Token[], presentation: TextPresentation): TextStyle {
+  return tokensNeedInlineOffset(tokens, presentation.agents) ? presentation.offsetStyle : presentation.style;
 }
 
 /**
@@ -470,9 +486,8 @@ function openMessageLink(url: string, openWorkspaceLink: (target: WorkspaceLocat
  * native text span, not a HeroUI `Typography`: a long reply has hundreds of spans, and each
  * `Typography` adds four components and its class names to every row the chat mounts.
  */
-function inline(tokens: Token[], parentPresentation: TextPresentation): ReactNode {
+function inline(tokens: Token[], presentation: TextPresentation): ReactNode {
   return sourceEntries(tokens, (token) => token.raw).map(({ value: token, offset }) => {
-    const presentation = { ...parentPresentation, animateTail: parentPresentation.animateTail };
     if (token.type === "agentMention") {
       const reference = chatTagReferences(token.raw)[0];
       const agent = presentation.agents.find((candidate) => candidate.id === reference?.id);
@@ -814,81 +829,81 @@ function SelectableParagraph({
   );
 }
 
-function ListParagraph({ tokens, presentation }: { tokens: Token[]; presentation: TextPresentation }) {
-  let run: Token[] = [];
-  let line: Token[][] = [run];
-  const lines: Token[][][] = [line];
-  for (const token of tokens) {
-    if (token.type === "checkbox") continue;
-    if (token.type === "br") {
-      run = [];
-      line = [run];
-      lines.push(line);
-    } else if (tokenIs(token, "codespan")) {
-      run = [];
-      line.push([token], run);
-    } else if (tokenIs(token, "text") && !token.tokens) {
-      // One run per word: the row wraps its items, so a long run would leave the line beside the
-      // chip and start below it, instead of continuing after it as text does.
-      for (const word of token.text.split(/(?<=\s)/u)) {
-        if (run.length) {
-          run = [];
-          line.push(run);
-        }
-        run.push({ type: "text", raw: word, text: word, escaped: false });
-      }
-      run = [];
-      line.push(run);
-    } else {
-      run.push(token);
-    }
-  }
-  const source = (run: Token[]) => run.map((token) => token.raw).join("");
-  return (
-    <View className="min-w-0 gap-1">
-      {sourceEntries(lines, (line) => line.map(source).join("")).map(({ value: line, offset: lineOffset }) => (
-        // Multiline chips must participate in flex layout, not sit inside a fixed-height native text line.
-        <View key={lineOffset} className="min-w-0 flex-row flex-wrap items-center gap-y-1">
-          {sourceEntries(line, source).map(({ value: run, offset }) => {
-            const [token] = run;
-            if (!token) return null;
-            if (tokenIs(token, "codespan")) {
-              return <CodeSpan key={offset} text={token.text} presentation={presentation} />;
-            }
-            return (
-              <Typography
-                key={offset}
-                selectable={presentation.selectable}
-                className="max-w-full"
-                type={presentation.type}
-                style={textContainerStyle(source(run), presentation)}
-              >
-                {inline(run, {
-                  ...presentation,
-                  animateTail: presentation.animateTail,
-                })}
-              </Typography>
-            );
-          })}
-        </View>
-      ))}
+function MarkdownTable({ token, presentation }: { token: Tokens.Table; presentation: TextPresentation }) {
+  const swipeGesture = useChatMessageSwipeGesture();
+  const scrollMetrics = useRef({ viewport: 0, content: 0 });
+  const [scrollable, setScrollable] = useState(false);
+  const updateScrollable = useCallback(() => {
+    const next = scrollMetrics.current.content > scrollMetrics.current.viewport + 1;
+    setScrollable((current) => (current === next ? current : next));
+  }, []);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      scrollMetrics.current.viewport = event.nativeEvent.layout.width;
+      updateScrollable();
+    },
+    [updateScrollable],
+  );
+  const handleContentSizeChange = useCallback(
+    (contentWidth: number) => {
+      scrollMetrics.current.content = contentWidth;
+      updateScrollable();
+    },
+    [updateScrollable],
+  );
+  const content = (
+    <View>
+      {sourceEntries([token.header, ...token.rows], (row) => row.map((cell) => cell.text).join("|")).map(
+        ({ value: row, offset: rowOffset }) => (
+          <View key={rowOffset} className="flex-row border-b border-separator">
+            {sourceEntries(row, (cell) => cell.text).map(({ value: cell, offset: cellOffset }) => (
+              <View key={cellOffset} className="w-44 px-2 py-2">
+                <Typography
+                  selectable={presentation.selectable}
+                  type={presentation.type}
+                  style={{
+                    ...textContainerStyle(cell.tokens, presentation),
+                    textAlign: cell.align ?? "left",
+                    fontWeight: cell.header ? "600" : "400",
+                  }}
+                >
+                  {inline(cell.tokens, presentation)}
+                </Typography>
+              </View>
+            ))}
+          </View>
+        ),
+      )}
     </View>
+  );
+  if (swipeGesture) {
+    return (
+      <GestureScrollView
+        horizontal
+        alwaysBounceHorizontal={false}
+        nestedScrollEnabled
+        disallowInterruption={scrollable}
+        block={scrollable ? swipeGesture : undefined}
+        onLayout={handleLayout}
+        onContentSizeChange={handleContentSizeChange}
+        style={{ flexGrow: 0, flexShrink: 0 }}
+      >
+        {content}
+      </GestureScrollView>
+    );
+  }
+  return (
+    <ScrollView horizontal alwaysBounceHorizontal={false} nestedScrollEnabled style={{ flexGrow: 0, flexShrink: 0 }}>
+      {content}
+    </ScrollView>
   );
 }
 
-function MarkdownBlocks({
-  tokens,
-  presentation,
-  inList = false,
-}: {
-  tokens: Token[];
-  presentation: TextPresentation;
-  inList?: boolean;
-}) {
+function MarkdownBlocks({ tokens, presentation }: { tokens: Token[]; presentation: TextPresentation }) {
   return (
     <View className="min-w-0 gap-3">
       {sourceEntries(tokens, (token) => token.raw).map(({ value: token, offset }) => (
-        <MarkdownBlock key={offset} token={token} presentation={presentation} inList={inList} />
+        <MarkdownBlock key={offset} token={token} presentation={presentation} />
       ))}
     </View>
   );
@@ -897,42 +912,34 @@ function MarkdownBlocks({
 const MarkdownBlock = memo(function MarkdownBlock({
   token,
   presentation,
-  inList,
 }: {
   token: Token;
   presentation: TextPresentation;
-  inList: boolean;
 }) {
   // The list row draws the task mark, so the checkbox token adds nothing.
   if (token.type === "space" || token.type === "def" || token.type === "checkbox") return null;
   if (tokenIs(token, "paragraph") || tokenIs(token, "text")) {
-    // Android keeps code chips inside the paragraph's one text view. The wrapping row draws a
-    // native text view for each word, which made long replies slow to scroll on Android.
-    if (inList && Platform.OS !== "android" && token.tokens?.some((child) => tokenIs(child, "codespan"))) {
-      return <ListParagraph tokens={token.tokens} presentation={presentation} />;
-    }
+    const inlineTokens = token.tokens ?? [{ type: "text", raw: token.text, text: token.text, escaped: false }];
+    const containerStyle = textContainerStyle(inlineTokens, presentation);
     const { nativeSelection } = presentation;
     if (nativeSelection) {
       return (
         <SelectableParagraph
-          tokens={token.tokens ?? [{ type: "text", raw: token.text, text: token.text, escaped: false }]}
+          tokens={inlineTokens}
           presentation={{ ...presentation, nativeSelection }}
-          style={textContainerStyle(token.raw, presentation)}
+          style={containerStyle}
         />
       );
     }
     return (
-      <Typography
-        selectable={presentation.selectable}
-        type={presentation.type}
-        style={textContainerStyle(token.raw, presentation)}
-      >
+      <Typography selectable={presentation.selectable} type={presentation.type} style={containerStyle}>
         {token.tokens ? inline(token.tokens, presentation) : token.text}
       </Typography>
     );
   }
   if (tokenIs(token, "heading")) {
     const heading: TextPresentation = { ...presentation, type: token.depth <= 2 ? "h4" : "h5" };
+    const containerStyle = textContainerStyle(token.tokens, presentation);
     const { nativeSelection } = heading;
     if (nativeSelection) {
       return (
@@ -940,7 +947,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
           heading
           tokens={token.tokens}
           presentation={{ ...heading, nativeSelection }}
-          style={textContainerStyle(token.raw, presentation)}
+          style={containerStyle}
         />
       );
     }
@@ -948,7 +955,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
       <Typography.Heading
         selectable={presentation.selectable}
         type={heading.type === "h4" ? "h4" : "h5"}
-        style={textContainerStyle(token.raw, presentation)}
+        style={containerStyle}
       >
         {inline(token.tokens, heading)}
       </Typography.Heading>
@@ -995,7 +1002,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   if (tokenIs(token, "blockquote")) {
     return (
       <View className="border-l-2 border-separator pl-3">
-        <MarkdownBlocks tokens={token.tokens} presentation={presentation} inList={inList} />
+        <MarkdownBlocks tokens={token.tokens} presentation={presentation} />
       </View>
     );
   }
@@ -1008,7 +1015,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
               {item.task ? (item.checked ? "☑" : "☐") : token.ordered ? `${Number(token.start) + itemIndex}.` : "•"}
             </Typography>
             <View className="min-w-0 shrink">
-              <MarkdownBlocks tokens={item.tokens} inList presentation={presentation} />
+              <MarkdownBlocks tokens={item.tokens} presentation={presentation} />
             </View>
           </View>
         ))}
@@ -1016,33 +1023,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
     );
   }
   if (tokenIs(token, "table")) {
-    return (
-      <ScrollView horizontal alwaysBounceHorizontal={false} style={{ flexGrow: 0, flexShrink: 0 }}>
-        <View>
-          {sourceEntries([token.header, ...token.rows], (row) => row.map((cell) => cell.text).join("|")).map(
-            ({ value: row, offset: rowOffset }) => (
-              <View key={rowOffset} className="flex-row border-b border-separator">
-                {sourceEntries(row, (cell) => cell.text).map(({ value: cell, offset: cellOffset }) => (
-                  <View key={cellOffset} className="w-44 px-2 py-2">
-                    <Typography
-                      selectable={presentation.selectable}
-                      type={presentation.type}
-                      style={{
-                        ...textContainerStyle(cell.text, presentation),
-                        textAlign: cell.align ?? "left",
-                        fontWeight: cell.header ? "600" : "400",
-                      }}
-                    >
-                      {inline(cell.tokens, presentation)}
-                    </Typography>
-                  </View>
-                ))}
-              </View>
-            ),
-          )}
-        </View>
-      </ScrollView>
-    );
+    return <MarkdownTable token={token} presentation={presentation} />;
   }
   if (token.type === "hr") return <View className="h-px bg-separator" />;
   return (
@@ -1109,7 +1090,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
   const resolvedServerId = serverId ?? agents[0]?.serverId ?? workspace().activeServer.id;
-  useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
   const openWorkspaceLink = useCallback(
     (target: WorkspaceLocationTarget) => {
       const targetServerId = applyWorkspaceTargetContext(target, workspace());
@@ -1195,14 +1175,17 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const animateTail = (streaming || (Boolean(playback?.enabled) && !flushed)) && animationEnabled && textReveal;
   const nativeSelectionTarget = revealed ? nativeTarget : undefined;
   // One object while its values stay, so each block keeps its memo when the message renders again.
-  const presentation = useMemo<TextPresentation>(
-    () => ({
+  const presentation = useMemo<TextPresentation>(() => {
+    const baseStyle: TextStyle = { color: color ?? codeColor };
+    const mentionOffset = 4 * fontScale;
+    return {
       selectable,
       type: compact ? "body-sm" : "body",
-      style: { color: color ?? codeColor },
+      style: baseStyle,
+      offsetStyle: { ...baseStyle, paddingBottom: mentionOffset, overflow: "visible" },
       codeColor,
       agents,
-      mentionOffset: 4 * fontScale,
+      mentionOffset,
       fontScale,
       t,
       streaming,
@@ -1213,25 +1196,24 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       serverId: resolvedServerId,
       openWorkspaceLink,
       openFileReference,
-    }),
-    [
-      linkFavicons,
-      resolvedServerId,
-      openWorkspaceLink,
-      openFileReference,
-      selectable,
-      compact,
-      color,
-      codeColor,
-      agents,
-      fontScale,
-      t,
-      streaming,
-      finished,
-      animateTail,
-      nativeSelectionTarget,
-    ],
-  );
+    };
+  }, [
+    linkFavicons,
+    resolvedServerId,
+    openWorkspaceLink,
+    openFileReference,
+    selectable,
+    compact,
+    color,
+    codeColor,
+    agents,
+    fontScale,
+    t,
+    streaming,
+    finished,
+    animateTail,
+    nativeSelectionTarget,
+  ]);
   return (
     <StreamRevealProvider>
       <MarkdownBlocks tokens={visibleTokens} presentation={presentation} />

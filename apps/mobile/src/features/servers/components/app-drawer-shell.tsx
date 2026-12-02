@@ -56,6 +56,8 @@ const DRAWER_SPRING = {
  * blur filter on each frame of the motion; it draws an elevation shadow on the render thread.
  */
 const DRAWER_SURFACE_ELEVATION = 16;
+const DRAWER_SURFACE_SHADOW = "-12px 0 32px rgba(0, 0, 0, 0.28)";
+const NO_DRAWER_SURFACE_SHADOW: readonly [] = [];
 
 /** Where the drawer is: at its closed place, between its places, or at its open place. */
 type DrawerPhase = "closed" | "moving" | "open";
@@ -131,6 +133,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
     drawerOpenOnUI.set(false);
     setDrawerOpen(false);
     setDrawerSettled(false);
+    setDrawerPhase("closed");
     drawerProgress.set(0);
   }, [drawerOpenOnUI, drawerProgress, session]);
 
@@ -283,6 +286,8 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
     return <AppDrawerContext.Provider value={contextValue}>{children}</AppDrawerContext.Provider>;
   }
 
+  const drawerVisible = drawerOpen || drawerPhase !== "closed";
+
   return (
     <AppDrawerContext.Provider value={contextValue}>
       <AppDrawerShownContext.Provider value={drawerPhase !== "closed"}>
@@ -331,7 +336,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
                       : [
                           {
                             borderCurve: "continuous",
-                            boxShadow: "-12px 0 32px rgba(0, 0, 0, 0.28)",
+                            boxShadow: drawerVisible ? DRAWER_SURFACE_SHADOW : NO_DRAWER_SURFACE_SHADOW,
                           },
                           surfaceStyle,
                         ]
@@ -340,26 +345,28 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
                   <Animated.View collapsable={false} className="flex-1" style={contentTouchStyle}>
                     {children}
                   </Animated.View>
-                  <Animated.View className="absolute inset-0" style={scrimTouchStyle}>
-                    {/* Android: without a blur method this view is only a tint, one more full-screen layer to
-                    draw on each frame. The scrim keeps the dimming. */}
-                    {isAndroid ? null : (
-                      <Animated.View className="absolute inset-0" pointerEvents="none" style={blurStyle}>
-                        <BlurView intensity={5} style={{ flex: 1 }} tint="systemThickMaterial" />
-                      </Animated.View>
-                    )}
-                    <Animated.View
-                      className="absolute inset-0 bg-drawer-scrim"
-                      pointerEvents="none"
-                      style={scrimStyle}
-                    />
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t("mobile.server.drawer.close")}
-                      className="flex-1"
-                      onPress={closeDrawer}
-                    />
-                  </Animated.View>
+                  {drawerVisible ? (
+                    <Animated.View className="absolute inset-0" style={scrimTouchStyle}>
+                      {/* Android: without a blur method this view is only a tint, one more full-screen layer to
+                      draw on each frame. The scrim keeps the dimming. */}
+                      {isAndroid ? null : (
+                        <Animated.View className="absolute inset-0" pointerEvents="none" style={blurStyle}>
+                          <BlurView intensity={5} style={{ flex: 1 }} tint="systemThickMaterial" />
+                        </Animated.View>
+                      )}
+                      <Animated.View
+                        className="absolute inset-0 bg-drawer-scrim"
+                        pointerEvents="none"
+                        style={scrimStyle}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("mobile.server.drawer.close")}
+                        className="flex-1"
+                        onPress={closeDrawer}
+                      />
+                    </Animated.View>
+                  ) : null}
                 </Animated.View>
               </GestureDetector>
             </View>

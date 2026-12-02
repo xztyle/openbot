@@ -1,5 +1,5 @@
 import type { WorkspaceStep, WorkspaceStepKind, WorkspaceSteps } from "@openbot/contracts/ipc";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import type { LucideIcon } from "lucide-react-native";
@@ -13,11 +13,14 @@ import Globe from "lucide-react-native/icons/globe";
 import Search from "lucide-react-native/icons/search";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import Sparkles from "lucide-react-native/icons/sparkles";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
+import { useHistoryShown } from "@/features/chat/components/use-history-shown";
+import { useListSettled } from "@/features/chat/components/use-list-settled";
 import { useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
+import { useScreenFocusedWhile } from "@/shared/lib/use-screen-focused-while";
 
 const STEP_ICONS: Record<WorkspaceStepKind, LucideIcon> = {
   search: Search,
@@ -28,6 +31,91 @@ const STEP_ICONS: Record<WorkspaceStepKind, LucideIcon> = {
   skill: Sparkles,
   think: Brain,
 };
+
+/** Wait this long after a non-streaming row settles before fetching its steps so fast scrolling skips it. */
+const STEP_FETCH_SETTLE_MS = 250;
+/** Cap concurrent background step fetches so opening or scrolling a channel does not flood the host. */
+const MAX_CONCURRENT_STEP_FETCHES = 2;
+
+const unsupportedStepsServers = new Set<string>();
+const unsupportedListeners = new Set<() => void>();
+
+function subscribeUnsupported(listener: () => void): () => void {
+  unsupportedListeners.add(listener);
+  return () => {
+    unsupportedListeners.delete(listener);
+  };
+}
+
+function markStepsUnsupported(serverId: string): void {
+  if (unsupportedStepsServers.has(serverId)) return;
+  unsupportedStepsServers.add(serverId);
+  for (const listener of unsupportedListeners) listener();
+}
+
+function isUnsupportedStepsError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const reference = "reference" in error ? error.reference : undefined;
+  return reference === "http/404" || reference === "http/403";
+}
+
+interface QueuedStepSlot {
+  grant: () => void;
+  cancel: () => void;
+}
+
+let activeStepFetches = 0;
+const queuedStepSlots: QueuedStepSlot[] = [];
+
+function releaseStepFetchSlot(): void {
+  activeStepFetches = Math.max(0, activeStepFetches - 1);
+  // LIFO order prioritizes the most recently mounted visible rows.
+  const next = queuedStepSlots.pop();
+  if (next) {
+    activeStepFetches += 1;
+    next.grant();
+  }
+}
+
+function withStepFetchSlot<T>(
+  signal: AbortSignal | undefined,
+  isMounted: () => boolean,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted || !isMounted()) {
+    return Promise.reject(new Error("aborted"));
+  }
+  if (activeStepFetches < MAX_CONCURRENT_STEP_FETCHES) {
+    activeStepFetches += 1;
+    return run().finally(releaseStepFetchSlot);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const slot: QueuedStepSlot = {
+      grant: () => {
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted || !isMounted()) {
+          releaseStepFetchSlot();
+          reject(new Error("aborted"));
+          return;
+        }
+        void run().then(resolve, reject).finally(releaseStepFetchSlot);
+      },
+      cancel: () => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(new Error("aborted"));
+      },
+    };
+    const onAbort = () => {
+      const index = queuedStepSlots.indexOf(slot);
+      if (index >= 0) {
+        queuedStepSlots.splice(index, 1);
+        slot.cancel();
+      }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    queuedStepSlots.push(slot);
+  });
+}
 
 function formatDuration(durationMs: number, t: ReturnType<typeof useText>["t"]): string {
   const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
@@ -58,32 +146,75 @@ export function ChannelStepTrail({
 }: ChannelStepTrailProps) {
   const { t } = useText();
   const readWorkspace = useMobileWorkspaceReader();
+  const queryClient = useQueryClient();
+  const settled = useListSettled();
+  const historyShown = useHistoryShown();
   const [mutedColor, dangerColor] = useThemeColor(["muted", "danger"]);
   const [choice, setChoice] = useState<boolean | null>(null);
+  const hostUnsupported = useSyncExternalStore(subscribeUnsupported, () => unsupportedStepsServers.has(serverId));
+  const queryKey = useMemo(
+    () => ["workspace-steps", serverId, channelId, messageId] as const,
+    [serverId, channelId, messageId],
+  );
+  const [ready, setReady] = useState(
+    () => streaming || queryClient.getQueryData<WorkspaceSteps | null>(queryKey) !== undefined,
+  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const eligible = enabled && !hostUnsupported && readWorkspace().isForkHost(serverId);
+  const focused = useScreenFocusedWhile(eligible && (streaming || !ready));
+
+  useEffect(() => {
+    if (streaming) {
+      setReady(true);
+      return;
+    }
+    if (ready || !eligible || !settled || !historyShown || !focused) return;
+    if (queryClient.getQueryData<WorkspaceSteps | null>(queryKey) !== undefined) {
+      setReady(true);
+      return;
+    }
+    const timer = setTimeout(() => setReady(true), STEP_FETCH_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [streaming, ready, eligible, settled, historyShown, focused, queryClient, queryKey]);
 
   const query = useQuery<WorkspaceSteps | null>({
-    queryKey: ["workspace-steps", serverId, channelId, messageId],
-    enabled: enabled && readWorkspace().isForkHost(serverId),
+    queryKey,
+    enabled: eligible && ready,
     retry: false,
-    staleTime: streaming ? 0 : 60_000,
-    refetchInterval: streaming ? 1_500 : false,
-    queryFn: async () => {
-      try {
-        return await readWorkspace().channelsApi(serverId).workspaceSteps({ channelId, messageId });
-      } catch {
-        return null;
-      }
+    staleTime: streaming ? 0 : Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: streaming,
+    refetchInterval: streaming && focused ? 1_500 : false,
+    queryFn: async ({ signal }) => {
+      const fetchSteps = async (): Promise<WorkspaceSteps | null> => {
+        if (unsupportedStepsServers.has(serverId)) return null;
+        try {
+          return await readWorkspace().channelsApi(serverId).workspaceSteps({ channelId, messageId });
+        } catch (error: unknown) {
+          if (isUnsupportedStepsError(error)) markStepsUnsupported(serverId);
+          return null;
+        }
+      };
+      if (streaming) return fetchSteps();
+      return withStepFetchSlot(signal, () => mountedRef.current, fetchSteps);
     },
   });
 
   // Re-fetch once when a streaming message completes so final step statuses settle.
   const wasStreaming = useRef(streaming);
   useEffect(() => {
-    if (wasStreaming.current && !streaming) {
+    if (wasStreaming.current && !streaming && eligible) {
       void query.refetch();
     }
     wasStreaming.current = streaming;
-  }, [streaming, query.refetch]);
+  }, [streaming, eligible, query.refetch]);
 
   const data = query.data;
   if (!data || data.total === 0 || data.steps.length === 0) return null;

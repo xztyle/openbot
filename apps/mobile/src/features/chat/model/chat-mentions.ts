@@ -103,9 +103,10 @@ function mentionMatcher(agents: readonly { name: string }[]): MentionMatcher | n
 
 /** Display-only matching for prose from providers and older messages. Never changes stored text. */
 export function plainMentionParts<T extends { id: string; name: string }>(body: string, agents: readonly T[]) {
+  if (!body.includes("@")) return [{ text: body, agent: undefined }];
   const matcher = mentionMatcher(agents);
-  const parts: Array<{ text: string; agent: T | undefined }> = [];
   if (!matcher) return [{ text: body, agent: undefined }];
+  const parts: Array<{ text: string; agent: T | undefined }> = [];
   let cursor = 0;
   // `matchAll` reads a copy of the expression, so the shared expression keeps no state.
   for (const match of body.matchAll(matcher.expression)) {

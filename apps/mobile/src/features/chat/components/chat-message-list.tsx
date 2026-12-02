@@ -66,7 +66,11 @@ import { ChannelReactionsRow } from "@/features/channels/components/channel-reac
 import { ChannelStepTrail } from "@/features/channels/components/channel-step-trail";
 import { ChatActivityRow, type ChatActivitySpec } from "@/features/chat/components/chat-activity-row";
 import { type ApprovalDecision, approvalTitle, ChatApprovalCard } from "@/features/chat/components/chat-approval-card";
-import { ChatExchangeGroup, ChatExchangeMarker } from "@/features/chat/components/chat-exchange-marker";
+import {
+  ChatExchangeGroup,
+  ChatExchangeMarker,
+  ExchangeDetailModal,
+} from "@/features/chat/components/chat-exchange-marker";
 import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
 import { ChatPlan } from "@/features/chat/components/chat-plan";
 import { ChatQuestionPrompt } from "@/features/chat/components/chat-question-prompt";
@@ -79,6 +83,7 @@ import {
   type ChatMessage,
   chatRowIndex,
   type ExchangeGroup,
+  type ExchangeMarker,
   groupExchangeMarkers,
   indexChatMessages,
   type RoutineMarkerEvent,
@@ -152,6 +157,7 @@ const OPENING_ROWS = 6;
 /** The opening rows reach back to the latest user message when it is this near the end. */
 const OPENING_ROWS_TO_USER = 12;
 const ROW_STYLE = { paddingBottom: CHAT_ROW_GAP };
+const LIST_STYLE = { flex: 1 };
 /** The side padding of the list. */
 const LIST_PADDING = 16;
 /** A user's message is at most this part of the list width, as `max-w-[88%]` on its row. */
@@ -416,6 +422,7 @@ interface MessageRowShared {
     copyAgentMessageLink: (message: ChatBubbleMessage) => void;
     openThreadRoot: (threadRootId: string) => void;
     jumpToMessage: (messageId: string) => void;
+    openExchangeDetail: (message: ExchangeMarker) => void;
     selectText: (message: ChatBubbleMessage) => void;
     selectionChange: (selected: string) => void;
     nativeSelection: (message: ChatBubbleMessage, selected: string) => void;
@@ -760,7 +767,7 @@ const MessageRow = memo(function MessageRow({
     if (wasSelecting.current && !selecting) setSelectionGeneration((generation) => generation + 1);
     wasSelecting.current = selecting;
   }, [selecting]);
-  const waiting = awaitingFirstWord(message, shared, arriving, revealed);
+  const waiting = !showOriginal && awaitingFirstWord(message, shared, arriving, revealed);
   // A message that the host does not have yet, or that still streams, has no host ID to act on:
   // it has no actions and no native selection.
   const bubble =
@@ -789,8 +796,8 @@ const MessageRow = memo(function MessageRow({
     replyHaptics,
     actions,
   } = shared;
-  const eligible = playbackEligible(message);
-  const enabled = playbackEnabled(message, shared, arriving);
+  const eligible = !showOriginal && playbackEligible(message);
+  const enabled = !showOriginal && playbackEnabled(message, shared, arriving);
   const complete = message.kind === "message" && message.status === "completed";
   const playback = useMemo(
     () =>
@@ -879,11 +886,12 @@ const MessageRow = memo(function MessageRow({
                   : null
               }
               body={withoutAttachmentReferences(shownBody)}
+              streaming={isStreamingReply(message)}
               finished={!isStreamingReply(message)}
               selectable={message.author === "user"}
               color={textColor}
               playback={playback}
-              animationEnabled={shared.animationActive && arriving}
+              animationEnabled={shared.animationActive && arriving && !showOriginal}
               nativeSelection={nativeSelection}
             />
           </View>
@@ -937,6 +945,7 @@ const MessageRow = memo(function MessageRow({
         agentsById={agentsById}
         muted={muted}
         serverId={serverId}
+        onOpenDetail={actions.openExchangeDetail}
       />
     ) : message.kind === "exchange" || message.kind === "channel-routing" ? (
       <ChatExchangeMarker
@@ -946,6 +955,7 @@ const MessageRow = memo(function MessageRow({
         agentsById={agentsById}
         muted={muted}
         serverId={serverId}
+        onOpenDetail={actions.openExchangeDetail}
       />
     ) : message.kind === "plan" ? (
       <ChatPlan key={message.id} message={message} />
@@ -1159,7 +1169,7 @@ const MessageRow = memo(function MessageRow({
   if (message.kind !== "message") return rendered;
   // The fallback selection starts from Select text or a touch and hold. Native text views select
   // the word under the finger on their own, so they need neither.
-  const selectable = shared.canSelectText && !nativeTextSelection && Boolean(message.body.trim()) && !message.deletedAt;
+  const selectable = shared.canSelectText && !nativeTextSelection && Boolean(shownBody.trim()) && !message.deletedAt;
   const replyPreview =
     source?.kind === "message"
       ? parseMentionDraft(source.body).text || t("mobile.chat.reply.attachment")
@@ -1284,7 +1294,7 @@ const MessageRow = memo(function MessageRow({
         >
           <ChatMessageActions
             align={message.author === "user" ? "end" : "start"}
-            copyText={messageCopyText(message)}
+            copyText={messageCopyText(message, shownBody)}
             createdAt={message.createdAt}
             reactions={message.reactions}
             agentsById={agentsById}
@@ -1419,9 +1429,9 @@ function conversationImages(messages: readonly VisibleMessage[]): AttachmentSumm
 }
 
 /** The text that Copy puts on the clipboard: tags and file references show their names. */
-function messageCopyText(message: ChatBubbleMessage): string {
+function messageCopyText(message: ChatBubbleMessage, body = message.body): string {
   const attachmentNames = new Map((message.attachments ?? []).map((attachment) => [attachment.id, attachment.name]));
-  return expandAttachmentReferences(expandChatTagReferences(message.body), (reference) =>
+  return expandAttachmentReferences(expandChatTagReferences(body), (reference) =>
     attachmentNames.get(reference.attachmentId),
   ).trim();
 }
@@ -1588,6 +1598,14 @@ export const ChatMessageList = memo(function ChatMessageList({
   const animateMessages = isFocused && online && appActive;
   const replyHaptics = useReplyHaptics(animateMessages && historyState === "ready" && motion.responseVisible);
   const conversationKey = JSON.stringify([target.serverId, target.kind, target.id]);
+  const conversationKeyRef = useRef(conversationKey);
+  conversationKeyRef.current = conversationKey;
+  const [openExchangeState, setOpenExchangeState] = useState<{
+    conversationKey: string;
+    message: ExchangeMarker;
+  } | null>(null);
+  const openExchange = openExchangeState?.conversationKey === conversationKey ? openExchangeState.message : null;
+  const closeExchangeDetail = useCallback(() => setOpenExchangeState(null), []);
   const replySession = useMemo(
     () => ({ key: conversationKey, progress: new Map<string, number>(), revealed: new Set<string>() }),
     [conversationKey],
@@ -1781,6 +1799,7 @@ export const ChatMessageList = memo(function ChatMessageList({
         void actionHandlers.current.openAt(index);
         if (row) actionHandlers.current.triggerHighlight(row.id);
       },
+      openExchangeDetail: (message) => setOpenExchangeState({ conversationKey: conversationKeyRef.current, message }),
       selectText: (message) => actionHandlers.current.onSelectText?.(message),
       selectionChange: (selected) => actionHandlers.current.onSelectionChange?.(selected),
       nativeSelection: (message, selected) => actionHandlers.current.onNativeSelection?.(message, selected),
@@ -2058,6 +2077,165 @@ export const ChatMessageList = memo(function ChatMessageList({
   const activityRows = useActivityPresence(
     (activities?.length ? activities : [activity]).flatMap((entry) => activitySpec(entry) ?? []),
   );
+  const onStartReached = useCallback(() => {
+    if (motion.historyVisible && canLoadOlder && !olderError) onLoadOlder();
+  }, [motion.historyVisible, canLoadOlder, olderError, onLoadOlder]);
+  const contentContainerStyle = useMemo(() => ({ paddingHorizontal: LIST_PADDING, paddingTop: header }), [header]);
+  const listHeaderComponent = useMemo(
+    () => (
+      <>
+        {hasOlder ? (
+          <View className="items-center pb-3">
+            <Button variant="tertiary" isDisabled={!canLoadOlder} onPress={onLoadOlder}>
+              <Button.Label>
+                {olderLoading
+                  ? t("mobile.chat.history.loadingOlder")
+                  : olderError
+                    ? t("mobile.chat.history.retryOlder")
+                    : t("mobile.chat.history.loadOlder")}
+              </Button.Label>
+            </Button>
+          </View>
+        ) : null}
+        {historyState === "connecting" || historyState === "loading" ? (
+          <View
+            className="flex-1"
+            accessible
+            accessibilityLabel={
+              historyState === "connecting" ? t("mobile.chat.history.connecting") : t("mobile.chat.history.loading")
+            }
+            accessibilityState={{ busy: true }}
+          />
+        ) : historyState === "error" ? (
+          <View className="flex-1 items-center justify-center gap-2">
+            <Typography.Paragraph align="center" className="text-text-secondary">
+              {t("mobile.chat.history.loadFailed")}
+            </Typography.Paragraph>
+            <Button variant="tertiary" onPress={onRetryHistory}>
+              <Button.Label>{t("common.tryAgain")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+      </>
+    ),
+    [hasOlder, canLoadOlder, onLoadOlder, olderLoading, olderError, historyState, onRetryHistory, t],
+  );
+  const listFooterComponent = useMemo(
+    () => (
+      <>
+        <Animated.View style={motion.responseStyle}>
+          {activityRows.map((spec) => (
+            <ChatActivityRow
+              key={spec.key}
+              spec={spec}
+              foreground={foreground ?? themeForeground}
+              muted={muted ?? themeMuted}
+            />
+          ))}
+        </Animated.View>
+        {activityAccessory}
+        {onRespondApproval && approvals.length ? (
+          <View className="gap-3 pb-3">
+            {approvals.map((approval) => (
+              <ChatApprovalCard
+                key={String(approval.requestId)}
+                approval={approval}
+                agentName={agentsById.get(approval.agentId)?.name ?? target.name}
+                showAgentName={target.kind === "channel"}
+                serverId={target.serverId}
+                serverName={serverName}
+                canAnswer={canSend}
+                respond={(decision) => onRespondApproval(approval, decision)}
+              />
+            ))}
+          </View>
+        ) : null}
+        {showStarter ? (
+          <View
+            className="gap-4 rounded-[26px] p-4"
+            style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
+          >
+            <View className="flex-row items-start gap-3">
+              <View className="min-w-0 flex-1 gap-1">
+                <Typography.Heading type="h4">{t("mobile.chat.starter.title")}</Typography.Heading>
+                <Typography.Paragraph className="text-text-secondary">
+                  {t("mobile.chat.starter.body")}
+                </Typography.Paragraph>
+              </View>
+              <Pressable
+                accessibilityLabel={t("mobile.chat.starter.dismiss")}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => {
+                  void haptics.selection();
+                  onDismissStarter();
+                }}
+              >
+                <X color={String(muted)} size={21} strokeWidth={1.8} />
+              </Pressable>
+            </View>
+
+            <View className="overflow-hidden rounded-[18px]" style={{ backgroundColor: raised }}>
+              {STARTER_OPTIONS.map((option, index) => (
+                <Pressable
+                  key={option.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !canSend }}
+                  disabled={!canSend}
+                  className="flex-row gap-3 px-3 py-3"
+                  style={({ pressed }) => ({
+                    borderBottomColor: index < STARTER_OPTIONS.length - 1 ? String(muted) : "transparent",
+                    borderBottomWidth: index < STARTER_OPTIONS.length - 1 ? 0.5 : 0,
+                    opacity: !canSend ? 0.45 : pressed ? 0.55 : 1,
+                  })}
+                  onPress={() => onSelectStarter(t(option.label))}
+                >
+                  <View className="size-7 items-center justify-center rounded-lg bg-control">
+                    <Typography.Paragraph type="body-xs" className="text-text-secondary">
+                      {String.fromCharCode(65 + index)}
+                    </Typography.Paragraph>
+                  </View>
+                  <View className="min-w-0 flex-1">
+                    <Typography.Paragraph weight="medium">{t(option.label)}</Typography.Paragraph>
+                    <Typography.Paragraph type="body-xs" className="text-text-secondary">
+                      {t(option.detail)}
+                    </Typography.Paragraph>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+
+            <Typography.Paragraph type="body-xs" className="text-text-secondary">
+              {t("mobile.chat.starter.orAnswer")}
+            </Typography.Paragraph>
+          </View>
+        ) : null}
+      </>
+    ),
+    [
+      motion.responseStyle,
+      activityRows,
+      foreground,
+      themeForeground,
+      muted,
+      themeMuted,
+      activityAccessory,
+      onRespondApproval,
+      approvals,
+      agentsById,
+      target.name,
+      target.kind,
+      target.serverId,
+      serverName,
+      canSend,
+      showStarter,
+      fieldBackground,
+      raised,
+      onDismissStarter,
+      onSelectStarter,
+      t,
+    ],
+  );
 
   return (
     <Animated.View
@@ -2102,12 +2280,10 @@ export const ChatMessageList = memo(function ChatMessageList({
               applyWorkaroundForContentInsetHitTestBug
               automaticallyAdjustKeyboardInsets={false}
               onReady={onReady}
-              onStartReached={() => {
-                if (motion.historyVisible && canLoadOlder && !olderError) onLoadOlder();
-              }}
+              onStartReached={onStartReached}
               onStartReachedThreshold={0.5}
-              style={{ flex: 1 }}
-              contentContainerStyle={{ paddingHorizontal: LIST_PADDING, paddingTop: header }}
+              style={LIST_STYLE}
+              contentContainerStyle={contentContainerStyle}
               contentInsetAdjustmentBehavior="never"
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
@@ -2118,138 +2294,20 @@ export const ChatMessageList = memo(function ChatMessageList({
               onScrollEndDrag={motion.onScrollEndDrag}
               onMomentumScrollEnd={motion.onScrollEndDrag}
               showsVerticalScrollIndicator={false}
-              ListHeaderComponent={
-                <>
-                  {hasOlder ? (
-                    <View className="items-center pb-3">
-                      <Button variant="tertiary" isDisabled={!canLoadOlder} onPress={onLoadOlder}>
-                        <Button.Label>
-                          {olderLoading
-                            ? t("mobile.chat.history.loadingOlder")
-                            : olderError
-                              ? t("mobile.chat.history.retryOlder")
-                              : t("mobile.chat.history.loadOlder")}
-                        </Button.Label>
-                      </Button>
-                    </View>
-                  ) : null}
-                  {historyState === "connecting" || historyState === "loading" ? (
-                    <View
-                      className="flex-1"
-                      accessible
-                      accessibilityLabel={
-                        historyState === "connecting"
-                          ? t("mobile.chat.history.connecting")
-                          : t("mobile.chat.history.loading")
-                      }
-                      accessibilityState={{ busy: true }}
-                    />
-                  ) : historyState === "error" ? (
-                    <View className="flex-1 items-center justify-center gap-2">
-                      <Typography.Paragraph align="center" className="text-text-secondary">
-                        {t("mobile.chat.history.loadFailed")}
-                      </Typography.Paragraph>
-                      <Button variant="tertiary" onPress={onRetryHistory}>
-                        <Button.Label>{t("common.tryAgain")}</Button.Label>
-                      </Button>
-                    </View>
-                  ) : null}
-                </>
-              }
-              ListFooterComponent={
-                <>
-                  <Animated.View style={motion.responseStyle}>
-                    {activityRows.map((spec) => (
-                      <ChatActivityRow
-                        key={spec.key}
-                        spec={spec}
-                        foreground={foreground ?? themeForeground}
-                        muted={muted ?? themeMuted}
-                      />
-                    ))}
-                  </Animated.View>
-                  {activityAccessory}
-                  {onRespondApproval && approvals.length ? (
-                    <View className="gap-3 pb-3">
-                      {approvals.map((approval) => (
-                        <ChatApprovalCard
-                          key={String(approval.requestId)}
-                          approval={approval}
-                          agentName={agentsById.get(approval.agentId)?.name ?? target.name}
-                          showAgentName={target.kind === "channel"}
-                          serverId={target.serverId}
-                          serverName={serverName}
-                          canAnswer={canSend}
-                          respond={(decision) => onRespondApproval(approval, decision)}
-                        />
-                      ))}
-                    </View>
-                  ) : null}
-                  {showStarter ? (
-                    <View
-                      className="gap-4 rounded-[26px] p-4"
-                      style={{ backgroundColor: fieldBackground, borderCurve: "continuous" }}
-                    >
-                      <View className="flex-row items-start gap-3">
-                        <View className="min-w-0 flex-1 gap-1">
-                          <Typography.Heading type="h4">{t("mobile.chat.starter.title")}</Typography.Heading>
-                          <Typography.Paragraph className="text-text-secondary">
-                            {t("mobile.chat.starter.body")}
-                          </Typography.Paragraph>
-                        </View>
-                        <Pressable
-                          accessibilityLabel={t("mobile.chat.starter.dismiss")}
-                          accessibilityRole="button"
-                          hitSlop={8}
-                          onPress={() => {
-                            void haptics.selection();
-                            onDismissStarter();
-                          }}
-                        >
-                          <X color={String(muted)} size={21} strokeWidth={1.8} />
-                        </Pressable>
-                      </View>
-
-                      <View className="overflow-hidden rounded-[18px]" style={{ backgroundColor: raised }}>
-                        {STARTER_OPTIONS.map((option, index) => (
-                          <Pressable
-                            key={option.id}
-                            accessibilityRole="button"
-                            accessibilityState={{ disabled: !canSend }}
-                            disabled={!canSend}
-                            className="flex-row gap-3 px-3 py-3"
-                            style={({ pressed }) => ({
-                              borderBottomColor: index < STARTER_OPTIONS.length - 1 ? String(muted) : "transparent",
-                              borderBottomWidth: index < STARTER_OPTIONS.length - 1 ? 0.5 : 0,
-                              opacity: !canSend ? 0.45 : pressed ? 0.55 : 1,
-                            })}
-                            onPress={() => onSelectStarter(t(option.label))}
-                          >
-                            <View className="size-7 items-center justify-center rounded-lg bg-control">
-                              <Typography.Paragraph type="body-xs" className="text-text-secondary">
-                                {String.fromCharCode(65 + index)}
-                              </Typography.Paragraph>
-                            </View>
-                            <View className="min-w-0 flex-1">
-                              <Typography.Paragraph weight="medium">{t(option.label)}</Typography.Paragraph>
-                              <Typography.Paragraph type="body-xs" className="text-text-secondary">
-                                {t(option.detail)}
-                              </Typography.Paragraph>
-                            </View>
-                          </Pressable>
-                        ))}
-                      </View>
-
-                      <Typography.Paragraph type="body-xs" className="text-text-secondary">
-                        {t("mobile.chat.starter.orAnswer")}
-                      </Typography.Paragraph>
-                    </View>
-                  ) : null}
-                </>
-              }
+              ListHeaderComponent={listHeaderComponent}
+              ListFooterComponent={listFooterComponent}
             />
           </RowContext>
         </HistoryShownContext>
+        {openExchange ? (
+          <ExchangeDetailModal
+            message={openExchange}
+            agents={agents}
+            agentsById={agentsById}
+            serverId={target.serverId}
+            onClose={closeExchangeDetail}
+          />
+        ) : null}
       </ChatImageViewerProvider>
     </Animated.View>
   );

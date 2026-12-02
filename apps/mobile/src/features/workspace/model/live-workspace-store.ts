@@ -6,9 +6,101 @@ import {
   CHANNEL_TYPING_TIMEOUT_MS,
   type ChannelTypingEntry,
 } from "@openbot/contracts/ipc";
+import { type TeammatePromptEvent, withTeammateAttention } from "@openbot/team-client/teammate-requests";
 import type { MobileBrowserTabs } from "../../browser/model/browser-tabs";
-import type { MobileAgentActivities } from "./agent-activity";
+import type { MobileAgentActivities, MobileAgentWaitReason } from "./agent-activity";
 import type { PendingApproval } from "./pending-approvals";
+
+const EMPTY_WAIT_REASONS: ReadonlyMap<string, MobileAgentWaitReason> = new Map();
+const EMPTY_AGENT_REFS: readonly { id: string }[] = [];
+
+const WAIT_RANK: Record<MobileAgentWaitReason, number> = {
+  approval: 0,
+  takeover: 1,
+  question: 2,
+};
+
+function mergeWaitReason(
+  current: MobileAgentWaitReason | undefined,
+  next: MobileAgentWaitReason,
+): MobileAgentWaitReason {
+  if (!current) return next;
+  return WAIT_RANK[next] > WAIT_RANK[current] ? next : current;
+}
+
+function attentionWaitReason(item: AgentAttentionItem): MobileAgentWaitReason {
+  if (item.kind === "approval") return "approval";
+  if (item.kind === "browser-takeover" || item.kind === "sign-in" || item.kind === "secret") return "takeover";
+  return "question";
+}
+
+function computeServerWaitReasons(
+  activities: MobileAgentActivities | undefined,
+  attention: readonly AgentAttentionItem[] | undefined,
+  escalations: readonly AgentInputEscalation[] | undefined,
+  approvals: readonly PendingApproval[] | undefined,
+  takeovers: BrowserTakeoverRequest[] | undefined,
+): ReadonlyMap<string, MobileAgentWaitReason> {
+  const waits = new Map<string, MobileAgentWaitReason>();
+
+  if (activities) {
+    for (const [agentId, activity] of Object.entries(activities)) {
+      if (activity?.phase === "waiting" && activity.reason) {
+        waits.set(agentId, mergeWaitReason(waits.get(agentId), activity.reason));
+      }
+    }
+  }
+
+  if (attention) {
+    for (const item of attention) {
+      waits.set(item.agentId, mergeWaitReason(waits.get(item.agentId), attentionWaitReason(item)));
+    }
+  }
+
+  if (escalations && escalations.length > 0) {
+    const prompts: TeammatePromptEvent[] = (attention ?? [])
+      .filter((item) => item.kind === "question" || item.kind === "form" || item.kind === "api-key")
+      .map((item) => ({
+        type: "prompt",
+        agentId: item.agentId,
+        threadId: item.threadId,
+        turnId: item.turnId,
+        requestId: item.requestId,
+        questions: item.summary ? [{ id: "q", header: "", question: item.summary, isSecret: false, options: [] }] : [],
+      }));
+    const mirrored = withTeammateAttention(
+      { pendingPrompts: {}, pendingApprovals: {} },
+      {
+        escalations,
+        agents: EMPTY_AGENT_REFS,
+        prompts,
+        approvals: approvals ?? [],
+        takeovers: takeovers ?? [],
+      },
+    );
+    for (const [delegatorId, prompt] of Object.entries(mirrored.pendingPrompts)) {
+      if (!prompt) continue;
+      const reason: MobileAgentWaitReason = prompt.type === "browser-takeover-requested" ? "takeover" : "question";
+      waits.set(delegatorId, mergeWaitReason(waits.get(delegatorId), reason));
+    }
+    for (const [delegatorId, approval] of Object.entries(mirrored.pendingApprovals)) {
+      if (!approval) continue;
+      waits.set(delegatorId, mergeWaitReason(waits.get(delegatorId), "approval"));
+    }
+  }
+
+  return waits.size === 0 ? EMPTY_WAIT_REASONS : waits;
+}
+
+interface WaitReasonsCacheEntry {
+  activities: MobileAgentActivities | undefined;
+  attention: readonly AgentAttentionItem[] | undefined;
+  escalations: readonly AgentInputEscalation[] | undefined;
+  approvals: readonly PendingApproval[] | undefined;
+  takeovers: BrowserTakeoverRequest[] | undefined;
+  reasons: ReadonlyMap<string, MobileAgentWaitReason>;
+  sortedKey: string | null;
+}
 
 export interface ChannelTypingRecord {
   entries: readonly ChannelTypingEntry[];
@@ -86,8 +178,66 @@ export class LiveWorkspaceStore {
   };
   readonly #listeners = new Set<() => void>();
   readonly #typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #waitReasonsCache = new Map<string, WaitReasonsCacheEntry>();
 
   get = () => this.#state;
+
+  #waitReasonsEntry(serverId: string): WaitReasonsCacheEntry | null {
+    const state = this.#state;
+    const activities = state.activityByServer[serverId];
+    const attention = state.attentionItems[serverId];
+    const escalations = state.inputEscalationsByServer[serverId];
+    const hasEscalations = Boolean(escalations && escalations.length > 0);
+    const approvals = hasEscalations ? state.approvalRequests[serverId] : undefined;
+    const takeovers = hasEscalations ? state.browserRequests[serverId] : undefined;
+
+    if (!activities && !attention && !hasEscalations) {
+      this.#waitReasonsCache.delete(serverId);
+      return null;
+    }
+
+    const cached = this.#waitReasonsCache.get(serverId);
+    if (
+      cached &&
+      cached.activities === activities &&
+      cached.attention === attention &&
+      cached.escalations === escalations &&
+      cached.approvals === approvals &&
+      cached.takeovers === takeovers
+    ) {
+      return cached;
+    }
+
+    const entry: WaitReasonsCacheEntry = {
+      activities,
+      attention,
+      escalations,
+      approvals,
+      takeovers,
+      reasons: computeServerWaitReasons(activities, attention, escalations, approvals, takeovers),
+      sortedKey: null,
+    };
+    this.#waitReasonsCache.set(serverId, entry);
+    return entry;
+  }
+
+  /**
+   * Effective wait reason per agent on `serverId`, memoized per server until its activity,
+   * attention items, or escalations change.
+   */
+  waitReasons(serverId: string): ReadonlyMap<string, MobileAgentWaitReason> {
+    return this.#waitReasonsEntry(serverId)?.reasons ?? EMPTY_WAIT_REASONS;
+  }
+
+  /** Sorted newline-joined key of waiting agent ids on `serverId`, memoized with `waitReasons`. */
+  waitingAgentKey(serverId: string): string {
+    const entry = this.#waitReasonsEntry(serverId);
+    if (!entry || entry.reasons.size === 0) return "";
+    if (entry.sortedKey === null) {
+      entry.sortedKey = [...entry.reasons.keys()].sort().join("\n");
+    }
+    return entry.sortedKey;
+  }
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
@@ -164,5 +314,6 @@ export class LiveWorkspaceStore {
   dispose() {
     for (const timer of this.#typingTimers.values()) clearTimeout(timer);
     this.#typingTimers.clear();
+    this.#waitReasonsCache.clear();
   }
 }

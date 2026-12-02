@@ -19,10 +19,15 @@ export type BrowserLiveViewStatus =
 const SELECTION_TIMEOUT_MS = 5_000;
 /** Decoded frames kept after they leave the screen, so the UI thread never draws a released one. */
 const RETIRED_FRAMES = 2;
+/** How long a view waits for its first decoded frame before closing and retrying. */
+const FIRST_FRAME_TIMEOUT_MS = 12_000;
+/** Bounded exponential backoff delays before surfacing the manual reconnect action. */
+const AUTO_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 /**
  * One live view of a host browser tab while `active` is true. A new tab or the end of `active`
- * closes the view and, when there is one, opens the next. To try again, mount the hook again.
+ * closes the view and releases Skia GPU textures; when `active` stays true and the stream drops or
+ * stalls before its first frame, it retries with bounded backoff before showing an ended state.
  * `onContextMenu` hears the menu of a right-click, from a host that sends it.
  */
 export function useBrowserLiveView(
@@ -35,13 +40,19 @@ export function useBrowserLiveView(
   const contextMenu = useRef(onContextMenu);
   contextMenu.current = onContextMenu;
   const image = useSharedValue<SkImage | null>(null);
+  const currentImage = useRef<SkImage | null>(null);
+  const retired = useRef<SkImage[]>([]);
+  const pendingDispose = useRef<SkImage[]>([]);
+  const disposeFrame = useRef<number | null>(null);
   const [status, setStatus] = useState<BrowserLiveViewStatus>({ kind: "connecting" });
   const [frame, setFrame] = useState<Size | null>(null);
   const [cursor, setCursor] = useState<BrowserViewCursor>("default");
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const session = useRef<RemoteBrowserViewSession | null>(null);
   const drawn = useRef<number | null>(null);
   const selections = useRef<((text: string | null) => void)[]>([]);
   const shownTab = useRef(tabId);
+  const retryCount = useRef(0);
   /** Input for the page. Moves and scroll steps wait for the next frame of the screen and go as one. */
   const queue = useMemo(
     () =>
@@ -55,34 +66,127 @@ export function useBrowserLiveView(
     [],
   );
 
+  const disposeRetiredImages = useCallback(() => {
+    while (retired.current.length > 0) retired.current.shift()?.dispose();
+  }, []);
+
+  const disposePendingImages = useCallback(() => {
+    if (disposeFrame.current !== null) {
+      cancelAnimationFrame(disposeFrame.current);
+      disposeFrame.current = null;
+    }
+    while (pendingDispose.current.length > 0) pendingDispose.current.shift()?.dispose();
+  }, []);
+
+  /** Detaches the active Skia texture from the shared value and disposes all GPU textures safely. */
+  const clearShownImage = useCallback(() => {
+    const shown = currentImage.current;
+    currentImage.current = null;
+    image.value = null;
+    disposeRetiredImages();
+    if (!shown) return;
+    pendingDispose.current.push(shown);
+    if (disposeFrame.current === null) {
+      disposeFrame.current = requestAnimationFrame(() => {
+        disposeFrame.current = null;
+        while (pendingDispose.current.length > 0) pendingDispose.current.shift()?.dispose();
+      });
+    }
+  }, [disposeRetiredImages, image]);
+
+  useEffect(
+    () => () => {
+      const shown = currentImage.current;
+      currentImage.current = null;
+      image.value = null;
+      shown?.dispose();
+      disposeRetiredImages();
+      disposePendingImages();
+    },
+    [disposePendingImages, disposeRetiredImages, image],
+  );
+
+  const reconnect = useCallback(() => {
+    retryCount.current = 0;
+    setReconnectNonce((value) => value + 1);
+  }, []);
+
   useEffect(() => {
-    // A frame belongs to its tab. Another tab, or no tab, does not show it, as a closed tab does not.
-    // The frame stays while the same tab is only paused, such as with the app in the background.
+    // `reconnectNonce` intentionally forces a fresh view session on bounded backoff or manual retry.
+    void reconnectNonce;
+    // A frame belongs to its tab. Switching tabs or pausing/backgrounding releases its GPU texture.
     if (shownTab.current !== tabId) {
       shownTab.current = tabId;
-      image.value = null;
+      clearShownImage();
       setFrame(null);
       setCursor("default");
+      retryCount.current = 0;
     }
-    if (!active || !tabId) return;
+    if (!active || !tabId) {
+      clearShownImage();
+      setFrame(null);
+      setCursor("default");
+      retryCount.current = 0;
+      return;
+    }
+    let cancelled = false;
+    let live = false;
+    let firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     setStatus({ kind: "connecting" });
     setCursor("default");
     drawn.current = null;
-    const retired: SkImage[] = [];
-    let live = false;
+
+    const clearTimers = () => {
+      if (firstFrameTimer !== null) {
+        clearTimeout(firstFrameTimer);
+        firstFrameTimer = null;
+      }
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const handleDisconnect = (reason: string | null) => {
+      clearTimers();
+      if (cancelled) return;
+      const delay = AUTO_RECONNECT_DELAYS_MS[retryCount.current];
+      if (delay !== undefined) {
+        retryCount.current += 1;
+        setStatus({ kind: "connecting" });
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (!cancelled) setReconnectNonce((value) => value + 1);
+        }, delay);
+        return;
+      }
+      setStatus({ kind: "ended", reason });
+    };
+
     const view = openBrowserView(serverId, tabId, (event) => {
+      if (cancelled) return;
       if (event.type === "frame") {
         let decoded: SkImage | null = null;
+        let encoded: ReturnType<typeof Skia.Data.fromBase64> | null = null;
         try {
-          decoded = Skia.Image.MakeImageFromEncoded(Skia.Data.fromBase64(event.jpeg));
+          encoded = Skia.Data.fromBase64(event.jpeg);
+          decoded = Skia.Image.MakeImageFromEncoded(encoded);
         } catch {
           decoded = null;
+        } finally {
+          encoded?.dispose();
+        }
+        if (cancelled) {
+          decoded?.dispose();
+          return;
         }
         if (decoded) {
-          const previous = image.value;
+          const previous = currentImage.current;
+          currentImage.current = decoded;
           image.value = decoded;
-          if (previous) retired.push(previous);
-          while (retired.length > RETIRED_FRAMES) retired.shift()?.dispose();
+          if (previous) retired.current.push(previous);
+          while (retired.current.length > RETIRED_FRAMES) retired.current.shift()?.dispose();
           drawn.current = event.sequence;
           setFrame((current) =>
             current?.width === event.width && current.height === event.height
@@ -91,6 +195,11 @@ export function useBrowserLiveView(
           );
           if (!live) {
             live = true;
+            retryCount.current = 0;
+            if (firstFrameTimer !== null) {
+              clearTimeout(firstFrameTimer);
+              firstFrameTimer = null;
+            }
             setStatus({ kind: "live" });
           }
         }
@@ -106,8 +215,8 @@ export function useBrowserLiveView(
         else if (message.type === "copyTooLarge") selections.current.shift()?.(null);
         else contextMenu.current(message);
       } else {
-        session.current = null;
-        setStatus({ kind: "ended", reason: event.reason });
+        if (session.current === view) session.current = null;
+        handleDisconnect(event.reason);
       }
     });
     if (!view) {
@@ -115,14 +224,25 @@ export function useBrowserLiveView(
       return;
     }
     session.current = view;
+    firstFrameTimer = setTimeout(() => {
+      firstFrameTimer = null;
+      if (cancelled || live) return;
+      queue.clear();
+      view.close();
+      if (session.current === view) session.current = null;
+      handleDisconnect(null);
+    }, FIRST_FRAME_TIMEOUT_MS);
     return () => {
+      cancelled = true;
+      clearTimers();
       queue.clear();
       view.close();
       if (session.current === view) session.current = null;
       drawn.current = null;
       selections.current = [];
+      disposeRetiredImages();
     };
-  }, [active, image, queue, serverId, tabId, openBrowserView]);
+  }, [active, clearShownImage, disposeRetiredImages, image, openBrowserView, queue, reconnectNonce, serverId, tabId]);
 
   /** The page's selected text, or null when it is longer than one copy carries. Rejects when the host does not answer. */
   const requestSelection = useCallback(
@@ -157,5 +277,6 @@ export function useBrowserLiveView(
     /** Input for the page, in order. A move or a scroll step waits for the next frame of the screen. */
     send: queue.push,
     requestSelection,
+    reconnect,
   };
 }

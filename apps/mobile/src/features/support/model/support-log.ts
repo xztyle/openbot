@@ -15,6 +15,10 @@ export interface SupportLogEntry {
 /** Enough for several connection attempts and their requests, and still a small file. */
 const MAX_ENTRIES = 1_000;
 const MAX_MESSAGE_LENGTH = 600;
+const MAX_SERIALIZED_LENGTH = MAX_MESSAGE_LENGTH * 4;
+const MAX_SERIALIZED_DEPTH = 4;
+const MAX_SERIALIZED_ITEMS = 40;
+const CACHE_VERSION = 2;
 const LEVELS: readonly SupportLogLevel[] = ["info", "warn", "error"];
 const SOURCES: readonly SupportLogSource[] = ["app", "network", "connection", "console"];
 
@@ -30,18 +34,97 @@ function supportLogMessage(text: string): string {
   return line.length > MAX_MESSAGE_LENGTH ? `${line.slice(0, MAX_MESSAGE_LENGTH)}…` : line;
 }
 
+/** Keeps an already-redacted message from this app's cache within the stored length limit. */
+function restoredSupportLogMessage(message: string): string {
+  return message.length > MAX_MESSAGE_LENGTH + 1 ? `${message.slice(0, MAX_MESSAGE_LENGTH)}…` : message;
+}
+
 /** The origin and path of a request. A query, a fragment or user info can hold a credential. */
 export function supportLogUrl(url: string): string {
   return url.replace(/[?#].*$/su, "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/iu, "$1");
 }
 
-/** Text from any thrown value or console argument, without reading more than its message. */
+function serializeBounded(value: unknown, budget: { remaining: number }, depth: number, seen: WeakSet<object>): string {
+  if (budget.remaining <= 0) return "…";
+  if (value === null) return "null";
+  if (value instanceof Error) {
+    const text = `${value.name}: ${value.message}`;
+    return text.length > budget.remaining ? `${text.slice(0, budget.remaining)}…` : text;
+  }
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (value instanceof URL) return JSON.stringify(value.href);
+  const kind = typeof value;
+  if (kind === "string") {
+    const raw = String(value);
+    const slice = raw.length > budget.remaining ? `${raw.slice(0, budget.remaining)}…` : raw;
+    return JSON.stringify(slice);
+  }
+  if (kind === "number" || kind === "boolean") return String(value);
+  if (kind === "bigint") return `${String(value)}n`;
+  if (kind === "undefined" || kind === "function" || kind === "symbol") return JSON.stringify(String(value));
+  if (typeof value !== "object") return String(value);
+  if (seen.has(value)) return '"[circular]"';
+  if (depth >= MAX_SERIALIZED_DEPTH) return Array.isArray(value) ? '"[array]"' : '"[object]"';
+
+  seen.add(value);
+  try {
+    const parts: string[] = [];
+    const append = (chunk: string): boolean => {
+      parts.push(chunk);
+      budget.remaining -= chunk.length;
+      return budget.remaining > 0;
+    };
+
+    if (Array.isArray(value)) {
+      if (!append("[")) return "[…]";
+      const limit = Math.min(value.length, MAX_SERIALIZED_ITEMS);
+      for (let index = 0; index < limit; index += 1) {
+        if (index > 0 && !append(",")) break;
+        if (!append(serializeBounded(value[index], budget, depth + 1, seen))) break;
+      }
+      if (value.length > limit || budget.remaining <= 0) parts.push(",…");
+      parts.push("]");
+      return parts.join("");
+    }
+
+    if (!append("{")) return "{…}";
+    const entries = Object.entries(value);
+    const limit = Math.min(entries.length, MAX_SERIALIZED_ITEMS);
+    for (let index = 0; index < limit; index += 1) {
+      const entry = entries[index];
+      if (!entry) continue;
+      const [key, itemValue] = entry;
+      if (index > 0 && !append(",")) break;
+      if (!append(`${JSON.stringify(key)}:`)) break;
+      if (!append(serializeBounded(itemValue, budget, depth + 1, seen))) break;
+    }
+    if (entries.length > limit || budget.remaining <= 0) parts.push(",…");
+    parts.push("}");
+    return parts.join("");
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/** Text from any thrown value or console argument, bounded so large objects do not stall the JS thread. */
 export function supportLogValue(value: unknown): string {
   if (value instanceof Error) return `${value.name}: ${value.message}`;
-  if (typeof value === "string") return value;
-  if (value === undefined || typeof value === "function" || typeof value === "symbol") return String(value);
+  if (typeof value === "string") {
+    return value.length > MAX_MESSAGE_LENGTH * 8 ? `${value.slice(0, MAX_MESSAGE_LENGTH * 8)}…` : value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    typeof value === "function" ||
+    typeof value === "symbol"
+  ) {
+    return String(value);
+  }
   try {
-    return JSON.stringify(value) ?? String(value);
+    return serializeBounded(value, { remaining: MAX_SERIALIZED_LENGTH }, 0, new WeakSet());
   } catch {
     return "[unserializable]";
   }
@@ -49,6 +132,34 @@ export function supportLogValue(value: unknown): string {
 
 export function formatSupportLogEntry(entry: SupportLogEntry): string {
   return `${new Date(entry.time).toISOString()} ${entry.level.toUpperCase().padEnd(5)} ${entry.source.padEnd(10)} ${entry.message}`;
+}
+
+/** Serializes already-redacted entries into a versioned cache payload so startup skips redundant redaction. */
+export function serializeSupportLog(entries: readonly SupportLogEntry[]): string {
+  return JSON.stringify({
+    version: CACHE_VERSION,
+    redacted: true,
+    entries: entries.map(({ time, level, source, message }) => ({ time, level, source, message })),
+  });
+}
+
+function decodeEntries(items: readonly unknown[], alreadyRedacted: boolean): Omit<SupportLogEntry, "id">[] {
+  return items.flatMap((item: unknown): Omit<SupportLogEntry, "id">[] => {
+    if (typeof item !== "object" || item === null) return [];
+    const time = "time" in item ? item.time : undefined;
+    const level = LEVELS.find((candidate) => "level" in item && item.level === candidate);
+    const source = SOURCES.find((candidate) => "source" in item && item.source === candidate);
+    const message = "message" in item ? item.message : undefined;
+    if (typeof time !== "number" || !level || !source || typeof message !== "string") return [];
+    return [
+      {
+        time,
+        level,
+        source,
+        message: alreadyRedacted ? restoredSupportLogMessage(message) : supportLogMessage(message),
+      },
+    ];
+  });
 }
 
 /** Entries read back from the cache file. A damaged file gives no entries, not an error. */
@@ -59,16 +170,20 @@ export function parseSupportLog(text: string): Omit<SupportLogEntry, "id">[] {
   } catch {
     return [];
   }
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item: unknown): Omit<SupportLogEntry, "id">[] => {
-    if (typeof item !== "object" || item === null) return [];
-    const time = "time" in item ? item.time : undefined;
-    const level = LEVELS.find((candidate) => "level" in item && item.level === candidate);
-    const source = SOURCES.find((candidate) => "source" in item && item.source === candidate);
-    const message = "message" in item ? item.message : undefined;
-    if (typeof time !== "number" || !level || !source || typeof message !== "string") return [];
-    return [{ time, level, source, message: supportLogMessage(message) }];
-  });
+  if (Array.isArray(value)) return decodeEntries(value, false);
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "version" in value &&
+    value.version === CACHE_VERSION &&
+    "redacted" in value &&
+    value.redacted === true &&
+    "entries" in value &&
+    Array.isArray(value.entries)
+  ) {
+    return decodeEntries(value.entries, true);
+  }
+  return [];
 }
 
 /**
@@ -85,32 +200,40 @@ export function createSupportLog(
   // Readers get the same array until the log changes, as `useSyncExternalStore` needs.
   let snapshot: readonly SupportLogEntry[] | null = [];
   const listeners = new Set<() => void>();
+  const persistListeners = new Set<() => void>();
   let pending = false;
+  let pendingPersist = false;
   let nextId = 0;
-  const notify = () => {
+  const notify = (shouldPersist: boolean) => {
     snapshot = null;
+    if (shouldPersist) pendingPersist = true;
     if (pending) return;
     pending = true;
     defer(() => {
       pending = false;
+      const runPersist = pendingPersist;
+      pendingPersist = false;
       for (const listener of listeners) listener();
+      if (runPersist) {
+        for (const listener of persistListeners) listener();
+      }
     });
   };
   return {
     add(level: SupportLogLevel, source: SupportLogSource, text: string): void {
       kept.push({ id: nextId++, time: now(), level, source, message: supportLogMessage(text) });
       if (kept.length > MAX_ENTRIES + MAX_ENTRIES / 4) kept = kept.slice(-MAX_ENTRIES);
-      notify();
+      notify(true);
     },
     /** Puts entries from an earlier launch before the ones this launch already added. */
     restore(previous: Omit<SupportLogEntry, "id">[]): void {
       const restored = previous.map((entry) => ({ ...entry, id: nextId++ }));
       kept = [...restored, ...kept].slice(-MAX_ENTRIES);
-      notify();
+      notify(false);
     },
     clear(): void {
       kept = [];
-      notify();
+      notify(true);
     },
     entries: (): readonly SupportLogEntry[] => {
       snapshot ??= kept.slice(-MAX_ENTRIES);
@@ -119,6 +242,11 @@ export function createSupportLog(
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    /** Subscribes only to mutations (`add` and `clear`), never to `restore`. */
+    subscribePersist(listener: () => void): () => void {
+      persistListeners.add(listener);
+      return () => persistListeners.delete(listener);
     },
   };
 }

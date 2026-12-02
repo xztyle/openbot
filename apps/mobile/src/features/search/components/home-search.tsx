@@ -615,14 +615,29 @@ export function HomeSearchBar({
   // touch on the field opens. A drag leaves it set, so each focus that no touch on the field caused
   // clears it first.
   const touched = useRef(false);
-  // A quick action of the app icon opens the search with the keyboard. The field registers it, so a
-  // request that comes while the list loads waits until the field and its input are mounted.
+  // A quick action of the app icon or another tab opens the search with the keyboard. The field
+  // registers it so a request before mount waits, and opens the overlay directly with a next-frame
+  // focus retry when a tab or sheet transition defers native focus.
+  const openSearchRef = useRef(search.openSearch);
+  openSearchRef.current = search.openSearch;
+  const searchOpenRef = useRef(search.open);
+  searchOpenRef.current = search.open;
   useEffect(() => {
+    let focusFrame: number | null = null;
     setHomeSearchOpener(() => {
       touched.current = false;
+      openSearchRef.current();
       input.current?.focus();
+      if (focusFrame !== null) cancelAnimationFrame(focusFrame);
+      focusFrame = requestAnimationFrame(() => {
+        focusFrame = null;
+        if (searchOpenRef.current && !input.current?.isFocused()) input.current?.focus();
+      });
     });
-    return () => setHomeSearchOpener(null);
+    return () => {
+      if (focusFrame !== null) cancelAnimationFrame(focusFrame);
+      setHomeSearchOpener(null);
+    };
   }, [input]);
   const insets = useSafeAreaInsets();
   const liquidGlass = useLiquidGlass();
@@ -1090,7 +1105,6 @@ function HomeSearchIdle({ onLeave, canUseTasks }: { onLeave: () => void; canUseT
   };
   return (
     <View className="pb-2">
-      {canUseTasks ? <SearchTasks onLeave={onLeave} /> : null}
       <SearchCaption label={t("mobile.search.goTo")} />
       <View className="flex-row flex-wrap gap-2 px-4 pt-1.5">
         {shortcuts.map((shortcut) => (
@@ -1241,24 +1255,23 @@ function TaskEditorPage({ agent, search }: { agent: MobileAgent; search: HomeSea
 const SEARCH_TASK_LIMIT = 5;
 
 /**
- * Tasks in the search: with a query, the tasks whose title has it; without one, the tasks that
- * need the person. Nothing when no task fits.
+ * Tasks matching a non-empty search query. Deferred until the user types so opening or touching
+ * the search bar never triggers N-agent task fetches.
  */
-function SearchTasks({ query, onLeave }: { query?: string; onLeave: () => void }) {
+function SearchTasks({ query, onLeave }: { query: string; onLeave: () => void }) {
   const { t } = useText();
   const serverId = useMobileWorkspaceSelector((current) => current.activeServer.id);
-  const { agents, tasks } = useServerTasks(serverId);
-  const needle = query?.toLocaleLowerCase();
+  const needle = query.trim().toLocaleLowerCase();
+  const { agents, tasks } = useServerTasks(serverId, { enabled: needle.length > 0 });
+  if (!needle) return null;
   const shown = tasks
-    .filter((task) =>
-      needle ? task.title.toLocaleLowerCase().includes(needle) : isAgentTaskOpen(task) && taskNeedsYou(task),
-    )
+    .filter((task) => task.title.toLocaleLowerCase().includes(needle))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
     .slice(0, SEARCH_TASK_LIMIT);
   if (shown.length === 0) return null;
   return (
     <View>
-      <SearchCaption label={t(needle ? "mobile.app.route.tasks" : "mobile.server.tasks.section.needsYou")} />
+      <SearchCaption label={t("mobile.app.route.tasks")} />
       {shown.map((task) => (
         <TaskListRow
           key={task.id}

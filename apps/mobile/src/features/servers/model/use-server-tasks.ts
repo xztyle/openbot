@@ -50,6 +50,8 @@ export function useServerTasks(serverId: string, options: { agentId?: string; en
     queries: serverAgents.map((agent) => ({
       queryKey: queryKeys.agentTasks(queryScope, serverId, agent.id),
       enabled: enabled && online && supported,
+      // Live `agent-tasks-changed` events update this cache directly via `applyTaskEvent`.
+      staleTime: Infinity,
       retry: false,
       queryFn: () => loadAgentTasks(agent.id, serverId),
     })),

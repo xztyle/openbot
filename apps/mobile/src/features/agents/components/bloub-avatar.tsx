@@ -28,7 +28,7 @@ import {
   useConnectionAppearance,
 } from "@/features/workspace/components/use-connection-appearance";
 import { useAgentFailedTurn } from "@/features/workspace/components/use-live-workspace";
-import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import { type MobileAgent, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { agentActivityMood, type MobileAgentActivity } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { AgentPhoto, type AgentPhotoProps } from "./agent-photo";
@@ -91,6 +91,50 @@ function resolveAgentFaceState({
   return "idle";
 }
 
+interface AgentIndex {
+  byId: Map<string, MobileAgent>;
+  byServerAndId: Map<string, MobileAgent>;
+}
+
+const agentIndexCache = new WeakMap<readonly MobileAgent[], AgentIndex>();
+
+function getAgentIndex(agents: readonly MobileAgent[]): AgentIndex {
+  const cached = agentIndexCache.get(agents);
+  if (cached) return cached;
+  const byId = new Map<string, MobileAgent>();
+  const byServerAndId = new Map<string, MobileAgent>();
+  for (const agent of agents) {
+    if (!byId.has(agent.id)) byId.set(agent.id, agent);
+    byServerAndId.set(`${agent.serverId}\0${agent.id}`, agent);
+  }
+  const index: AgentIndex = { byId, byServerAndId };
+  agentIndexCache.set(agents, index);
+  return index;
+}
+
+function findAgent(
+  agents: readonly MobileAgent[],
+  agentId: string | undefined,
+  serverId: string | undefined,
+): MobileAgent | undefined {
+  if (!agentId) return undefined;
+  const index = getAgentIndex(agents);
+  return serverId === undefined ? index.byId.get(agentId) : index.byServerAndId.get(`${serverId}\0${agentId}`);
+}
+
+function isActiveFaceState(state: FaceState): boolean {
+  return state === "working" || state === "talking" || state === "waiting";
+}
+
+function resolvePhotoImageUrl(
+  imageUrl: string | null | undefined,
+  agent: MobileAgent | undefined,
+): string | null | undefined {
+  if (imageUrl !== undefined) return imageUrl;
+  // Pass null when the agent has no custom avatar so AgentPhoto skips its own workspace scan.
+  return agent?.avatarUrl ? undefined : null;
+}
+
 const AVATAR_PAPER = "#f9f9f9";
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
@@ -131,11 +175,7 @@ export function BloubAvatar({
   faceSkin,
   faceState,
 }: BloubAvatarProps) {
-  const agent = useMobileWorkspaceSelector((workspace) =>
-    workspace.agents.find(
-      (candidate) => candidate.id === agentId && (hostId === undefined || candidate.serverId === hostId),
-    ),
-  );
+  const agent = useMobileWorkspaceSelector((workspace) => findAgent(workspace.agents, agentId, hostId));
   const serverId = hostId ?? agent?.serverId;
   const disconnected = useMobileWorkspaceSelector(
     (workspace) => !workspace.servers.some((server) => server.id === serverId && showsOnline(server)),
@@ -151,7 +191,8 @@ export function BloubAvatar({
       disconnected,
     });
   return (
-    <BloubAvatarPreview
+    <BloubAvatarPreviewBody
+      agent={agent}
       agentId={agentId}
       serverId={serverId}
       hue={hue}
@@ -178,18 +219,18 @@ interface AvatarPreviewOptions {
   animatedColor?: SharedValue<string>;
 }
 
-export const BloubAvatarPreview = memo(function BloubAvatarPreview(
-  props: Omit<BloubAvatarProps, "agentId"> & AgentPhotoProps & AvatarPreviewOptions,
-) {
+type BloubAvatarPreviewProps = Omit<BloubAvatarProps, "agentId"> & AgentPhotoProps & AvatarPreviewOptions;
+
+export const BloubAvatarPreview = memo(function BloubAvatarPreview(props: BloubAvatarPreviewProps) {
+  const agent = useMobileWorkspaceSelector((workspace) => findAgent(workspace.agents, props.agentId, props.serverId));
+  return <BloubAvatarPreviewBody {...props} agent={agent} />;
+});
+
+const BloubAvatarPreviewBody = memo(function BloubAvatarPreviewBody({
+  agent,
+  ...props
+}: BloubAvatarPreviewProps & { agent: MobileAgent | undefined }) {
   const size = props.size ?? 54;
-  const agent = useMobileWorkspaceSelector((workspace) =>
-    props.agentId
-      ? workspace.agents.find(
-          (candidate) =>
-            candidate.id === props.agentId && (props.serverId === undefined || candidate.serverId === props.serverId),
-        )
-      : undefined,
-  );
   const resolvedServerId = props.serverId ?? agent?.serverId;
   const forkHost = useMobileWorkspaceSelector((workspace) =>
     resolvedServerId ? workspace.isForkHost(resolvedServerId) : false,
@@ -204,9 +245,10 @@ export const BloubAvatarPreview = memo(function BloubAvatarPreview(
       ? "sleeping"
       : MOOD_TO_FACE_STATE[props.mood ?? "idle"]);
   const hasCustomPhoto = props.imageUrl === undefined ? Boolean(agent?.avatarUrl) : Boolean(props.imageUrl);
+  const animateFace = props.animateIdle !== false || isActiveFaceState(resolvedFaceState);
 
   const avatar = (
-    <AgentPhoto {...props} size={size}>
+    <AgentPhoto {...props} imageUrl={resolvePhotoImageUrl(props.imageUrl, agent)} size={size}>
       {useAtelierFace ? (
         <AtelierFace
           id={props.seed}
@@ -217,7 +259,7 @@ export const BloubAvatarPreview = memo(function BloubAvatarPreview(
           skin={effectiveFaceSkin}
           state={resolvedFaceState}
           size={size}
-          animated={props.animateIdle !== false || resolvedFaceState !== "idle"}
+          animated={animateFace}
           disconnected={props.disconnected}
         />
       ) : (
@@ -289,14 +331,7 @@ export const BloubAvatarThumbnail = memo(function BloubAvatarThumbnail(
   props: Omit<BloubAvatarProps, "agentId"> & AgentPhotoProps & { disconnected?: boolean },
 ) {
   const size = props.size ?? 48;
-  const agent = useMobileWorkspaceSelector((workspace) =>
-    props.agentId
-      ? workspace.agents.find(
-          (candidate) =>
-            candidate.id === props.agentId && (props.serverId === undefined || candidate.serverId === props.serverId),
-        )
-      : undefined,
-  );
+  const agent = useMobileWorkspaceSelector((workspace) => findAgent(workspace.agents, props.agentId, props.serverId));
   const resolvedServerId = props.serverId ?? agent?.serverId;
   const forkHost = useMobileWorkspaceSelector((workspace) =>
     resolvedServerId ? workspace.isForkHost(resolvedServerId) : false,
@@ -307,7 +342,7 @@ export const BloubAvatarThumbnail = memo(function BloubAvatarThumbnail(
   const useAtelierFace = Boolean(forkHost || effectiveFaceStyle || effectiveFaceSeed || effectiveFaceSkin);
 
   return (
-    <AgentPhoto {...props} size={size}>
+    <AgentPhoto {...props} imageUrl={resolvePhotoImageUrl(props.imageUrl, agent)} size={size}>
       {useAtelierFace ? (
         <AtelierFaceThumbnail
           id={props.seed}

@@ -15,32 +15,54 @@ const VIEW_BOX = 316;
 export function renderBloubAvatar(seed: string, hue: AvatarHue | null, mood: AvatarMood, size: number): string | null {
   const surface = Skia.Surface.Make(size, size);
   if (!surface) return null;
-  const geometry = bloubActivityGeometry(seed, mood);
-  const frame = new BotEngine(100, avatarMoodPresentation(mood).state, geometry.radii, geometry.expression).sample(0);
-  const color = getBloubAvatarColor(seed, hue);
-  const canvas = surface.getCanvas();
-  canvas.scale(size / VIEW_BOX, size / VIEW_BOX);
-  canvas.translate(VIEW_BOX / 2, VIEW_BOX / 2);
-  const fill = (hex: string, alpha: number) => {
-    const paint = Skia.Paint();
+  const paint = Skia.Paint();
+  let body: ReturnType<typeof Skia.Path.MakeFromSVGString> = null;
+  let snapshot: ReturnType<typeof surface.makeImageSnapshot> | null = null;
+  try {
+    const geometry = bloubActivityGeometry(seed, mood);
+    const frame = new BotEngine(100, avatarMoodPresentation(mood).state, geometry.radii, geometry.expression).sample(0);
+    const color = getBloubAvatarColor(seed, hue);
+    const canvas = surface.getCanvas();
+    canvas.scale(size / VIEW_BOX, size / VIEW_BOX);
+    canvas.translate(VIEW_BOX / 2, VIEW_BOX / 2);
     paint.setAntiAlias(true);
-    paint.setColor(Skia.Color(hex));
-    paint.setAlphaf(alpha);
-    return paint;
-  };
-  const body = Skia.Path.MakeFromSVGString(frame.bodyPath);
-  if (body) canvas.drawPath(body, fill(color, frame.bodyAlpha));
-  for (const eye of frame.eyes) {
-    const path = Skia.Path.MakeFromSVGString(eye.d);
-    const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = eye.matrix.slice(7, -1).split(",").map(Number);
-    if (!path) continue;
-    // Skia 2.14 paths are immutable, so the canvas applies the eye transform.
-    canvas.save();
-    canvas.concat(Skia.Matrix([a, c, e, b, d, f, 0, 0, 1]));
-    canvas.drawPath(path, fill(AVATAR_PAPER, eye.alpha));
-    canvas.restore();
+    const setFill = (hex: string, alpha: number) => {
+      paint.setColor(Skia.Color(hex));
+      paint.setAlphaf(alpha);
+    };
+    body = Skia.Path.MakeFromSVGString(frame.bodyPath);
+    if (body) {
+      setFill(color, frame.bodyAlpha);
+      canvas.drawPath(body, paint);
+    }
+    for (const eye of frame.eyes) {
+      const path = Skia.Path.MakeFromSVGString(eye.d);
+      if (!path) continue;
+      const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = eye.matrix.slice(7, -1).split(",").map(Number);
+      const matrix = Skia.Matrix([a, c, e, b, d, f, 0, 0, 1]);
+      try {
+        // Skia 2.14 paths are immutable, so the canvas applies the eye transform.
+        canvas.save();
+        canvas.concat(matrix);
+        setFill(AVATAR_PAPER, eye.alpha);
+        canvas.drawPath(path, paint);
+        canvas.restore();
+      } finally {
+        matrix.dispose();
+        path.dispose();
+      }
+    }
+    for (const dot of frame.dots) {
+      setFill(color, dot.opacity);
+      canvas.drawCircle(dot.x, dot.y, dot.r, paint);
+    }
+    surface.flush();
+    snapshot = surface.makeImageSnapshot();
+    return `data:image/png;base64,${snapshot.encodeToBase64(ImageFormat.PNG)}`;
+  } finally {
+    snapshot?.dispose();
+    body?.dispose();
+    paint.dispose();
+    surface.dispose();
   }
-  for (const dot of frame.dots) canvas.drawCircle(dot.x, dot.y, dot.r, fill(color, dot.opacity));
-  surface.flush();
-  return `data:image/png;base64,${surface.makeImageSnapshot().encodeToBase64(ImageFormat.PNG)}`;
 }

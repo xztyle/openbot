@@ -134,6 +134,26 @@ direct socket while the ticket is made.
 - The desktop app's own remote-server client (`src/main/team-webrtc-client-transport.ts`) speaks
   WebRTC only. With `directOnly` it shows the update notice.
 
+## Measurements
+
+`bun scripts/direct-transport-latency-e2e.ts --rtt=<ms> --runs=5` (2026-12-03): the real client peer
+in headless Chromium, the real host peer and Team API, two network namespaces with `tc netem` on
+their veth pair (50 Mbit/s). Medians of 5 runs, in ms. "First reads" is the compatibility read,
+then a roster of 209 KB (144 agents) with the status and identity reads. The download is a 2 MB
+file right after a connect.
+
+| RTT | Path | Connect | First reads | Connect + first reads | 2 MB download | Reconnect |
+| --- | --- | --- | --- | --- | --- | --- |
+| 150 | WebRTC | 1,380 | 957 | 2,337 | 1,540 | 1,376 |
+| 150 | direct | 617 | 785 | 1,402 | 1,134 | 616 |
+| 100 | WebRTC | 929 | 631 | 1,560 | 1,117 | 922 |
+| 100 | direct | 418 | 522 | 940 | 877 | 415 |
+
+Not in the numbers: the WebRTC path here has no TURN relay and no Cloudflare hop to Signal (the
+private install has both: about 2 more round trips and the Signal TLS set-up), and the direct path
+has no TLS (Cloudflare's edge is near the device, so its TLS set-up is short). The account service
+stand-in is next to the client, so both paths leave out the ticket call.
+
 ## Tests
 
 `bun scripts/direct-transport-e2e.ts`: direct happy path, the Team API, files and events over

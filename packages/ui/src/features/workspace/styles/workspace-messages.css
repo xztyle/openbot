@@ -146,6 +146,14 @@
     gap: 0;
   }
 
+  /* The Motion ticket in the header opens Motion: a finger's size, with its title hidden on a phone. */
+  .ws-channel-header-ticket {
+    min-height: var(--openbot-touch-target);
+    min-width: var(--openbot-touch-target);
+    justify-content: center;
+    padding-inline: var(--openbot-space-2-5);
+  }
+
   .ws-channel-header-actions > .ui-icon-button {
     width: var(--openbot-touch-target);
     height: var(--openbot-touch-target);

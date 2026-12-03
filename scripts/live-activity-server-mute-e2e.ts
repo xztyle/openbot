@@ -89,6 +89,8 @@ function shownContent(): string | null {
 
 // --- The phone modules that have no Bun build. The hook reaches them only through these names. ---
 
+// React Native defines `__DEV__`; the developer-only previews stay off.
+Object.assign(globalThis, { __DEV__: false });
 const keychain = new Map<string, string>();
 plugin({
   name: "live-activity-phone-boundaries",
@@ -98,6 +100,16 @@ plugin({
       exports: {
         Alert: { alert: () => undefined },
         AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
+      },
+    }));
+    // Skia draws the agent faces on the phone. With no SVG it makes no picture, and the Live Activity
+    // then goes without one, as it does when the phone cannot draw it.
+    build.module("@shopify/react-native-skia", () => ({
+      loader: "object",
+      exports: {
+        ImageFormat: { PNG: 4 },
+        PaintStyle: { Fill: 0, Stroke: 1 },
+        Skia: { SVG: { MakeFromString: () => null } },
       },
     }));
     build.module("expo-secure-store", () => ({
@@ -139,6 +151,11 @@ plugin({
     build.onLoad({ filter: /shared[/\\]lib[/\\]push-environment\.ts$/ }, () => ({
       loader: "object",
       exports: { pushEnvironment: () => "development" },
+    }));
+    // The PushWard modes of a host come from a host request. The test has no host that PushWard sends for.
+    build.onLoad({ filter: /push-notifications[/\\]model[/\\]notification-modes-store\.ts$/ }, () => ({
+      loader: "object",
+      exports: { isServerPushwardActive: () => false, subscribeNotificationModes: () => () => undefined },
     }));
     build.onLoad({ filter: /agents[/\\]model[/\\]bloub-activity\.ts$/ }, () => ({
       loader: "object",
@@ -196,6 +213,9 @@ interface LiveActivityInput {
       unreadAgentIds: string[];
       unreadCounts: Record<string, number>;
       attentionItems: Record<string, unknown[]>;
+      activityByServer: Record<string, Record<string, { phase: string; detail?: string }>>;
+      approvalRequests: Record<string, unknown[]>;
+      browserRequests: Record<string, unknown[]>;
     };
     subscribe(): () => void;
   };
@@ -237,7 +257,14 @@ const post: Post = async (serverId, path, body) => {
   requests.push({ serverId, path, ...(token === undefined ? {} : { token }) });
 };
 const liveState = {
-  get: () => ({ unreadAgentIds: [], unreadCounts: {}, attentionItems: {} }),
+  get: () => ({
+    unreadAgentIds: [],
+    unreadCounts: {},
+    attentionItems: {},
+    activityByServer: {},
+    approvalRequests: {},
+    browserRequests: {},
+  }),
   subscribe: () => () => undefined,
 };
 

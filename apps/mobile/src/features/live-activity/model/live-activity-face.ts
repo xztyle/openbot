@@ -8,7 +8,7 @@ import type {
 } from "@openbot/contracts/ipc";
 import type { LiveActivityMood } from "@openbot/team-client/live-activity-props";
 import { ImageFormat, PaintStyle, Skia } from "@shopify/react-native-skia";
-import { parseFaceSkin, sanitizeFaceSvgForNative } from "@/features/agents/components/atelier-face";
+import { parseFaceSkin, sanitizeFaceSvgForNative } from "@/features/agents/model/atelier-face-svg";
 
 const DEFAULT_FACE_PIXELS = 64;
 

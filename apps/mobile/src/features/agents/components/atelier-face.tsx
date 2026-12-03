@@ -7,7 +7,6 @@ import {
   type FaceStyle,
   type HueColors,
   resolveStyle,
-  SKIN_TONES,
   type Theme,
 } from "@openbot/brand/faces";
 import type { AgentFaceSkin, AgentFaceStyle } from "@openbot/contracts/agent-face";
@@ -24,6 +23,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { SvgXml } from "react-native-svg";
 import { useUniwind } from "uniwind";
+import { parseFaceSkin, sanitizeFaceSvgForNative } from "@/features/agents/model/atelier-face-svg";
 import { atelierBrandFromTheme, isDarkTheme } from "@/features/settings/model/appearance";
 import {
   DISCONNECTED_APPEARANCE,
@@ -44,33 +44,7 @@ const SMALL_FACE_MAX_SIZE = 24;
 const FACE_SVG_CACHE_LIMIT = 400;
 const SLEEPING_OPACITY = 0.78;
 
-const FILTER_BLOCK_PATTERN = /<filter\b[^>]*>[\s\S]*?<\/filter>|<filter\b[^>]*\/>/gi;
-const FILTER_ATTR_PATTERN = /\s+filter=(?:"url\(#[^)]*\)"|'url\(#[^)]*\)')/gi;
-const SMIL_ELEMENT_PATTERN =
-  /<(?:animate(?:Transform|Motion|Color)?|set)\b[^>]*\/>|<(?:animate(?:Transform|Motion|Color)?|set)\b[^>]*>[\s\S]*?<\/(?:animate(?:Transform|Motion|Color)?|set)>/gi;
-
 const faceSvgCache = new Map<string, string>();
-
-/**
- * Strips `<filter>` blocks, `filter="url(#...)"` attributes, and SMIL `<animate*>` elements
- * that `react-native-svg` cannot render natively.
- */
-export function sanitizeFaceSvgForNative(svg: string): string {
-  return svg.replace(FILTER_BLOCK_PATTERN, "").replace(FILTER_ATTR_PATTERN, "").replace(SMIL_ELEMENT_PATTERN, "");
-}
-
-/** Converts a stored skin tone (`"1"`–`"8"`, index `0`–`7`, or `"varied"`) into a face skin option. */
-export function parseFaceSkin(value: AgentFaceSkin | number | "varied" | null | undefined): number | "varied" {
-  if (value === "varied") return "varied";
-  if (typeof value === "number") {
-    return Number.isInteger(value) && value >= 0 && value < SKIN_TONES.length ? value : 0;
-  }
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    return Number.isInteger(parsed) && parsed >= 1 && parsed <= SKIN_TONES.length ? parsed - 1 : 0;
-  }
-  return 0;
-}
 
 function resolveFaceSvg({
   id,

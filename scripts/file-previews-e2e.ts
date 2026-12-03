@@ -137,8 +137,17 @@ async function run(page: Page, device: "desktop" | "phone", swipe?: ReturnType<t
   };
   const shot = (name: string) => page.screenshot({ path: resolve(OUT, `${device}-${name}.png`) });
 
-  await page.goto(`${origin}/files`);
-  await page.locator(".message-attachment").first().waitFor({ timeout: 60_000 });
+  // The first load of a cold Vite server optimizes the dependencies and may reload the page while the
+  // machine is busy; a page that stays empty is loaded again, and the wait is for the cards, not time.
+  for (let attempt = 1; ; attempt++) {
+    await page.goto(`${origin}/files`);
+    try {
+      await page.locator(".message-attachment").first().waitFor({ timeout: 40_000 });
+      break;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+    }
+  }
 
   await step("the message text names no file", async () => {
     const text = await page.locator(".message-markdown, .message-text").first().innerText();

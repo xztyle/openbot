@@ -8,26 +8,31 @@ import { remoteHostFingerprint, remoteWorkspaceReadTimeout, runTeamEffect } from
 import { hostRefusal } from "@openbot/team-client/host-refusal";
 import {
   createRemoteCommandMailbox,
+  createRemoteTeamPeer,
   type RemoteFileUpload,
   type RemoteTeamCommand,
   type RemoteTeamCommandResult,
   type RemoteTeamConnectionUpdate,
   type RemoteTeamDiagnostic,
+  type RemoteTeamPeerActions,
   type RemoteUploadProgress,
 } from "@openbot/team-client/remote-peer";
+import { createTeamRequestId } from "@openbot/team-client/request-id";
 import { referenceFrom } from "@openbot/user-errors";
 import type { DOMProps } from "expo/dom";
 import * as Crypto from "expo-crypto";
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
-import type {
-  BrowserViewBridgeCommand,
-  BrowserViewBridgeEvent,
-  BrowserViewBridgeOpen,
-  RemoteBrowserViewSession,
+import {
+  type BrowserViewBridgeCommand,
+  type BrowserViewBridgeEvent,
+  type BrowserViewBridgeOpen,
+  createBrowserViewBridge,
+  type RemoteBrowserViewSession,
 } from "@/features/browser/model/browser-view-bridge";
 import { recordConnectTiming } from "@/features/support/model/connect-timing";
-import { supportLog, supportLogUrl } from "@/features/support/model/support-log";
+import { supportLog, supportLogUrl, supportLogValue } from "@/features/support/model/support-log";
+import { createNativeSignalUrlStore, ensureNativeWebRtc } from "@/features/workspace/model/native-webrtc";
 import { InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { referencedError } from "@/features/workspace/model/referenced-error";
 import {
@@ -58,7 +63,7 @@ export interface RemoteTeamTransportRef {
    * `BACKGROUND_READS_HOLD_MS`, so the reads of the open chat go first on the ordered channel.
    */
   holdBackgroundReads(until: Promise<unknown>): void;
-  /** Null until the peer page is ready for views. Events of a closed view are dropped. */
+  /** Null until the peer transport is ready for views. Events of a closed view are dropped. */
   openBrowserView(
     options: Omit<BrowserViewBridgeOpen, "viewId">,
     listener: (event: BrowserViewBridgeEvent) => void,
@@ -88,7 +93,18 @@ type RemoteTeamCommandInput =
       timeoutMs?: number;
     };
 
-// One object, not a new one for each render.
+type TransportRuntime =
+  | {
+      mode: "native";
+      peer: ReturnType<typeof createRemoteTeamPeer>;
+      browserView: ReturnType<typeof createBrowserViewBridge>;
+    }
+  | {
+      mode: "webview";
+      reason: string;
+    };
+
+// One object, not a new one for each render. Used only when falling back to the WebView bridge.
 const BRIDGE_DOM: DOMProps = {
   ...expoGoDomOptions,
   containerStyle: {
@@ -106,8 +122,9 @@ const BRIDGE_DOM: DOMProps = {
 };
 
 /**
- * The hidden page that holds the peer. Each render sends all props to the page, on Android through
- * the UI thread, so the props change only with `active`: the callbacks read the newest props here.
+ * Runs the shared `@openbot/team-client/remote-peer` directly on native WebRTC (`react-native-webrtc`)
+ * to avoid the ~1 s cold-start WKWebView boot, falling back automatically to the hidden Expo DOM
+ * WebView bridge (`RemoteTeamBridge`) if native WebRTC is unavailable or disabled by flag.
  */
 export const RemoteTeamTransport = memo(
   forwardRef<RemoteTeamTransportRef, RemoteTeamTransportProps>(function RemoteTeamTransport(props, ref) {
@@ -118,16 +135,130 @@ export const RemoteTeamTransport = memo(
     const latest = useRef({ props, refreshProfile });
     latest.current = { props, refreshProfile };
 
+    const viewListeners = useRef(new Map<string, (event: BrowserViewBridgeEvent) => void>());
+    const uploadListeners = useRef(new Map<string, (fraction: number) => void>());
+
+    const [actions] = useState(() => ({
+      endSession: (sessionId: string) => runTeamEffect(latest.current.props.directory.endSession(sessionId)),
+      getBootstrap: (hostId: string, clientPublicKey: string, existingSessionId: string | null) =>
+        runTeamEffect(latest.current.props.directory.createBootstrap(hostId, clientPublicKey, existingSessionId)),
+      onUploadProgress: async ({ commandId, sent, total }: RemoteUploadProgress) =>
+        uploadListeners.current.get(commandId)?.(total > 0 ? sent / total : 1),
+      onAccountProfileChanged: () => latest.current.refreshProfile(),
+      onBrowserViewEvent: async (event: BrowserViewBridgeEvent) => {
+        const listener = viewListeners.current.get(event.viewId);
+        if (event.type === "ended") viewListeners.current.delete(event.viewId);
+        listener?.(event);
+      },
+      onAccountServersChanged: async () => latest.current.props.onMembershipChanged?.(),
+      onConnectionUpdate: async (update: RemoteTeamConnectionUpdate) => latest.current.props.onConnectionUpdate(update),
+      onDiagnostic: async ({ hostId, step, detail }: RemoteTeamDiagnostic) => {
+        if (
+          step === "signal-open" ||
+          step === "channels-open" ||
+          step === "authenticated" ||
+          (step === "peer-state" && detail === "connected")
+        ) {
+          recordConnectTiming(step === "peer-state" ? "webrtc_connected" : step.replace("-", "_"), detail, true);
+        }
+        supportLog.add(
+          step === "failed" ? "warn" : "info",
+          "connection",
+          `${hostId} peer ${step}${detail ? `: ${detail}` : ""}`,
+        );
+      },
+      onNetworkRestored: async () => latest.current.props.onNetworkRestored?.(),
+      onTeamEvent: async (hostId: string, event: AgentEvent | TeamRealtimeEvent) =>
+        latest.current.props.onTeamEvent(hostId, event),
+    }));
+
+    const [runtime] = useState<TransportRuntime>(() => {
+      const status = ensureNativeWebRtc();
+      if (!status.available) {
+        return { mode: "webview", reason: status.reason };
+      }
+      try {
+        let browserView: ReturnType<typeof createBrowserViewBridge> | null = null;
+        const peerActions: RemoteTeamPeerActions = {
+          ...actions,
+          onHostStreamData: (data) => browserView?.receive(data),
+          onConnectionUpdate: async (update) => {
+            if (update.state !== "online") browserView?.disconnect(update.message);
+            await actions.onConnectionUpdate(update);
+          },
+        };
+        const peer = createRemoteTeamPeer(
+          { current: peerActions },
+          { signalUrlStore: createNativeSignalUrlStore(accountScope) },
+        );
+        browserView = createBrowserViewBridge(
+          (data) => peer.sendHostStreamData(data),
+          async (method, path, body) => {
+            const result = await peer.execute({
+              id: createTeamRequestId((size) => Crypto.getRandomValues(new Uint8Array(size))),
+              type: "request",
+              method,
+              path,
+              body: body ?? {},
+            });
+            if (!result.ok) throw new Error(result.error ?? sourceText("error.remote.serverRequestFailed"));
+            if (result.status !== undefined && result.status >= 400)
+              throw new Error(
+                hostRefusal(result.status, result.body) ?? sourceText("error.remote.serverRequestFailed"),
+              );
+            return result.body;
+          },
+          (event) => void actions.onBrowserViewEvent(event),
+        );
+        return { mode: "native", peer, browserView };
+      } catch (error) {
+        return { mode: "webview", reason: supportLogValue(error) };
+      }
+    });
+
     const bridge = useRef<RemoteTeamBridgeHandle>(null);
-    // Sync active state imperatively in the child effect (before ServerConnection starts reconnects)
-    // so the WebView peer is already active when the first foreground `connect` arrives.
+    const lastNativeActive = useRef<boolean | null>(null);
+    const applyNativeActive = useCallback(
+      (next: boolean) => {
+        if (runtime.mode !== "native" || lastNativeActive.current === next) return;
+        lastNativeActive.current = next;
+        // Mirrors `remote-team-bridge.dom.tsx`: check for OS-frozen timers before updating active state.
+        runtime.peer.pageResumed();
+        runtime.peer.setActive(next);
+      },
+      [runtime],
+    );
+
     useEffect(() => {
+      if (runtime.mode === "native") {
+        recordConnectTiming("transport_ready", "native-webrtc", true);
+        supportLog.add("info", "connection", "WebRTC transport: native (react-native-webrtc)");
+        return () => {
+          runtime.browserView.disconnect(null);
+          void runtime.peer.dispose();
+        };
+      }
+      supportLog.add(
+        "warn",
+        "connection",
+        `Native WebRTC unavailable (${runtime.reason}); falling back to WebView bridge`,
+      );
+      return undefined;
+    }, [runtime]);
+
+    // Sync active state imperatively in the child effect (before ServerConnection starts reconnects)
+    // so the peer is already active when the first foreground `connect` arrives.
+    useEffect(() => {
+      if (runtime.mode === "native") {
+        applyNativeActive(props.active);
+        return;
+      }
       const setActive = bridge.current?.setActive;
       if (typeof setActive === "function") setActive(props.active);
-    }, [props.active]);
-    // A command goes to the page once. A page that is not ready yet gets it when it reports ready.
+    }, [props.active, runtime, applyNativeActive]);
+
+    // A command goes to the WebView page once. A page that is not ready yet gets it when it reports ready.
     const deliverCommands = useCallback((commands: RemoteTeamCommand[]) => {
-      // The handle has the method only after the page has registered it.
       const teamCommands = bridge.current?.teamCommands;
       if (typeof teamCommands === "function" && commands.length > 0) {
         if (latest.current.props.active && commands.some((command) => command.type === "connect")) {
@@ -138,28 +269,33 @@ export const RemoteTeamTransport = memo(
       }
     }, []);
     const mailboxRef = useRef<ReturnType<typeof createRemoteCommandMailbox> | null>(null);
-    if (!mailboxRef.current) mailboxRef.current = createRemoteCommandMailbox((command) => deliverCommands([command]));
+    if (runtime.mode === "webview" && !mailboxRef.current) {
+      mailboxRef.current = createRemoteCommandMailbox((command) => deliverCommands([command]));
+    }
     const mailbox = mailboxRef.current;
     // The server of this transport, for support log lines. Requests do not name it.
     const hostIdRef = useRef<string | null>(null);
-    useEffect(() => () => mailbox.dispose(), [mailbox]);
+    useEffect(() => () => mailbox?.dispose(), [mailbox]);
     const backgroundReads = useRef<ReturnType<typeof createRequestLimiter> | null>(null);
     backgroundReads.current ??= createRequestLimiter(BACKGROUND_READS_IN_FLIGHT);
     const backgroundLane = backgroundReads.current;
     /** The background reads go when this ends. See `holdBackgroundReads`. */
     const backgroundHold = useRef<Promise<void>>(Promise.resolve());
 
-    const viewListeners = useRef(new Map<string, (event: BrowserViewBridgeEvent) => void>());
-    const sendViewCommand = useCallback((command: BrowserViewBridgeCommand) => {
-      // The handle has the method only after the page has registered it.
-      const browserView = bridge.current?.browserView;
-      if (typeof browserView !== "function") return false;
-      browserView(command);
-      return true;
-    }, []);
+    const sendViewCommand = useCallback(
+      (command: BrowserViewBridgeCommand) => {
+        if (runtime.mode === "native") {
+          runtime.browserView.command(command);
+          return true;
+        }
+        const browserView = bridge.current?.browserView;
+        if (typeof browserView !== "function") return false;
+        browserView(command);
+        return true;
+      },
+      [runtime],
+    );
 
-    // Upload progress arrives from the web view by command ID, while the command is still pending.
-    const uploadListeners = useRef(new Map<string, (fraction: number) => void>());
     const enqueue = useCallback(
       (
         next: RemoteTeamCommandInput,
@@ -182,11 +318,22 @@ export const RemoteTeamTransport = memo(
                   ...(timeoutMs === undefined ? {} : { timeoutMs }),
                 }
               : { id, type: "disconnect" };
+        if (runtime.mode === "native") {
+          if (command.type === "connect" && latest.current.props.active) {
+            applyNativeActive(true);
+          }
+          if (!onUploadProgress) return runtime.peer.execute(command);
+          uploadListeners.current.set(id, onUploadProgress);
+          return runtime.peer.execute(command).finally(() => uploadListeners.current.delete(id));
+        }
+        if (!mailbox) {
+          return Promise.resolve({ commandId: id, ok: false, error: sourceText("error.remote.operationFailed") });
+        }
         if (!onUploadProgress) return mailbox.send(command);
         uploadListeners.current.set(id, onUploadProgress);
         return mailbox.send(command).finally(() => uploadListeners.current.delete(id));
       },
-      [mailbox],
+      [runtime, mailbox, applyNativeActive],
     );
 
     useImperativeHandle(
@@ -286,52 +433,22 @@ export const RemoteTeamTransport = memo(
       [enqueue, sendViewCommand, backgroundLane],
     );
 
-    // A page that loads again, such as after Android ends its renderer, has none of the commands.
+    // A WebView page that loads again, such as after Android ends its renderer, has none of the commands.
     const handleReady = useCallback(async () => {
+      recordConnectTiming("transport_ready", "webview-fallback", true);
       recordConnectTiming("bridge_ready", undefined, true);
       const setActive = bridge.current?.setActive;
       if (typeof setActive === "function") setActive(latest.current.props.active);
-      deliverCommands(mailbox.outstanding());
+      if (mailbox) deliverCommands(mailbox.outstanding());
     }, [deliverCommands, mailbox]);
     const handleCommandResult = useCallback(
       async (result: RemoteTeamCommandResult) => {
-        mailbox.receive(result);
+        mailbox?.receive(result);
       },
       [mailbox],
     );
-    const [actions] = useState(() => ({
-      endSession: (sessionId: string) => runTeamEffect(latest.current.props.directory.endSession(sessionId)),
-      getBootstrap: (hostId: string, clientPublicKey: string, existingSessionId: string | null) =>
-        runTeamEffect(latest.current.props.directory.createBootstrap(hostId, clientPublicKey, existingSessionId)),
-      onUploadProgress: async ({ commandId, sent, total }: RemoteUploadProgress) =>
-        uploadListeners.current.get(commandId)?.(total > 0 ? sent / total : 1),
-      onAccountProfileChanged: () => latest.current.refreshProfile(),
-      onBrowserViewEvent: async (event: BrowserViewBridgeEvent) => {
-        const listener = viewListeners.current.get(event.viewId);
-        if (event.type === "ended") viewListeners.current.delete(event.viewId);
-        listener?.(event);
-      },
-      onAccountServersChanged: async () => latest.current.props.onMembershipChanged?.(),
-      onConnectionUpdate: async (update: RemoteTeamConnectionUpdate) => latest.current.props.onConnectionUpdate(update),
-      onDiagnostic: async ({ hostId, step, detail }: RemoteTeamDiagnostic) => {
-        if (
-          step === "signal-open" ||
-          step === "channels-open" ||
-          step === "authenticated" ||
-          (step === "peer-state" && detail === "connected")
-        ) {
-          recordConnectTiming(step === "peer-state" ? "webrtc_connected" : step.replace("-", "_"), detail, true);
-        }
-        supportLog.add(
-          step === "failed" ? "warn" : "info",
-          "connection",
-          `${hostId} peer ${step}${detail ? `: ${detail}` : ""}`,
-        );
-      },
-      onNetworkRestored: async () => latest.current.props.onNetworkRestored?.(),
-      onTeamEvent: async (hostId: string, event: AgentEvent | TeamRealtimeEvent) =>
-        latest.current.props.onTeamEvent(hostId, event),
-    }));
+
+    if (runtime.mode === "native") return null;
 
     return (
       <RemoteTeamBridge

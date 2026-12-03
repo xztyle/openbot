@@ -105,6 +105,8 @@ export const messages = {
   "error.remote.signalTimeout": "Remote Signal への接続がタイムアウトしました。",
   "error.remote.serverConnectionReplaced": "サーバーへの接続が置き換えられました。",
   "error.remote.selectedServerOffline": "選択したサーバーはオフラインです。",
+  "error.remote.directConnectionRequired":
+    "このサーバーには最新版のアプリが必要です。接続するにはアプリを更新してください。",
   "error.remote.hostConnectionOffline": "ホストへの接続はオフラインです。",
   "error.remote.appInBackground": "アプリはバックグラウンドにあります。",
   "error.remote.desktopRestoreNeeded": "デスクトップへの接続を復元する必要があります。",

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, verify } from "node:crypto";
+import type { EventEmitter } from "node:events";
 import { openAsBlob } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -105,8 +106,19 @@ const MAXIMUM_CACHED_RESPONSE_CHARS = 8 * 1024 * 1024;
 /** A Moonlight session and a few browser views, which is more than a member watches at once. */
 const MAXIMUM_DESKTOP_STREAMS = 6;
 
+type TeamWebRtcBridgeEvents = TeamWebRtcBridge extends EventEmitter<infer Events> ? Events : never;
+/** What a peer uses of its transport: the WebRTC bridge, or the direct transport's bridge. */
+export type TeamHostPeerBridge = Pick<EventEmitter<TeamWebRtcBridgeEvents>, "on" | "off"> &
+  Pick<TeamWebRtcBridge, "send" | "disconnectPeer">;
+
 export interface TeamWebRtcHostPeerOptions {
-  bridge: TeamWebRtcBridge;
+  bridge: TeamHostPeerBridge;
+  /**
+   * True while the host takes direct connections only (`directOnly`). A WebRTC peer then gets a
+   * compatibility answer that asks for a newer app, and a refusal for every other request, so an
+   * app without the direct transport shows its update notice and does not wait.
+   */
+  refuseWebRtc?: () => boolean;
   store: TeamStore;
   appVersion: string;
   transferDirectory: string;
@@ -135,7 +147,8 @@ class HostPeerTransport extends Context.Service<
 >()("openbot/main/HostPeerTransport") {}
 
 export class TeamWebRtcHostPeer {
-  readonly #bridge: TeamWebRtcBridge;
+  readonly #bridge: TeamHostPeerBridge;
+  readonly #refuseWebRtc: () => boolean;
   readonly #runtime: ManagedRuntime.ManagedRuntime<HostPeerTransport, never>;
   readonly #operations = new Set<Fiber.Fiber<void, RemoteWorkflowError>>();
   readonly #closingSessions = new Set<Fiber.Fiber<void>>();
@@ -187,6 +200,7 @@ export class TeamWebRtcHostPeer {
     this.#hostId = input.hostId;
     this.#localApiPort = input.localApiPort;
     this.#bridge = options.bridge;
+    this.#refuseWebRtc = options.refuseWebRtc ?? (() => false);
     this.#runtime = ManagedRuntime.make(
       Layer.succeed(
         HostPeerTransport,
@@ -598,6 +612,28 @@ export class TeamWebRtcHostPeer {
           cause: new GatewayError(400, "unsupported_operation", "The Team API operation is not supported."),
         });
       }
+      if (this.#refuseWebRtc()) {
+        const payload = request.payload;
+        if (payload.method !== "GET" || payload.path !== TEAM_API_ROUTES.compatibility)
+          return yield* new RemoteWorkflowError({
+            cause: new GatewayError(
+              426,
+              "direct_connection_required",
+              sourceText("error.remote.directConnectionRequired"),
+            ),
+          });
+        // The protocol range starts above this host's own, so the client reads "update the app",
+        // the notice an app without the direct transport has for this case.
+        const answer = yield* this.#dispatchHttpEffect(payload);
+        return yield* remoteDecode(() =>
+          decodeTeamProtocolV2RpcFrame({
+            version: 2,
+            type: "response",
+            requestId: request.requestId,
+            result: newerClientRequired(answer),
+          }),
+        );
+      }
       const result = yield* this.#dispatchHttpEffect(request.payload);
       return yield* remoteDecode(() =>
         decodeTeamProtocolV2RpcFrame({ version: 2, type: "response", requestId: request.requestId, result }),
@@ -924,6 +960,8 @@ export class TeamWebRtcHostPeer {
   ): Effect.fn.Return<void, RemoteWorkflowError, HostPeerTransport> {
     if (this.#sessionPreparation) yield* Deferred.await(this.#sessionPreparation);
     const frame = yield* remoteDecode(() => decodeTeamProtocolV2EventFrame(data));
+    // A refused WebRTC peer gets no events: only the update notice.
+    if (this.#refuseWebRtc()) return;
     if (!this.#eventsSocket && this.#localSessionToken) this.#connectLocalEvents(this.#localSessionToken);
     if (frame.type === "event-control") {
       if (this.#eventsSocket?.readyState === webSockets.WebSocket.OPEN) {
@@ -1276,6 +1314,15 @@ function encodeRpcResponse(response: TeamProtocolV2RpcFrame): string {
       },
     });
   }
+}
+
+/** A compatibility answer whose protocol range starts above the host's own. */
+function newerClientRequired(answer: TeamProtocolV2Json): TeamProtocolV2Json {
+  if (!isDynamicRecord(answer) || !isDynamicRecord(answer.body) || !isDynamicRecord(answer.body.protocol))
+    return answer;
+  const maximum = answer.body.protocol.maximum;
+  if (typeof maximum !== "number") return answer;
+  return { ...answer, body: { ...answer.body, protocol: { minimum: maximum + 1, maximum: maximum + 1 } } };
 }
 
 function authenticationFrame(data: string): TeamProtocolV2AuthFrame | null {

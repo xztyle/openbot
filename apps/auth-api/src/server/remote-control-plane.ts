@@ -199,6 +199,14 @@ interface RemoteSessionRow extends RemoteMembershipRow {
   expires_at: number;
   ended_at: number | null;
   auth_epoch: number;
+  direct_url: string | null;
+  direct_only: number | null;
+}
+
+/** The direct transport that a host's ticket request names (`docs/architecture/direct-transport.md`). */
+export interface RemoteHostDirectTransport {
+  url: string;
+  directOnly: boolean;
 }
 
 // What a resume token has to prove it still stands for. The Signal service holds the token; this
@@ -1843,7 +1851,7 @@ export class RemoteControlPlane {
         dependencies.database
           .prepare(
             `SELECT s.session_id, s.expires_at, s.ended_at, m.membership_id, m.host_id, m.user_id, m.role, m.status,
-                h.auth_epoch
+                h.auth_epoch, h.direct_url, h.direct_only
          FROM remote_sessions s
          JOIN remote_memberships m ON m.membership_id = s.membership_id
          JOIN remote_hosts h ON h.host_id = s.host_id
@@ -1858,7 +1866,7 @@ export class RemoteControlPlane {
       if (!session || session.ended_at || session.expires_at <= now || session.status !== "active") {
         return yield* new RemoteControlPlaneError(403, "session_inactive", "The remote session is not active.");
       }
-      return yield* dependencies.signer.issue({
+      const ticket = yield* dependencies.signer.issue({
         sessionId,
         hostId: session.host_id,
         userId,
@@ -1869,6 +1877,12 @@ export class RemoteControlPlane {
         clientPublicKey: boundClientPublicKey,
         now,
       });
+      // The host's direct address, when it has one. An older client ignores both fields.
+      return {
+        ...ticket,
+        ...(session.direct_url ? { directUrl: session.direct_url } : {}),
+        ...(session.direct_url && session.direct_only === 1 ? { directOnly: true } : {}),
+      };
     },
     (operation) => operation.pipe(Effect.provide(this.#layer)),
   ).bind(this);
@@ -2001,9 +2015,31 @@ export class RemoteControlPlane {
   ).bind(this);
 
   readonly issueHostTicket = Effect.fn("RemoteControlPlane.issueHostTicket")(
-    function* (this: RemoteControlPlane, hostId: string, machineToken: string) {
+    function* (
+      this: RemoteControlPlane,
+      hostId: string,
+      machineToken: string,
+      direct?: RemoteHostDirectTransport | null,
+    ) {
       const dependencies = yield* RemoteDependencies;
       const host = yield* this.authenticateHost(hostId, machineToken);
+      // A host from before the direct transport sends no `direct`, and keeps what is saved.
+      if (direct !== undefined)
+        yield* remoteCall(() =>
+          dependencies.database
+            .prepare(
+              `UPDATE remote_hosts SET direct_url = ?, direct_only = ?
+               WHERE host_id = ? AND (direct_url IS NOT ? OR direct_only IS NOT ?)`,
+            )
+            .bind(
+              direct?.url ?? null,
+              direct?.directOnly ? 1 : 0,
+              hostId,
+              direct?.url ?? null,
+              direct?.directOnly ? 1 : 0,
+            )
+            .run(),
+        );
       return yield* dependencies.signer.issue({
         sessionId: `host-${hostId}`,
         hostId,

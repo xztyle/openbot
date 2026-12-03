@@ -17,6 +17,7 @@
 import { decodeRecord } from "./ipc-decoding";
 import { isMobileConnectDevelopmentHost } from "./mobile-connect";
 import { isNumber, isString } from "./runtime-values";
+import { directTransportUrl } from "./team-protocol/direct-transport-v1";
 
 // The account-scoped session a client opens before it may ask for a ticket. `expiresAt` is
 // milliseconds - the ticket's own `sessionExpiresAt` claim is the same instant in seconds.
@@ -32,6 +33,13 @@ export interface RemoteSessionTicket {
   ticket: string;
   expiresAt: number;
   signalUrl: string;
+  /**
+   * The host's direct endpoint (`docs/architecture/direct-transport.md`), when it has a public
+   * address. Optional: an older account service, and a host without one, send none.
+   */
+  directUrl?: string;
+  /** The host takes direct connections only: a client does not fall back to Signal and WebRTC. */
+  directOnly?: true;
 }
 
 export function decodeRemoteSession(value: unknown): RemoteSession {
@@ -52,10 +60,15 @@ export function decodeRemoteSessionTicket(value: unknown): RemoteSessionTicket {
   if (signal.protocol !== "wss:" && !(signal.protocol === "ws:" && isMobileConnectDevelopmentHost(signal.hostname))) {
     throw new Error("Invalid Remote Signal URL.");
   }
+  // A direct address that may not carry the ticket is dropped, not an error: the client then uses
+  // Signal, as before the direct transport.
+  const directUrl = directTransportUrl(record.directUrl, isMobileConnectDevelopmentHost);
   return {
     ticket: text(record.ticket, "ticket"),
     expiresAt: timestamp(record.expiresAt, "remote ticket expiration"),
     signalUrl,
+    ...(directUrl ? { directUrl } : {}),
+    ...(directUrl && record.directOnly === true ? { directOnly: true as const } : {}),
   };
 }
 

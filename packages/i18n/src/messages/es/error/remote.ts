@@ -103,6 +103,8 @@ export const messages = {
   "error.remote.signalTimeout": "Se agotó el tiempo de la conexión de Remote Signal.",
   "error.remote.serverConnectionReplaced": "Se reemplazó la conexión al servidor.",
   "error.remote.selectedServerOffline": "El servidor seleccionado está sin conexión.",
+  "error.remote.directConnectionRequired":
+    "Este servidor necesita la versión más reciente de la app. Actualiza la app para conectarte.",
   "error.remote.hostConnectionOffline": "No hay conexión con el host.",
   "error.remote.appInBackground": "La aplicación está en segundo plano.",
   "error.remote.desktopRestoreNeeded": "Es necesario restablecer la conexión con el escritorio.",

@@ -101,6 +101,8 @@ export const messages = {
   "error.remote.signalTimeout": "Время подключения к Remote Signal истекло.",
   "error.remote.serverConnectionReplaced": "Подключение к серверу заменено.",
   "error.remote.selectedServerOffline": "Выбранный сервер не в сети.",
+  "error.remote.directConnectionRequired":
+    "Этому серверу нужна последняя версия приложения. Обновите приложение, чтобы подключиться.",
   "error.remote.hostConnectionOffline": "Подключение к хосту не в сети.",
   "error.remote.appInBackground": "Приложение работает в фоне.",
   "error.remote.desktopRestoreNeeded": "Подключение к компьютеру нужно восстановить.",

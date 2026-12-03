@@ -99,6 +99,8 @@ export const messages = defineMessages("error.remote", {
   "error.remote.signalTimeout": "The Remote Signal connection timed out.",
   "error.remote.serverConnectionReplaced": "The server connection was replaced.",
   "error.remote.selectedServerOffline": "The selected server is offline.",
+  "error.remote.directConnectionRequired":
+    "This server needs the newest version of the app. Update the app to connect.",
   "error.remote.hostConnectionOffline": "The host connection is offline.",
   "error.remote.appInBackground": "The app is in the background.",
   "error.remote.desktopRestoreNeeded": "The desktop connection needs to be restored.",

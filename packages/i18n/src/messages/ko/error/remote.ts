@@ -99,6 +99,7 @@ export const messages = {
   "error.remote.signalTimeout": "원격 Signal 연결 시간이 초과되었어요.",
   "error.remote.serverConnectionReplaced": "서버 연결이 교체되었어요.",
   "error.remote.selectedServerOffline": "선택한 서버가 오프라인이에요.",
+  "error.remote.directConnectionRequired": "이 서버는 최신 버전의 앱이 필요해요. 연결하려면 앱을 업데이트하세요.",
   "error.remote.hostConnectionOffline": "호스트 연결이 오프라인이에요.",
   "error.remote.appInBackground": "앱이 백그라운드에 있어요.",
   "error.remote.desktopRestoreNeeded": "데스크톱 연결을 복원해야 해요.",

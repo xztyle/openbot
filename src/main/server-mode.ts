@@ -121,6 +121,21 @@ export interface ServerModeOptions {
   agentOperations?: {
     route(method: string | undefined, path: string, rawBody: string): Promise<Answer | null>;
   };
+  /**
+   * The direct transport (`docs/architecture/direct-transport.md`): `GET /v1/direct-transport` reads
+   * its state, and `POST /v1/direct-transport` with `directOnly=0` or `directOnly=1` turns the WebRTC
+   * fallback back on or off while the host runs.
+   */
+  directTransport?: {
+    status(): {
+      configured: boolean;
+      url: string | null;
+      directOnly: boolean;
+      listening: boolean;
+      connections: number;
+    };
+    setDirectOnly(value: boolean): Effect.Effect<void, { readonly cause: unknown }>;
+  };
   /** The spaces routes; see `server-mode-spaces.ts`. */
   spaces?: ControlSpacesOptions;
   /** The CPU profile and stall routes (`server-debug-profiler.ts`). They read the raw body. */
@@ -334,6 +349,10 @@ export class ServerMode {
         return runCauseEffect(this.#backup(body.get("path") ?? ""));
       case "POST /v1/analytics":
         return runCauseEffect(this.#setAnalytics(body.get("enabled") ?? ""));
+      case "GET /v1/direct-transport":
+        return this.#directTransport();
+      case "POST /v1/direct-transport":
+        return runCauseEffect(this.#setDirectOnly(body.get("directOnly")));
       case "POST /v1/mobile-connect":
         return runCauseEffect(this.#mobileConnect());
       case "POST /v1/logout":
@@ -344,6 +363,35 @@ export class ServerMode {
       default:
         return failure(404, "not_found");
     }
+  }
+
+  #directTransport(): Answer {
+    const direct = this.#options.directTransport;
+    if (!direct) return failure(404, "not_found");
+    const state = direct.status();
+    return {
+      status: 200,
+      lines: {
+        configured: state.configured ? "yes" : "no",
+        url: state.url,
+        direct_only: state.directOnly ? "yes" : "no",
+        listening: state.listening ? "yes" : "no",
+        connections: state.connections,
+      },
+    };
+  }
+
+  #setDirectOnly(value: string | null) {
+    return Effect.gen({ self: this }, function* () {
+      const direct = this.#options.directTransport;
+      if (!direct) return failure(404, "not_found");
+      if (value !== "0" && value !== "1") return failure(400, "invalid_direct_only");
+      yield* direct
+        .setDirectOnly(value === "1")
+        .pipe(Effect.mapError(({ cause }) => new RemoteWorkflowError({ cause })));
+      this.#options.log?.(`The direct transport's directOnly is now ${value === "1" ? "on" : "off"}.`);
+      return this.#directTransport();
+    });
   }
 
   /** The newest audit rows as `row<N>=<JSON>` lines. The rows hold names and never values. */

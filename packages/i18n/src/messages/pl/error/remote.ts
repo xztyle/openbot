@@ -101,6 +101,8 @@ export const messages = {
   "error.remote.signalTimeout": "Przekroczono limit czasu połączenia z Remote Signal.",
   "error.remote.serverConnectionReplaced": "Połączenie z serwerem zostało zastąpione.",
   "error.remote.selectedServerOffline": "Wybrany serwer jest offline.",
+  "error.remote.directConnectionRequired":
+    "Ten serwer wymaga najnowszej wersji aplikacji. Zaktualizuj aplikację, aby się połączyć.",
   "error.remote.hostConnectionOffline": "Połączenie z hostem jest offline.",
   "error.remote.appInBackground": "Aplikacja działa w tle.",
   "error.remote.desktopRestoreNeeded": "Połączenie z komputerem wymaga przywrócenia.",

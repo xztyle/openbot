@@ -30,6 +30,13 @@ import {
   type ConnectionReportReason,
   connectionReportReason,
 } from "@openbot/contracts/team-protocol/connection-report-v1";
+import {
+  DIRECT_CLOSE,
+  DIRECT_REAUTH_INTERVAL_MS,
+  type DirectChannel,
+  decodeDirectControl,
+  directReauthTranscript,
+} from "@openbot/contracts/team-protocol/direct-transport-v1";
 import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host-v1";
 import {
   optionalTeamEventToCurrent,
@@ -81,6 +88,13 @@ const peerCall = <A>(operation: () => Promise<A> | A) =>
   Effect.tryPromise({ try: async () => operation(), catch: peerError });
 const peerDecode = <A>(operation: () => A) => Effect.try({ try: operation, catch: peerError });
 
+import {
+  type DirectClose,
+  type DirectLink,
+  DirectLinkError,
+  openDirectSocket,
+  type PendingDirectSocket,
+} from "./direct-link";
 import { createRemoteFileReceiver } from "./file-download";
 import { createRemoteFileSender, type RemoteFileUpload } from "./file-upload";
 
@@ -113,6 +127,10 @@ export interface RemoteTeamBootstrapPayload {
   sessionId: string;
   signalUrl: string;
   ticket: string;
+  /** The host's direct endpoint. When present, the peer connects there first, and Signal is the fallback. */
+  directUrl?: string;
+  /** No fallback to Signal and WebRTC: the host takes direct connections only. */
+  directOnly?: true;
 }
 
 export interface RemoteTeamCommandResult {
@@ -262,6 +280,7 @@ export interface RemoteTeamDiagnostic {
     | "ice-recovery"
     | "channels-open"
     | "authenticated"
+    | "direct"
     | "request-timeout"
     | "probe"
     | "replace"
@@ -381,6 +400,18 @@ interface PeerState {
   /** The candidate types of the selected pair, for the connection report. */
   route: string | null;
   hostProtocol?: number;
+  /** The host's direct endpoint from the ticket answer, or null. */
+  directUrl: string | null;
+  directOnly: boolean;
+  /** The direct socket while its handshake runs, and the link once the keys are set. */
+  directPending: PendingDirectSocket | null;
+  direct: DirectLink | null;
+  directTimers: ReturnType<typeof setTimeout>[];
+  reauthTimer: ReturnType<typeof setTimeout> | null;
+  /** When the next `reauth` is due. Background time does not move it. */
+  reauthDueAt: number;
+  /** The frames of each channel run one at a time, in the order they arrive. */
+  handled: Partial<Record<ChannelKind, Promise<void>>>;
 }
 
 const CHANNELS: ChannelKind[] = ["rpc", "events", "files", "desktop"];
@@ -419,6 +450,8 @@ const REPLACE_RECHECK_MS = 5_000;
  * path that did not answer for 30 s (RFC 7675). A longer absence needs an ICE restart.
  */
 const ICE_CONSENT_TIMEOUT_MS = 30_000;
+/** After a return from that long, frames within this time show a path that still works. */
+const RETURN_DELIVERY_CHECK_MS = 1_500;
 /**
  * Signal closes a socket that sent nothing for 120 s, and tells the host to drop its connection 30 s
  * later. After this long away from the app the host has dropped it, so the peer is replaced, not
@@ -453,6 +486,20 @@ const ROUTABLE_CANDIDATE = /\btyp (?:relay|srflx|prflx)\b/u;
 const ROUTE_CHECK_MS = 6_000;
 /** A Signal socket opened for a ticket that does not come closes after this. */
 const PREPARED_SIGNAL_LIFETIME_MS = 20_000;
+/**
+ * A direct socket must bring the host's key within this time, and finish the authentication within
+ * `DIRECT_AUTH_MS`. On a path that answers in 160 ms both take well under a second; a host that does
+ * not answer in time gets the WebRTC attempt at once, unless it takes direct connections only.
+ */
+const DIRECT_OPEN_MS = 2_500;
+const DIRECT_AUTH_MS = 6_000;
+/** After a failed direct attempt, the connects to that host use WebRTC first for this long. */
+const DIRECT_RETRY_AFTER_MS = 5 * 60_000;
+/** A `reauth` whose ticket call failed is tried again after this. The host waits 5 minutes in all. */
+const DIRECT_REAUTH_RETRY_MS = 30_000;
+/** The direct socket holds this much unsent data at most before a send waits. */
+const DIRECT_BUFFER_HIGH_BYTES = 4 * 1024 * 1024;
+const DIRECT_BUFFER_LOW_BYTES = 1024 * 1024;
 
 class RemotePeerIO extends Context.Service<
   RemotePeerIO,
@@ -501,6 +548,13 @@ export function createRemoteTeamPeer(
      * opens its socket while the ticket is made. Without it, only later connects of this peer do.
      */
     signalUrlStore?: { read(): string | null; write(url: string): void };
+    /**
+     * Keeps each host's direct address across starts of the app, so the first connect opens the
+     * direct socket while the ticket is made. Without it, only later connects of this peer do.
+     */
+    directUrlStore?: { read(hostId: string): string | null; write(hostId: string, url: string | null): void };
+    /** How often a direct connection proves its session again. Tests shorten it. */
+    directReauthIntervalMs?: number;
   } = {},
 ) {
   const heartbeatIdleMs = options.heartbeatIdleMs ?? HEARTBEAT_IDLE_MS;
@@ -620,6 +674,70 @@ export function createRemoteTeamPeer(
     return null;
   }
 
+  /** The direct address of each host from its last ticket answer; null when it had none. */
+  const lastDirectUrl = new Map<string, string | null>();
+  /** When a direct attempt to each host last failed. Those connects use WebRTC first for a while. */
+  const directFailedAt = new Map<string, number>();
+  /** A direct socket opened while the ticket is made, at the host's last direct address. */
+  let preparedDirect: { hostId: string; socket: PendingDirectSocket; timer: ReturnType<typeof setTimeout> } | null =
+    null;
+  const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+  function directHint(hostId: string): string | null {
+    if (lastDirectUrl.has(hostId)) return lastDirectUrl.get(hostId) ?? null;
+    try {
+      return options.directUrlStore?.read(hostId) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  function rememberDirectUrl(hostId: string, url: string | null): void {
+    if (lastDirectUrl.get(hostId) === url) return;
+    lastDirectUrl.set(hostId, url);
+    try {
+      options.directUrlStore?.write(hostId, url);
+    } catch {
+      // The address helps only the next start.
+    }
+  }
+  function directPreferred(hostId: string): boolean {
+    const failedAt = directFailedAt.get(hostId);
+    return failedAt === undefined || Date.now() - failedAt >= DIRECT_RETRY_AFTER_MS;
+  }
+  function prepareDirect(hostId: string, url: string): void {
+    dropPreparedDirect();
+    let socket: PendingDirectSocket;
+    try {
+      socket = openDirectSocket(url, randomBytes);
+    } catch {
+      return;
+    }
+    const prepared = {
+      hostId,
+      socket,
+      timer: setTimeout(() => {
+        if (preparedDirect === prepared) dropPreparedDirect();
+      }, PREPARED_SIGNAL_LIFETIME_MS),
+    };
+    preparedDirect = prepared;
+  }
+  function dropPreparedDirect(): void {
+    const prepared = preparedDirect;
+    preparedDirect = null;
+    if (!prepared) return;
+    clearTimeout(prepared.timer);
+    prepared.socket.close();
+  }
+  function takePreparedDirect(hostId: string, url: string): PendingDirectSocket | null {
+    const prepared = preparedDirect;
+    if (!prepared || prepared.hostId !== hostId || prepared.socket.url !== url) {
+      dropPreparedDirect();
+      return null;
+    }
+    preparedDirect = null;
+    clearTimeout(prepared.timer);
+    return prepared.socket;
+  }
+
   return {
     async sendHostStreamData(data: string | ArrayBuffer) {
       const state = peer;
@@ -658,6 +776,7 @@ export function createRemoteTeamPeer(
     dispose: async () => {
       active = false;
       dropPreparedSignal();
+      dropPreparedDirect();
       await runPeerEffect(closePeer(actions.current.endSession));
       await runPeerEffect(releaseRetainedSession(actions.current.endSession));
       // SDK calls may not support cancellation. Drain them so a late bootstrap
@@ -680,6 +799,8 @@ export function createRemoteTeamPeer(
         if (state.disconnectedTimer !== null) clearTimeout(state.disconnectedTimer);
         if (state.iceRecoveryTimer !== null) clearTimeout(state.iceRecoveryTimer);
         if (state.hostWaitTimer !== null) clearTimeout(state.hostWaitTimer);
+        if (state.reauthTimer !== null) clearTimeout(state.reauthTimer);
+        state.reauthTimer = null;
         state.hostWaitTimer = null;
         state.disconnectedTimer = null;
         state.iceRecoveryTimer = null;
@@ -704,12 +825,30 @@ export function createRemoteTeamPeer(
           recoverIce(state, actions, 0);
         } else if (!isPeerOnline(state)) {
           failPeer(state, new Error(sourceText("error.remote.desktopRestoreNeeded")), actions);
+        } else if (state.direct) {
+          // A direct socket has no Signal or TURN state. After a long absence its TCP path can be
+          // dead while it reads as open, so the probe tells: it fails a dead socket in seconds.
+          state.needsResync = false;
+          state.inboundAt = now;
+          armHeartbeat(state);
+          resumeReauth(state);
+          if (away >= ICE_CONSENT_TIMEOUT_MS) probe(state, "heartbeat");
         } else {
           resumeTurnRefresh(state);
-          // The host stopped using the path. A renewed socket restarts ICE on its `ready`: the path
-          // comes back, or the answer of a host that dropped the connection fails the peer at once.
-          if (away >= ICE_CONSENT_TIMEOUT_MS) renewSignal(state, actions);
-          else if (!state.socket) openSignal(state, actions);
+          // The host may have stopped using the path. A renewed socket restarts ICE on its `ready`: the
+          // path comes back, or the answer of a host that dropped the connection fails the peer at once.
+          // A path that still delivers frames, such as the answer of a large read in flight, keeps its
+          // ICE: a restart then stalls SCTP for seconds (react-native-webrtc). The check waits a moment
+          // for those frames first.
+          if (away >= ICE_CONSENT_TIMEOUT_MS) {
+            const returnedAt = now;
+            if (!state.socket) openSignal(state, actions);
+            setTimeout(() => {
+              if (!active || state.closed || peer !== state || !isPeerOnline(state)) return;
+              if (state.inboundAt > returnedAt) return;
+              renewSignal(state, actions);
+            }, RETURN_DELIVERY_CHECK_MS);
+          } else if (!state.socket) openSignal(state, actions);
           // The recovery owner reloads workspace reads on every foreground return.
           // Do not request a second reload for reads canceled on background entry.
           state.needsResync = false;
@@ -737,7 +876,10 @@ export function createRemoteTeamPeer(
      */
     networkRestored() {
       const state = peer;
-      if (active && state && !state.closed && (state.authenticated || state.waitingForHost))
+      // A direct socket from before the change can read as open and deliver nothing: the probe tells.
+      if (active && state && !state.closed && state.direct) {
+        if (isPeerOnline(state)) probe(state, "heartbeat");
+      } else if (active && state && !state.closed && (state.authenticated || state.waitingForHost))
         renewSignal(state, actions);
       void runPeerEffect(peerCall(() => actions.current.onNetworkRestored?.())).catch(() => undefined);
     },
@@ -817,6 +959,7 @@ export function createRemoteTeamPeer(
   }
 
   function isPeerOnline(state: PeerState): boolean {
+    if (state.direct) return state.authenticated && state.direct.open;
     return (
       state.authenticated &&
       state.connection?.connectionState === "connected" &&
@@ -825,8 +968,9 @@ export function createRemoteTeamPeer(
   }
   function canRecoverPeer(state: PeerState): boolean {
     const connectionState = state.connection?.connectionState;
-    // An authenticated peer is `connecting` only during an ICE restart.
+    // An authenticated peer is `connecting` only during an ICE restart. A direct socket has no ICE to restart.
     return (
+      !state.direct &&
       state.authenticated &&
       (connectionState === "disconnected" || connectionState === "failed" || connectionState === "connecting") &&
       CHANNELS.every((kind) => state.channels[kind]?.readyState === "open")
@@ -988,8 +1132,14 @@ export function createRemoteTeamPeer(
       const clientPublicKey = identity.publicKeyPem;
       // The Signal socket opens while the account service makes the ticket: about one round trip and
       // the TLS set-up less before the `hello`.
-      const signalHint = lastSignalUrl ?? options.signalUrlStore?.read() ?? null;
-      if (signalHint) prepareSignal(signalHint);
+      // The host's direct socket, or else the Signal socket, opens while the account service makes
+      // the ticket. A host with a direct address uses it first; Signal is then only the fallback.
+      const directAddress = directHint(hostId);
+      if (directAddress && directPreferred(hostId)) prepareDirect(hostId, directAddress);
+      else {
+        const signalHint = lastSignalUrl ?? options.signalUrlStore?.read() ?? null;
+        if (signalHint) prepareSignal(signalHint);
+      }
       const existingSessionId = retainedSession?.hostId === hostId ? retainedSession.sessionId : null;
       // Cleanup for a different host must never block switching servers.
       yield* Effect.forkIn(releaseRetainedSession(actions.current.endSession, hostId), workScope, {
@@ -998,8 +1148,14 @@ export function createRemoteTeamPeer(
       });
       // A failed bootstrap keeps the session for the next attempt.
       const bootstrap = yield* RemotePeerIO.use((io) => io.bootstrap(hostId, clientPublicKey, existingSessionId)).pipe(
-        Effect.tapError(() => Effect.sync(dropPreparedSignal)),
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            dropPreparedSignal();
+            dropPreparedDirect();
+          }),
+        ),
       );
+      rememberDirectUrl(hostId, bootstrap.directUrl ?? null);
       if (retainedSession?.sessionId === existingSessionId) retainedSession = null;
       if (bootstrap.signalUrl !== lastSignalUrl) {
         lastSignalUrl = bootstrap.signalUrl;
@@ -1011,6 +1167,7 @@ export function createRemoteTeamPeer(
       }
       if (currentGeneration !== generation || !active) {
         dropPreparedSignal();
+        dropPreparedDirect();
         yield* peerCall(() => actions.current.endSession(bootstrap.sessionId)).pipe(Effect.catch(() => Effect.void));
         return yield* new RemotePeerError({ message: sourceText("error.remote.connectionReplaced") });
       }
@@ -1064,17 +1221,232 @@ export function createRemoteTeamPeer(
         probing: null,
         failureReason: null,
         route: null,
+        directUrl: bootstrap.directUrl ?? null,
+        directOnly: bootstrap.directUrl !== undefined && bootstrap.directOnly === true,
+        directPending: null,
+        direct: null,
+        directTimers: [],
+        reauthTimer: null,
+        reauthDueAt: 0,
+        handled: {},
       };
       peer = state;
       const connected = Deferred.makeUnsafe<void, RemotePeerError>();
       state.connected = connected;
       try {
-        openSignal(state, actions);
+        startTransport(state, actions);
       } catch (error) {
         yield* failPeerEffect(state, error, actions);
       }
       yield* Deferred.await(connected);
     })();
+  }
+
+  /** Direct first when the host has a direct address; Signal and WebRTC when it has none, or as the fallback. */
+  function startTransport(state: PeerState, actions: ActionsRef): void {
+    if (state.directUrl && (state.directOnly || directPreferred(state.hostId))) {
+      dropPreparedSignal();
+      openDirect(state, state.directUrl, actions);
+      return;
+    }
+    dropPreparedDirect();
+    openSignal(state, actions);
+  }
+
+  /**
+   * Opens the direct socket (or takes the one opened while the ticket was made), sends the ticket and
+   * the client key, and runs the Team authentication on it. A failure before the authentication ends
+   * falls back to WebRTC on the same session with no update to the consumer, unless the host takes
+   * direct connections only.
+   */
+  function openDirect(state: PeerState, url: string, actions: ActionsRef): void {
+    if (!active || state.closed || peer !== state) return;
+    armConnectedTimer(state, actions);
+    let pending: PendingDirectSocket;
+    try {
+      pending = takePreparedDirect(state.hostId, url) ?? openDirectSocket(url, randomBytes);
+    } catch {
+      directFailed(state, null, "open", null, actions);
+      return;
+    }
+    state.directPending = pending;
+    diagnose(state, "direct", "open");
+    const failed = (reason: string, close: DirectClose | null) => directFailed(state, pending, reason, close, actions);
+    state.directTimers.push(
+      setTimeout(() => {
+        if (!state.direct) failed("open-timeout", null);
+      }, DIRECT_OPEN_MS),
+      setTimeout(() => {
+        if (!state.authenticated) failed("auth-timeout", null);
+      }, DIRECT_AUTH_MS),
+    );
+    pending
+      .hello(state.ticket, {
+        onData: (channel, data) => receiveDirect(state, pending, channel, data, actions),
+        onClose: (close) => {
+          if (state.directPending !== pending || state.closed || peer !== state) return;
+          if (!state.authenticated) {
+            failed(`closed ${close.code}`, close);
+            return;
+          }
+          failPeer(
+            state,
+            referenced(sourceText("error.remote.connectionDropped"), referenceFrom("direct", "close", close.code)),
+            actions,
+          );
+        },
+      })
+      .then(
+        (link) => {
+          if (state.closed || peer !== state || state.directPending !== pending) {
+            link.close();
+            return;
+          }
+          state.direct = link;
+          diagnose(state, "channels-open", "direct");
+          void runPeerEffect(beginAuthentication(state)).catch(() => failed("auth", null));
+        },
+        (error) => failed("closed", error instanceof DirectLinkError ? error.close : null),
+      );
+  }
+
+  /** Ends the direct socket of a peer and its timers. */
+  function clearDirect(state: PeerState): void {
+    for (const timer of state.directTimers) clearTimeout(timer);
+    state.directTimers = [];
+    if (state.reauthTimer !== null) clearTimeout(state.reauthTimer);
+    state.reauthTimer = null;
+    const pending = state.directPending;
+    const link = state.direct;
+    state.directPending = null;
+    state.direct = null;
+    link?.close();
+    pending?.close();
+  }
+
+  function directFailed(
+    state: PeerState,
+    pending: PendingDirectSocket | null,
+    reason: string,
+    close: DirectClose | null,
+    actions: ActionsRef,
+  ): void {
+    if (state.closed || peer !== state || state.authenticated) return;
+    if (pending !== null && state.directPending !== pending) return;
+    clearDirect(state);
+    directFailedAt.set(state.hostId, Date.now());
+    diagnose(state, "direct", `failed: ${reason}`);
+    const refused = close?.refusal === "authentication_required" || close?.code === DIRECT_CLOSE.authentication;
+    if (state.directOnly) {
+      failPeer(
+        state,
+        refused
+          ? referenced(sourceText("error.remote.ticketInvalidOrExpired"), "direct/authentication_required")
+          : referenced(
+              sourceText("error.remote.desktopDidNotConnect"),
+              referenceFrom("direct", close ? "close" : reason, close?.code),
+            ),
+        actions,
+      );
+      return;
+    }
+    // The fallback is quiet: the same session, a new authentication, a new connect deadline.
+    state.binding = null;
+    state.hostNonce = null;
+    state.clientNonce = randomBase64Url(32);
+    state.handled = {};
+    if (state.connectedTimer !== null) clearTimeout(state.connectedTimer);
+    state.connectedTimer = null;
+    openSignal(state, actions);
+  }
+
+  function receiveDirect(
+    state: PeerState,
+    pending: PendingDirectSocket,
+    channel: DirectChannel,
+    data: string | ArrayBuffer,
+    actions: ActionsRef,
+  ): void {
+    if (state.directPending !== pending || state.closed || peer !== state) return;
+    if (channel !== "control") {
+      receive(state, channel, data, actions, false);
+      return;
+    }
+    state.inboundAt = Date.now();
+    const message = isString(data) ? decodeDirectControl(data) : null;
+    if (message?.type === "reauth-ok") scheduleReauth(state);
+    else if (message?.type === "reauth-refused")
+      failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "direct/reauth"), actions);
+  }
+
+  /**
+   * A ticket lives 3 minutes, so the host asks for a new one every few minutes: the account service
+   * gives none to a session, membership or account that was revoked, and the host then closes the
+   * socket. This is what Signal does at once for a WebRTC peer when it hears of the revocation.
+   */
+  function scheduleReauth(state: PeerState, delay = options.directReauthIntervalMs ?? DIRECT_REAUTH_INTERVAL_MS): void {
+    if (!active || state.closed || peer !== state || !state.direct) return;
+    state.reauthDueAt = Date.now() + delay;
+    armReauth(state, delay);
+  }
+
+  function resumeReauth(state: PeerState): void {
+    if (state.direct && state.authenticated) armReauth(state, Math.max(0, state.reauthDueAt - Date.now()));
+  }
+
+  function armReauth(state: PeerState, delay: number): void {
+    if (!active || state.closed || peer !== state || !state.direct) return;
+    if (state.reauthTimer !== null) clearTimeout(state.reauthTimer);
+    state.reauthTimer = setTimeout(() => {
+      state.reauthTimer = null;
+      void runPeerEffect(reauthenticate(state)).catch(() =>
+        armReauth(state, Math.min(DIRECT_REAUTH_RETRY_MS, options.directReauthIntervalMs ?? DIRECT_REAUTH_RETRY_MS)),
+      );
+    }, delay);
+  }
+
+  function reauthenticate(state: PeerState) {
+    return Effect.fn("RemotePeer.reauthenticate")(function* () {
+      const link = state.direct;
+      if (!active || state.closed || peer !== state || !link || !state.authenticated) return;
+      const bootstrap = yield* RemotePeerIO.use((io) =>
+        io.bootstrap(state.hostId, state.clientPublicKey, state.sessionId),
+      );
+      if (state.closed || peer !== state || state.direct !== link) return;
+      if (bootstrap.sessionId !== state.sessionId) {
+        // The account service ended this session and opened another one: this connection ends, and
+        // the next connect makes its own session.
+        yield* peerCall(() => actions.current.endSession(bootstrap.sessionId)).pipe(Effect.catch(() => Effect.void));
+        failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "direct/reauth/session"), actions);
+        return;
+      }
+      const transcript = directReauthTranscript({
+        hostId: state.hostId,
+        sessionId: state.sessionId,
+        ticket: bootstrap.ticket,
+        clientFingerprint: link.clientFingerprint,
+        hostFingerprint: link.hostFingerprint,
+      });
+      const signature = yield* signEd25519(new TextEncoder().encode(transcript), state.identity.secretKey);
+      yield* peerDecode(() =>
+        link.sendControl({ type: "reauth", ticket: bootstrap.ticket, signature: bytesToBase64Url(signature) }),
+      );
+      // `reauth-ok` sets the next one. Without an answer, the next try is soon.
+      armReauth(state, Math.min(DIRECT_REAUTH_RETRY_MS, options.directReauthIntervalMs ?? DIRECT_REAUTH_RETRY_MS));
+    })();
+  }
+
+  /** Bytes queued and not sent yet, on the channel's transport. */
+  function bufferedOn(state: PeerState, kind: ChannelKind): number {
+    return state.direct ? state.direct.bufferedAmount : (state.channels[kind]?.bufferedAmount ?? 0);
+  }
+
+  /** The bytes of the path, for the probe's path check: the selected ICE pair, or the direct socket. */
+  function pathSample(state: PeerState) {
+    const link = state.direct;
+    if (link) return Effect.succeed({ bytesSent: link.bytesSent, bytesReceived: link.bytesReceived, rttMs: null });
+    const connection = state.connection;
+    return connection ? sentOnPath(connection) : Effect.succeed(null);
   }
 
   function openSignal(state: PeerState, actions: ActionsRef): void {
@@ -1399,46 +1771,13 @@ export function createRemoteTeamPeer(
     channel.bufferedAmountLowThreshold = 1024 * 1024;
     state.channels[kind] = channel;
     state.decoders[kind] = new TeamWebRtcPayloadDecoder();
-    // Frames run one at a time, in the order they arrive. A semaphore does not keep that order: a
-    // frame that arrives while the permit is free between two holders runs first, and the event
-    // stream then has a gap that disconnects the peer.
-    let handled = Promise.resolve();
     channel.onopen = () => {
       if (CHANNELS.every((name) => state.channels[name]?.readyState === "open") && !state.binding) {
         diagnose(state, "channels-open");
         void runPeerEffect(beginAuthentication(state)).catch((error) => failPeer(state, error, actions));
       }
     };
-    channel.onmessage = (event) => {
-      const data = event.data;
-      state.inboundAt = Date.now();
-      // A read whose deadline passes while frames arrive or wait here is not lost: it waits on.
-      if (kind === "rpc") {
-        state.rpcFrameAt = Date.now();
-        state.rpcFramesWaiting += 1;
-      }
-      handled = handled
-        .then(() =>
-          runPeerEffect(
-            Effect.gen(function* () {
-              const decoded = yield* Effect.try({
-                try: () => {
-                  if (!isString(data) && !(data instanceof ArrayBuffer)) {
-                    throw new Error("The host sent unsupported binary data.");
-                  }
-                  return state.decoders[kind]?.push(data);
-                },
-                catch: peerError,
-              });
-              if (decoded !== undefined) yield* handleChannelData(state, kind, decoded, actions);
-            }),
-          ),
-        )
-        .catch((error) => failPeer(state, error, actions))
-        .finally(() => {
-          if (kind === "rpc") state.rpcFramesWaiting -= 1;
-        });
-    };
+    channel.onmessage = (event) => receive(state, kind, event.data, actions, true);
     channel.onerror = () =>
       failPeer(
         state,
@@ -1451,12 +1790,57 @@ export function createRemoteTeamPeer(
     };
   }
 
+  /**
+   * One frame from the host. `framed`: a WebRTC message, which the channel's decoder joins into a
+   * payload; a direct message is a whole payload. Frames run one at a time, in the order they arrive.
+   * A semaphore does not keep that order: a frame that arrives while the permit is free between two
+   * holders runs first, and the event stream then has a gap that disconnects the peer.
+   */
+  function receive(state: PeerState, kind: ChannelKind, data: unknown, actions: ActionsRef, framed: boolean): void {
+    state.inboundAt = Date.now();
+    // A read whose deadline passes while frames arrive or wait here is not lost: it waits on.
+    if (kind === "rpc") {
+      state.rpcFrameAt = Date.now();
+      state.rpcFramesWaiting += 1;
+    }
+    state.handled[kind] = (state.handled[kind] ?? Promise.resolve())
+      .then(() =>
+        runPeerEffect(
+          Effect.gen(function* () {
+            const decoded = yield* Effect.try({
+              try: () => {
+                if (!isString(data) && !(data instanceof ArrayBuffer)) {
+                  throw new Error("The host sent unsupported binary data.");
+                }
+                return framed ? state.decoders[kind]?.push(data) : data;
+              },
+              catch: peerError,
+            });
+            if (decoded !== undefined) yield* handleChannelData(state, kind, decoded, actions);
+          }),
+        ),
+      )
+      .catch((error) => failPeer(state, error, actions))
+      .finally(() => {
+        if (kind === "rpc") state.rpcFramesWaiting -= 1;
+      });
+  }
+
   function beginAuthentication(state: PeerState) {
     return Effect.fn("RemotePeer.beginAuthentication")(function* () {
-      const binding = {
-        clientFingerprint: yield* peerDecode(() => descriptionFingerprint(state.connection?.localDescription ?? null)),
-        hostFingerprint: yield* peerDecode(() => descriptionFingerprint(state.connection?.remoteDescription ?? null)),
-      };
+      // The fingerprints bind the authentication to the transport: the DTLS certificates of the
+      // WebRTC connection, or the X25519 keys of the direct socket.
+      const link = state.direct;
+      const binding = link
+        ? { clientFingerprint: link.clientFingerprint, hostFingerprint: link.hostFingerprint }
+        : {
+            clientFingerprint: yield* peerDecode(() =>
+              descriptionFingerprint(state.connection?.localDescription ?? null),
+            ),
+            hostFingerprint: yield* peerDecode(() =>
+              descriptionFingerprint(state.connection?.remoteDescription ?? null),
+            ),
+          };
       state.binding = binding;
       const transcript = yield* peerDecode(() =>
         teamProtocolV2AuthenticationTranscript({
@@ -1656,7 +2040,14 @@ export function createRemoteTeamPeer(
       }
       state.authenticated = true;
       state.inboundAt = Date.now();
-      yield* notify(diagnosticCall(state, "authenticated"));
+      if (state.direct) {
+        for (const timer of state.directTimers) clearTimeout(timer);
+        state.directTimers = [];
+        directFailedAt.delete(state.hostId);
+        state.route = "direct";
+        scheduleReauth(state);
+      }
+      yield* notify(diagnosticCall(state, "authenticated", state.direct ? "direct" : undefined));
       settleConnected(state);
       armHeartbeat(state);
       yield* sendEventAckEffect(state);
@@ -1728,14 +2119,13 @@ export function createRemoteTeamPeer(
           }),
         );
         // Read before the send, so the bytes of this probe and of the frames ahead of it count as its progress.
-        const connection = state.connection;
-        const sent = checksConnection && connection ? yield* sentOnPath(connection) : null;
+        const sent = checksConnection ? yield* pathSample(state) : null;
         const arm: ProbeArm | null = sent && {
           at: Date.now(),
           rttMs: sent.rttMs,
           bytesSent: sent.bytesSent,
           bytesReceived: sent.bytesReceived,
-          rpcBuffered: state.channels.rpc?.bufferedAmount ?? 0,
+          rpcBuffered: bufferedOn(state, "rpc"),
           probeBytes: new TextEncoder().encode(payload).byteLength,
           fresh: !state.answeredRequest,
           limitMs: timeoutMs,
@@ -1772,8 +2162,8 @@ export function createRemoteTeamPeer(
             };
             const samples: ProbeSample[] = [];
             const checkPath = () => {
-              if (!connection || !arm) return expire();
-              void runPeerEffect(sentOnPath(connection)).then((now) => {
+              if (!arm) return expire();
+              void runPeerEffect(pathSample(state)).then((now) => {
                 if (pendingRequests.get(requestId) !== pending) return;
                 if (!now) return expire();
                 const sample = { at: Date.now(), bytesSent: now.bytesSent, bytesReceived: now.bytesReceived };
@@ -1790,7 +2180,9 @@ export function createRemoteTeamPeer(
             // The data that the path received at the last check, so each check needs new data.
             let pathReceived: number | null = null;
             const samplePath = () =>
-              connection ? runPeerEffect(sentOnPath(connection)).then((now) => now?.bytesReceived ?? null) : null;
+              state.direct || state.connection
+                ? runPeerEffect(pathSample(state)).then((now) => now?.bytesReceived ?? null)
+                : null;
             /**
              * The deadline passed. An answer that is still on its way, or behind other answers, is not
              * lost: frames that arrive on the rpc channel, or data that the path receives, extend the wait
@@ -1818,10 +2210,10 @@ export function createRemoteTeamPeer(
             };
             // Until the frame leaves, a channel that sends what is queued ahead of it is progress too.
             const registeredAt = Date.now();
-            let channelBuffered = state.channels.rpc?.bufferedAmount ?? 0;
+            let channelBuffered = bufferedOn(state, "rpc");
             const checkSend = () => {
               if (!waiting() || sentAt !== null) return;
-              const buffered = state.channels.rpc?.bufferedAmount ?? 0;
+              const buffered = bufferedOn(state, "rpc");
               const draining = buffered < channelBuffered;
               channelBuffered = buffered;
               if (draining && Date.now() - registeredAt < Math.max(timeoutMs, ANSWER_PROGRESS_LIMIT_MS))
@@ -1912,7 +2304,7 @@ export function createRemoteTeamPeer(
       timer = null;
     };
     const report = () => {
-      const buffered = state.channels.files?.bufferedAmount ?? 0;
+      const buffered = bufferedOn(state, "files");
       // The buffer also holds frame headers, so this can read a little low, never high.
       onProgress(Math.max(0, Math.min(total, queued - buffered)), total);
       if (buffered === 0 && queued >= total) stop();
@@ -1963,6 +2355,20 @@ export function createRemoteTeamPeer(
 
   function sendPayload(state: PeerState, kind: ChannelKind, data: string | ArrayBuffer) {
     return Effect.fn("RemotePeer.sendPayload")(function* () {
+      const link = state.direct;
+      if (link) {
+        // One whole payload per message: the socket has no message size limit to split for.
+        yield* waitForDirectWritable(state, link);
+        if (!link.open) return yield* new RemotePeerError({ message: sourceText("error.remote.channelNotOpen") });
+        yield* Effect.try({
+          try: () => link.send(kind, data),
+          catch: (error) =>
+            new RemotePeerError({
+              message: error instanceof Error ? error.message : sourceText("error.remote.requestNotSent"),
+            }),
+        });
+        return;
+      }
       const channel = state.channels[kind];
       if (channel?.readyState !== "open")
         return yield* new RemotePeerError({ message: sourceText("error.remote.channelNotOpen") });
@@ -1980,6 +2386,34 @@ export function createRemoteTeamPeer(
             }),
         });
       }
+    })();
+  }
+
+  /** A WebSocket has no `bufferedamountlow` event, so the wait reads the buffer until it drains. */
+  function waitForDirectWritable(state: PeerState, link: DirectLink) {
+    return Effect.fn("RemotePeer.waitForDirectWritable")(function* () {
+      if (state.closed) return yield* new RemotePeerError({ message: sourceText("error.remote.serverDisconnected") });
+      if (link.bufferedAmount <= DIRECT_BUFFER_HIGH_BYTES) return;
+      return yield* Effect.callback<void, RemotePeerError>((resume) => {
+        const startedAt = Date.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const onAbort = () =>
+          resume(Effect.fail(new RemotePeerError({ message: sourceText("error.remote.serverDisconnected") })));
+        const check = () => {
+          if (link.bufferedAmount <= DIRECT_BUFFER_LOW_BYTES || !link.open) return resume(Effect.void);
+          if (Date.now() - startedAt >= 60_000)
+            return resume(
+              Effect.fail(new RemotePeerError({ message: sourceText("error.remote.channelBackpressure") })),
+            );
+          timer = setTimeout(check, 25);
+        };
+        state.abort.signal.addEventListener("abort", onAbort, { once: true });
+        check();
+        return Effect.sync(() => {
+          clearTimeout(timer);
+          state.abort.signal.removeEventListener("abort", onAbort);
+        });
+      });
     })();
   }
 
@@ -2314,6 +2748,8 @@ export function createRemoteTeamPeer(
   /** The connection deadline, with the step that did not finish: Signal, ICE, the channels, or authentication. */
   function connectTimeout(state: PeerState): RemotePeerError {
     const connection = state.connection;
+    if (state.direct || state.directPending)
+      return referenced(sourceText("error.remote.desktopDidNotConnect"), referenceFrom("timeout", "connect", "direct"));
     if (!connection && state.lastSignalClose !== null)
       return referenced(
         sourceText("error.remote.signalClosed"),
@@ -2382,6 +2818,7 @@ export function createRemoteTeamPeer(
       if (state.iceRecoveryTimer !== null) clearTimeout(state.iceRecoveryTimer);
       if (state.hostWaitTimer !== null) clearTimeout(state.hostWaitTimer);
       stopHeartbeat(state);
+      clearDirect(state);
       state.socket?.close();
       state.connection?.close();
       for (const decoder of Object.values(state.decoders)) decoder?.reset();

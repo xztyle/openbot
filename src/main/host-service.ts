@@ -70,6 +70,7 @@ import { RemoteScreenGateway, type RemoteScreenGatewayCreateRuntime } from "./re
 import { RemoteWorkflowError, remoteDecode } from "./remote-service-effects";
 import { emailLocalPart, teamPersonName } from "./team-api/person-name";
 import { TeamApiServer } from "./team-api-server";
+import { TeamDirectHost, type TeamDirectHostListen } from "./team-direct-host";
 import type { RemoteDirectoryMember, TeamIdentity, TeamStore } from "./team-store";
 import type { TeamWebRtcBridge } from "./team-webrtc-bridge";
 import { TeamWebRtcHostGateway } from "./team-webrtc-host-gateway";
@@ -221,6 +222,15 @@ interface HostServiceOptions {
   /** Whether the owner uses the desktop app on this computer now and sees the event there, so the owner's phone stays quiet. */
   hostComputerInUse?: (event: AgentEvent) => boolean;
   verifyRemoteSessionTicket?: (ticket: string) => Effect.Effect<VerifiedRemoteSessionTicket, RemoteWorkflowError>;
+  /**
+   * The direct transport of a host with a public address (`docs/architecture/direct-transport.md`).
+   * Null or absent: devices use Signal and WebRTC only.
+   */
+  directTransport?: {
+    listen: TeamDirectHostListen;
+    /** True while devices must use the direct transport: WebRTC peers get an update notice. */
+    directOnly: () => boolean;
+  } | null;
   endRemoteSession?: (sessionId: string) => Effect.Effect<void, RemoteWorkflowError>;
   remoteControlPlaneUrl?: string;
   createRemoteInvite?: (
@@ -277,6 +287,7 @@ export class HostService extends EventEmitter<HostEvents> {
   readonly #browserView: BrowserViewGateway;
   #lastBrowserViewInputAt: number | null = null;
   readonly #webrtcGateway: TeamWebRtcHostGateway | null;
+  readonly #directHost: TeamDirectHost | null;
   readonly #liveActivityPush: LiveActivityPushService | undefined;
   readonly #pushNotifications: PushNotificationService | undefined;
   #status: HostStatus;
@@ -285,6 +296,7 @@ export class HostService extends EventEmitter<HostEvents> {
   /** A registration and a key rotation each read the host key, so only one of them runs at a time. */
   readonly #hostKeyLock = Semaphore.makeUnsafe(1);
   #webRtcOnline = false;
+  #directListening = false;
   /** `undefined` until the account service first reports, so the first report always binds. */
   #boundAccountId: string | null | undefined = undefined;
   #legacyCredentialRemoved = false;
@@ -572,7 +584,32 @@ export class HostService extends EventEmitter<HostEvents> {
             }),
           ...(options.verifyRemoteSessionTicket ? { verifyClientTicket: options.verifyRemoteSessionTicket } : {}),
           ...(options.privateNetwork ? { privateNetwork: options.privateNetwork } : {}),
+          refuseWebRtc: () => this.#directHost !== null && (options.directTransport?.directOnly() ?? false),
         })
+      : null;
+    this.#directHost =
+      options.directTransport && options.verifyRemoteSessionTicket
+        ? new TeamDirectHost({
+            store: options.store,
+            appVersion: options.appVersion,
+            transferDirectory: join(options.logDirectory ?? ".openbot-remote", "transfers-direct"),
+            closeSession: (sessionId) =>
+              Effect.gen({ self: this }, function* () {
+                this.#liveActivityPush?.remove(sessionId);
+                this.#pushNotifications?.remove(sessionId);
+                yield* this.#remoteScreen.revokeTeamSession(sessionId);
+                yield* this.#browserView.revokeTeamSession(sessionId);
+                this.#options.browser.releaseUserControlHeldBy({ kind: "session", sessionId });
+              }),
+            verifyClientTicket: options.verifyRemoteSessionTicket,
+          })
+        : null;
+  }
+
+  /** The direct transport's state, for the operator's status route. Null when it is not configured. */
+  directTransportStatus(): { listening: boolean; connections: number } | null {
+    return this.#directHost
+      ? { listening: this.#directListening, connections: this.#directHost.connectionCount() }
       : null;
   }
 
@@ -660,7 +697,8 @@ export class HostService extends EventEmitter<HostEvents> {
       reasons.push("remote-desktop");
     }
     if (this.#browserView.activeViewCount() > 0) reasons.push("browser-view");
-    if (this.#webrtcGateway?.hasActiveTransfers()) reasons.push("file-transfer");
+    if (this.#webrtcGateway?.hasActiveTransfers() || this.#directHost?.hasActiveTransfers())
+      reasons.push("file-transfer");
     return reasons;
   }
 
@@ -998,6 +1036,20 @@ export class HostService extends EventEmitter<HostEvents> {
         const members = yield* optionalListRemoteMembers(identity.serverId);
         yield* this.#syncRemoteDirectory(identity.serverId, members);
         if (yield* this.#cancelSupersededStartEffect(generation)) return this.getStatus();
+      }
+      // The direct transport is optional: a listener that cannot start leaves Signal and WebRTC as they are.
+      // It starts before the ticket request, which tells the account service whether it listens.
+      const directHost = this.#directHost;
+      const directListen = this.#options.directTransport?.listen;
+      if (directHost && directListen) {
+        const started = yield* Effect.result(
+          directHost.start({ hostId: identity.serverId, localApiPort: apiPort, listen: directListen }),
+        );
+        this.#directListening = Result.isSuccess(started);
+        if (Result.isFailure(started))
+          logger.warn("The direct transport did not start; devices use WebRTC.", {
+            reason: started.failure.cause instanceof Error ? started.failure.cause.message : "unknown",
+          });
       }
       const bootstrap = yield* optionalIssueRemoteHostTicket(identity.serverId);
       if (yield* this.#cancelSupersededStartEffect(generation)) return this.getStatus();
@@ -1459,6 +1511,7 @@ export class HostService extends EventEmitter<HostEvents> {
     this.#liveActivityPush?.remove(sessionId);
     this.#pushNotifications?.remove(sessionId);
     if (this.#webrtcGateway) yield* this.#webrtcGateway.revokeSession(sessionId);
+    if (this.#directHost) yield* this.#directHost.revokeSession(sessionId);
     yield* this.#remoteScreen.revokeTeamSession(sessionId);
     yield* this.#browserView.revokeTeamSession(sessionId);
     this.#options.browser.releaseUserControlHeldBy({ kind: "session", sessionId });
@@ -1472,9 +1525,15 @@ export class HostService extends EventEmitter<HostEvents> {
     this.#pushNotifications?.remove(sessionId);
     const end = this.#options.endRemoteSession;
     const gateway = this.#webrtcGateway;
-    yield* Effect.all([end ? end(sessionId) : Effect.void, gateway ? gateway.revokeSession(sessionId) : Effect.void], {
-      concurrency: "unbounded",
-    });
+    const directHost = this.#directHost;
+    yield* Effect.all(
+      [
+        end ? end(sessionId) : Effect.void,
+        gateway ? gateway.revokeSession(sessionId) : Effect.void,
+        directHost ? directHost.revokeSession(sessionId) : Effect.void,
+      ],
+      { concurrency: "unbounded" },
+    );
   });
 
   /**
@@ -1676,9 +1735,14 @@ export class HostService extends EventEmitter<HostEvents> {
     const pendingPushes = yield* Effect.forkChild(
       Effect.all([this.#liveActivityPush?.dispose() ?? Effect.void, this.#pushNotifications?.dispose() ?? Effect.void]),
     );
+    this.#directListening = false;
     return yield* Effect.acquireUseRelease(
       Effect.void,
-      () => this.#webrtcGateway?.stop() ?? Effect.void,
+      () =>
+        Effect.all([this.#webrtcGateway?.stop() ?? Effect.void, this.#directHost?.stop() ?? Effect.void], {
+          concurrency: "unbounded",
+          discard: true,
+        }),
       () => this.#api.stop().pipe(Effect.ensuring(Fiber.await(pendingPushes))),
     );
   }, Effect.uninterruptible);

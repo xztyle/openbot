@@ -102,6 +102,8 @@ export const messages = {
   "error.remote.signalTimeout": "Remote Signal bağlantısı zaman aşımına uğradı.",
   "error.remote.serverConnectionReplaced": "Sunucu bağlantısı değiştirildi.",
   "error.remote.selectedServerOffline": "Seçilen sunucu çevrim dışı.",
+  "error.remote.directConnectionRequired":
+    "Bu sunucu uygulamanın en yeni sürümünü gerektiriyor. Bağlanmak için uygulamayı güncelleyin.",
   "error.remote.hostConnectionOffline": "Ana makine bağlantısı çevrim dışı.",
   "error.remote.appInBackground": "Uygulama arka planda.",
   "error.remote.desktopRestoreNeeded": "Masaüstü bağlantısının geri yüklenmesi gerekiyor.",

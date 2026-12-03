@@ -432,6 +432,25 @@ const webSignalUrlStore = {
   },
 };
 
+/** Each host's direct address, so the next start opens its socket while the ticket is made. */
+const webDirectUrlStore = {
+  read(hostId: string): string | null {
+    try {
+      return window.localStorage.getItem(`openbot.web.direct-url:${hostId}`);
+    } catch {
+      return null;
+    }
+  },
+  write(hostId: string, url: string | null): void {
+    try {
+      if (url) window.localStorage.setItem(`openbot.web.direct-url:${hostId}`, url);
+      else window.localStorage.removeItem(`openbot.web.direct-url:${hostId}`);
+    } catch {
+      // Only the next start loses the head start.
+    }
+  },
+};
+
 /** Pin after directory validation and before connecting. Never silently replace a saved identity. */
 function pinWebHostKey(accountId: string, host: RemoteTeamHost): void {
   const key = `openbot.web.host-key:${accountId}:${host.hostId}`;
@@ -450,6 +469,7 @@ export function createWebWorkspaceRuntime(
       createRemoteTeamPeer(actions, {
         downloadLimitBytes: TEAM_PROTOCOL_V2_MAX_FILE_BYTES,
         signalUrlStore: webSignalUrlStore,
+        directUrlStore: webDirectUrlStore,
       }),
     acquireHostLock: acquireWebHostLock,
     openHostChannel: openWebHostChannel,

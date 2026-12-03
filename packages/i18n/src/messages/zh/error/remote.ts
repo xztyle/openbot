@@ -95,6 +95,7 @@ export const messages = {
   "error.remote.signalTimeout": "Remote Signal 连接超时。",
   "error.remote.serverConnectionReplaced": "服务器连接已被替换。",
   "error.remote.selectedServerOffline": "所选服务器离线。",
+  "error.remote.directConnectionRequired": "此服务器需要最新版本的应用。请更新应用后再连接。",
   "error.remote.hostConnectionOffline": "主机连接离线。",
   "error.remote.appInBackground": "应用处于后台。",
   "error.remote.desktopRestoreNeeded": "需要恢复桌面连接。",

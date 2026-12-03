@@ -163,6 +163,12 @@ export class CentralAuthManager extends EventEmitter<CentralAuthEvents> {
   /** The session token in the stored file, or null when the file holds none that this start could read. */
   #storedSessionToken: string | null = null;
   readonly #teamHostTokens = new Map<string, string>();
+  #directAdvertisement: (() => { url: string; directOnly: boolean } | null) | null = null;
+
+  /** What this host's ticket requests tell the account service about its direct transport. */
+  setDirectAdvertisement(advertisement: () => { url: string; directOnly: boolean } | null): void {
+    this.#directAdvertisement = advertisement;
+  }
   /** Belongs to the session that made it: the account service rejects it when that session ends. */
   #mobileConnectLink: StoredMobileConnectLink | null = null;
   #sessionWrites = Semaphore.makeUnsafe(1);
@@ -643,9 +649,17 @@ export class CentralAuthManager extends EventEmitter<CentralAuthEvents> {
       hostId: string,
     ): Effect.fn.Return<RemoteConnectionBootstrap, CentralAuthOperationError, CentralAuthTransport> {
       const machineToken = yield* this.#hostMachineToken(hostId);
+      // The direct transport's address goes with each ticket request, so the account service hands
+      // the current one to devices. An account service from before it ignores the field.
+      const advertisement = this.#directAdvertisement;
+      const direct = advertisement ? { direct: advertisement() } : {};
       return yield* this.#requestEffect(
         `/v2/remote/hosts/${encodeURIComponent(hostId)}/ticket`,
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ machineToken }) },
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ machineToken, ...direct }),
+        },
         decodeRemoteSessionTicket,
       );
     },

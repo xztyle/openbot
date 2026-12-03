@@ -106,6 +106,8 @@ export const messages = {
   "error.remote.signalTimeout": "La connexion à Remote Signal a expiré.",
   "error.remote.serverConnectionReplaced": "La connexion au serveur a été remplacée.",
   "error.remote.selectedServerOffline": "Le serveur sélectionné est hors ligne.",
+  "error.remote.directConnectionRequired":
+    "Ce serveur a besoin de la dernière version de l'app. Mettez l'app à jour pour vous connecter.",
   "error.remote.hostConnectionOffline": "La connexion à l’hôte est hors ligne.",
   "error.remote.appInBackground": "L’app est en arrière-plan.",
   "error.remote.desktopRestoreNeeded": "La connexion à l’ordinateur doit être rétablie.",

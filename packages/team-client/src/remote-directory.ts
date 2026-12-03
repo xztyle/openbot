@@ -60,6 +60,17 @@ export interface RemoteTeamBootstrap {
   sessionId: string;
   signalUrl: string;
   ticket: string;
+  /** The host's direct endpoint, when it has one. See `docs/architecture/direct-transport.md`. */
+  directUrl?: string;
+  /** The host takes direct connections only. */
+  directOnly?: true;
+}
+
+function directFields(ticket: { directUrl?: string; directOnly?: true }) {
+  return {
+    ...(ticket.directUrl ? { directUrl: ticket.directUrl } : {}),
+    ...(ticket.directOnly ? { directOnly: ticket.directOnly } : {}),
+  };
 }
 
 export interface RemoteInvitePreview {
@@ -408,7 +419,12 @@ export class RemoteTeamDirectoryClient {
       const included = isDynamicRecord(value) && value.bootstrap !== undefined ? value.bootstrap : null;
       if (included !== null) {
         const ticket = yield* directoryDecode(() => decodeRemoteSessionTicket(included));
-        return { sessionId: session.sessionId, signalUrl: ticket.signalUrl, ticket: ticket.ticket };
+        return {
+          sessionId: session.sessionId,
+          signalUrl: ticket.signalUrl,
+          ticket: ticket.ticket,
+          ...directFields(ticket),
+        };
       }
       return yield* this.#ticket(session.sessionId, clientPublicKey).pipe(
         Effect.catch((error) =>
@@ -561,7 +577,7 @@ export class RemoteTeamDirectoryClient {
         body: { clientPublicKey },
       });
       const ticket = yield* directoryDecode(() => decodeRemoteSessionTicket(value));
-      return { sessionId, signalUrl: ticket.signalUrl, ticket: ticket.ticket };
+      return { sessionId, signalUrl: ticket.signalUrl, ticket: ticket.ticket, ...directFields(ticket) };
     });
   }
 

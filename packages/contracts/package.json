@@ -81,6 +81,7 @@
     "./team-protocol/trust-control-v1": "./src/team-protocol/trust-control-v1.ts",
     "./guardrails": "./src/guardrails.ts",
     "./team-protocol/guardrails-v1": "./src/team-protocol/guardrails-v1.ts",
+    "./team-protocol/direct-transport-v1": "./src/team-protocol/direct-transport-v1.ts",
     "./team-protocol/untrusted-agents-v1": "./src/team-protocol/untrusted-agents-v1.ts",
     "./team-protocol/media-allowance-v1": "./src/team-protocol/media-allowance-v1.ts",
     "./team-protocol/agent-queues-v1": "./src/team-protocol/agent-queues-v1.ts",

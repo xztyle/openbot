@@ -220,6 +220,7 @@ import {
   type DevelopmentRemoteRole,
   startDevelopmentRemoteRole,
 } from "./development-remote-bootstrap";
+import { DirectOnlySetting, readDirectTransportConfig } from "./direct-transport-config";
 import { DownloadTickets } from "./download-tickets";
 import { performDynamicIslandCriticalAction } from "./dynamic-island-actions";
 import { DynamicIslandFailed, DynamicIslandWindowController, toDynamicIslandFailed } from "./dynamic-island-window";
@@ -2902,6 +2903,12 @@ export async function createApplicationServices({
     cloudBackups.start();
     teardown.push(TEARDOWN_ORDER.serverMode, "the cloud copy schedule", () => cloudBackups.stop());
   }
+  // The direct transport of a host with a public address; off unless the environment sets it.
+  const directConfig = readDirectTransportConfig(process.env);
+  const directOnly = new DirectOnlySetting(
+    join(app.getPath("userData"), "direct-transport.json"),
+    process.env.OPENBOT_DIRECT_ONLY === "1",
+  );
   const host = new HostService({
     appVersion: app.getVersion(),
     store: teamStore,
@@ -3068,6 +3075,7 @@ export async function createApplicationServices({
       return desktopShowsAgentEvent(event, local, notificationPreference.get().desktopNotifications);
     },
     verifyRemoteSessionTicket: (ticket) => centralAuth.verifyRemoteSessionTicket(ticket).pipe(toRemoteWorkflowError),
+    directTransport: directConfig ? { listen: directConfig.listen, directOnly: () => directOnly.get() } : null,
     endRemoteSession: (sessionId) => centralAuth.endRemoteSession(sessionId).pipe(toRemoteWorkflowError),
     remoteControlPlaneUrl: centralAuth.resolveApiUrl("/"),
     createRemoteInvite: (hostId, input) => centralAuth.createRemoteInvite(hostId, input).pipe(toRemoteWorkflowError),
@@ -3150,6 +3158,12 @@ export async function createApplicationServices({
         catch: (cause) => new RemoteWorkflowError({ cause }),
       }),
   });
+  // Each host ticket request tells the account service the direct address, while the listener runs.
+  centralAuth.setDirectAdvertisement(() =>
+    directConfig && host.directTransportStatus()?.listening
+      ? { url: directConfig.publicUrl, directOnly: directOnly.get() }
+      : null,
+  );
   pushHost = host;
   teardown.push(TEARDOWN_ORDER.host, "the local host", () => runCauseEffect(host.shutdown()));
   // Goals, money, costs and the daily briefing (`backend/insight`), after the host: the briefing is for
@@ -3867,6 +3881,21 @@ export async function createApplicationServices({
         log: (message) => logger.info(message),
         agentOperations,
         debug: serverDebugRoutes,
+        directTransport: {
+          status: () => ({
+            configured: directConfig !== null,
+            url: directConfig?.publicUrl ?? null,
+            directOnly: directOnly.get(),
+            ...(host.directTransportStatus() ?? { listening: false, connections: 0 }),
+          }),
+          // The next ticket request tells the account service, so new connects follow at once.
+          setDirectOnly: (value) =>
+            Effect.gen(function* () {
+              directOnly.set(value);
+              const hostId = host.getStatus().phase === "online" ? teamStore.getIdentity()?.serverId : undefined;
+              if (hostId) yield* centralAuth.issueRemoteHostTicket(hostId).pipe(Effect.asVoid);
+            }),
+        },
         spaces: {
           spaces: service.spaces,
           agents: () => service.listAgents(),

@@ -113,6 +113,7 @@ export function serverFromHost(
     accent: serverAccent(host.hostId),
     publicKey: previous?.publicKey ?? host.devicePublicKey,
     membershipId: host.membershipId,
+    memberId: previous?.memberId ?? null,
     role: host.role,
     ...(host.memberLimit === undefined ? {} : { memberLimit: host.memberLimit }),
     ...(host.hosted === undefined ? {} : { hosted: host.hosted }),

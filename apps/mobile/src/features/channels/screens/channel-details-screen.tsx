@@ -117,9 +117,9 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
   const hiddenAgentSet = useMemo(() => new Set((hiddenAgents ?? []).map((agent) => agent.id)), [hiddenAgents]);
 
-  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id);
+  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id, server?.memberId);
   const directory = useMemo<ChannelDirectory>(() => {
-    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id);
+    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id, server?.memberId);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -146,6 +146,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   }, [
     activeMembers,
     readerId,
+    server?.memberId,
     server?.membershipId,
     serverAgents,
     session?.user.avatarUrl,
@@ -192,7 +193,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const kind = current ? channelKind(current) : "channel";
   const visibility = current ? channelVisibility(current) : "public";
   const routing = current ? channelRouting(current) : "responders";
-  const joined = isChannelReader(directory, server?.membershipId, session?.user.id, current);
+  const joined = isChannelReader(directory, server?.membershipId, session?.user.id, current, server?.memberId);
   const archived = Boolean(current?.archived);
 
   const nameValue = nameDraft ?? current?.name ?? "";

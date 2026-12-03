@@ -246,6 +246,11 @@ function startAgentRosterRead(client: RemoteTeamTransportRef) {
   return agents;
 }
 
+function decodeHostMemberId(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || !("id" in value)) return null;
+  return typeof value.id === "string" && value.id.length > 0 ? value.id : null;
+}
+
 function sameCapabilities(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((capability) => b.includes(capability));
 }
@@ -355,11 +360,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         initialPrefs = null;
       }
     }
+    const copyServer = serverFromHost(host, serverKind(serverId, pairedHostId));
+    const copyMemberId = copy.memberId ?? (host.membershipId || null);
     return {
       copy,
       savedAt,
       serverId,
-      server: serverFromHost(host, serverKind(serverId, pairedHostId)),
+      server: { ...copyServer, memberId: copyMemberId },
       projectedAgents: copy.agents.map((agent) => projectAgent(serverId, agent)),
       initialPrefs,
       needsKeyCheck: pinned === undefined,
@@ -383,10 +390,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const serverSummaries = useRef(
     new Map<string, RemoteAgent[]>(initialCopy ? [[initialCopy.serverId, initialCopy.copy.agents]] : []),
   );
+  /** The reader's member id on each host (`GET /v1/me`), kept in the local copy for channel rows. */
+  const serverMemberIds = useRef(
+    new Map<string, string>(initialCopy?.server.memberId ? [[initialCopy.serverId, initialCopy.server.memberId]] : []),
+  );
   const connections = useRef(new Map<string, ServerConnectionHandle>());
   const [connectionWaits] = useState(() => new ConnectionWaits());
   const loadGeneration = useRef(0);
   const directoryGeneration = useRef(0);
+  const unmountedRef = useRef(false);
   const foreground = useAppForeground();
   const [liveServerIds, setLiveServerIds] = useState<ReadonlySet<string>>(EMPTY_LIVE_SERVER_IDS);
   const [servers, setServers] = useState<MobileServer[]>(() => (initialCopy ? [initialCopy.server] : []));
@@ -528,6 +540,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const removedAgentIds = new Set<string>();
       for (const serverId of serverIds) {
         serverSummaries.current.delete(serverId);
+        serverMemberIds.current.delete(serverId);
         removedServers.current.add(serverId);
         deleteServerAvatars(serverId);
         connectionWaits.drop(serverId, new Error(currentText().t("mobile.workspace.error.transportNotReady")));
@@ -645,13 +658,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       createRemoteAccountRefresh(() =>
         Effect.gen(function* () {
           const generation = ++directoryGeneration.current;
-          setServerDirectoryState("loading");
+          // Keep `ready` during background refreshes once the directory answered so features and
+          // quick actions are never gated off while the list re-reads.
+          if (!directoryAnswered.current) setServerDirectoryState("loading");
           setServerDirectoryError(null);
           const hosts = yield* directory.listHosts().pipe(
             Effect.tapError((error) =>
               Effect.sync(() => {
-                if (generation !== directoryGeneration.current) return;
-                setServerDirectoryState("error");
+                if (unmountedRef.current || generation !== directoryGeneration.current) return;
+                if (!directoryAnswered.current) setServerDirectoryState("error");
                 const text = currentText();
                 setServerDirectoryError(
                   text.errorMessage(error, text.t("mobile.workspace.error.directoryUnavailable")),
@@ -659,7 +674,18 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               }),
             ),
           );
-          if (generation !== directoryGeneration.current) return;
+          if (unmountedRef.current) return;
+          if (generation !== directoryGeneration.current) {
+            // A failed connect or concurrent refresh arrived while the list travelled. Keep the
+            // answer when it still covers the open server instead of throwing it away.
+            const openId = activeServerIdRef.current;
+            if (openId === null || hosts.some((host) => host.hostId === openId)) {
+              recordConnectTiming("hosts_ready", `${hosts.length} host(s)`, true);
+              installHosts(hosts);
+              setServerDirectoryState("ready");
+            }
+            return;
+          }
           recordConnectTiming("hosts_ready", `${hosts.length} host(s)`, true);
           installHosts(hosts);
           setServerDirectoryState("ready");
@@ -669,13 +695,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   );
   const refreshHosts = useCallback(() => runTeamEffect(directoryRefresh.refresh(true)), [directoryRefresh]);
   const refreshMemberships = useCallback(() => {
-    directoryGeneration.current += 1;
+    // Do not discard an in-flight server-list answer when a failed connect triggers a refresh:
+    // invalidate marks the refresh stale so a fresh read follows if one is already running.
     directoryRefresh.invalidate();
     return runTeamEffect(directoryRefresh.refresh(true));
   }, [directoryRefresh]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       directoryGeneration.current += 1;
       directoryRefresh.setActive(false);
     };
@@ -1023,6 +1052,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       sidebarLayout: sidebarByServerRef.current[server.id]?.layout ?? null,
       channels: channels.listed ? channels.channels : [],
       spaces: spaces.available ? spaces.data : null,
+      memberId: serverMemberIds.current.get(server.id) ?? server.memberId ?? (server.membershipId || null),
       pages,
       channelPages,
     });
@@ -1145,7 +1175,19 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         return next;
       });
       channelStore.configure(serverId, compatibility.capabilities);
-      // Small reads (channel list + unread counts, workspace spaces) go right after compatibility.
+      // Small reads (reader member id, channel list + unread counts, workspace spaces) go right after compatibility.
+      void client
+        .request("GET", TEAM_API_ROUTES.me, decodeHostMemberId)
+        .then((memberId) => {
+          if (!memberId || !context.isCurrent()) return;
+          serverMemberIds.current.set(serverId, memberId);
+          setServers((current) =>
+            current.map((candidate) =>
+              candidate.id === serverId && candidate.memberId !== memberId ? { ...candidate, memberId } : candidate,
+            ),
+          );
+        })
+        .catch(() => undefined);
       void channelStore.refresh(serverId);
       if (hasCapability(serverCapabilities.current, serverId, FORK_HOST_CAPABILITY)) {
         void spacesStore.load(serverId);
@@ -1534,8 +1576,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       }
       if (event.type === "workspace-sidebar-changed") {
         const server = serversRef.current.find((entry) => entry.id === serverId);
-        const readerIds = [server?.membershipId, `local-user:${session.user.id}`].filter((id): id is string =>
-          Boolean(id),
+        const readerIds = [server?.memberId, server?.membershipId, `local-user:${session.user.id}`].filter(
+          (id): id is string => Boolean(id),
         );
         void sidebarStore.applyHostEvent(serverId, event.memberId, readerIds);
         return;

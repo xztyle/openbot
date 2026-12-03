@@ -262,10 +262,14 @@ risks since the last release.
 
 ### Deploys and critical flows
 
-- Tests run in parallel with the deploy, never before it. Every deploy starts the whole test
-  suite (the E2E scripts, the permitted Vitest files, and the critical-flows suite) at the same time
-  as the build. It is mandatory: it always runs and has no skip flag, and no test blocks or delays
-  the deploy.
+- While the owner is coding with you, only build and deploy. Do not run test suites during a change or
+  a deploy, and a deploy does not start them (owner rule, 2026-12-03, replacing "tests beside every
+  deploy"). The pre-commit hook's checks still run.
+- When a change is deployed and all subagents have stopped, the session that coordinates the work
+  starts a one-hour timer. When the owner writes again, the timer starts over after that work. If the
+  hour passes with no message from the owner, run the whole suite (`scripts/deploy-tests-launch.sh
+  <revision> <release-dir>` in the release repository: the E2E scripts, the permitted Vitest files and
+  the critical-flows suite), fix every failure, and deploy again.
 - The critical-flows suite drives the web client at phone width with touch, against a real host. It covers:
   - sign-in with a code;
   - sending a message to an agent;
@@ -274,7 +278,7 @@ risks since the last release.
   - browser takeover;
   - answering a Motion ticket;
   - a host with more than 100 agents.
-- Any test failure during or after a deploy is never left standing: fix the cause, redeploy, and run the
+- Any test failure is never left standing: fix the cause, redeploy, and run the
   suite again until it passes. Tell the owner what failed and what fixed it.
 - Desktop, web, and phone run the same application code. Only the presentation layer may differ;
   the desktop IPC and the Team API are transports behind one port, and shared UI never reads

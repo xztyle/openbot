@@ -46,6 +46,7 @@ import {
   useBrowserTabsLoaded,
 } from "@/features/workspace/components/use-live-workspace";
 import {
+  useIsServerLive,
   useMobileWorkspace,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
@@ -198,6 +199,7 @@ function BrowserView({
   const tab = useAgentBrowserTab(agent.serverId, agent.id, preferredTabId, threadId);
   // The view stays open under the help sheet, and closes while the app is in the background.
   const appForeground = useAppForeground();
+  const serverLive = useIsServerLive(agent.serverId);
   const screenFocused = useIsFocused();
   // The menu needs the clipboard and the input, which need the view: it is read when a menu comes.
   const contextMenu = useRef<(menu: BrowserViewContextMenu) => void>(() => undefined);
@@ -270,7 +272,7 @@ function BrowserView({
   }, [pageLoading]);
 
   const controlPoll = useForegroundPoll({
-    enabled: Boolean(online && tab && appForeground && screenFocused && (supportsUserControl || supportsPageState)),
+    enabled: Boolean(serverLive && tab && appForeground && screenFocused && (supportsUserControl || supportsPageState)),
     intervalMs: 3_000,
     key: tab ? `${agent.serverId}:${tab.id}` : undefined,
     tag: "browser-control",

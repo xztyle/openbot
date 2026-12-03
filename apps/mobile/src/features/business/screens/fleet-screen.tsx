@@ -41,6 +41,7 @@ import { useServerSpaces } from "@/features/workspace/components/use-workspace-s
 import {
   type MobileAgent,
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -142,6 +143,7 @@ export function FleetScreen() {
     spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId)?.name ?? spaces.data.spaces[0]?.name;
 
   const online = Boolean(server && showsOnline(server));
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost;
@@ -224,7 +226,7 @@ export function FleetScreen() {
   }, [actions, available, errorMessage, serverId, t]);
 
   const poller = useForegroundPoll({
-    enabled: available && !unsupported,
+    enabled: live && forkHost && !unsupported,
     intervalMs: POLL_INTERVALS_MS.loops,
     run: pollFleet,
     tag: "business-fleet",

@@ -64,6 +64,7 @@ import { useServerSpaces } from "@/features/workspace/components/use-workspace-s
 import {
   type MobileAgent,
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -312,6 +313,7 @@ export function WorkflowsScreen() {
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
   const server = servers.find((candidate) => candidate.id === serverId) ?? activeServer;
   const online = showsOnline(server);
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const supportsWorkflows = useMobileWorkspaceSelector(
     (state) =>
@@ -530,7 +532,7 @@ export function WorkflowsScreen() {
 
   useForegroundPoll({
     enabled:
-      online &&
+      live &&
       ((supportsWorkflows && (hasActiveSelectedRun || hasActiveWorkflowRuns)) ||
         (supportsRoutineFlows && hasActiveRoutineFlow)),
     intervalMs: ACTIVE_RUN_POLL_MS,

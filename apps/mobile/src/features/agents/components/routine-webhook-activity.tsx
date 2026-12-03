@@ -10,7 +10,7 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
-import { useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import { useIsServerLive, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -67,6 +67,7 @@ export function RoutineWebhookActivity({
   const { t, format, sourceText } = useText();
   const accent = String(useCSSVariable("--openbot-accent"));
   const workspace = useMobileWorkspaceActions();
+  const live = useIsServerLive(serverId);
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
 
   const runsQuery = useQuery<RoutineRunFields[]>({
@@ -100,7 +101,7 @@ export function RoutineWebhookActivity({
   const hasActiveRun = runs.some((run) => run.status === "queued" || run.status === "running");
 
   useForegroundPoll({
-    enabled: hasActiveRun,
+    enabled: live && hasActiveRun,
     intervalMs: ACTIVE_RUN_POLL_MS,
     tag: "routine-runs",
     run: async () => {

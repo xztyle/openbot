@@ -43,6 +43,7 @@ import {
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
+  useIsServerLive,
   useMobileWorkspace,
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
@@ -160,6 +161,7 @@ export function ServerStorageScreen() {
   const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const server = servers.find((item) => item.id === serverId);
+  const live = useIsServerLive(serverId);
   const { available, query, rescan } = useServerStorage(serverId);
   const groupColor = useStorageGroupColors();
 
@@ -253,7 +255,7 @@ export function ServerStorageScreen() {
   const hygieneBusy = Boolean(hygieneState?.scan.running || hygieneState?.cleanup.running);
 
   useForegroundPoll({
-    enabled: hygieneAvailable && hygieneBusy,
+    enabled: live && hygieneAvailable && hygieneBusy,
     intervalMs: HYGIENE_POLL_MS,
     tag: "storage-hygiene",
     run: async () => {

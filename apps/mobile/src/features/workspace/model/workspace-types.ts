@@ -661,6 +661,13 @@ export interface MobileWorkspaceContextValue {
   sidebarStore: MobileSidebarStore;
   /** Reactive capability lists per server so hooks update when a host finishes negotiating. */
   capabilitiesByServer: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Servers whose current foreground connection has finished loading and is confirmed online.
+   * Cleared on background entry and populated only when the server reaches `online` in the
+   * foreground, so foreground pollers wait for the live peer instead of failing against a stale
+   * or replacing connection.
+   */
+  liveServerIds: ReadonlySet<string>;
   /** Whether a server advertised `capability`. */
   hasServerCapability: (serverId: string, capability: string) => boolean;
   /** Whether a server advertised `fork-host-v1`. */
@@ -744,7 +751,8 @@ type MobileWorkspaceStateKey =
   | "canManageProviderAccounts"
   | "canManageSharedTables"
   | "canPublishAgent"
-  | "capabilitiesByServer";
+  | "capabilitiesByServer"
+  | "liveServerIds";
 
 /**
  * The workspace data, and the checks that a component calls while it renders. A change renders

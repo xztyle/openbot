@@ -215,6 +215,7 @@ export type {
 
 const NO_IDS: string[] = [];
 const NO_AGENTS: MobileAgent[] = [];
+const EMPTY_LIVE_SERVER_IDS: ReadonlySet<string> = new Set();
 /** The longest that the servers which are not selected wait for the selected one on a return to the app. */
 const OTHER_SERVERS_RETURN_DELAY_MS = 3_000;
 /** The wait after a load of the selected server before its local copy is written. */
@@ -281,6 +282,15 @@ export function useIsForkHost(serverId?: string): boolean {
       current.isForkHost(targetId)
     );
   });
+}
+
+/**
+ * True only when `serverId` (defaulting to the active server) has reached `online` during the
+ * current foreground visit. Use this to gate foreground pollers so they wait for a verified live
+ * peer instead of firing against a stale or replacing connection on `AppState: active`.
+ */
+export function useIsServerLive(serverId?: string): boolean {
+  return useMobileWorkspaceSelector((current) => current.liveServerIds.has(serverId ?? current.activeServer.id));
 }
 
 export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
@@ -395,6 +405,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const loadGeneration = useRef(0);
   const directoryGeneration = useRef(0);
   const foreground = useAppForeground();
+  const [liveServerIds, setLiveServerIds] = useState<ReadonlySet<string>>(EMPTY_LIVE_SERVER_IDS);
   const [servers, setServers] = useState<MobileServer[]>(() => (initialCopy ? [initialCopy.server] : []));
   const [serverDirectoryState, setServerDirectoryState] = useState<MobileServerDirectoryState>("loading");
   const [serverDirectoryError, setServerDirectoryError] = useState<string | null>(null);
@@ -564,6 +575,19 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         const next = new Map(current);
         for (const serverId of serverIds) next.delete(serverId);
         return next;
+      });
+      setLiveServerIds((current) => {
+        let changed = false;
+        for (const serverId of serverIds) {
+          if (current.has(serverId)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return current;
+        const next = new Set(current);
+        for (const serverId of serverIds) next.delete(serverId);
+        return next.size === 0 ? EMPTY_LIVE_SERVER_IDS : next;
       });
       setMemberCountByServer((current) => withoutKeys(current, serverIds));
       setSidebarByServer((current) => withoutKeys(current, serverIds));
@@ -1400,6 +1424,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       if (status.phase === "online" && hostId === activeServerIdRef.current) setHold(null);
       // The status repeats each second while it waits, so each failed attempt asks once.
       if (status.phase === "online") {
+        if (foregroundRef.current) {
+          setLiveServerIds((current) => {
+            if (current.has(hostId)) return current;
+            const next = new Set(current);
+            next.add(hostId);
+            return next;
+          });
+        }
         // The host has answered: its lists and chats replace the local copy.
         if (copyServerIdRef.current === hostId) {
           setCopyServerId(null);
@@ -1418,8 +1450,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           const { [hostId]: _cleared, ...rest } = current;
           return rest;
         });
-      } else if (status.phase !== "connecting") {
-        liveState.clearServerTyping(hostId);
+      } else {
+        setLiveServerIds((current) => {
+          if (!current.has(hostId)) return current;
+          const next = new Set(current);
+          next.delete(hostId);
+          return next.size === 0 ? EMPTY_LIVE_SERVER_IDS : next;
+        });
+        if (status.phase !== "connecting") {
+          liveState.clearServerTyping(hostId);
+        }
       }
       if (status.phase !== "waiting" && status.phase !== "cooldown") return;
       if (wakeAttempts.current.get(hostId) === status.attempt) return;
@@ -1454,6 +1494,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (!foreground) {
       wasBackgrounded.current = true;
+      setLiveServerIds((current) => (current.size === 0 ? current : EMPTY_LIVE_SERVER_IDS));
       saveCopy();
       loadGeneration.current += 1;
       conversationStore.cancelRequests();
@@ -2445,6 +2486,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       canPublishAgent: (serverId) => administers(serverId, AGENT_PUBLISH_CAPABILITY),
       canManageProviderAccounts: (serverId) => administers(serverId, PROVIDER_ACCOUNTS_CAPABILITY),
       capabilitiesByServer,
+      liveServerIds,
     };
   }, [
     hostRequests,
@@ -2467,6 +2509,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     hostHiddenIds,
     supportsPushNotifications,
     capabilitiesByServer,
+    liveServerIds,
   ]);
   const value = useMemo<MobileWorkspaceContextValue>(() => ({ ...actions, ...state }), [state, actions]);
 

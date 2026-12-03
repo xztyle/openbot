@@ -63,6 +63,7 @@ import { useServerSpaces } from "@/features/workspace/components/use-workspace-s
 import {
   type MobileAgent,
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -358,6 +359,7 @@ export function LoopsScreen() {
     spaces.data.spaces.find((space) => space.id === currentSpaceId)?.name ?? spaces.data.spaces[0]?.name;
 
   const online = Boolean(server && showsOnline(server));
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const canEdit = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost;
@@ -452,7 +454,7 @@ export function LoopsScreen() {
   const loadBoard = useCallback(() => loadBoardFor(serverId, currentSpaceId), [currentSpaceId, loadBoardFor, serverId]);
 
   const poller = useForegroundPoll({
-    enabled: available && !unsupported,
+    enabled: live && forkHost && !unsupported,
     intervalMs: POLL_INTERVALS_MS.loops,
     run: loadBoard,
     tag: "business-loops",

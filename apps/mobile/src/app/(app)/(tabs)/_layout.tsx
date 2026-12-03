@@ -7,6 +7,7 @@ import { useWorkspaceReadRevision } from "@/features/workspace/components/use-li
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -34,6 +35,7 @@ export default function WorkspaceTabsLayout() {
   const unreadSummary = useSpaceUnreadSummary(activeServer.id);
   const forkHost = useIsForkHost(activeServer.id);
   const online = showsOnline(activeServer);
+  const live = useIsServerLive(activeServer.id);
   const readRevision = useWorkspaceReadRevision(activeServer.id);
 
   const [activityUnreadChannelIds, setActivityUnreadChannelIds] = useState<readonly string[]>([]);
@@ -48,7 +50,7 @@ export default function WorkspaceTabsLayout() {
       setActivityUnreadChannelIds([]);
       return;
     }
-    if (!foreground) return;
+    if (!foreground || !live) return;
     void readRevision;
     let cancelled = false;
     const timer = setTimeout(() => {
@@ -72,7 +74,7 @@ export default function WorkspaceTabsLayout() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeServer.id, foreground, forkHost, online, readRevision, workspace]);
+  }, [activeServer.id, foreground, forkHost, live, online, readRevision, workspace]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const hasUnreadActivity = useMemo(

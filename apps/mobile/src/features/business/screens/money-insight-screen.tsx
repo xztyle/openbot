@@ -48,6 +48,7 @@ import { useServerSpaces } from "@/features/workspace/components/use-workspace-s
 import {
   type MobileAgent,
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -173,6 +174,7 @@ export function MoneyInsightScreen() {
   const server = servers.find((candidate) => candidate.id === serverId);
   const spaces = useServerSpaces(serverId);
   const online = Boolean(server && showsOnline(server));
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost && isAdmin;
@@ -330,7 +332,7 @@ export function MoneyInsightScreen() {
   );
 
   const poller = useForegroundPoll({
-    enabled: available && !unsupported,
+    enabled: live && forkHost && isAdmin && !unsupported,
     intervalMs: POLL_INTERVALS_MS.insight,
     run: () => loadAll(),
     tag: "business-money-insight",

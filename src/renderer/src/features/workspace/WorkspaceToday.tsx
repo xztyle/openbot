@@ -13,6 +13,7 @@ import { openArtifact } from "./workspace-artifact-open";
 import { useWorkspace } from "./workspace-context";
 import { useDecisionQueue } from "./workspace-decisions";
 import { createWorkspaceFileViewer } from "./workspace-file-viewer";
+import { refreshOnReturn } from "./workspace-host-feeds";
 import { openInsightTab, useInsightReport } from "./workspace-insight-report";
 
 type Workspace = ReturnType<typeof useWorkspace>;
@@ -99,6 +100,14 @@ export function WorkspaceTodayView(props: { actions?: JSX.Element; onBack?: (() 
   const insight = useInsightReport(ws, () => 7);
   const files = createWorkspaceFileViewer();
   onSettled(() => ws.artifacts.refresh?.());
+  // Today's spend and who works come from the host's fleet: read it as soon as the host answers.
+  refreshOnReturn(
+    ws,
+    () => true,
+    () => ws.fleet.refresh?.(),
+  );
+  /** The host has not answered yet, such as while a reload connects: no list is known to be empty. */
+  const pending = () => !ws.env.connectionReady();
   const shipped = createMemo(() =>
     ws.artifacts
       .artifacts()
@@ -214,6 +223,8 @@ export function WorkspaceTodayView(props: { actions?: JSX.Element; onBack?: (() 
         report={insight.report()}
         shipped={shipped()}
         todayCostUsd={todayCost()}
+        pending={pending()}
+        costPending={ws.fleet.loading?.() ?? false}
         steps={steps()}
         onHideSteps={() => {
           writeFlag(guideKey(ws, "hidden"));

@@ -11,6 +11,7 @@ import type {
   BrowserControlState,
   BrowserTab,
   BrowserTakeoverRequest,
+  ChannelSummary,
   ClientAgentModelOption,
   ClientAgentSummary,
   ConversationMessage,
@@ -27,6 +28,7 @@ import type {
   TeamPresenceSnapshot,
   TeamRealtimeEvent,
   UpdateAgentInput,
+  WorkspaceSpaces,
 } from "@openbot/contracts/ipc";
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
@@ -374,6 +376,21 @@ export function createWebWorkspace(
    */
   let hostEventAt = Date.now();
   let hostEvents = 0;
+  /**
+   * The spaces of the open host: the local copy's until the host answers (`copySpaces`), then the
+   * host's last answer (`hostSpaces`), which the next copy keeps.
+   */
+  const [copySpaces, setCopySpaces] = createSignal<WorkspaceSpaces | null>(null);
+  let hostSpaces: WorkspaceSpaces | null = null;
+  /** The same for the channel list of the sidebar. */
+  const [copyChannels, setCopyChannels] = createSignal<ChannelSummary[] | null>(null);
+  let hostChannels: ChannelSummary[] | null = null;
+  function forgetSpaces(): void {
+    hostSpaces = null;
+    setCopySpaces(null);
+    hostChannels = null;
+    setCopyChannels(null);
+  }
   /** How many runtime snapshots arrived. A requested snapshot that does not come shows a stalled event stream. */
   let runtimeSnapshots = 0;
   /** The silence after which the running turn is checked next. It grows while the host confirms the silence. */
@@ -824,7 +841,13 @@ export function createWebWorkspace(
     (id) => focusUse.setTarget(id),
   );
   const serverOrder = readWebServerOrder(props.accountId);
-  const orderedHosts = createMemo(() => orderWebHosts(state.hosts, serverOrder));
+  // Until the server list answers, the host that the local copy connects to is the list: the screen
+  // and the capabilities of that host do not wait for the account service.
+  const orderedHosts = createMemo(() => {
+    const hosts = orderWebHosts(state.hosts, serverOrder);
+    const open = state.host;
+    return open && !state.hostsLoaded && !hosts.some((host) => host.hostId === open.hostId) ? [open, ...hosts] : hosts;
+  });
   const profiles = createMemo(() => state.agents.map(toAgentProfile));
   // Every face of an agent, also one drawn from its seed alone, wears its name's hat and its own choice.
   createEffect(profiles, (list) => registerAgentFaces(list));
@@ -946,9 +969,23 @@ export function createWebWorkspace(
         const hosts = await runtime.listHosts();
         if (disposed) return;
         const activeGeneration = refreshGeneration === generation && refreshHostId === hostId;
-        if (!activeGeneration) return;
+        if (!activeGeneration) {
+          // A connect or a lost connection came while the list travelled. The list is still the
+          // account's: keep it, so the screen does not wait for the next focus to know the server.
+          // Whether the open server left is for the next read to say.
+          if (hostId === null || hosts.some((host) => host.hostId === hostId)) {
+            setState((draft) => {
+              draft.hosts = hosts;
+              draft.hostsLoaded = true;
+              draft.hostsError = null;
+            });
+            runtime.hosts?.setHosts(hosts);
+          }
+          return;
+        }
         if (refreshHostId && !hosts.some((host) => host.hostId === refreshHostId)) {
           clearWebWorkspaceCache(props.accountId);
+          forgetSpaces();
           generation += 1;
           hostId = null;
           recovery.dispose();
@@ -1077,6 +1114,7 @@ export function createWebWorkspace(
   }
   function clearRevokedWorkspace(): void {
     clearWebWorkspaceCache(props.accountId);
+    forgetSpaces();
     // A revoked session must not leave private conversations visible while the directory
     // decides whether this membership still exists. Keep the host shell for a possible
     // authorized reconnect, but invalidate every private read and pending action now.
@@ -1179,7 +1217,10 @@ export function createWebWorkspace(
     const previousSelected = sameHost ? selectedId : null;
     hostId = host.hostId;
     // The copy is of one server: another server's copy goes, and this one's is written when it is loaded.
-    if (!sameHost) clearWebWorkspaceCache(props.accountId);
+    if (!sameHost) {
+      clearWebWorkspaceCache(props.accountId);
+      forgetSpaces();
+    }
     writeWebServerSelection(props.accountId, host.hostId);
     if (!keepWorkspace) selectedId = null;
     if (!sameHost) {
@@ -2241,6 +2282,8 @@ export function createWebWorkspace(
       data.selectedId && data.agents.some((agent) => agent.id === data.selectedId) ? data.selectedId : null;
     hostId = host.hostId;
     selectedId = selected;
+    setCopySpaces(data.spaces ?? null);
+    setCopyChannels(data.channels ?? null);
     setState((draft) => {
       draft.host = host;
       draft.capabilities = data.capabilities;
@@ -2248,6 +2291,7 @@ export function createWebWorkspace(
       draft.agentsLoaded = true;
       draft.sidebarLayout = data.sidebarLayout;
       draft.selectedId = selected;
+      draft.memberId = data.memberId ?? null;
       if (selected)
         draft.conversations[selected] = {
           page: data.page?.agentId === selected ? data.page : null,
@@ -2277,6 +2321,9 @@ export function createWebWorkspace(
       selectedId: id,
       // The newest messages only. The copy shows as trimmed, so the host's page replaces it whole.
       page: page ? { ...page, messages: page.messages.slice(-COPY_PAGE_MESSAGES) } : null,
+      spaces: hostSpaces ?? copySpaces(),
+      channels: hostChannels ?? copyChannels(),
+      memberId: state.memberId,
     };
     writeWebWorkspaceCopy(props.accountId, host.hostId, copy);
   }
@@ -2379,6 +2426,18 @@ export function createWebWorkspace(
     preferences,
     orderedHosts,
     duplicatingSectionIds,
+    /** The spaces of the local copy, until the host's own answer replaces them. */
+    copySpaces,
+    /** Keeps the host's last answer about its spaces for the local copy. */
+    noteSpaces(spaces: WorkspaceSpaces) {
+      hostSpaces = { spaces: spaces.spaces, agents: spaces.agents, channels: spaces.channels };
+    },
+    /** The channel list of the local copy, until the host lists its channels. */
+    copyChannels,
+    /** Keeps the host's last channel list for the local copy. */
+    noteChannels(channels: ChannelSummary[]) {
+      hostChannels = channels;
+    },
     /** Every event of the connected host. Returns the unsubscribe function. */
     onHostEvent(listener: (event: AgentEvent | TeamRealtimeEvent) => void) {
       hostEventListeners.add(listener);

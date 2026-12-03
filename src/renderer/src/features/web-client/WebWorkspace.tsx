@@ -1613,7 +1613,13 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       setMessageFocusRequest(null);
     },
     canMarkRead: canMarkChannelRead,
+    // The local copy's list while a reload connects; the host's list replaces it.
+    cached: (scope) =>
+      scope === `${workspace.state.host?.hostId ?? ""}:${workspace.state.revocationRevision}` && workspace.state.cached
+        ? workspace.copyChannels()
+        : null,
     onList: (list, scope) => {
+      workspace.noteChannels(list);
       const hostId = workspace.state.host?.hostId;
       const previous = channelBaseline?.scope === scope ? channelBaseline.channels : null;
       channelBaseline = { scope, channels: list };
@@ -2227,6 +2233,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     },
     serverName: () => workspace.state.host?.name ?? "Atelier",
     connectionReady: () => workspace.state.status === "online",
+    cachedSpaces: workspace.copySpaces,
+    onSpaces: workspace.noteSpaces,
     menu: () => {
       const id = server()?.id;
       return [

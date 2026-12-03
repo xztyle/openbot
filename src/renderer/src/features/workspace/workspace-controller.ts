@@ -37,6 +37,7 @@ import {
   type WorkspaceSettings,
   type WorkspaceSidebar,
   type WorkspaceSidebarPrefs,
+  type WorkspaceSpaces,
   type WorkspaceSteps,
   withWorkspaceAgentNoise,
   withWorkspaceNotifyLevel,
@@ -223,6 +224,10 @@ export interface WorkspaceEnvironment {
   serverName: () => string;
   /** Whether the host answers. Until it does, commands wait. */
   connectionReady: () => boolean;
+  /** The spaces of the local copy of the last session, shown until the host answers. */
+  cachedSpaces?: (() => WorkspaceSpaces | null) | undefined;
+  /** Each answer of the host about its spaces, for the local copy. */
+  onSpaces?: ((spaces: WorkspaceSpaces) => void) | undefined;
   /** The items of the workspace menu: the features of the app that stay reachable from here. */
   menu: () => readonly WorkspaceMenuItem[];
   /** Every event of the host. The workspace reads the live channel messages. */
@@ -754,6 +759,8 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     channelIds: () => summaries().map((channel) => channel.id),
     agentIds: () => env.agents().map((agent) => agent.id),
     saved: () => state.sidebar.space,
+    cached: env.cachedSpaces,
+    onLoaded: env.onSpaces,
     save: (spaceId) => {
       setState((draft) => {
         draft.sidebar.space = spaceId;

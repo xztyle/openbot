@@ -849,3 +849,18 @@
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
+
+/* A list or a figure that the server has not sent yet: a quiet placeholder, not an empty state. */
+.ws-today-placeholder {
+  display: grid;
+  gap: var(--openbot-space-2);
+  max-width: 360px;
+}
+
+.ws-today-placeholder-short {
+  width: 60%;
+}
+
+.ws-today-placeholder-figure {
+  width: 72px;
+}

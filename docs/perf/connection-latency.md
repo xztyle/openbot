@@ -221,3 +221,43 @@ Signal pre-open 0.25-0.4 s, no server list before the connect on a return 0.3-3 
   saves no call.
 - Worker: `codeSplitting.groups` for `packages/contracts` would take the UI chunks out of the
   first-request graph (about 6 MB more); needs a build check.
+
+## Round 3 (2026-12-03): the empty workspace on a reload
+
+The owner saw, on each reload, a workspace with no spaces, channels or DMs, and Today with
+"Nothing waits on you (0)", "No agent is working right now (0)" and $0.00, for seconds.
+
+Causes:
+
+- The local copy kept the roster, the layout and the open chat, but not the spaces, the channel
+  list or the reader's member id. The space rail shows only when the spaces are known, and channel
+  rows show only for channels that the reader joined, so all three waited for the host.
+- Today drew its empty states from empty lists: the lists are empty both when nothing waits and
+  when the host has not answered yet.
+- The features that read the server's capabilities (`server()` in `WebWorkspace`) came from the
+  account service's server list. The copy connects before that list answers, and a list that
+  answered after a connection attempt failed was dropped (`refreshHosts` returned on a changed
+  generation), so those features stayed off until the next window focus.
+- The deferred reads (panels, queues; 2.5 s at most) always start: on the open chat's answer, or
+  on the timer. Spaces, Today, attention, presence and the member never waited for them.
+
+Fixes: the copy keeps the spaces, the channel list and the member id; the spaces controller and
+the channels controller show them until the host answers. Today takes `pending` (no answer yet)
+and `costPending` (no fleet answer yet) and shows placeholders, and reads the fleet as soon as the
+host answers. The server list includes the open host until the list answers, and a list that
+answers after a generation change is kept.
+
+`bun scripts/web-reload-e2e.ts` (slow host: 300 ms per call, 1.5 s connect, 1.6 s server list;
+times from navigation, about 2 s of which is Vite development module loading):
+
+| Case | Before | After |
+| --- | --- | --- |
+| Slow host: spaces rail | 4.55 s | with the first paint (1.93-2.06 s) |
+| Slow host: Today lists what waits | 3.74 s | 3.66-3.79 s (needs the host) |
+| Slow host: empty states shown | at 2.0 s, until the host answered | none |
+| First connect fails: spaces rail | 8.42 s | with the first paint |
+| First connect fails: Today lists what waits | 7.56 s | 7.3-7.7 s |
+
+Stress harness `open` phase with the round 2 options (`--latency=100 --link=1000 --connect-ms=1500
+--hosts-ms=1600 --account-latency=300`), after the fix: reload to the open chat's host page
+3.68-3.73 s (round 2: 3.59-3.65 s, the same within the noise), live refocus 0.80-0.82 s.

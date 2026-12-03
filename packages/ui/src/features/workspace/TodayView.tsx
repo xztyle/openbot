@@ -25,6 +25,7 @@ import {
   TriangleAlert,
   Zap,
 } from "../../icons";
+import { Skeleton } from "../../surface";
 import { useText } from "../../text";
 import { cx } from "../../utils";
 import type { NeedsYouKind } from "./NeedsYou";
@@ -138,6 +139,13 @@ export interface TodayViewProps {
   shipped: readonly TodayShipped[];
   /** What the agents cost today, from the fleet. */
   todayCostUsd?: number | undefined;
+  /**
+   * The server has not answered yet for what waits and who works, such as while a reload connects.
+   * The lists then show a quiet placeholder, never "nothing waits" or a count of 0 that is not known.
+   */
+  pending?: boolean | undefined;
+  /** The server has not answered yet for today's spend: the figure shows a placeholder, not $0.00. */
+  costPending?: boolean | undefined;
   /** The first-run guide. Empty when every step is done or the owner hid it. */
   steps?: readonly TodayStep[] | undefined;
   onHideSteps?: (() => void) | undefined;
@@ -246,6 +254,9 @@ export function createDecisionFocus(items: () => readonly unknown[]) {
  */
 export function TodayView(props: TodayViewProps): JSX.Element {
   const { t, format } = useText();
+  // A count of 0 is a fact only once the server answered: until then the headings name no count.
+  const waitingUnknown = () => Boolean(props.pending) && props.decisions.length === 0;
+  const workingUnknown = () => Boolean(props.pending) && props.working.length === 0;
   // A phone mounts Today twice (its tab, and the pane behind it): the heading ids must not clash.
   const uid = createUniqueId();
   const cost = useCost();
@@ -284,15 +295,21 @@ export function TodayView(props: TodayViewProps): JSX.Element {
             data-tone={props.decisions.length ? "warn" : undefined}
           >
             <Hand aria-hidden="true" />
-            <span>{t("workspace.today.waiting", { count: props.decisions.length })}</span>
+            <span>
+              {waitingUnknown()
+                ? t("workspace.today.waitingTitle")
+                : t("workspace.today.waiting", { count: props.decisions.length })}
+            </span>
           </h3>
           <Show
             when={props.decisions.length > 0}
             fallback={
-              <p class="ws-today-clear">
-                <CircleCheck aria-hidden="true" />
-                {t("workspace.today.nothingWaits")}
-              </p>
+              <Show when={!props.pending} fallback={<TodayPlaceholder label={t("workspace.today.checking")} />}>
+                <p class="ws-today-clear">
+                  <CircleCheck aria-hidden="true" />
+                  {t("workspace.today.nothingWaits")}
+                </p>
+              </Show>
             }
           >
             <ul class="ws-today-decisions">
@@ -313,7 +330,11 @@ export function TodayView(props: TodayViewProps): JSX.Element {
         <section class="ws-today-section" aria-labelledby={`ws-today-working-${uid}`}>
           <h3 id={`ws-today-working-${uid}`} class="ws-today-heading">
             <Zap aria-hidden="true" />
-            <span>{t("workspace.today.working", { count: props.working.length })}</span>
+            <span>
+              {workingUnknown()
+                ? t("workspace.today.workingTitle")
+                : t("workspace.today.working", { count: props.working.length })}
+            </span>
             <Show when={props.onAsk}>
               {(ask) => (
                 <Button variant="ghost" size="sm" class="ws-today-heading-action" onClick={() => ask()()}>
@@ -325,7 +346,11 @@ export function TodayView(props: TodayViewProps): JSX.Element {
           </h3>
           <Show
             when={props.working.length > 0}
-            fallback={<p class="ws-today-quiet">{t("workspace.today.nobodyWorking")}</p>}
+            fallback={
+              <Show when={!props.pending} fallback={<TodayPlaceholder label={t("workspace.today.checking")} />}>
+                <p class="ws-today-quiet">{t("workspace.today.nobodyWorking")}</p>
+              </Show>
+            }
           >
             <ul class="ws-today-workers">
               <For each={props.working} keyed={(worker) => worker.member.id}>
@@ -354,6 +379,7 @@ export function TodayView(props: TodayViewProps): JSX.Element {
             <TodaySpendCard
               report={props.report}
               todayCostUsd={props.todayCostUsd}
+              pending={Boolean(props.pending || props.costPending)}
               cost={cost}
               onOpen={props.onOpenMoney}
             />
@@ -671,9 +697,21 @@ function TodayWorkerRow(props: { worker: TodayWorker }): JSX.Element {
   );
 }
 
+/** A quiet line in place of a list that the server has not sent yet. */
+function TodayPlaceholder(props: { label: string }): JSX.Element {
+  return (
+    <div class="ws-today-placeholder" role="status" aria-label={props.label}>
+      <Skeleton class="ws-today-placeholder-line" />
+      <Skeleton class="ws-today-placeholder-line ws-today-placeholder-short" />
+    </div>
+  );
+}
+
 function TodaySpendCard(props: {
   report: WorkspaceInsight | null;
   todayCostUsd: number | undefined;
+  /** Today's figure is not known yet. */
+  pending: boolean;
   cost: (usd: number) => string;
   onOpen: (() => void) | undefined;
 }): JSX.Element {
@@ -692,7 +730,11 @@ function TodaySpendCard(props: {
       <dl class="ws-today-figures">
         <div>
           <dt>{t("workspace.today.spendToday")}</dt>
-          <dd>{props.cost(props.todayCostUsd ?? 0)}</dd>
+          <dd>
+            <Show when={!props.pending} fallback={<Skeleton class="ws-today-placeholder-figure" />}>
+              {props.cost(props.todayCostUsd ?? 0)}
+            </Show>
+          </dd>
         </div>
         <Show when={props.report}>
           {(report) => (

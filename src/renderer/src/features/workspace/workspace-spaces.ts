@@ -25,6 +25,13 @@ export interface WorkspaceSpacesOptions {
   saved: () => string | undefined;
   /** Keeps the space that the reader looks at in their synced sidebar. */
   save: (spaceId: string) => void;
+  /**
+   * The spaces of the local copy of the last session, shown until the host answers, so the rail and
+   * the sidebar of the right space do not wait for the connection.
+   */
+  cached?: (() => WorkspaceSpaces | null) | undefined;
+  /** Each answer of the host, for the local copy of the next session. */
+  onLoaded?: ((data: WorkspaceSpaces) => void) | undefined;
 }
 
 interface SpacesState {
@@ -67,11 +74,13 @@ export function createWorkspaceSpaces(options: WorkspaceSpacesOptions) {
     const current = ++run;
     try {
       const data = await read();
-      if (current === run)
+      if (current === run) {
         setState((draft) => {
           draft.data = data;
           draft.available = true;
         });
+        options.onLoaded?.(data);
+      }
     } catch {
       // A host without spaces: everything is in General. A host that has them and failed to answer
       // once, such as during a reconnect, keeps the spaces it gave: the reader stays where they are.
@@ -113,8 +122,13 @@ export function createWorkspaceSpaces(options: WorkspaceSpacesOptions) {
     }),
   );
 
-  const agentSpaces = createMemo(() => new Map((state.data?.agents ?? []).map((item) => [item.id, item.spaceId])));
-  const channelSpaces = createMemo(() => new Map((state.data?.channels ?? []).map((item) => [item.id, item.spaceId])));
+  /** The host's answer, else the local copy's spaces until the host answers. */
+  const cached = createMemo(() => (state.data === null ? (options.cached?.() ?? null) : null));
+  const shown = (): WorkspaceSpaces | null => state.data ?? cached();
+  /** Spaces show: the host's, or those of the copy while the host has not answered. */
+  const available = () => state.available || cached() !== null;
+  const agentSpaces = createMemo(() => new Map((shown()?.agents ?? []).map((item) => [item.id, item.spaceId])));
+  const channelSpaces = createMemo(() => new Map((shown()?.channels ?? []).map((item) => [item.id, item.spaceId])));
   // A channel or an agent that the last answer did not name is new: read the spaces again, once for each.
   const askedFor = new Set<string>();
   createEffect(
@@ -136,8 +150,8 @@ export function createWorkspaceSpaces(options: WorkspaceSpacesOptions) {
   );
 
   const list = createMemo((): WorkspaceSpace[] =>
-    state.data?.spaces.length
-      ? state.data.spaces
+    shown()?.spaces.length
+      ? (shown()?.spaces ?? [])
       : [
           {
             id: GENERAL_SPACE_ID,
@@ -152,7 +166,7 @@ export function createWorkspaceSpaces(options: WorkspaceSpacesOptions) {
   const known = (spaceId: string | undefined) =>
     spaceId !== undefined && list().some((space) => space.id === spaceId) ? spaceId : GENERAL_SPACE_ID;
   /** The space that shows. A space that is gone, or a host without spaces, shows General. */
-  const current = createMemo(() => (state.available ? known(options.saved()) : GENERAL_SPACE_ID));
+  const current = createMemo(() => (available() ? known(options.saved()) : GENERAL_SPACE_ID));
   const agentSpace = (agentId: string) => known(agentSpaces().get(agentId));
   const channelSpace = (channelId: string) => known(channelSpaces().get(channelId) ?? state.placed[channelId]);
 
@@ -171,12 +185,13 @@ export function createWorkspaceSpaces(options: WorkspaceSpacesOptions) {
       draft.available = true;
       if (action.kind === "place-channel") draft.placed[action.channelId] = action.spaceId;
     });
+    options.onLoaded?.(result);
     void load();
     return result;
   }
 
   return {
-    available: () => state.available,
+    available,
     /** The space list is in, or there is none to wait for: a place in a space can open now. */
     settled: () => state.settled,
     list,

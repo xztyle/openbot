@@ -1,5 +1,16 @@
-import type { ClientAgentSummary, ConversationPage, SidebarLayoutSnapshot } from "@openbot/contracts/ipc";
-import { isClientAgentSummary, isSidebarLayoutSnapshot } from "@openbot/contracts/ipc";
+import type {
+  ChannelSummary,
+  ClientAgentSummary,
+  ConversationPage,
+  SidebarLayoutSnapshot,
+  WorkspaceSpaces,
+} from "@openbot/contracts/ipc";
+import {
+  decodeChannelSummaries,
+  decodeWorkspaceSpaces,
+  isClientAgentSummary,
+  isSidebarLayoutSnapshot,
+} from "@openbot/contracts/ipc";
 import { guardedListDecoder } from "@openbot/contracts/ipc-decoding";
 import { type DynamicRecord, isBoolean, isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import type { RemoteTeamHost } from "@openbot/team-client/remote-directory";
@@ -17,6 +28,15 @@ export interface WebWorkspaceCopy {
   sidebarLayout: SidebarLayoutSnapshot;
   selectedId: string | null;
   page: ConversationPage | null;
+  /**
+   * The host's spaces and the space of each agent and channel, so the space rail and the sidebar of
+   * the right space show before the host answers. Absent in a copy of an older client.
+   */
+  spaces?: WorkspaceSpaces | null;
+  /** The channel list of the sidebar, so the channels and DMs show before the host answers. */
+  channels?: ChannelSummary[] | null;
+  /** The reader's member id on the host, which says which channels the reader joined. */
+  memberId?: string | null;
 }
 
 const decodeAgents = guardedListDecoder(isClientAgentSummary, "agents");
@@ -46,6 +66,8 @@ function decodeHost(value: unknown): RemoteTeamHost {
   };
 }
 
+const spacesOf = ({ spaces, agents, channels }: WorkspaceSpaces): WorkspaceSpaces => ({ spaces, agents, channels });
+
 /** The copy as stored, checked as the host's answers are: a copy that does not read is not shown. */
 function decodeCopy(data: DynamicRecord): WebWorkspaceCopy {
   const capabilities = data.capabilities;
@@ -59,6 +81,9 @@ function decodeCopy(data: DynamicRecord): WebWorkspaceCopy {
     sidebarLayout: data.sidebarLayout,
     selectedId: data.selectedId,
     page: data.page === null ? null : decodeWebConversationPage(data.page),
+    spaces: data.spaces === undefined || data.spaces === null ? null : spacesOf(decodeWorkspaceSpaces(data.spaces)),
+    channels: data.channels === undefined || data.channels === null ? null : decodeChannelSummaries(data.channels),
+    memberId: isString(data.memberId) ? data.memberId : null,
   };
 }
 
@@ -67,4 +92,4 @@ export const readWebWorkspaceCopy = (accountId: string, hostId: string) =>
 
 /** Keeps the copy; one too large for the storage keeps the roster and the layout without the chat. */
 export const writeWebWorkspaceCopy = (accountId: string, hostId: string, copy: WebWorkspaceCopy) =>
-  writeWorkspaceCache(storage, accountId, hostId, copy, (large) => ({ ...large, page: null }));
+  writeWorkspaceCache(storage, accountId, hostId, copy, (large) => ({ ...large, page: null, channels: null }));

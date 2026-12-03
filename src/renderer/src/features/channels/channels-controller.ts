@@ -81,6 +81,11 @@ export interface ChannelsEnvironment {
   beforeOpen: () => void;
   /** Whether a message that arrives now is in front of the reader. */
   canMarkRead: () => boolean;
+  /**
+   * The channel list of a local copy of the last session for `scope`, shown until the host lists its
+   * channels. `listed` stays false until then.
+   */
+  cached?: ((scope: string) => ChannelSummary[] | null) | undefined;
   /** Each channel list that the reader of `scope` gets, before the read marks the open channel read. */
   onList?: (channels: ChannelSummary[], scope: string) => void;
 }
@@ -460,9 +465,10 @@ export function createChannelsController(env: ChannelsEnvironment) {
         pendingCommands = 0;
         // No flush() here: an effect runs inside a flush, so the reads below take the selection as an
         // argument instead of from the store.
+        const cached = env.cached?.(next.scope) ?? [];
         setState((state) => {
           Object.assign(state, {
-            channels: [],
+            channels: cached,
             listed: false,
             selectedId: selected,
             page: null,

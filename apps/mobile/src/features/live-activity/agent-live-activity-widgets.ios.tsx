@@ -1,4 +1,4 @@
-import { HStack, Image, Link, Spacer, Text, VStack, ZStack } from "@expo/ui/swift-ui";
+import { HStack, Image, Link, Spacer, Text, VStack } from "@expo/ui/swift-ui";
 import {
   background,
   buttonStyle,
@@ -6,7 +6,10 @@ import {
   font,
   foregroundStyle,
   frame,
+  layoutPriority,
   lineLimit,
+  monospacedDigit,
+  multilineTextAlignment,
   padding,
   privacySensitive,
   resizable,
@@ -24,10 +27,14 @@ import {
   widgetsDirectory,
 } from "expo-widgets";
 import ExpoWidgetsModule from "expo-widgets/build/ExpoWidgets";
+import type { ComponentProps } from "react";
 import type { AgentLiveActivityLoader, AgentLiveActivityNative } from "./agent-live-activity.types";
 import { renderAtelierFaceAvatar } from "./model/live-activity-face";
 import { openSealedLiveActivity } from "./model/live-activity-open";
 import type { LiveActivityInstance } from "./model/live-activity-sync";
+
+/** An SF Symbol name, as `Image` takes it. */
+type SymbolName = NonNullable<ComponentProps<typeof Image>["systemName"]>;
 
 /** The props of the layout: the activity props, and the App Group folder that has the pictures. */
 type AgentLiveActivityLayoutProps = AgentLiveActivityProps & { dir: string };
@@ -46,47 +53,76 @@ function agentLiveActivityLayout(
   const stale = environment.isStale === true;
   const isLight = environment.colorScheme === "light";
 
-  // Atelier Craft warm palette (high-contrast on black Dynamic Island and light/dark Lock Screen).
-  const craftAccent = isLight ? "#B4441F" : "#EC8358";
-  const amber = isLight ? "#C8811A" : "#F0B44C";
-  const islandAmber = "#F0B44C";
-  const amberPillBg = isLight ? "#C8811A20" : "#F0B44C2A";
-  const islandAmberPillBg = "#F0B44C2E";
-  const waitingCardBg = isLight ? "#C8811A14" : "#F0B44C1E";
-  const islandWaitingCardBg = "#F0B44C22";
-  const waitingCtaBg = isLight ? "#C8811A" : "#F0B44C";
-  const waitingCtaFg = isLight ? "#FFFDF8" : "#171411";
-  const spacePillBg = isLight ? "#1F1A1512" : "#F3ECE11C";
-  const islandSpacePillBg = "#F3ECE122";
+  // Atelier Craft palette. The Lock Screen follows the system appearance; the Dynamic Island is
+  // always black, so it takes the dark-theme values.
+  const accent = isLight ? "#B4441F" : "#EC8358";
+  const islandAccent = "#EC8358";
+  const islandInk = "#F3ECE1";
   const mutedGray = "#8E8E93";
+  const pillBg = isLight ? "#1F1A1510" : "#F3ECE11A";
+  const islandPillBg = "#F3ECE11F";
+  // The Needs-you badge rises with the oldest wait: accent, then amber after 15 minutes, then red
+  // after an hour (red at once for money, keys and other owner-only requests).
+  const urgencyColors = {
+    info: { lock: accent, island: islandAccent },
+    warning: { lock: isLight ? "#B86E0E" : "#F0B44C", island: "#F0B44C" },
+    critical: { lock: isLight ? "#D70015" : "#FF453A", island: "#FF453A" },
+  } as const;
 
-  const tint = stale ? mutedGray : props.tint || craftAccent;
-  const islandTint = stale ? mutedGray : (props.compactTint ?? tint);
-  const bannerTint = islandTint === "#FFFFFF" && isLight ? "#1F1A15" : islandTint;
   const label = stale ? props.staleLabel : props.label;
   const detail = stale ? props.staleDetail : props.detail;
   const secondary = { type: "hierarchical", style: "secondary" } as const;
+  const tertiary = { type: "hierarchical", style: "tertiary" } as const;
   const primary = { type: "hierarchical", style: "primary" } as const;
+  const working = props.mode === "working";
   const rows = stale ? [] : props.rows;
   // Old answers can target a request that is gone. The app checks again, but the view offers none.
   const buttons = stale ? [] : props.buttons;
   const spaceName = stale ? "" : (props.spaceName ?? "");
-  const runningCount = stale ? 0 : (props.runningCount ?? (props.mode === "working" ? rows.length : 0));
-  const runningNames = stale ? "" : (props.runningNames ?? "");
+  const runningCount = stale ? 0 : (props.runningCount ?? (working ? rows.length : 0));
   const waitingCount = stale ? 0 : (props.waitingCount ?? 0);
   const waitingSummary = stale ? "" : (props.waitingSummary ?? "");
   const waitingRows = stale ? [] : (props.waitingRows ?? []);
   const waitingUrl = props.waitingUrl || props.tapUrl;
   const reviewLabel = props.reviewLabel || "";
+  const urgency = props.urgency ?? (waitingCount > 0 ? "warning" : "info");
+  const needColor = urgencyColors[urgency].lock;
+  const islandNeedColor = urgencyColors[urgency].island;
+  const waitingSince = stale ? 0 : (props.waitingSince ?? 0);
+  const workingSince = stale ? 0 : (props.workingSince ?? 0);
+  // A wait card (question, approval, take over) is itself about a request, so its state line takes
+  // the urgency color; work keeps the accent; a reply or a failure keeps its own state color.
+  const waitMode = props.mode === "question" || props.mode === "approval" || props.mode === "takeover";
+  const stateColor = stale ? mutedGray : waitMode ? needColor : working ? accent : props.tint || accent;
+  // The Needs-you strip shows the requests waiting on the owner even while agents work. A wait card
+  // that already shows the only request leaves it out.
+  const showNeedsStrip = !stale && waitingCount > 0 && !(waitMode && waitingCount <= 1);
+  const islandStateColor = stale
+    ? mutedGray
+    : waitMode
+      ? islandNeedColor
+      : working
+        ? islandAccent
+        : props.tint || islandAccent;
+
+  // A live clock (mm:ss, then h:mm:ss) counting up from `since`, drawn by iOS between updates.
+  const clock = (since: number, color: string, size: number, width?: number) => (
+    <Text
+      date={new Date(since)}
+      dateStyle="timer"
+      modifiers={[
+        font({ size, weight: "semibold", design: "rounded" }),
+        monospacedDigit(),
+        foregroundStyle(color),
+        lineLimit(1),
+        multilineTextAlignment("trailing"),
+        ...(width ? [frame({ width, alignment: "trailing" })] : []),
+      ]}
+    />
+  );
 
   // The props name a picture file, and the App Group folder is the same for all of them.
-  const photo = (
-    file: string,
-    size: number,
-    fallbackSymbol?: typeof props.symbol,
-    fallbackColor?: string,
-    key?: string,
-  ) =>
+  const photo = (file: string, size: number, fallbackSymbol: SymbolName, fallbackColor: string, key?: string) =>
     file ? (
       <Image
         key={key}
@@ -94,97 +130,69 @@ function agentLiveActivityLayout(
         modifiers={[resizable(), frame({ width: size, height: size }), clipShape("circle")]}
       />
     ) : (
-      <Image key={key} systemName={fallbackSymbol ?? props.symbol} color={fallbackColor || tint} size={size * 0.65} />
+      <Image
+        key={key}
+        systemName={fallbackSymbol}
+        color={fallbackColor}
+        size={size * 0.62}
+        modifiers={[frame({ width: size, height: size }), background(`${fallbackColor}26`, shapes.circle())]}
+      />
     );
-  const avatar = (size: number) => photo(props.avatar, size);
+  const mainAvatar = (size: number, island: boolean) =>
+    photo(stale ? "" : props.avatar, size, props.symbol, island ? islandStateColor : stateColor);
 
-  // An agent waiting on the user — or any waiting permission in the workspace — shows an amber badge
-  // on the island avatar so permissions are visible even while other agents run.
-  const waitSymbol =
-    props.mode === "question"
-      ? "questionmark"
-      : props.mode === "approval"
-        ? "checkmark.shield.fill"
-        : props.mode === "takeover"
-          ? "cursorarrow"
-          : waitingCount > 0
-            ? "checkmark.shield.fill"
-            : "";
-
-  const islandAvatar = (size: number) =>
-    waitSymbol && !stale ? (
-      <ZStack alignment="bottomTrailing" modifiers={[frame({ width: size + 4, height: size + 3 })]}>
-        <HStack modifiers={[frame({ width: size + 4, height: size + 3, alignment: "topLeading" })]}>
-          {avatar(size)}
-        </HStack>
-        <Image
-          systemName={waitSymbol}
-          color="#171411"
-          size={5.5}
-          modifiers={[
-            frame({ width: 9.5, height: 9.5 }),
-            background(islandAmber, shapes.circle()),
-            padding({ all: 1.5 }),
-            background("#000000", shapes.circle()),
-          ]}
-        />
-      </ZStack>
-    ) : (
-      avatar(size)
-    );
-
-  // Several agents with unread replies: overlapping Atelier faces, and a row for each chat.
-  const agents = stale ? [] : props.agents;
-  const photos = (size: number) => (
-    <HStack spacing={-size * 0.3}>
-      {agents.slice(0, 3).map((agent) => photo(agent.avatar, size, "message.fill", tint, agent.url))}
+  // Up to three faces of the agents at work, overlapping, for the compact island and the header.
+  const faces = (size: number, island: boolean) => (
+    <HStack spacing={-size * 0.32}>
+      {rows
+        .slice(0, 3)
+        .map((row) =>
+          photo(
+            row.avatar ?? "",
+            size,
+            "person.fill",
+            row.tint || (island ? islandAccent : accent),
+            `${row.name}${row.url ?? ""}`,
+          ),
+        )}
     </HStack>
   );
 
-  const agentList = (lines: number, size: number) => {
-    const shown = props.moreLabel ? lines - 1 : lines;
-    return (
-      <VStack alignment="leading" spacing={size > 24 ? 6 : 4}>
-        {agents.slice(0, shown).map((agent) => (
-          <Link key={agent.url} destination={agent.url} modifiers={[buttonStyle("plain")]}>
-            <HStack spacing={10}>
-              {photo(agent.avatar, size, "message.fill", tint)}
-              <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1)]}>{agent.name}</Text>
-              <Spacer />
-              <Text modifiers={[font({ size: 14, weight: "medium" }), foregroundStyle(secondary)]}>
-                {String(agent.count)}
-              </Text>
-              <Image systemName="chevron.right" color={mutedGray} size={11} />
-            </HStack>
-          </Link>
-        ))}
-        {props.moreLabel ? (
-          <Link destination={props.listUrl} modifiers={[buttonStyle("plain")]}>
-            <HStack>
-              <Text modifiers={[font({ size: 13, weight: "medium" }), foregroundStyle(secondary)]}>
-                {props.moreLabel}
-              </Text>
-              <Spacer />
-            </HStack>
-          </Link>
-        ) : null}
-      </VStack>
-    );
-  };
+  // The Needs-you badge: a shield and the count, in the urgency color.
+  const needsBadge = (island: boolean, size: number) => (
+    <HStack
+      spacing={3}
+      modifiers={[
+        padding({ horizontal: 7, vertical: 3 }),
+        background(`${island ? islandNeedColor : needColor}${island ? "33" : "24"}`, shapes.capsule()),
+      ]}
+    >
+      <Image systemName="checkmark.shield.fill" color={island ? islandNeedColor : needColor} size={size - 1} />
+      <Text
+        modifiers={[
+          font({ size, weight: "bold", design: "rounded" }),
+          monospacedDigit(),
+          foregroundStyle(island ? islandNeedColor : needColor),
+          lineLimit(1),
+        ]}
+      >
+        {String(waitingCount)}
+      </Text>
+    </HStack>
+  );
 
   const spacePill = (island: boolean) =>
     spaceName ? (
       <HStack
-        spacing={3}
         modifiers={[
           padding({ horizontal: 7, vertical: 2.5 }),
-          background(island ? islandSpacePillBg : spacePillBg, shapes.capsule()),
+          background(island ? islandPillBg : pillBg, shapes.capsule()),
         ]}
       >
         <Text
           modifiers={[
             font({ size: 11, weight: "semibold" }),
-            foregroundStyle(island ? "#F3ECE1" : secondary),
+            foregroundStyle(island ? islandInk : secondary),
             lineLimit(1),
           ]}
         >
@@ -193,91 +201,169 @@ function agentLiveActivityLayout(
       </HStack>
     ) : null;
 
-  const status = (color: string) => (
+  // The state line: symbol and label in the state color.
+  const stateLine = (color: string, size: number) => (
     <HStack spacing={5}>
-      <Image systemName={props.symbol} color={color} size={13} />
-      <Text modifiers={[font({ size: 14, weight: "semibold" }), foregroundStyle(color), lineLimit(1)]}>{label}</Text>
+      <Image systemName={stale ? "clock.arrow.circlepath" : props.symbol} color={color} size={size - 1} />
+      <Text modifiers={[font({ size, weight: "semibold" }), foregroundStyle(color), lineLimit(1)]}>{label}</Text>
     </HStack>
   );
 
-  // In working mode, show the running agents in the latest messaged space clearly, with overflow names.
-  const maxWorkingRows = waitingCount > 0 ? 2 : 3;
-  const visibleWorkingRows = rows.slice(0, maxWorkingRows);
-  const showRunningNamesSummary =
-    !stale && props.mode === "working" && runningNames !== "" && runningCount > visibleWorkingRows.length;
-
-  const text = (
-    <VStack alignment="leading" spacing={3}>
-      {visibleWorkingRows.length > 1 ? (
-        <>
-          {visibleWorkingRows.map((row) => (
-            <HStack key={row.name} spacing={6}>
-              <Text modifiers={[font({ size: 14, weight: "semibold" }), lineLimit(1)]}>{row.name}</Text>
-              <Text
-                markdownEnabled
-                modifiers={[font({ size: 14 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}
-              >
-                {row.text}
-              </Text>
-            </HStack>
-          ))}
-          {showRunningNamesSummary ? (
-            <Text modifiers={[font({ size: 12, weight: "medium" }), foregroundStyle(secondary), lineLimit(1)]}>
-              {runningNames}
+  // The agents at work: face, name and task, one line each, each opening its chat.
+  const workingList = (maxRows: number, size: number, island: boolean) => (
+    <VStack alignment="leading" spacing={size > 22 ? 7 : 5}>
+      {rows.slice(0, maxRows).map((row) => (
+        <Link
+          key={`${row.name}${row.url ?? ""}`}
+          destination={row.url || props.tapUrl}
+          modifiers={[buttonStyle("plain")]}
+        >
+          <HStack spacing={8}>
+            {photo(row.avatar ?? "", size, "person.fill", row.tint || (island ? islandAccent : accent))}
+            <Text
+              modifiers={[
+                font({ size: 14, weight: "semibold" }),
+                foregroundStyle(island ? islandInk : primary),
+                lineLimit(1),
+                layoutPriority(1),
+              ]}
+            >
+              {row.name}
             </Text>
-          ) : null}
-        </>
-      ) : (
-        <VStack alignment="leading" spacing={2}>
-          <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1), privacySensitive()]}>
-            {props.title}
-          </Text>
-          <Text
-            markdownEnabled={!stale && props.detailMarkdown === true}
-            modifiers={[
-              font({ size: 13.5 }),
-              foregroundStyle(secondary),
-              lineLimit(waitingCount > 0 ? Math.min(2, props.detailLines) : props.detailLines),
-              privacySensitive(),
-            ]}
-          >
-            {detail}
-          </Text>
-        </VStack>
-      )}
+            <Text
+              markdownEnabled
+              modifiers={[font({ size: 13 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}
+            >
+              {row.text}
+            </Text>
+            <Spacer />
+          </HStack>
+        </Link>
+      ))}
+      {runningCount > maxRows ? (
+        <Link destination={props.listUrl} modifiers={[buttonStyle("plain")]}>
+          <HStack spacing={-size * 0.32}>
+            {rows
+              .slice(maxRows, maxRows + 3)
+              .map((row) =>
+                photo(
+                  row.avatar ?? "",
+                  size * 0.7,
+                  "person.fill",
+                  row.tint || (island ? islandAccent : accent),
+                  `more${row.name}`,
+                ),
+              )}
+            <Text
+              modifiers={[
+                font({ size: 12, weight: "semibold", design: "rounded" }),
+                foregroundStyle(tertiary),
+                lineLimit(1),
+                padding({ leading: size * 0.5 }),
+              ]}
+            >
+              {`+${runningCount - Math.min(maxRows, rows.length)}`}
+            </Text>
+          </HStack>
+        </Link>
+      ) : null}
     </VStack>
   );
 
-  // Swift waiting strip: shows agents waiting on permissions/decisions EVEN while other agents run.
-  // Suppressed only when the card itself is already a single actionable approval/question with buttons.
-  const showWaitingStrip =
-    !stale &&
-    waitingCount > 0 &&
-    !(buttons.length > 0 && waitingCount <= 1 && (props.mode === "approval" || props.mode === "question"));
-
-  const waitingStrip = (island: boolean) => {
-    if (!showWaitingStrip) return null;
-    const accentColor = island ? islandAmber : amber;
-    const pillBg = island ? islandAmberPillBg : amberPillBg;
-    const cardBg = island ? islandWaitingCardBg : waitingCardBg;
-    const maxRows = island ? 1 : 2;
-    const shownWaiting = waitingRows.slice(0, maxRows);
+  // Several agents with unread replies: a row for each chat.
+  const agents = stale ? [] : props.agents;
+  const agentList = (lines: number, size: number, island: boolean) => {
+    const shown = props.moreLabel ? lines - 1 : lines;
     return (
-      <VStack
-        alignment="leading"
-        spacing={6}
-        modifiers={[
-          padding({ horizontal: 10, vertical: 8 }),
-          background(cardBg, shapes.roundedRectangle({ cornerRadius: 12 })),
-        ]}
-      >
-        <Link destination={waitingUrl} modifiers={[buttonStyle("plain")]}>
-          <HStack spacing={6}>
-            <Image systemName="checkmark.shield.fill" color={accentColor} size={13} />
+      <VStack alignment="leading" spacing={size > 24 ? 6 : 4}>
+        {agents.slice(0, shown).map((agent) => (
+          <Link key={agent.url} destination={agent.url} modifiers={[buttonStyle("plain")]}>
+            <HStack spacing={10}>
+              {photo(agent.avatar, size, "message.fill", island ? islandStateColor : stateColor)}
+              <Text
+                modifiers={[
+                  font({ size: 15, weight: "semibold" }),
+                  foregroundStyle(island ? islandInk : primary),
+                  lineLimit(1),
+                ]}
+              >
+                {agent.name}
+              </Text>
+              <Spacer />
+              <Text
+                modifiers={[
+                  font({ size: 13, weight: "bold", design: "rounded" }),
+                  monospacedDigit(),
+                  foregroundStyle(island ? islandStateColor : stateColor),
+                  padding({ horizontal: 7, vertical: 2 }),
+                  background(island ? islandPillBg : pillBg, shapes.capsule()),
+                ]}
+              >
+                {String(agent.count)}
+              </Text>
+            </HStack>
+          </Link>
+        ))}
+        {props.moreLabel ? (
+          <Link destination={props.listUrl} modifiers={[buttonStyle("plain")]}>
+            <Text modifiers={[font({ size: 12.5, weight: "medium" }), foregroundStyle(secondary), lineLimit(1)]}>
+              {props.moreLabel}
+            </Text>
+          </Link>
+        ) : null}
+      </VStack>
+    );
+  };
+
+  // The request or reply itself: title and detail beside the agent face.
+  const message = (avatarSize: number, island: boolean, lines: number) => (
+    <HStack alignment="top" spacing={11}>
+      {mainAvatar(avatarSize, island)}
+      <VStack alignment="leading" spacing={2}>
+        <Text
+          modifiers={[
+            font({ size: 15, weight: "semibold" }),
+            foregroundStyle(island ? islandInk : primary),
+            lineLimit(1),
+            privacySensitive(),
+          ]}
+        >
+          {props.title}
+        </Text>
+        <Text
+          markdownEnabled={!stale && props.detailMarkdown === true}
+          modifiers={[font({ size: 13.5 }), foregroundStyle(secondary), lineLimit(lines), privacySensitive()]}
+        >
+          {detail}
+        </Text>
+        {props.footer && !stale && !showNeedsStrip ? (
+          <Text modifiers={[font({ size: 12 }), foregroundStyle(tertiary), lineLimit(1)]}>{props.footer}</Text>
+        ) : null}
+      </VStack>
+      <Spacer />
+    </HStack>
+  );
+
+  const needsStrip = (island: boolean, withRows: boolean) => {
+    if (!showNeedsStrip) return null;
+    const color = island ? islandNeedColor : needColor;
+    const shownRows = withRows ? waitingRows.slice(0, 1) : [];
+    return (
+      <Link destination={waitingUrl} modifiers={[buttonStyle("plain")]}>
+        <VStack
+          alignment="leading"
+          spacing={6}
+          modifiers={[
+            padding({ horizontal: 11, vertical: 8 }),
+            background(`${color}${island ? "29" : "1C"}`, shapes.roundedRectangle({ cornerRadius: 14 })),
+          ]}
+        >
+          <HStack spacing={7}>
+            <Image systemName="checkmark.shield.fill" color={color} size={14} />
             <Text
               modifiers={[
-                font({ size: 13, weight: "semibold" }),
-                foregroundStyle(accentColor),
+                font({ size: 13.5, weight: "semibold" }),
+                foregroundStyle(color),
                 lineLimit(1),
                 privacySensitive(),
               ]}
@@ -285,75 +371,52 @@ function agentLiveActivityLayout(
               {waitingSummary || String(waitingCount)}
             </Text>
             <Spacer />
+            {waitingSince > 0 ? clock(waitingSince, color, 13, 46) : null}
             {reviewLabel ? (
-              <HStack
+              <Text
                 modifiers={[
-                  padding({ horizontal: 8, vertical: 3 }),
-                  background(island ? islandAmber : waitingCtaBg, shapes.capsule()),
+                  font({ size: 12, weight: "bold" }),
+                  foregroundStyle(island ? "#171411" : isLight ? "#FFFDF8" : "#171411"),
+                  lineLimit(1),
+                  padding({ horizontal: 9, vertical: 4 }),
+                  background(color, shapes.capsule()),
                 ]}
               >
-                <Text
-                  modifiers={[
-                    font({ size: 11.5, weight: "semibold" }),
-                    foregroundStyle(island ? "#171411" : waitingCtaFg),
-                    lineLimit(1),
-                  ]}
-                >
-                  {reviewLabel}
-                </Text>
-              </HStack>
+                {reviewLabel}
+              </Text>
             ) : (
-              <Image systemName="chevron.right" color={accentColor} size={11} />
+              <Image systemName="chevron.right" color={color} size={11} />
             )}
           </HStack>
-        </Link>
-        {shownWaiting.length > 0 ? (
-          <VStack alignment="leading" spacing={4}>
-            {shownWaiting.map((row) => (
-              <Link key={row.url + row.name} destination={row.url} modifiers={[buttonStyle("plain")]}>
-                <HStack spacing={7}>
-                  {photo(row.avatar, 18, "checkmark.shield.fill", accentColor)}
-                  <Text
-                    modifiers={[
-                      font({ size: 13, weight: "semibold" }),
-                      foregroundStyle(island ? "#FFFFFF" : primary),
-                      lineLimit(1),
-                    ]}
-                  >
-                    {row.name}
-                  </Text>
-                  <Text
-                    modifiers={[font({ size: 12.5 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}
-                  >
-                    {row.detail}
-                  </Text>
-                  <Spacer />
-                  <HStack modifiers={[padding({ horizontal: 6, vertical: 2 }), background(pillBg, shapes.capsule())]}>
-                    <Text
-                      modifiers={[font({ size: 10.5, weight: "semibold" }), foregroundStyle(accentColor), lineLimit(1)]}
-                    >
-                      {row.kind}
-                    </Text>
-                  </HStack>
-                </HStack>
-              </Link>
-            ))}
-          </VStack>
-        ) : null}
-      </VStack>
+          {shownRows.map((row) => (
+            <HStack key={row.url + row.name} spacing={7}>
+              {photo(row.avatar, 18, "person.fill", color)}
+              <Text
+                modifiers={[
+                  font({ size: 13, weight: "semibold" }),
+                  foregroundStyle(island ? islandInk : primary),
+                  lineLimit(1),
+                  layoutPriority(1),
+                ]}
+              >
+                {row.name}
+              </Text>
+              <Text modifiers={[font({ size: 12.5 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}>
+                {row.detail}
+              </Text>
+              <Spacer />
+            </HStack>
+          ))}
+        </VStack>
+      </Link>
     );
   };
-
-  const footer =
-    props.footer && !stale && !showWaitingStrip ? (
-      <Text modifiers={[font({ size: 12.5 }), foregroundStyle(secondary), lineLimit(1)]}>{props.footer}</Text>
-    ) : null;
 
   const actions = (island: boolean) =>
     buttons.length > 0 ? (
       <HStack spacing={8}>
         {buttons.map((button) => {
-          const solid = island && button.prominent;
+          const solid = button.prominent;
           return (
             <Link key={button.url} destination={button.url} modifiers={[buttonStyle("plain")]}>
               <HStack
@@ -361,7 +424,7 @@ function agentLiveActivityLayout(
                   frame({ maxWidth: 10_000 }),
                   padding({ horizontal: 10, vertical: 8 }),
                   background(
-                    solid ? "#F3ECE1" : button.prominent ? (isLight ? "#B4441F26" : "#EC835833") : "#78788038",
+                    solid ? (island ? islandAccent : accent) : island ? "#78788052" : "#78788033",
                     shapes.capsule(),
                   ),
                 ]}
@@ -369,7 +432,9 @@ function agentLiveActivityLayout(
                 <Text
                   modifiers={[
                     font({ size: 14.5, weight: "semibold" }),
-                    foregroundStyle(solid ? "#171411" : button.prominent ? craftAccent : primary),
+                    foregroundStyle(
+                      solid ? (island || !isLight ? "#171411" : "#FFFDF8") : island ? islandInk : primary,
+                    ),
                     lineLimit(1),
                   ]}
                 >
@@ -382,133 +447,160 @@ function agentLiveActivityLayout(
       </HStack>
     ) : null;
 
-  const showSpacePillInHeader = !stale && spaceName !== "" && props.mode !== "working";
+  // The Lock Screen is at most 160 points tall: the rows give way to the strip and the buttons.
+  const lockRows = showNeedsStrip ? 2 : 3;
+  const lockLines = Math.min(showNeedsStrip || buttons.length > 0 ? 2 : 3, props.detailLines);
+  const islandRows = showNeedsStrip ? 2 : 3;
+
+  // The top right of the header: the work clock, else the wait clock, else the Atelier name.
+  const headerTrailing = (island: boolean) =>
+    working && workingSince > 0 ? (
+      <HStack spacing={4}>
+        <Image systemName="timer" color={island ? islandInk : mutedGray} size={11} />
+        {clock(workingSince, island ? islandInk : mutedGray, 13, 50)}
+      </HStack>
+    ) : waitMode && waitingSince > 0 ? (
+      clock(waitingSince, island ? islandNeedColor : needColor, 13, 50)
+    ) : (
+      <Text
+        modifiers={[
+          font({ size: 13, weight: "semibold", design: "serif" }),
+          foregroundStyle(island ? islandInk : secondary),
+        ]}
+      >
+        {props.appName}
+      </Text>
+    );
+
+  const body = (island: boolean) =>
+    working && rows.length > 0
+      ? workingList(island ? islandRows : lockRows, island ? 22 : 24, island)
+      : agents.length > 0
+        ? agentList(showNeedsStrip ? 2 : 3, island ? 22 : 26, island)
+        : message(island ? 36 : 40, island, island ? Math.min(2, props.detailLines) : lockLines);
 
   return {
-    // Lock Screen: space-aware status + Atelier face + running list + swift amber waiting strip.
+    // Lock Screen: header (state, space, clock), then the agents or the request, then Needs you and buttons.
     banner: (
       <VStack
         alignment="leading"
-        spacing={10}
-        modifiers={[padding({ horizontal: 16, vertical: 14 }), widgetURL(props.tapUrl)]}
+        spacing={9}
+        modifiers={[padding({ horizontal: 16, vertical: 13 }), widgetURL(props.tapUrl)]}
       >
-        <HStack spacing={6}>
-          {status(waitSymbol && props.mode !== "working" ? amber : bannerTint)}
-          {showSpacePillInHeader ? spacePill(false) : null}
+        <HStack spacing={7}>
+          {stateLine(stateColor, 13.5)}
+          {spacePill(false)}
           <Spacer />
-          {!stale && runningCount > 0 && props.mode !== "working" ? (
+          {!working && !stale && runningCount > 0 ? (
             <HStack
               spacing={3}
-              modifiers={[padding({ horizontal: 6, vertical: 2 }), background(spacePillBg, shapes.capsule())]}
+              modifiers={[padding({ horizontal: 6, vertical: 2 }), background(pillBg, shapes.capsule())]}
             >
-              <Image systemName="sparkles" color={craftAccent} size={10.5} />
-              <Text modifiers={[font({ size: 11.5, weight: "semibold" }), foregroundStyle(craftAccent)]}>
+              <Image systemName="sparkles" color={accent} size={10} />
+              <Text modifiers={[font({ size: 11.5, weight: "semibold", design: "rounded" }), foregroundStyle(accent)]}>
                 {String(runningCount)}
               </Text>
             </HStack>
           ) : null}
-          <Text modifiers={[font({ size: 12.5, weight: "medium" }), foregroundStyle(secondary)]}>{props.appName}</Text>
+          {headerTrailing(false)}
         </HStack>
-        {agents.length > 0 ? (
-          agentList(showWaitingStrip ? 2 : 3, 26)
-        ) : (
-          <HStack alignment="top" spacing={12}>
-            {avatar(42)}
-            <VStack alignment="leading" spacing={4}>
-              {text}
-              {footer}
-            </VStack>
-            <Spacer />
-          </HStack>
-        )}
-        {waitingStrip(false)}
+        {body(false)}
+        {needsStrip(false, false)}
         {actions(false)}
       </VStack>
     ),
-    // Compact Dynamic Island: Atelier face with amber permission mark whenever anything waits.
-    compactLeading: (
-      <HStack modifiers={[padding({ leading: 6 }), widgetURL(props.tapUrl)]}>
-        {agents.length > 0 ? photos(20) : islandAvatar(22)}
+    // Apple Watch and CarPlay: one line with the state and the most important number.
+    bannerSmall: (
+      <HStack spacing={6} modifiers={[padding({ horizontal: 10, vertical: 8 }), widgetURL(props.tapUrl)]}>
+        {stateLine(stateColor, 13)}
+        <Spacer />
+        {waitingCount > 0
+          ? needsBadge(false, 12)
+          : working && workingSince > 0
+            ? clock(workingSince, accent, 13, 46)
+            : null}
       </HStack>
     ),
-    // Compact trailing: shows both running count and amber waiting count when permissions wait.
-    compactTrailing: (
-      <HStack spacing={4} modifiers={[padding({ trailing: 6 })]}>
-        {stale ? (
-          <Text modifiers={[font({ size: 15, weight: "semibold" }), foregroundStyle(mutedGray), lineLimit(1)]}>…</Text>
-        ) : waitingCount > 0 && runningCount > 0 ? (
-          <>
-            <Text modifiers={[font({ size: 14, weight: "semibold" }), foregroundStyle("#F3ECE1"), lineLimit(1)]}>
-              {String(runningCount)}
-            </Text>
-            <HStack
-              spacing={2}
-              modifiers={[padding({ horizontal: 5, vertical: 1.5 }), background(islandAmberPillBg, shapes.capsule())]}
-            >
-              <Image systemName="checkmark.shield.fill" color={islandAmber} size={10} />
-              <Text modifiers={[font({ size: 12.5, weight: "bold" }), foregroundStyle(islandAmber), lineLimit(1)]}>
-                {String(waitingCount)}
-              </Text>
-            </HStack>
-          </>
-        ) : waitingCount > 0 ? (
-          <HStack spacing={3}>
-            <Image systemName="checkmark.shield.fill" color={islandAmber} size={12} />
-            <Text modifiers={[font({ size: 14, weight: "semibold" }), foregroundStyle(islandAmber), lineLimit(1)]}>
-              {waitingCount > 1 ? String(waitingCount) : props.compact}
-            </Text>
+    // Compact island: faces on the left; on the right the Needs-you count, else the work clock.
+    compactLeading: (
+      <HStack modifiers={[padding({ leading: 5 }), widgetURL(props.tapUrl)]}>
+        {working && rows.length > 1 ? (
+          faces(19, true)
+        ) : agents.length > 1 ? (
+          <HStack spacing={-6}>
+            {agents.slice(0, 3).map((agent) => photo(agent.avatar, 19, "message.fill", islandStateColor, agent.url))}
           </HStack>
         ) : (
-          <Text modifiers={[font({ size: 15, weight: "semibold" }), foregroundStyle(islandTint), lineLimit(1)]}>
+          mainAvatar(22, true)
+        )}
+      </HStack>
+    ),
+    compactTrailing: (
+      <HStack spacing={4} modifiers={[padding({ trailing: 5 })]}>
+        {stale ? (
+          <Image systemName="clock.arrow.circlepath" color={mutedGray} size={13} />
+        ) : waitingCount > 0 ? (
+          <HStack spacing={3}>
+            <Image systemName="checkmark.shield.fill" color={islandNeedColor} size={12} />
+            <Text
+              modifiers={[
+                font({ size: 14, weight: "bold", design: "rounded" }),
+                monospacedDigit(),
+                foregroundStyle(islandNeedColor),
+                lineLimit(1),
+              ]}
+            >
+              {String(waitingCount)}
+            </Text>
+          </HStack>
+        ) : working && workingSince > 0 ? (
+          clock(workingSince, islandAccent, 14, 44)
+        ) : (
+          <Text
+            modifiers={[
+              font({ size: 14, weight: "semibold", design: "rounded" }),
+              foregroundStyle(props.compactTint || islandStateColor),
+              lineLimit(1),
+              frame({ maxWidth: 64 }),
+            ]}
+          >
             {props.compact}
           </Text>
         )}
       </HStack>
     ),
-    minimal: <HStack modifiers={[widgetURL(props.tapUrl)]}>{islandAvatar(22)}</HStack>,
-    // Expanded Dynamic Island: status on leading, tappable amber waiting pill (or footer) on trailing.
-    expandedLeading: (
-      <HStack spacing={6} modifiers={[padding({ leading: 8, top: 6 })]}>
-        {status(waitSymbol && props.mode !== "working" ? islandAmber : islandTint)}
+    // Minimal island (another app shares it): the shield in the urgency color when anything waits.
+    minimal: (
+      <HStack modifiers={[widgetURL(waitingCount > 0 ? waitingUrl : props.tapUrl)]}>
+        {waitingCount > 0 ? (
+          <Image systemName="checkmark.shield.fill" color={islandNeedColor} size={14} />
+        ) : working && rows.length > 0 && !props.avatar ? (
+          <Image systemName="sparkles" color={islandAccent} size={14} />
+        ) : (
+          mainAvatar(22, true)
+        )}
       </HStack>
     ),
+    expandedLeading: <HStack modifiers={[padding({ leading: 6, top: 4 })]}>{stateLine(islandStateColor, 14)}</HStack>,
     expandedTrailing: (
-      <HStack modifiers={[padding({ trailing: 8, top: 6 })]}>
-        {!stale && waitingCount > 0 ? (
+      <HStack spacing={6} modifiers={[padding({ trailing: 6, top: 4 })]}>
+        {waitingCount > 0 && !waitMode ? (
           <Link destination={waitingUrl} modifiers={[buttonStyle("plain")]}>
-            <HStack
-              spacing={4}
-              modifiers={[padding({ horizontal: 7, vertical: 3 }), background(islandAmberPillBg, shapes.capsule())]}
-            >
-              <Image systemName="checkmark.shield.fill" color={islandAmber} size={11} />
-              <Text modifiers={[font({ size: 12, weight: "bold" }), foregroundStyle(islandAmber), lineLimit(1)]}>
-                {String(waitingCount)}
-              </Text>
-            </HStack>
+            {needsBadge(true, 12)}
           </Link>
-        ) : !stale && spaceName !== "" && props.mode !== "working" ? (
-          spacePill(true)
         ) : (
-          footer
+          headerTrailing(true)
         )}
       </HStack>
     ),
     expandedBottom: (
       <VStack
         alignment="leading"
-        spacing={10}
-        modifiers={[padding({ horizontal: 8, top: 4, bottom: 8 }), widgetURL(props.tapUrl)]}
+        spacing={9}
+        modifiers={[padding({ horizontal: 6, top: 2, bottom: 6 }), widgetURL(props.tapUrl)]}
       >
-        {agents.length > 0 ? (
-          agentList(showWaitingStrip ? 2 : 3, 22)
-        ) : (
-          <HStack alignment="top" spacing={10}>
-            {avatar(40)}
-            {text}
-            <Spacer />
-          </HStack>
-        )}
-        {waitingStrip(true)}
+        {body(true)}
+        {needsStrip(true, !working || rows.length <= 1)}
         {actions(true)}
       </VStack>
     ),

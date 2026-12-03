@@ -8,7 +8,14 @@ import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import type { MobileTranslate } from "@openbot/i18n/mobile";
 import type { DynamicIslandText } from "./dynamic-island-presentation";
 import { signLiveActivityLink, verifyLiveActivityLink } from "./live-activity-seal";
-import { formatCompactNameList, type LiveActivitySpaceSummary, liveActivityNeedsYouUrl } from "./live-activity-space";
+import {
+  formatCompactNameList,
+  type LiveActivitySpaceSummary,
+  type LiveActivityUrgency,
+  liveActivityAgentUrl,
+  liveActivityNeedsYouUrl,
+  liveActivityWaitingUrgency,
+} from "./live-activity-space";
 import { liveActivityMarkdown } from "./live-activity-text";
 
 /**
@@ -40,8 +47,11 @@ export interface AgentLiveActivityProps {
    * as written, so its `*` and `_` stay.
    */
   detailMarkdown: boolean;
-  /** The agents that work now, for the `working` mode. Each `text` is inline Markdown. */
-  rows: Array<{ name: string; text: string }>;
+  /**
+   * The agents that work now, for the `working` mode. Each `text` is inline Markdown. With a space
+   * summary each row also has the agent face (`avatar`), its color (`tint`) and its chat (`url`).
+   */
+  rows: LiveActivityWorkingRow[];
   /** The file name of the agent picture in the App Group, or empty to show the symbol. */
   avatar: string;
   /** Opens the chat the activity shows, or the chat list. It changes no host state. */
@@ -81,6 +91,23 @@ export interface AgentLiveActivityProps {
   waitingUrl?: string;
   /** Short CTA label for the waiting strip (e.g. "Review now"). */
   reviewLabel?: string;
+  /**
+   * How urgent the waiting requests are, rising with the oldest wait (see
+   * `liveActivityWaitingUrgency`): the widget colors the Needs-you badge with it.
+   */
+  urgency?: LiveActivityUrgency;
+  /** When the oldest waiting request was made (epoch ms). The widget counts the wait from it. */
+  waitingSince?: number;
+  /** When the agents started working (epoch ms). The widget counts the elapsed time from it. */
+  workingSince?: number;
+}
+
+export interface LiveActivityWorkingRow {
+  name: string;
+  text: string;
+  avatar?: string;
+  tint?: string;
+  url?: string;
 }
 
 export interface LiveActivityWaitingRow {
@@ -139,6 +166,10 @@ export interface LiveActivityViewInput {
   actionKey: Uint8Array;
   /** Optional uncapped workspace summary (latest messaged space, running agents, waiting permissions). */
   spaceSummary?: LiveActivitySpaceSummary | null;
+  /** When the agents started working (epoch ms), for the elapsed timer. Omit when unknown. */
+  workingSince?: number | null;
+  /** Now (epoch ms), for the urgency of the waiting requests. Defaults to `Date.now()`. */
+  now?: number;
 }
 
 /**
@@ -225,15 +256,31 @@ function enrichWithSpaceSummary(
         })
       : props.label;
 
-  // In working mode, populate rows from the latest messaged space (falling back to all running)
-  // so the user immediately sees which agents are running in their latest space.
-  const spaceRows =
+  // In working mode, the rows are the agents at work in the latest messaged space (else all of them),
+  // each with its face, color and chat, so the widget draws a tidy list the owner can tap into.
+  const spaceRows: LiveActivityWorkingRow[] =
     presentation.mode === "working" && displayRunning.length > 0
       ? displayRunning.slice(0, WORKING_ROWS).map((item) => ({
           name: limit(item.name, ROW_NAME_LIMIT),
           text: liveActivityMarkdown(item.task || t("mobile.liveActivity.island.taskWorking"), ROW_TEXT_LIMIT),
+          avatar:
+            item.avatar ||
+            input.avatar(
+              presentation.serverId,
+              {
+                id: item.agentId,
+                name: item.name,
+                avatarSeed: item.avatarSeed,
+                avatarHue: item.avatarHue,
+                avatarUrl: null,
+              },
+              "working",
+            ),
+          tint: input.agentColor(item.avatarSeed, item.avatarHue),
+          url: item.url || liveActivityAgentUrl(presentation.serverId, item.agentId),
         }))
       : props.rows;
+  const urgency = liveActivityWaitingUrgency(summary, input.now ?? Date.now());
 
   return {
     ...props,
@@ -249,6 +296,11 @@ function enrichWithSpaceSummary(
     waitingRows,
     waitingUrl: liveActivityNeedsYouUrl(presentation.serverId),
     reviewLabel: t("mobile.liveActivity.reviewWaiting"),
+    urgency,
+    ...(summary.waitingCount > 0 && summary.oldestWaitingAt !== null ? { waitingSince: summary.oldestWaitingAt } : {}),
+    ...(summary.totalRunningCount > 0 && typeof input.workingSince === "number"
+      ? { workingSince: input.workingSince }
+      : {}),
   };
 }
 
@@ -528,8 +580,17 @@ export function liveActivityButtons(presentation: DynamicIslandPresentation, t: 
  */
 export function liveActivityShorterProps(props: AgentLiveActivityProps): AgentLiveActivityProps[] {
   const withoutWaitingRows = { ...props, waitingRows: [] };
-  const withoutLists = { ...withoutWaitingRows, agents: [], agentCount: 0, moreLabel: "", rows: [] };
-  return [props, withoutWaitingRows, withoutLists, { ...withoutLists, buttons: [], detail: "" }];
+  // The faces and links of the working rows go before the rows themselves.
+  const plainRows = {
+    ...withoutWaitingRows,
+    rows: withoutWaitingRows.rows.map((row) => ({
+      name: row.name,
+      text: row.text,
+      ...(row.tint ? { tint: row.tint } : {}),
+    })),
+  };
+  const withoutLists = { ...plainRows, agents: [], agentCount: 0, moreLabel: "", rows: [] };
+  return [props, withoutWaitingRows, plainRows, withoutLists, { ...withoutLists, buttons: [], detail: "" }];
 }
 
 /**

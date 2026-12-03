@@ -67,6 +67,8 @@ export interface LiveActivityWaitingAgent {
   avatar: string;
   url: string;
   ownerOnly: boolean;
+  /** When the request was made (epoch ms), or null when unknown. */
+  createdAt: number | null;
 }
 
 /**
@@ -84,6 +86,8 @@ export interface LiveActivitySpaceSummary {
   allRunningAgents: LiveActivityRunningAgent[];
   waitingCount: number;
   waitingAgents: LiveActivityWaitingAgent[];
+  /** When the oldest waiting request was made (epoch ms), or null when none is waiting or unknown. */
+  oldestWaitingAt: number | null;
 }
 
 export interface BuildLiveActivitySpaceSummaryInput {
@@ -259,8 +263,15 @@ export function buildLiveActivitySpaceSummary(input: BuildLiveActivitySpaceSumma
         avatar: item.avatar ?? "",
         url: buildUrl(input.serverId, item.agentId),
         ownerOnly: item.ownerOnly === true,
+        createdAt: validTimestamp(item.createdAt),
       };
     });
+  let oldestWaitingAt: number | null = null;
+  for (const agent of waitingAgents) {
+    if (agent.createdAt !== null && (oldestWaitingAt === null || agent.createdAt < oldestWaitingAt)) {
+      oldestWaitingAt = agent.createdAt;
+    }
+  }
 
   return {
     latestSpaceId,
@@ -271,7 +282,72 @@ export function buildLiveActivitySpaceSummary(input: BuildLiveActivitySpaceSumma
     allRunningAgents,
     waitingCount: waitingAgents.length,
     waitingAgents,
+    oldestWaitingAt,
   };
+}
+
+function validTimestamp(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export type LiveActivityUrgency = "info" | "warning" | "critical";
+
+/** A request that has waited this long turns the Needs-you Live Activity amber. */
+export const LIVE_ACTIVITY_WARNING_AFTER_MS = 15 * 60_000;
+/** A request that has waited this long turns the Needs-you Live Activity red. */
+export const LIVE_ACTIVITY_CRITICAL_AFTER_MS = 60 * 60_000;
+
+/**
+ * How urgent the waiting requests are, rising with the oldest wait: red at once for money,
+ * credentials or other owner-only requests, amber after 15 minutes, red after an hour.
+ */
+export function liveActivityWaitingUrgency(summary: LiveActivitySpaceSummary, now: number): LiveActivityUrgency {
+  if (summary.waitingCount === 0) return "info";
+  if (summary.waitingAgents.some((agent) => agent.ownerOnly)) return "critical";
+  const waited = summary.oldestWaitingAt === null ? 0 : now - summary.oldestWaitingAt;
+  if (waited >= LIVE_ACTIVITY_CRITICAL_AFTER_MS) return "critical";
+  if (waited >= LIVE_ACTIVITY_WARNING_AFTER_MS) return "warning";
+  return "info";
+}
+
+/** When the urgency next rises (epoch ms), or null when it cannot rise any more. */
+export function liveActivityNextUrgencyAt(summary: LiveActivitySpaceSummary, now: number): number | null {
+  if (summary.oldestWaitingAt === null || liveActivityWaitingUrgency(summary, now) === "critical") return null;
+  const warningAt = summary.oldestWaitingAt + LIVE_ACTIVITY_WARNING_AFTER_MS;
+  return warningAt > now ? warningAt : summary.oldestWaitingAt + LIVE_ACTIVITY_CRITICAL_AFTER_MS;
+}
+
+/** The agent's avatar hue as a Live Activity color (`#RRGGBB`); a warm neutral when it has none. */
+export function liveActivityHueColor(hue: AvatarHue | null): string {
+  if (hue === null) return "#A2845E";
+  return hslToHex(hue, 0.62, 0.6);
+}
+
+function hslToHex(hue: number, saturation: number, lightness: number): string {
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+  const section = hue / 60;
+  const second = chroma * (1 - Math.abs((section % 2) - 1));
+  const [red, green, blue] =
+    section < 1
+      ? [chroma, second, 0]
+      : section < 2
+        ? [second, chroma, 0]
+        : section < 3
+          ? [0, chroma, second]
+          : section < 4
+            ? [0, second, chroma]
+            : section < 5
+              ? [second, 0, chroma]
+              : [chroma, 0, second];
+  const offset = lightness - chroma / 2;
+  return `#${[red, green, blue]
+    .map((channel) =>
+      Math.round((channel + offset) * 255)
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")
+    .toUpperCase()}`;
 }
 
 /** Formats a compact comma-separated list of unique agent names, e.g. `"Ada, Leo +2"`. */

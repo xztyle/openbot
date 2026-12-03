@@ -51,6 +51,7 @@ import {
   resetLiveActivityActions,
   setLiveActivityLinkKeys,
 } from "./model/live-activity-link";
+import { type LiveActivityPreviewName, showLiveActivityPreview } from "./model/live-activity-previews";
 import {
   buildMobileLiveActivitySpaceSummary,
   readLiveActivityWorkspaceAppearance,
@@ -112,6 +113,12 @@ export function useLiveActivity({
 }: LiveActivityInput): (serverId: string, event: AgentEvent | TeamRealtimeEvent) => void {
   const live = useMemo(() => {
     const native = agentLiveActivity();
+    if (native && __DEV__) {
+      // Developer screenshots of each Live Activity state; see model/live-activity-previews.ts.
+      Object.assign(globalThis, {
+        __atelierLiveActivityPreview: (name: LiveActivityPreviewName | null) => showLiveActivityPreview(native, name),
+      });
+    }
     return native
       ? { native, coordinator: new DynamicIslandCoordinator(() => liveActivityIslandText(currentText().t)) }
       : null;
@@ -178,6 +185,7 @@ export function useLiveActivity({
   const disposed = useRef(false);
   /** The host that has the push token, and what it has. */
   const registered = useRef<{ serverId: string; key: string } | null>(null);
+  const workingSinceRef = useRef<number | null>(null);
   /**
    * Registrations and removals run one at a time, in order. A removal then cannot reach a host
    * before the registration that it removes.
@@ -342,11 +350,17 @@ export function useLiveActivity({
               mutedAgentIds: live.coordinator.mutedAgentIds(presentation.serverId),
               workingFallback: t("mobile.liveActivity.island.taskWorking"),
             });
+      // The elapsed timer counts from when agents first started working, and resets once all stop.
+      const runningNow = spaceSummary ? spaceSummary.totalRunningCount > 0 : presentation.mode === "working";
+      if (!runningNow) workingSinceRef.current = null;
+      else workingSinceRef.current ??= Date.now();
       const props = liveActivityView(presentation, {
         t,
         agentColor: (seed, hue) => getAtelierLiveActivityColor(seed, hue, targetBrand),
         avatar,
         spaceSummary,
+        workingSince: workingSinceRef.current,
+        now: Date.now(),
         unreadAgents: agentsRef.current
           // An agent with its notifications off is not in the island, so it is not in the list.
           .filter(

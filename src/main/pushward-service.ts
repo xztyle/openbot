@@ -12,7 +12,7 @@ import {
   type WorkspaceSpaces,
 } from "@openbot/contracts/ipc";
 import type { PushWardTestResult } from "@openbot/contracts/team-protocol/notification-modes-v1";
-import { resolveLocale, translateFor } from "@openbot/i18n";
+import { type AppTranslate, resolveLocale, translateFor } from "@openbot/i18n";
 import { redactText, toLogValue } from "@openbot/logging";
 import {
   type AgentNotificationChannel,
@@ -26,9 +26,13 @@ import { LIVE_ACTIVITY_LIST_URL } from "@openbot/team-client/live-activity-props
 import {
   formatCompactNameList,
   type LiveActivitySpaceSummary,
+  type LiveActivityUrgency,
+  type LiveActivityWaitingAgent,
   liveActivityAgentUrl,
   liveActivityChannelUrl,
+  liveActivityHueColor,
   liveActivityNeedsYouUrl,
+  liveActivityWaitingUrgency,
 } from "@openbot/team-client/live-activity-space";
 import {
   type NeedsYouReminder,
@@ -49,12 +53,40 @@ import type {
   PushWardClient,
   PushWardNotificationLevel,
   PushWardNotificationPayload,
+  PushWardQuota,
 } from "./pushward-client";
 import type { TeamApiAgents } from "./team-api/dependencies";
 import type { WebPushOwnerNotice, WebPushWorkspace } from "./web-push";
 import { isWebPushChannelMessage, WEB_PUSH_NEW_MESSAGE_MS, webPushChannelKind } from "./web-push-routing";
 
-const LIVE_ACTIVITY_DEBOUNCE_MS = 600;
+const LIVE_ACTIVITY_DEBOUNCE_MS = 1_500;
+const LIVE_ACTIVITY_TICK_MS = 30_000;
+/** Agents must be at work this long before the "Working" card starts, so short runs never show. */
+const WORK_START_AFTER_MS = 60_000;
+/** The "Working" card ends after this long with nobody at work, so back-to-back turns share a card. */
+const WORK_END_AFTER_MS = 45_000;
+const WORK_COUNT_UPDATE_MS = 3 * 60_000;
+const WORK_DETAIL_UPDATE_MS = 15 * 60_000;
+const NEEDS_UPDATE_MS = 60_000;
+/** Updates kept back from "Working" so a "Needs you" card can still start and end. */
+const WORK_HEADROOM = 2;
+const QUOTA_REFRESH_MS = 15 * 60_000;
+/** Updates allowed ahead of an even monthly pace. */
+const QUOTA_BURST = 6;
+const FREE_UPDATE_LIMIT = 250;
+/** Ended cards are kept (not recreated) for a week: creating a card spends an update too. */
+const KEEP_ENDED_SECONDS = 7 * 24 * 60 * 60;
+const WORK_SLUG_PREFIX = "atelier-work-";
+const NEEDS_SLUG_PREFIX = "atelier-needs-";
+const LEGACY_SLUG_PREFIXES = ["atelier-space-", "atelier-waiting-"] as const;
+/** Atelier's accent (the dark-theme terracotta, readable on light and dark Lock Screens). */
+const BRAND_ACCENT = "#EC8358";
+const DONE_COLOR = "#34C759";
+const SEVERITY_COLOR: Readonly<Record<LiveActivityUrgency, string>> = {
+  info: BRAND_ACCENT,
+  warning: "#FF9500",
+  critical: "#FF3B30",
+};
 const ANSWER_PAGE_SIZE = 20;
 const DECIDED_LIMIT = 5_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -110,11 +142,21 @@ export class PushWardService {
   #unsubscribeSidebar: (() => void) | null = null;
   #liveActivityTimer: ReturnType<typeof setTimeout> | null = null;
   #reminderTimer: ReturnType<typeof setTimeout> | null = null;
-  #workspaceActivityActive = false;
-  #waitingActivityActive = false;
-  #waitingFiredAt: number | null = null;
-  #lastWorkspaceKey: string | null = null;
-  #lastWaitingKey: string | null = null;
+  #liveActivityTick: ReturnType<typeof setTimeout> | null = null;
+  #work: LiveCard = idleCard();
+  #needs: LiveCard = idleCard();
+  #needsFiredAt: number | null = null;
+  #workRunningSince: number | null = null;
+  #workIdleSince: number | null = null;
+  #workStartedAt: number | null = null;
+  #workCount = 0;
+  readonly #workAgentIds = new Set<string>();
+  #quota: PushWardQuota | null = null;
+  #quotaKey: string | null = null;
+  #quotaReadAt = 0;
+  #reconciledKey: string | null = null;
+  #syncing = false;
+  #syncAgain = false;
   #lastKnownApiKey: string | null = null;
 
   readonly #agentListener = (event: AgentEvent) => {
@@ -261,16 +303,19 @@ export class PushWardService {
 
     if (!this.#options.store.isPushWardActiveFor("liveActivities")) {
       this.#clearLiveActivityTimer();
-      if (keyToEndWith && (this.#workspaceActivityActive || this.#waitingActivityActive)) {
+      if (keyToEndWith && this.#activeCards() > 0) {
         Effect.runFork(
           this.#endActiveLiveActivities(keyToEndWith).pipe(Effect.forkIn(this.#scope, { startImmediately: true })),
         );
       }
-      this.#workspaceActivityActive = false;
-      this.#waitingActivityActive = false;
-      this.#waitingFiredAt = null;
-      this.#lastWorkspaceKey = null;
-      this.#lastWaitingKey = null;
+      this.#work = idleCard();
+      this.#needs = idleCard();
+      this.#needsFiredAt = null;
+      this.#workRunningSince = null;
+      this.#workIdleSince = null;
+      this.#workStartedAt = null;
+      this.#workAgentIds.clear();
+      this.#reconciledKey = null;
     } else {
       this.#scheduleLiveActivitySync();
     }
@@ -576,7 +621,12 @@ export class PushWardService {
   }
 
   // -----------------------------------------------------------------------------------------------
-  // C) Enhanced Live Activities via PushWard
+  // C) Live Activities via PushWard
+  //
+  // At most two cards: "Working" (a board of the agents at work) and "Needs you" (an alert for the
+  // requests waiting on the owner). Every write to PushWard spends one of the account's monthly Live
+  // Activity updates (250 on the free plan), so updates follow an even monthly pace with a small
+  // burst, short runs never start a card, and cosmetic changes wait. Ends always go out.
   // -----------------------------------------------------------------------------------------------
 
   #scheduleLiveActivitySync(): void {
@@ -592,14 +642,54 @@ export class PushWardService {
   #clearLiveActivityTimer(): void {
     if (this.#liveActivityTimer) clearTimeout(this.#liveActivityTimer);
     this.#liveActivityTimer = null;
+    if (this.#liveActivityTick) clearTimeout(this.#liveActivityTick);
+    this.#liveActivityTick = null;
+  }
+
+  /** Looks again later while a card is up or about to start: start delays, ends, rising urgency, pacing. */
+  #scheduleLiveActivityTick(): void {
+    if (this.#liveActivityTick) return;
+    if (!this.#work.active && !this.#needs.active && this.#workRunningSince === null) return;
+    this.#liveActivityTick = setTimeout(() => {
+      this.#liveActivityTick = null;
+      this.#scheduleLiveActivitySync();
+    }, LIVE_ACTIVITY_TICK_MS);
+    this.#liveActivityTick.unref?.();
   }
 
   #syncLiveActivities = Effect.fn("PushWardService.syncLiveActivities")(function* (this: PushWardService) {
     if (!this.#running || !this.#options.store.isPushWardActiveFor("liveActivities")) return;
     const apiKey = this.#options.store.getPushWardApiKey();
     if (!apiKey) return;
+    if (this.#syncing) {
+      this.#syncAgain = true;
+      return;
+    }
+    this.#syncing = true;
+    yield* this.#syncLiveActivitiesOnce(apiKey).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          this.#syncing = false;
+          if (this.#syncAgain) {
+            this.#syncAgain = false;
+            this.#scheduleLiveActivitySync();
+          }
+          this.#scheduleLiveActivityTick();
+        }),
+      ),
+    );
+  });
 
+  #syncLiveActivitiesOnce = Effect.fn("PushWardService.syncLiveActivitiesOnce")(function* (
+    this: PushWardService,
+    apiKey: string,
+  ) {
     const hostId = this.#hostId();
+    const shortId = shortSlugId(hostId);
+    yield* this.#reconcileLiveActivities(apiKey, shortId);
+    yield* this.#refreshQuota(apiKey);
+
+    const now = this.#now();
     const summary = buildHostLiveActivitySpaceSummary({
       serverId: hostId,
       snapshot: this.#options.agents.getRuntimeSnapshot(),
@@ -609,101 +699,212 @@ export class PushWardService {
       channels: this.#options.channels?.(),
       preferredSpaceId: this.#options.preferredSpaceId?.() ?? null,
     });
+    const translate = this.#translate();
+    const quiet = this.#options.ownerAway !== undefined && this.#options.ownerAway.quietNow() !== null;
+    yield* this.#syncNeedsCard(apiKey, hostId, shortId, summary, now, quiet, translate);
+    yield* this.#syncWorkCard(apiKey, shortId, summary, now, quiet, translate);
+  });
 
-    const shortId = shortSlugId(hostId);
-    const serverName = this.#serverName();
-    const workspaceSpec: PushWardActivitySpec = {
-      slug: `atelier-space-${shortId}`,
-      name: `${serverName} · Agents`,
-      priority: 7,
-      stale_ttl: 300,
-      ended_ttl: 60,
-      dismissal_ttl: 600,
-    };
-    const waitingSpec: PushWardActivitySpec = {
-      slug: `atelier-waiting-${shortId}`,
-      name: `${serverName} · Needs you`,
-      priority: 9,
-      stale_ttl: 600,
-      ended_ttl: 60,
-      dismissal_ttl: 300,
-    };
-
-    // 1. Workspace board activity
-    if (summary.totalRunningCount > 0 || summary.waitingCount > 0) {
-      const content = buildWorkspaceBoardContent(hostId, summary);
-      const patch: PushWardActivityPatch = { state: "ongoing", content };
-      const serialized = JSON.stringify(patch);
-      if (serialized !== this.#lastWorkspaceKey) {
-        const ok = yield* this.#ensureAndPatchActivity(apiKey, workspaceSpec, patch);
-        if (ok) {
-          this.#workspaceActivityActive = true;
-          this.#lastWorkspaceKey = serialized;
-        }
+  #syncNeedsCard = Effect.fn("PushWardService.syncNeedsCard")(function* (
+    this: PushWardService,
+    apiKey: string,
+    hostId: string,
+    shortId: string,
+    summary: LiveActivitySpaceSummary,
+    now: number,
+    quiet: boolean,
+    translate: AppTranslate,
+  ) {
+    const card = this.#needs;
+    const slug = `${NEEDS_SLUG_PREFIX}${shortId}`;
+    if (summary.waitingCount === 0) {
+      this.#needsFiredAt = null;
+      if (!card.active) return;
+      const done = buildNeedsDoneContent(hostId, translate, card.firedAt ?? now);
+      if (yield* this.#patchActivityOnly(apiKey, slug, { state: "ended", content: done })) {
+        this.#spent();
+        this.#needs = idleCard();
       }
-    } else if (this.#workspaceActivityActive) {
-      const endPatch: PushWardActivityPatch = { state: "ended" };
-      const ok = yield* this.#patchActivityOnly(apiKey, workspaceSpec.slug, endPatch);
-      if (ok) {
-        this.#workspaceActivityActive = false;
-        this.#lastWorkspaceKey = null;
-      }
+      return;
     }
-
-    // 2. Permissions / Waiting alert activity
-    if (summary.waitingCount > 0) {
-      this.#waitingFiredAt ??= this.#now();
-      const content = buildWaitingAlertContent(hostId, summary, this.#waitingFiredAt);
-      const quiet = this.#options.ownerAway?.quietNow() !== null && this.#options.ownerAway !== undefined;
+    this.#needsFiredAt ??= now;
+    const firedAt = summary.oldestWaitingAt ?? this.#needsFiredAt;
+    const urgency = liveActivityWaitingUrgency(summary, now);
+    const content = buildNeedsContent(hostId, summary, urgency, firedAt, translate);
+    const key = JSON.stringify(content);
+    if (!card.active) {
+      if (!this.#canSpend(now, 1 + this.#activeCards())) return;
       const anyOwnerOnly = summary.waitingAgents.some((agent) => agent.ownerOnly);
       const patch: PushWardActivityPatch = {
         state: "ongoing",
-        ...(!this.#waitingActivityActive && !quiet ? { sound: anyOwnerOnly ? "alert" : "chime" } : {}),
+        ...(quiet ? {} : { sound: anyOwnerOnly ? "alert" : "chime" }),
         content,
       };
-      const serialized = JSON.stringify(content);
-      if (serialized !== this.#lastWaitingKey) {
-        const ok = yield* this.#ensureAndPatchActivity(apiKey, waitingSpec, patch);
-        if (ok) {
-          this.#waitingActivityActive = true;
-          this.#lastWaitingKey = serialized;
-        }
+      if (yield* this.#ensureAndPatchActivity(apiKey, needsSpec(slug, translate), patch)) {
+        this.#spent();
+        this.#needs = { active: true, key, lastWriteAt: now, firedAt };
       }
-    } else if (this.#waitingActivityActive) {
-      const endPatch: PushWardActivityPatch = { state: "ended" };
-      const ok = yield* this.#patchActivityOnly(apiKey, waitingSpec.slug, endPatch);
-      if (ok) {
-        this.#waitingActivityActive = false;
-        this.#waitingFiredAt = null;
-        this.#lastWaitingKey = null;
+      return;
+    }
+    if (key === card.key || now - card.lastWriteAt < NEEDS_UPDATE_MS) return;
+    if (!this.#canSpend(now, this.#activeCards())) return;
+    if (yield* this.#ensureAndPatchActivity(apiKey, needsSpec(slug, translate), { state: "ongoing", content })) {
+      this.#spent();
+      this.#needs = { active: true, key, lastWriteAt: now, firedAt };
+    }
+  });
+
+  #syncWorkCard = Effect.fn("PushWardService.syncWorkCard")(function* (
+    this: PushWardService,
+    apiKey: string,
+    shortId: string,
+    summary: LiveActivitySpaceSummary,
+    now: number,
+    quiet: boolean,
+    translate: AppTranslate,
+  ) {
+    const card = this.#work;
+    const slug = `${WORK_SLUG_PREFIX}${shortId}`;
+    if (summary.totalRunningCount === 0) {
+      this.#workRunningSince = null;
+      if (!card.active) {
+        this.#workAgentIds.clear();
+        this.#workStartedAt = null;
+        return;
+      }
+      this.#workIdleSince ??= now;
+      if (now - this.#workIdleSince < WORK_END_AFTER_MS) return;
+      const startedAt = this.#workStartedAt ?? this.#workIdleSince;
+      const done = buildWorkDoneContent(this.#workAgentIds.size, this.#workIdleSince - startedAt, translate);
+      if (yield* this.#patchActivityOnly(apiKey, slug, { state: "ended", content: done })) {
+        this.#spent();
+        this.#work = idleCard();
+        this.#workIdleSince = null;
+        this.#workStartedAt = null;
+        this.#workAgentIds.clear();
+      }
+      return;
+    }
+    this.#workIdleSince = null;
+    this.#workRunningSince ??= now;
+    for (const agent of summary.allRunningAgents) this.#workAgentIds.add(agent.agentId);
+    const content = buildWorkContent(summary, translate);
+    const key = JSON.stringify(content);
+    if (!card.active) {
+      // Short runs never start a card, and a night of routines does not light up the Lock Screen.
+      if (now - this.#workRunningSince < WORK_START_AFTER_MS || quiet) return;
+      if (!this.#canSpend(now, 1 + this.#activeCards() + WORK_HEADROOM)) return;
+      if (yield* this.#ensureAndPatchActivity(apiKey, workSpec(slug, translate), { state: "ongoing", content })) {
+        this.#spent();
+        this.#workStartedAt ??= this.#workRunningSince;
+        this.#work = { active: true, key, lastWriteAt: now, firedAt: null };
+        this.#workCount = summary.totalRunningCount;
+      }
+      return;
+    }
+    if (key === card.key) return;
+    const wait = summary.totalRunningCount !== this.#workCount ? WORK_COUNT_UPDATE_MS : WORK_DETAIL_UPDATE_MS;
+    if (now - card.lastWriteAt < wait || !this.#canSpend(now, this.#activeCards() + WORK_HEADROOM)) return;
+    if (yield* this.#ensureAndPatchActivity(apiKey, workSpec(slug, translate), { state: "ongoing", content })) {
+      this.#spent();
+      this.#workStartedAt ??= now;
+      this.#work = { active: true, key, lastWriteAt: now, firedAt: null };
+      this.#workCount = summary.totalRunningCount;
+    }
+  });
+
+  /**
+   * Once per key, finds the cards a previous run left on the phone: ours are taken over (and ended
+   * if nothing is happening), and the old per-space and per-permission cards are ended.
+   */
+  #reconcileLiveActivities = Effect.fn("PushWardService.reconcileLiveActivities")(function* (
+    this: PushWardService,
+    apiKey: string,
+    shortId: string,
+  ) {
+    if (this.#reconciledKey === apiKey) return;
+    const ongoing = yield* this.#options.client.listOngoingActivities(apiKey).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          this.#options.logger?.warn("PushWard Live Activity list failed:", toLogValue(error.message));
+          return null;
+        }),
+      ),
+    );
+    if (ongoing === null) return;
+    this.#reconciledKey = apiKey;
+    for (const activity of ongoing) {
+      if (activity.slug === `${WORK_SLUG_PREFIX}${shortId}`) {
+        this.#work = { active: true, key: null, lastWriteAt: 0, firedAt: null };
+        this.#workStartedAt ??= this.#now();
+      } else if (activity.slug === `${NEEDS_SLUG_PREFIX}${shortId}`) {
+        this.#needs = { active: true, key: null, lastWriteAt: 0, firedAt: null };
+      } else if (LEGACY_SLUG_PREFIXES.some((prefix) => activity.slug === `${prefix}${shortId}`)) {
+        if (yield* this.#patchActivityOnly(apiKey, activity.slug, { state: "ended", dismissal_ttl: 0 })) this.#spent();
       }
     }
   });
+
+  /** Reads the monthly update allowance every 15 minutes; free-plan pacing when PushWard does not say. */
+  #refreshQuota = Effect.fn("PushWardService.refreshQuota")(function* (this: PushWardService, apiKey: string) {
+    const now = this.#now();
+    const fresh = this.#quota !== null && this.#quotaKey === apiKey && now - this.#quotaReadAt < QUOTA_REFRESH_MS;
+    if (fresh && this.#quota !== null && now < this.#quota.resetsAt) return;
+    this.#quotaReadAt = now;
+    this.#quotaKey = apiKey;
+    const quota = yield* this.#options.client.readQuota(apiKey).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (quota) {
+      this.#quota = quota;
+    } else if (this.#quota === null || now >= this.#quota.resetsAt) {
+      this.#quota = { used: 0, limit: FREE_UPDATE_LIMIT, resetsAt: nextMonthStartUtc(now) };
+    }
+  });
+
+  /**
+   * True when spending one more update keeps the month on pace: the updates used so far, plus this
+   * one and `reserve` more (the ends still owed), stay under an even share of the monthly allowance
+   * for the time gone, plus a small burst.
+   */
+  #canSpend(now: number, reserve: number): boolean {
+    const quota = this.#quota;
+    if (!quota) return true;
+    const periodEnd = quota.resetsAt;
+    const periodStart = monthBeforeUtc(periodEnd);
+    const elapsed = Math.min(1, Math.max(0, (now - periodStart) / Math.max(1, periodEnd - periodStart)));
+    const allowed = Math.min(quota.limit, quota.limit * elapsed + QUOTA_BURST);
+    return quota.used + 1 + reserve <= allowed;
+  }
+
+  #spent(): void {
+    if (this.#quota) this.#quota.used += 1;
+  }
+
+  #activeCards(): number {
+    return Number(this.#work.active) + Number(this.#needs.active);
+  }
 
   #endActiveLiveActivities = Effect.fn("PushWardService.endActiveLiveActivities")(function* (
     this: PushWardService,
     apiKey: string,
   ) {
     const shortId = shortSlugId(this.#hostId());
-    if (this.#workspaceActivityActive) {
-      yield* this.#patchActivityOnly(apiKey, `atelier-space-${shortId}`, { state: "ended" });
+    if (this.#work.active) {
+      yield* this.#patchActivityOnly(apiKey, `${WORK_SLUG_PREFIX}${shortId}`, { state: "ended", dismissal_ttl: 0 });
     }
-    if (this.#waitingActivityActive) {
-      yield* this.#patchActivityOnly(apiKey, `atelier-waiting-${shortId}`, { state: "ended" });
+    if (this.#needs.active) {
+      yield* this.#patchActivityOnly(apiKey, `${NEEDS_SLUG_PREFIX}${shortId}`, { state: "ended", dismissal_ttl: 0 });
     }
   });
 
+  /** Patches a card, creating it first only when PushWard answers 404 (a create spends an update too). */
   #ensureAndPatchActivity = Effect.fn("PushWardService.ensureAndPatchActivity")(function* (
     this: PushWardService,
     apiKey: string,
     spec: PushWardActivitySpec,
     patch: PushWardActivityPatch,
   ): Effect.fn.Return<boolean> {
-    return yield* Effect.gen({ self: this }, function* () {
-      yield* this.#options.client.ensureActivity(apiKey, spec);
-      yield* this.#options.client.patchActivity(apiKey, spec.slug, patch, spec);
-      return true;
-    }).pipe(
+    return yield* this.#options.client.patchActivity(apiKey, spec.slug, patch, spec).pipe(
+      Effect.as(true),
       Effect.catch((error) =>
         Effect.sync(() => {
           this.#options.logger?.warn("PushWard Live Activity update failed:", toLogValue(error.message));
@@ -723,6 +924,8 @@ export class PushWardService {
       Effect.as(true),
       Effect.catch((error) =>
         Effect.sync(() => {
+          // The card is already gone on PushWard's side: nothing is left on the phone to end.
+          if (error.status === 404) return true;
           this.#options.logger?.warn("PushWard Live Activity end failed:", toLogValue(error.message));
           return false;
         }),
@@ -793,90 +996,210 @@ function classifyAgentEvent(event: AgentEvent): {
   };
 }
 
-function buildWorkspaceBoardContent(hostId: string, summary: LiveActivitySpaceSummary): PushWardBoardContent {
-  const displayRunning = summary.spaceRunningCount > 0 ? summary.spaceRunningAgents : summary.allRunningAgents;
-  const firstRunning = displayRunning[0];
-  const runningValue = summary.spaceRunningCount > 0 ? summary.spaceRunningCount : summary.totalRunningCount;
-  const activeNames = formatCompactNameList(
-    displayRunning.map((agent) => agent.name),
-    2,
-  );
+interface LiveCard {
+  active: boolean;
+  /** The content last sent, to skip writes that change nothing. */
+  key: string | null;
+  lastWriteAt: number;
+  firedAt: number | null;
+}
+
+function idleCard(): LiveCard {
+  return { active: false, key: null, lastWriteAt: 0, firedAt: null };
+}
+
+function workSpec(slug: string, translate: AppTranslate): PushWardActivitySpec {
+  return {
+    slug,
+    name: translate("notification.liveActivity.work.name"),
+    priority: 6,
+    stale_ttl: 4 * 60 * 60,
+    ended_ttl: KEEP_ENDED_SECONDS,
+    dismissal_ttl: 120,
+  };
+}
+
+function needsSpec(slug: string, translate: AppTranslate): PushWardActivitySpec {
+  return {
+    slug,
+    name: translate("notification.liveActivity.needs.name"),
+    priority: 9,
+    stale_ttl: 8 * 60 * 60,
+    ended_ttl: KEEP_ENDED_SECONDS,
+    dismissal_ttl: 60,
+  };
+}
+
+/**
+ * The "Working" board: the agent count, then up to three agents at work, each tile tinted with the
+ * agent's color and opening its chat. The Dynamic Island shows the sparkles and the count.
+ */
+function buildWorkContent(summary: LiveActivitySpaceSummary, translate: AppTranslate): PushWardBoardContent {
+  const agents = summary.allRunningAgents;
+  const count = summary.totalRunningCount;
+  const spaceCount = new Set(agents.map((agent) => agent.spaceId)).size;
+  const state =
+    spaceCount <= 1
+      ? translate("notification.liveActivity.work.inSpace", { space: agents[0]?.spaceName ?? summary.latestSpaceName })
+      : translate("notification.liveActivity.work.inSpaces", { count: spaceCount });
   const tiles: PushWardBoardTile[] = [
     {
-      label: clip(summary.latestSpaceName, 24),
-      value: String(runningValue),
-      unit: "running",
-      icon: "cpu",
-      color: "#B4441F",
-    },
-    {
-      label: "Waiting",
-      value: String(summary.waitingCount),
-      icon: "checkmark.shield",
-      color: summary.waitingCount > 0 ? "#D97706" : "#2F7A47",
-    },
-    {
-      label: "Active",
-      value: clip(activeNames || "Idle", 16),
-      icon: "person.2",
+      label: translate("notification.liveActivity.work.agents"),
+      value: String(count),
+      icon: "bolt.fill",
+      color: BRAND_ACCENT,
+      url_action: { url: LIVE_ACTIVITY_LIST_URL },
     },
   ];
-  if (summary.waitingCount > 0) {
+  for (const agent of agents.slice(0, 3)) {
     tiles.push({
-      label: "Needs you",
-      value: clip(
-        formatCompactNameList(
-          summary.waitingAgents.map((agent) => agent.name),
-          2,
-        ),
-        16,
-      ),
-      color: "#D97706",
-    });
-  } else if (firstRunning) {
-    tiles.push({
-      label: clip(firstRunning.name, 20),
-      value: clip(firstRunning.task || "Working", 16),
+      label: clip(redactText(agent.task) || agent.spaceName, 32),
+      value: clip(agent.name, 16),
+      icon: "person.fill",
+      color: liveActivityHueColor(agent.avatarHue),
+      url_action: { url: agent.url },
     });
   }
+  const only = count === 1 ? agents[0] : undefined;
   return {
     template: "board",
-    accent_color: "#B4441F",
+    state: clip(state, 60),
+    subtitle: null,
     icon: "sparkles",
-    tap_action: {
-      url: summary.waitingCount > 0 ? liveActivityNeedsYouUrl(hostId) : (firstRunning?.url ?? LIVE_ACTIVITY_LIST_URL),
-    },
+    accent_color: BRAND_ACCENT,
+    compact_label: null,
+    compact_trailing_label: clip(String(count), 4),
+    compact_trailing_icon: null,
+    url_action: null,
+    tap_action: { url: only ? only.url : LIVE_ACTIVITY_LIST_URL },
     tiles,
   };
 }
 
-function buildWaitingAlertContent(
+/** The last frame of the "Working" board, left briefly on the Lock Screen: how many agents and how long. */
+function buildWorkDoneContent(agentCount: number, durationMs: number, translate: AppTranslate): PushWardBoardContent {
+  return {
+    template: "board",
+    state: translate("notification.liveActivity.work.done"),
+    subtitle: null,
+    icon: "checkmark.circle.fill",
+    accent_color: DONE_COLOR,
+    compact_label: null,
+    compact_trailing_label: null,
+    compact_trailing_icon: "checkmark",
+    url_action: null,
+    tap_action: { url: LIVE_ACTIVITY_LIST_URL },
+    tiles: [
+      {
+        label: translate("notification.liveActivity.work.agents"),
+        value: String(Math.max(1, agentCount)),
+        icon: "person.2.fill",
+        color: DONE_COLOR,
+      },
+      {
+        label: translate("notification.liveActivity.work.took"),
+        value: clip(formatDuration(durationMs, translate), 16),
+        icon: "clock.fill",
+        color: DONE_COLOR,
+      },
+    ],
+  };
+}
+
+/**
+ * The "Needs you" alert: the badge counts the requests, the main line is the most important one,
+ * the band and the Dynamic Island count the time since the oldest, and the color rises from the
+ * brand color to amber after 15 minutes and red after an hour (red at once for money or keys).
+ */
+function buildNeedsContent(
   hostId: string,
   summary: LiveActivitySpaceSummary,
+  urgency: LiveActivityUrgency,
   firedAt: number,
+  translate: AppTranslate,
 ): PushWardAlertContent {
-  const firstWaiting = summary.waitingAgents[0];
-  const anyOwnerOnly = summary.waitingAgents.some((agent) => agent.ownerOnly);
-  const names = formatCompactNameList(
-    summary.waitingAgents.map((agent) => agent.name),
+  const first = summary.waitingAgents[0];
+  const count = summary.waitingCount;
+  const title = first ? redactText(first.title || first.detail) : "";
+  const state = first
+    ? translate("notification.liveActivity.needs.item", { name: first.name, title })
+    : translate("notification.liveActivity.needs.pending", { count });
+  const others = formatCompactNameList(
+    summary.waitingAgents.slice(1).map((agent) => agent.name),
     3,
   );
-  const state = names ? `${summary.waitingCount} waiting: ${names}` : `${summary.waitingCount} waiting`;
-  const subtitle = firstWaiting
-    ? clip(firstWaiting.title || firstWaiting.detail || "Needs your response", 80)
-    : "Needs your response";
+  const detail = first ? redactText(first.detail) : "";
+  const subtitle =
+    count > 1
+      ? translate("notification.liveActivity.needs.more", { count: count - 1, names: others })
+      : detail && detail !== title
+        ? detail
+        : (first?.spaceName ?? "");
+  const needsYouUrl = liveActivityNeedsYouUrl(hostId);
   return {
     template: "alert",
-    severity: anyOwnerOnly ? "critical" : "warning",
-    state: clip(state, 80),
-    subtitle,
-    icon: "checkmark.shield.fill",
-    accent_color: "#D97706",
+    severity: urgency,
+    severity_label: clip(translate("notification.liveActivity.needs.pending", { count }), 40),
+    progress: 0,
+    state: clip(state, 90),
+    subtitle: subtitle ? clip(subtitle, 90) : null,
+    icon: needsIcon(first),
+    accent_color: SEVERITY_COLOR[urgency],
     fired_at: Math.floor(firedAt / 1000),
-    tap_action: {
-      url: firstWaiting?.url ?? liveActivityNeedsYouUrl(hostId),
+    compact_label: null,
+    compact_trailing_label: null,
+    compact_trailing_icon: null,
+    tap_action: { url: count === 1 && first ? first.url : needsYouUrl },
+    url_action: {
+      url: needsYouUrl,
+      title: translate("notification.liveActivity.needs.review"),
+      icon: "checkmark.circle",
     },
   };
+}
+
+function buildNeedsDoneContent(hostId: string, translate: AppTranslate, firedAt: number): PushWardAlertContent {
+  return {
+    template: "alert",
+    severity: "info",
+    severity_label: translate("notification.liveActivity.needs.doneBadge"),
+    progress: 1,
+    state: translate("notification.liveActivity.needs.done"),
+    subtitle: null,
+    icon: "checkmark.circle.fill",
+    accent_color: DONE_COLOR,
+    fired_at: Math.floor(firedAt / 1000),
+    compact_label: null,
+    compact_trailing_label: null,
+    compact_trailing_icon: "checkmark",
+    tap_action: { url: liveActivityNeedsYouUrl(hostId) },
+    url_action: null,
+  };
+}
+
+function needsIcon(first: LiveActivityWaitingAgent | undefined): string {
+  if (!first) return "bell.badge.fill";
+  if (first.ownerOnly) return "exclamationmark.shield.fill";
+  if (first.kind === "approval") return "checkmark.shield.fill";
+  if (first.kind === "takeover") return "hand.raised.fill";
+  if (first.kind === "decision") return "arrow.triangle.branch";
+  return "questionmark.bubble.fill";
+}
+
+function formatDuration(durationMs: number, translate: AppTranslate): string {
+  const minutes = Math.max(1, Math.round(durationMs / 60_000));
+  if (minutes < 60) return translate("notification.liveActivity.minutes", { count: minutes });
+  return translate("notification.liveActivity.hours", { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
+}
+
+function nextMonthStartUtc(now: number): number {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+}
+
+function monthBeforeUtc(at: number): number {
+  const date = new Date(at);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, date.getUTCDate(), date.getUTCHours());
 }
 
 function shortSlugId(hostId: string): string {

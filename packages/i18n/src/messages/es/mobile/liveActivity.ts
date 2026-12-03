@@ -54,4 +54,15 @@ export const messages = {
   "mobile.liveActivity.island.approvalCommand": "El comando necesita revisión",
   "mobile.liveActivity.island.approvalFileChange": "Los cambios de archivos necesitan revisión",
   "mobile.liveActivity.island.approvalPermissions": "Los permisos necesitan revisión",
+  "mobile.liveActivity.spaceRunning": {
+    one: "{count} trabajando en {space}",
+    other: "{count} trabajando en {space}",
+  },
+  "mobile.liveActivity.waitingPermissions": {
+    one: "{count} te necesita",
+    other: "{count} te necesitan",
+  },
+  "mobile.liveActivity.waitingInline": "{count} esperan: {names}",
+  "mobile.liveActivity.moreRunning": "+{count} más",
+  "mobile.liveActivity.reviewWaiting": "Revisar",
 } as const satisfies PartialTranslation<typeof source>;

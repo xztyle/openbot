@@ -46,32 +46,62 @@ export interface PushWardTapAction {
   url: string;
 }
 
+/** A button on the card: a title, an optional SF Symbol and the deep link it opens. */
+export interface PushWardButtonAction {
+  url: string;
+  title?: string;
+  icon?: string;
+}
+
 export interface PushWardBoardTile {
+  /** Caption, at most 32 characters. */
   label: string;
+  /** Primary value, at most 16 characters. */
   value: string;
+  /** At most 8 characters. */
   unit?: string;
   icon?: string;
   color?: string;
+  trend?: "up" | "down" | "flat";
+  /** Where a tap on this tile opens. */
+  url_action?: PushWardTapAction;
 }
 
-export interface PushWardBoardContent {
-  template: "board";
+/**
+ * Fields every template takes. Updates are JSON merge patches, so an optional field the card no
+ * longer shows is sent as `null` to clear the stored value.
+ */
+interface PushWardContentBase {
   accent_color: string;
   icon: string;
   tap_action: PushWardTapAction;
+  /** Short status beside the activity name. */
+  state?: string | null;
+  subtitle?: string | null;
+  /** Up to 4 characters in the Dynamic Island compact leading ear, in place of the icon. */
+  compact_label?: string | null;
+  /** Up to 4 characters in the Dynamic Island compact trailing ear. */
+  compact_trailing_label?: string | null;
+  /** SF Symbol in the Dynamic Island compact trailing ear. */
+  compact_trailing_icon?: string | null;
+  url_action?: PushWardButtonAction | null;
+}
+
+export interface PushWardBoardContent extends PushWardContentBase {
+  template: "board";
+  /** 1-4 tiles, replaced wholesale on every update. */
   tiles: PushWardBoardTile[];
 }
 
-export interface PushWardAlertContent {
+export interface PushWardAlertContent extends PushWardContentBase {
   template: "alert";
   severity: "info" | "warning" | "critical";
-  state: string;
-  subtitle: string;
-  icon: string;
-  accent_color: string;
-  /** Unix timestamp in seconds. */
+  /** Shown in place of the Info/Warning/Critical badge, at most 40 characters. */
+  severity_label?: string | null;
+  /** 0 while firing, 1 once resolved. */
+  progress: number;
+  /** Unix timestamp in seconds; the card counts the time since it. */
   fired_at: number;
-  tap_action: PushWardTapAction;
 }
 
 export type PushWardActivityContent = PushWardBoardContent | PushWardAlertContent;
@@ -80,6 +110,22 @@ export interface PushWardActivityPatch {
   state: "ongoing" | "ended";
   sound?: string;
   content?: PushWardActivityContent;
+  /** Seconds the ended card stays on the Lock Screen (0-14400). */
+  dismissal_ttl?: number;
+}
+
+/** One activity as `GET /activities` lists it. */
+export interface PushWardActivityState {
+  slug: string;
+  state: "ongoing" | "ended" | "preempted";
+}
+
+/** The account's monthly Live Activity update allowance (`GET /auth/me`). */
+export interface PushWardQuota {
+  used: number;
+  limit: number;
+  /** Epoch milliseconds when the allowance resets. */
+  resetsAt: number;
 }
 
 export class PushWardClientError extends Schema.TaggedError<PushWardClientError>()("PushWardClientError", {
@@ -191,6 +237,36 @@ export class PushWardClient {
     );
   }).bind(this);
 
+  /** Lists the account's ongoing Live Activities (`GET /activities?state=ongoing`). Reads cost no updates. */
+  readonly listOngoingActivities = Effect.fn("PushWardClient.listOngoingActivities")(function* (
+    this: PushWardClient,
+    apiKey: string,
+  ): Effect.fn.Return<PushWardActivityState[], PushWardClientError> {
+    const body = yield* this.#request(apiKey, "GET", "/activities?state=ongoing&limit=100", "application/json", null);
+    if (!isDynamicRecord(body) || !Array.isArray(body.items)) return [];
+    const activities: PushWardActivityState[] = [];
+    for (const item of body.items) {
+      if (!isDynamicRecord(item) || typeof item.slug !== "string") continue;
+      const state = item.state === "ongoing" || item.state === "preempted" ? item.state : "ended";
+      activities.push({ slug: item.slug, state });
+    }
+    return activities;
+  }).bind(this);
+
+  /** Reads the monthly Live Activity update allowance (`GET /auth/me`). Null when PushWard does not say. */
+  readonly readQuota = Effect.fn("PushWardClient.readQuota")(function* (
+    this: PushWardClient,
+    apiKey: string,
+  ): Effect.fn.Return<PushWardQuota | null, PushWardClientError> {
+    const body = yield* this.#request(apiKey, "GET", "/auth/me", "application/json", null);
+    if (!isDynamicRecord(body)) return null;
+    const used = body.live_activity_updates_used;
+    const limit = body.live_activity_updates_limit;
+    const resetsAt = typeof body.quota_resets_at === "string" ? Date.parse(body.quota_resets_at) : Number.NaN;
+    if (!isNumber(used) || !isNumber(limit) || limit <= 0 || !Number.isFinite(resetsAt)) return null;
+    return { used, limit, resetsAt };
+  }).bind(this);
+
   /** Sends a test alert to verify the PushWard Integration Key and returns a safe user-facing result. */
   readonly testConnection = Effect.fn("PushWardClient.testConnection")(function* (
     this: PushWardClient,
@@ -222,12 +298,12 @@ export class PushWardClient {
   readonly #request = Effect.fn("PushWardClient.request")(function* (
     this: PushWardClient,
     apiKey: string,
-    method: "POST" | "PATCH",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     contentType: "application/json" | "application/merge-patch+json",
     body: unknown,
     options: { acceptConflict?: boolean; bypassBackoff?: boolean } = {},
-  ): Effect.fn.Return<void, PushWardClientError> {
+  ): Effect.fn.Return<unknown, PushWardClientError> {
     const now = this.#now();
     if (!options.bypassBackoff && now < this.#backoffUntil) {
       const retryAfterMs = this.#backoffUntil - now;
@@ -249,7 +325,7 @@ export class PushWardClient {
             Accept: "application/json, application/problem+json",
             "User-Agent": USER_AGENT,
           },
-          body: JSON.stringify(body),
+          ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
           redirect: "error",
           signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
         }),
@@ -262,6 +338,12 @@ export class PushWardClient {
           cause,
         }),
     });
+    if (response.ok && method === "GET") {
+      return yield* Effect.tryPromise({
+        try: async (): Promise<unknown> => JSON.parse((await response.text()).slice(0, 262_144)),
+        catch: () => null,
+      }).pipe(Effect.catch(() => Effect.succeed(null)));
+    }
     if (response.ok || (options.acceptConflict && response.status === 409)) {
       yield* Effect.tryPromise({
         try: () => response.body?.cancel() ?? Promise.resolve(),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every test of one revision beside its build and deploy (OpenBot AGENTS.md, "Deploys and critical
-# flows"). build-vps.sh starts it in the background for every build; it never blocks or delays the
-# deploy, and it has no skip flag.
+# flows"). The coordinating session starts it after an hour with no message from the owner; it never
+# blocks a deploy.
 #
 # 1. A checkout of the revision with the shared node_modules, in its own worktree.
 # 2. The whole suite: `scripts/deploy-tests.ts` (critical flows first, then every standalone E2E script

@@ -19,6 +19,7 @@ import {
 import { hostEfficiencyCalls } from "@openbot/team-client/efficiency-port";
 import { answerTicket, ticketMessage } from "@openbot/team-client/ticket-answers";
 import { hostTrustCalls } from "@openbot/team-client/trust-port";
+import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
@@ -28,7 +29,7 @@ import {
   useApprovalRequests,
   useBrowserRequests,
 } from "@/features/workspace/components/use-live-workspace";
-import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
+import { markAgentDmOpened, useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useIsForkHost,
   useIsServerLive,
@@ -586,6 +587,9 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   );
 
   const rawQueue = useMemo(() => {
+    void spaces.data.agents;
+    void spaces.data.channels;
+    void spaces.placed;
     const spacesController = actions.spacesStore.controller(serverId);
     return buildDecisionQueue({
       attentionItems: attention,
@@ -637,6 +641,9 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     serverId,
     spaceNamesById,
     spaces.available,
+    spaces.data.agents,
+    spaces.data.channels,
+    spaces.placed,
     t,
   ]);
 
@@ -904,21 +911,30 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
           return;
         case "attention":
           if (item.channelId) {
-            actions.spacesStore.followConversation(serverId, { channelId: item.channelId });
-            openChannelChat(item.channelId, serverId);
+            const channelId = item.channelId;
+            openChannelChat(channelId, serverId);
+            requestAnimationFrame(() => {
+              actions.spacesStore.followConversation(serverId, { channelId });
+              actions.sidebarStore.reopenDm(serverId, channelId);
+            });
             return;
           }
           if (item.agentId) {
-            actions.spacesStore.followConversation(serverId, { agentId: item.agentId });
-            openAgentChat(item.agentId);
+            const agentId = item.agentId;
+            openAgentChat(agentId);
+            requestAnimationFrame(() => {
+              actions.spacesStore.followConversation(serverId, { agentId });
+              actions.sidebarStore.reopenDm(serverId, agentDmConversationId(agentId));
+              markAgentDmOpened(serverId, agentId);
+            });
           }
           return;
       }
     },
-    [actions.spacesStore, serverId],
+    [actions.sidebarStore, actions.spacesStore, serverId],
   );
 
-  const answered = Boolean(rawAttention !== undefined || polled.answered);
+  const answered = forkHost ? polled.answered : rawAttention !== undefined;
 
   return useMemo(
     () => ({

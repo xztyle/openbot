@@ -1,10 +1,15 @@
+import { workspaceNotifyLevel } from "@openbot/contracts/ipc";
 import { NativeTabs } from "expo-router/native-tabs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useWorkspaceReadRevision } from "@/features/workspace/components/use-live-workspace";
-import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
+import {
+  useServerSidebar,
+  useServerSpaces,
+  useSpaceUnreadSummary,
+} from "@/features/workspace/components/use-workspace-spaces";
 import {
   useIsForkHost,
   useIsServerLive,
@@ -28,6 +33,7 @@ export default function WorkspaceTabsLayout() {
   const foreground = useAppForeground();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const spaces = useServerSpaces(activeServer.id);
+  const sidebar = useServerSidebar(activeServer.id);
   // Own the single shared foreground pollers for the active server so badges, NeedsYouEntry, and
   // owner-away active heartbeats stay live across all tabs without duplicating pollers on Today.
   useOwnerAway(activeServer.id);
@@ -77,9 +83,16 @@ export default function WorkspaceTabsLayout() {
   }, [activeServer.id, foreground, forkHost, live, online, readRevision, workspace]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
+  const mutedChannelIds = useMemo(() => new Set(sidebar.prefs.muted ?? []), [sidebar.prefs.muted]);
   const hasUnreadActivity = useMemo(
-    () => activityUnreadChannelIds.some((channelId) => membership.channelInCurrent(channelId)),
-    [activityUnreadChannelIds, membership],
+    () =>
+      activityUnreadChannelIds.some(
+        (channelId) =>
+          !mutedChannelIds.has(channelId) &&
+          workspaceNotifyLevel(sidebar.prefs, channelId) !== "nothing" &&
+          membership.channelInCurrent(channelId),
+      ),
+    [activityUnreadChannelIds, membership, mutedChannelIds, sidebar.prefs],
   );
 
   const needsYouCount = decisionQueue.all.length;
@@ -98,7 +111,7 @@ export default function WorkspaceTabsLayout() {
   const inboxBadge = currentUnread?.unread || (currentUnread?.mentions ?? 0) > 0 || hasUnreadActivity ? "•" : undefined;
 
   return (
-    <NativeTabs activityEnabled>
+    <NativeTabs>
       <NativeTabs.Trigger name="today">
         <NativeTabs.Trigger.Icon
           sf={{ default: "sun.max", selected: "sun.max.fill" }}

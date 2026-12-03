@@ -57,6 +57,7 @@ import { isDarkTheme } from "@/features/settings/model/appearance";
 import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -94,6 +95,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
   const workspace = useMobileWorkspaceReader();
+  const forkHost = useIsForkHost(serverId);
   const sheetStack = useNavigation().getParent();
   const { session } = useMobileSession();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
@@ -307,9 +309,16 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
         }
         return;
       }
-      const sameChannelBelow =
-        below?.name === CHANNEL_ROUTE && params && "channelId" in params && params.channelId === channelId;
-      if (sameChannelBelow) {
+      const sameChannelInStack = navState?.routes
+        .slice(0, navState.index)
+        .some(
+          (route) =>
+            route.name === CHANNEL_ROUTE &&
+            route.params &&
+            "channelId" in route.params &&
+            route.params.channelId === channelId,
+        );
+      if (sameChannelInStack) {
         sheetStack.dispatch(StackActions.popTo(CHANNEL_ROUTE, { channelId, serverId, messageId }, { merge: true }));
       } else {
         sheetStack.dispatch(StackActions.replace(CHANNEL_ROUTE, { channelId, serverId, messageId }));
@@ -1569,7 +1578,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               >
                 <Typography.Paragraph>{t("mobile.channel.form.routines")}</Typography.Paragraph>
               </SettingsRow>
-              {workspace().isForkHost(serverId) ? (
+              {forkHost ? (
                 <SettingsRow
                   disabled={busy}
                   onPress={() =>

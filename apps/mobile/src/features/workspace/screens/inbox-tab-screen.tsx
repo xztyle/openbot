@@ -1,5 +1,4 @@
 import {
-  type ChannelSummary,
   channelKind,
   type WorkspaceActivity,
   type WorkspaceActivityItem,
@@ -8,7 +7,13 @@ import {
   type WorkspaceSearchHit,
   type WorkspaceThreadActivity,
 } from "@openbot/contracts/ipc";
-import { activityGroupKey } from "@openbot/team-client/workspace-channel-model";
+import {
+  activityGroupKey,
+  type ChannelDirectory,
+  conversationName,
+  soleAgentOf,
+  workspacePersonName,
+} from "@openbot/team-client/workspace-channel-model";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
 import { useIsFocused, useLocalSearchParams } from "expo-router";
@@ -25,13 +30,21 @@ import Send from "lucide-react-native/icons/send";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import Trash2 from "lucide-react-native/icons/trash";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
+import {
+  createChannelReaderMatcher,
+  isChannelReader,
+  localUserReaderId,
+  resolveChannelReaderId,
+} from "@/features/channels/model/channel-reader";
 import { registerWorkspaceLinkBridge } from "@/features/links/model/incoming-links";
 import { AgentDecisionsSection } from "@/features/needs-you/components/agent-decisions-section";
+import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import {
@@ -68,20 +81,6 @@ const ACTIVITY_FILTERS: readonly ActivityFilter[] = ["all", "mention", "reply", 
 const LATER_FILTERS: readonly WorkspaceSavedState[] = ["saved", "done"];
 const DRAFTS_FILTERS: readonly DraftsFilter[] = ["drafts", "sent"];
 const EMPTY_FOLLOWED: Record<string, boolean> = {};
-
-function isChannelReader(
-  channel: { humanMemberIds?: readonly string[] },
-  readerMembershipId: string | undefined,
-): boolean {
-  const ids = channel.humanMemberIds ?? [];
-  return ids.length === 0 || Boolean(readerMembershipId && ids.includes(readerMembershipId));
-}
-
-function soleAgentOfChannel(channel: ChannelSummary, readerMembershipId: string | undefined): string | null {
-  if (channelKind(channel) === "channel") return null;
-  const otherHumans = (channel.humanMemberIds ?? []).filter((id) => id !== readerMembershipId);
-  return otherHumans.length === 0 && channel.members.length === 1 ? (channel.members[0]?.agentId ?? null) : null;
-}
 
 function isInboxSection(value: string | undefined): value is InboxSection {
   return (
@@ -234,15 +233,65 @@ export function InboxTabScreen() {
   const accentForeground = String(accentForegroundColorValue);
   const params = useLocalSearchParams<{ section?: string }>();
   const workspace = useMobileWorkspaceReader();
+  const { session } = useMobileSession();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
+  const agents = useMobileWorkspaceSelector((current) => current.agents);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const spaces = useServerSpaces(activeServer.id);
   const sidebar = useServerSidebar(activeServer.id);
   const channelsState = useChannels(activeServer.id);
+  const { activeMembers } = useServerMembers(activeServer.id);
   const unreadAgentIds = useUnreadAgentIds();
 
   const serverId = activeServer.id;
-  const readerMembershipId = activeServer.membershipId;
+  const readerId = resolveChannelReaderId(activeServer.membershipId, session?.user.id, activeServer.memberId);
+  const isReader = useMemo(
+    () => createChannelReaderMatcher(activeServer.membershipId, session?.user.id, activeServer.memberId),
+    [activeServer.memberId, activeServer.membershipId, session?.user.id],
+  );
+  const readerAuthorIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (readerId) ids.add(readerId);
+    if (activeServer.memberId) ids.add(activeServer.memberId);
+    if (activeServer.membershipId) ids.add(activeServer.membershipId);
+    const localId = localUserReaderId(session?.user.id);
+    if (localId) ids.add(localId);
+    return [...ids];
+  }, [activeServer.memberId, activeServer.membershipId, readerId, session?.user.id]);
+  const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
+  const directory = useMemo<ChannelDirectory>(() => {
+    const people = (activeMembers ?? []).map((member) => ({
+      id: member.membershipId,
+      name: workspacePersonName({ name: member.name, email: member.email }),
+      avatarUrl: member.avatarUrl ?? null,
+      role: member.role,
+    }));
+    const readerName =
+      workspacePersonName({ name: session?.user.name, email: session?.user.email }) ||
+      people.find((person) => isReader(person.id))?.name ||
+      "";
+    return {
+      agents: serverAgents.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        avatarUrl: agent.avatarUrl ?? null,
+        avatarSeed: agent.avatarSeed,
+        avatarHue: agent.avatarHue,
+        sleepingSince: agent.sleepingSince ?? null,
+      })),
+      people,
+      isReader,
+      reader: { id: readerId, name: readerName, avatarUrl: session?.user.avatarUrl ?? null },
+    };
+  }, [
+    activeMembers,
+    isReader,
+    readerId,
+    serverAgents,
+    session?.user.avatarUrl,
+    session?.user.email,
+    session?.user.name,
+  ]);
   const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
   const readRevision = useWorkspaceReadRevision(serverId);
@@ -329,7 +378,10 @@ export function InboxTabScreen() {
   const agentsById = useMemo(() => new Map(activeAgents.map((agent) => [agent.id, agent])), [activeAgents]);
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
   const unreadAgentSet = useMemo(() => new Set(unreadAgentIds), [unreadAgentIds]);
-  const mutedSet = useMemo(() => new Set(sidebar.prefs.muted), [sidebar.prefs.muted]);
+  const mutedSet = useMemo(
+    () => new Set([...sidebar.prefs.muted, ...(sidebar.prefs.notifyNothing ?? [])]),
+    [sidebar.prefs.muted, sidebar.prefs.notifyNothing],
+  );
 
   const loadActivity = useCallback(async () => {
     if (!online || !forkHost) return;
@@ -387,7 +439,7 @@ export function InboxTabScreen() {
   }, [errorMessage, forkHost, laterFilter, online, serverId, t, workspace]);
 
   const loadSent = useCallback(async () => {
-    if (!online || !forkHost || !readerMembershipId) return;
+    if (!online || !forkHost || readerAuthorIds.length === 0) return;
     const seq = ++sentSeqRef.current;
     const targetSpaceId = currentSpaceId;
     setLoadingSent(true);
@@ -401,7 +453,7 @@ export function InboxTabScreen() {
         .channelsApi(serverId)
         .workspaceSearch({
           query: "",
-          authorIds: [readerMembershipId],
+          authorIds: readerAuthorIds,
           ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
           sort: "recent",
           limit: 30,
@@ -418,13 +470,13 @@ export function InboxTabScreen() {
     } finally {
       if (seq === sentSeqRef.current) setLoadingSent(false);
     }
-  }, [currentSpaceId, errorMessage, forkHost, online, readerMembershipId, serverId, t, workspace]);
+  }, [currentSpaceId, errorMessage, forkHost, online, readerAuthorIds, serverId, t, workspace]);
 
   const loadRemote = useCallback(async () => {
     if (!online || !forkHost) return;
-    const shouldLoadSent = section === "drafts" && draftsFilter === "sent" && Boolean(readerMembershipId);
+    const shouldLoadSent = section === "drafts" && draftsFilter === "sent" && readerAuthorIds.length > 0;
     await Promise.allSettled([loadActivity(), loadSaved(), ...(shouldLoadSent ? [loadSent()] : [])]);
-  }, [draftsFilter, forkHost, loadActivity, loadSaved, loadSent, online, readerMembershipId, section]);
+  }, [draftsFilter, forkHost, loadActivity, loadSaved, loadSent, online, readerAuthorIds.length, section]);
 
   // Only fetch activity/saved while Inbox is focused; do not refetch on space switches.
   useEffect(() => {
@@ -441,9 +493,9 @@ export function InboxTabScreen() {
 
   useEffect(() => {
     if (!isFocused || !online || !forkHost) return;
-    if (section !== "drafts" || draftsFilter !== "sent" || !readerMembershipId) return;
+    if (section !== "drafts" || draftsFilter !== "sent" || readerAuthorIds.length === 0) return;
     void loadSent();
-  }, [draftsFilter, forkHost, isFocused, loadSent, online, readerMembershipId, section]);
+  }, [draftsFilter, forkHost, isFocused, loadSent, online, readerAuthorIds.length, section]);
 
   const markChannelRead = useCallback(
     async (channelId: string) => {
@@ -634,10 +686,18 @@ export function InboxTabScreen() {
           !channel.archived &&
           channel.unreadCount > 0 &&
           !mutedSet.has(channel.id) &&
-          isChannelReader(channel, readerMembershipId) &&
+          isChannelReader(directory, activeServer.membershipId, session?.user.id, channel, activeServer.memberId) &&
           membership.channelInCurrent(channel.id),
       ),
-    [channelsState.channels, membership, mutedSet, readerMembershipId],
+    [
+      activeServer.memberId,
+      activeServer.membershipId,
+      channelsState.channels,
+      directory,
+      membership,
+      mutedSet,
+      session?.user.id,
+    ],
   );
 
   const unreadAgentsInSpace = useMemo(
@@ -797,9 +857,9 @@ export function InboxTabScreen() {
     (channelId: string): string | undefined => {
       const channel = channelsById.get(channelId);
       if (!channel) return undefined;
-      return channelKind(channel) === "channel" ? `#${channel.name}` : channel.name;
+      return channelKind(channel) === "channel" ? `#${channel.name}` : conversationName(directory, channel);
     },
-    [channelsById],
+    [channelsById, directory],
   );
 
   const entries = useMemo<InboxListEntry[]>(() => {
@@ -882,7 +942,7 @@ export function InboxTabScreen() {
         const actions: MenuAction[] = [{ id: "mark-read", title: t("workspace.unreads.markRead") }];
         return {
           id: `ch:${channel.id}`,
-          title: channelKind(channel) === "channel" ? `#${channel.name}` : channel.name,
+          title: channelKind(channel) === "channel" ? `#${channel.name}` : conversationName(directory, channel),
           badge: t("workspace.unreads.count", { count: channel.unreadCount }),
           preview: channel.lastMessage?.text ?? t("mobile.channel.list.noMessages"),
           timeLabel: formatUpdatedAt(channel.lastMessage?.at ?? channel.createdAt, format),
@@ -1144,14 +1204,16 @@ export function InboxTabScreen() {
     const dmChannels: InboxListEntry[] = [];
     for (const channel of channelsState.channels) {
       if (channel.archived || channelKind(channel) === "channel") continue;
-      if (!isChannelReader(channel, readerMembershipId)) continue;
+      if (!isChannelReader(directory, activeServer.membershipId, session?.user.id, channel, activeServer.memberId)) {
+        continue;
+      }
       if (!membership.channelInCurrent(channel.id)) continue;
-      const soleAgent = soleAgentOfChannel(channel, readerMembershipId);
+      const soleAgent = soleAgentOf(directory, channel);
       if (soleAgent && isOwner && !channel.lastMessage) continue;
       if (soleAgent) agentsWithChannel.add(soleAgent);
       const last = channel.lastMessage;
       const preview = last
-        ? last.author?.id === readerMembershipId
+        ? last.author?.id && isReader(last.author.id)
           ? t("workspace.dms.fromYou", { text: last.text })
           : last.authorName
             ? t("workspace.dms.fromName", { name: last.authorName, text: last.text })
@@ -1159,7 +1221,7 @@ export function InboxTabScreen() {
         : t("mobile.channel.list.noMessages");
       dmChannels.push({
         id: `dm:${channel.id}`,
-        title: channel.name,
+        title: conversationName(directory, channel),
         badge: channel.unreadCount > 0 ? t("workspace.unreads.count", { count: channel.unreadCount }) : undefined,
         preview,
         timeLabel: formatUpdatedAt(last?.at ?? channel.createdAt, format),
@@ -1203,6 +1265,8 @@ export function InboxTabScreen() {
     return [...agentDms, ...dmChannels];
   }, [
     activeAgents,
+    activeServer.memberId,
+    activeServer.membershipId,
     activeServer.role,
     activity?.items,
     activity?.threads,
@@ -1212,12 +1276,14 @@ export function InboxTabScreen() {
     channelDisplayName,
     channelsById,
     channelsState.channels,
+    directory,
     drafts,
     draftsFilter,
     followedOverrides,
     format,
     handleSetSavedState,
     handleToggleFollowThread,
+    isReader,
     laterFilter,
     loadActivity,
     markActivityItemReadOptimistic,
@@ -1225,11 +1291,11 @@ export function InboxTabScreen() {
     markThreadRead,
     markThreadReadOptimistic,
     membership,
-    readerMembershipId,
     savedItems,
     section,
     sentHits,
     serverId,
+    session?.user.id,
     t,
     unreadAgentSet,
     unreadAgentsInSpace,
@@ -1390,6 +1456,15 @@ export function InboxTabScreen() {
     [accent, muted],
   );
 
+  const sectionLoading =
+    loading ||
+    ((section === "activity" || section === "threads") &&
+      online &&
+      forkHost &&
+      isFocused &&
+      activity === null &&
+      !error);
+
   return (
     <View className="flex-1 bg-background">
       <SpaceHeaderBar />
@@ -1471,43 +1546,49 @@ export function InboxTabScreen() {
         }}
         renderItem={renderInboxItem}
         ListEmptyComponent={
-          <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
-            <View className="size-16 items-center justify-center rounded-3xl bg-control">
-              <Inbox size={28} color={muted} strokeWidth={1.6} />
+          sectionLoading ? (
+            <View className="flex-1 items-center justify-center px-8 py-16">
+              <ActivityIndicator size="small" color={muted} />
             </View>
-            {error ? (
-              <>
-                <Typography.Paragraph align="center" className="text-danger-text">
-                  {error}
-                </Typography.Paragraph>
-                <Button variant="secondary" onPress={() => void loadRemote()}>
-                  <Button.Label>{t("common.tryAgain")}</Button.Label>
-                </Button>
-              </>
-            ) : (
-              <View className="items-center gap-1.5">
-                <Typography.Heading type="h4" align="center">
-                  {emptyCopy().title}
-                </Typography.Heading>
-                <Typography.Paragraph align="center" className="text-text-secondary">
-                  {emptyCopy().body}
-                </Typography.Paragraph>
-                {section === "dms" ? (
-                  <View className="pt-2">
-                    <Button
-                      variant="secondary"
-                      onPress={() => {
-                        void haptics.impact("soft");
-                        pushGuarded({ pathname: "/new-message", params: { serverId } });
-                      }}
-                    >
-                      <Button.Label>{t("workspace.sidebar.newMessage")}</Button.Label>
-                    </Button>
-                  </View>
-                ) : null}
+          ) : (
+            <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
+              <View className="size-16 items-center justify-center rounded-3xl bg-control">
+                <Inbox size={28} color={muted} strokeWidth={1.6} />
               </View>
-            )}
-          </View>
+              {error ? (
+                <>
+                  <Typography.Paragraph align="center" className="text-danger-text">
+                    {error}
+                  </Typography.Paragraph>
+                  <Button variant="secondary" onPress={() => void loadRemote()}>
+                    <Button.Label>{t("common.tryAgain")}</Button.Label>
+                  </Button>
+                </>
+              ) : (
+                <View className="items-center gap-1.5">
+                  <Typography.Heading type="h4" align="center">
+                    {emptyCopy().title}
+                  </Typography.Heading>
+                  <Typography.Paragraph align="center" className="text-text-secondary">
+                    {emptyCopy().body}
+                  </Typography.Paragraph>
+                  {section === "dms" ? (
+                    <View className="pt-2">
+                      <Button
+                        variant="secondary"
+                        onPress={() => {
+                          void haptics.impact("soft");
+                          pushGuarded({ pathname: "/new-message", params: { serverId } });
+                        }}
+                      >
+                        <Button.Label>{t("workspace.sidebar.newMessage")}</Button.Label>
+                      </Button>
+                    </View>
+                  ) : null}
+                </View>
+              )}
+            </View>
+          )
         }
       />
     </View>

@@ -124,6 +124,19 @@ function sameWaitReasons(
   return true;
 }
 
+function sameChannelTypingEntries(left: readonly ChannelTypingEntry[], right: readonly ChannelTypingEntry[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (!a || !b || a.kind !== b.kind || a.id !== b.id || a.state !== b.state || a.threadRootId !== b.threadRootId) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface WaitReasonsCacheEntry {
   activities: MobileAgentActivities | undefined;
   attention: readonly AgentAttentionItem[] | undefined;
@@ -291,6 +304,17 @@ export class LiveWorkspaceStore {
     };
   };
 
+  #pruneWaitReasonsCache() {
+    if (this.#waitReasonsCache.size === 0) return;
+    const state = this.#state;
+    for (const serverId of this.#waitReasonsCache.keys()) {
+      const hasEscalations = Boolean(state.inputEscalationsByServer[serverId]?.length);
+      if (!state.activityByServer[serverId] && !state.attentionItems[serverId] && !hasEscalations) {
+        this.#waitReasonsCache.delete(serverId);
+      }
+    }
+  }
+
   /** Applies `change` to one field. An unchanged result notifies no subscriber. */
   update<Key extends keyof LiveWorkspaceState>(
     key: Key,
@@ -300,6 +324,9 @@ export class LiveWorkspaceStore {
     const next = change(current);
     if (next === current) return;
     this.#state = { ...this.#state, [key]: next };
+    if (key === "activityByServer" || key === "attentionItems" || key === "inputEscalationsByServer") {
+      this.#pruneWaitReasonsCache();
+    }
     for (const listener of this.#listeners) listener();
   }
 
@@ -311,23 +338,29 @@ export class LiveWorkspaceStore {
       clearTimeout(existingTimer);
       this.#typingTimers.delete(timerKey);
     }
-    const updatedAt = Date.now();
-    this.update("typingByChannel", (current) => ({
-      ...current,
-      [serverId]: {
-        ...current[serverId],
-        [channelId]: { entries, updatedAt },
-      },
-    }));
+    const existingRecord = this.#state.typingByChannel[serverId]?.[channelId];
+    const unchanged = existingRecord !== undefined && sameChannelTypingEntries(existingRecord.entries, entries);
+    if (!unchanged) {
+      const updatedAt = Date.now();
+      this.update("typingByChannel", (current) => ({
+        ...current,
+        [serverId]: {
+          ...current[serverId],
+          [channelId]: { entries, updatedAt },
+        },
+      }));
+    }
     const hasHumanTyping = entries.some((entry) => entry.kind === "member");
     if (hasHumanTyping) {
       const timer = setTimeout(() => {
+        if (this.#typingTimers.get(timerKey) !== timer) return;
         this.#typingTimers.delete(timerKey);
         this.update("typingByChannel", (current) => {
           const serverMap = current[serverId];
           const record = serverMap?.[channelId];
-          if (!record || record.updatedAt !== updatedAt) return current;
+          if (!record) return current;
           const remaining = record.entries.filter((entry) => entry.kind !== "member");
+          if (remaining.length === record.entries.length) return current;
           return {
             ...current,
             [serverId]: {
@@ -341,8 +374,9 @@ export class LiveWorkspaceStore {
     }
   }
 
-  /** Clears typing state and timers for one server, such as on disconnect or server removal. */
+  /** Clears typing state, timers, and cached wait reasons for one server, such as on disconnect or server removal. */
   clearServerTyping(serverId: string) {
+    this.#waitReasonsCache.delete(serverId);
     const prefix = `${serverId}\n`;
     for (const [key, timer] of this.#typingTimers) {
       if (!key.startsWith(prefix)) continue;

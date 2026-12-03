@@ -909,7 +909,6 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
           initialNumToRender={6}
           maxToRenderPerBatch={6}
           windowSize={5}
-          removeClippedSubviews
         />
       ) : canRenderPairsList ? (
         <FlatList
@@ -951,7 +950,6 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
           initialNumToRender={14}
           maxToRenderPerBatch={14}
           windowSize={7}
-          removeClippedSubviews
         />
       ) : (
         <ScrollView

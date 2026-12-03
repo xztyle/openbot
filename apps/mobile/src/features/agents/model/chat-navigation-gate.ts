@@ -2,11 +2,13 @@
 // Navigating during that window can lose the first tap when reopening the same chat,
 // so retain it until transitionEnd and route focus have both settled (in either order).
 const TRANSITION_SAFETY_MS = 500;
+const START_SAFETY_MS = 900;
+const PENDING_TTL_MS = 1_000;
 
 export function createChatNavigationGate() {
   let transitioning = false;
   let safetyTimer: ReturnType<typeof setTimeout> | null = null;
-  let pending: { navigate: () => void; isFocused: () => boolean } | null = null;
+  let pending: { navigate: () => void; isFocused: () => boolean; requestedAt: number } | null = null;
   // The home rows that open each chat. A chat opened from the search sheet goes through its row, so
   // the chat has the row's zoom source and zooms back into the row when it closes.
   const openers = new Map<string, () => void>();
@@ -18,19 +20,29 @@ export function createChatNavigationGate() {
     }
   }
 
+  function armSafetyTimer(delayMs: number) {
+    clearSafetyTimer();
+    safetyTimer = setTimeout(() => {
+      safetyTimer = null;
+      transitioning = false;
+      flush();
+    }, delayMs);
+  }
+
   function flush() {
-    if (transitioning || !pending?.isFocused()) return;
+    if (transitioning || !pending) return;
+    if (Date.now() - pending.requestedAt > PENDING_TTL_MS) {
+      pending = null;
+      return;
+    }
+    if (!pending.isFocused()) return;
     const { navigate } = pending;
     pending = null;
     // Mark transitioning synchronously so a rapid 2nd/3rd tap cannot dispatch another push
     // before native `transitionStart` arrives. A short safety timer clears the lock if the
     // navigation turns out to be a no-op.
     transitioning = true;
-    clearSafetyTimer();
-    safetyTimer = setTimeout(() => {
-      safetyTimer = null;
-      transitioning = false;
-    }, TRANSITION_SAFETY_MS);
+    armSafetyTimer(TRANSITION_SAFETY_MS);
     navigate();
   }
 
@@ -40,12 +52,12 @@ export function createChatNavigationGate() {
       // event. Tracking focus in a boolean initially set to false blocked every tap
       // on first load. Read isFocused() on each flush; focus events only retry a
       // pending tap when focus arrives after transitionEnd.
-      pending = { navigate, isFocused };
+      pending = { navigate, isFocused, requestedAt: Date.now() };
       flush();
     },
     start() {
-      clearSafetyTimer();
       transitioning = true;
+      armSafetyTimer(START_SAFETY_MS);
     },
     finish() {
       clearSafetyTimer();

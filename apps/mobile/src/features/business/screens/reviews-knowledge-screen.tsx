@@ -49,10 +49,12 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  type ScrollViewProps,
   View,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useCSSVariable, useUniwind } from "uniwind";
+import { useCSSVariable, useUniwind, withUniwind } from "uniwind";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
@@ -72,6 +74,20 @@ import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { type MobileText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+
+const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
+
+function renderKeyboardAwareScroll(props: ScrollViewProps) {
+  return (
+    <KeyboardAwareScrollView
+      {...props}
+      bottomOffset={24}
+      disableScrollOnKeyboardHide
+      mode="insets"
+      automaticallyAdjustKeyboardInsets={false}
+    />
+  );
+}
 
 export type ReviewsKnowledgeTab = "reviews" | "playbooks" | "learned" | "learning" | "knowledge";
 type KnowledgeSubTab = "decisions" | "memory";
@@ -1964,6 +1980,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               </View>
             )
           }
+          renderScrollComponent={renderKeyboardAwareScroll}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           refreshControl={
@@ -1973,11 +1990,11 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           initialNumToRender={8}
           maxToRenderPerBatch={8}
           windowSize={5}
-          removeClippedSubviews
         />
       ) : (
-        <ScrollView
+        <StyledKeyboardAwareScrollView
           className="flex-1"
+          bottomOffset={24}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           refreshControl={
@@ -2027,7 +2044,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               {tab === "knowledge" ? renderKnowledgeTab() : null}
             </>
           )}
-        </ScrollView>
+        </StyledKeyboardAwareScrollView>
       )}
 
       {/* Playbook View / Edit / Create Modal */}

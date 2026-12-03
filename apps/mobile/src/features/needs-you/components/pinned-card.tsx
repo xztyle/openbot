@@ -15,6 +15,16 @@ import { useText } from "@/shared/lib/text";
 /** How long the card says "you asked" on its own, before the host's list reports `ownerAsked`. */
 const ASKED_LOCAL_MS = 60_000;
 
+function safeWebUrl(href: string | null | undefined): string | null {
+  if (!href) return null;
+  try {
+    const parsed = new URL(href);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A pinned card: a Motion ticket that waits on the owner, pinned above the agent's chat and listed in
  * Needs you. It says in plain words what the agent asks and what each answer does, and answers in
@@ -95,8 +105,11 @@ export const PinnedCard = memo(function PinnedCard({
       setNote("");
       setReplying(false);
       setReply("");
-      if (!commented) setFailure(t("mobile.workspace.needsYou.answerFailed"));
-      void haptics.notification("success");
+      if (!commented) {
+        setFailure(t("mobile.workspace.needsYou.answerFailed"));
+      } else {
+        void haptics.notification("success");
+      }
     } catch (error) {
       void haptics.notification("error");
       setFailure(errorMessage(error, t("mobile.workspace.needsYou.answerFailed")));
@@ -156,6 +169,7 @@ export const PinnedCard = memo(function PinnedCard({
 
   const secondary = answers.secondary;
   const asked = Boolean(item.ownerAsked || askedAt !== null);
+  const ticketUrl = safeWebUrl(item.url);
   return (
     <View
       className="gap-2.5 rounded-[26px] bg-control/60 px-4 py-3"
@@ -336,15 +350,14 @@ export const PinnedCard = memo(function PinnedCard({
           <Button variant="ghost" size="sm" isDisabled={busy || !canAnswer} onPress={() => void dismiss()}>
             <Button.Label>{t("workspace.today.dismiss")}</Button.Label>
           </Button>
-          {item.url ? (
+          {ticketUrl ? (
             <Button
               variant="tertiary"
               size="sm"
               isDisabled={busy}
               onPress={() => {
                 void haptics.selection();
-                const url = item.url;
-                if (url) void Linking.openURL(url).catch(() => undefined);
+                void Linking.openURL(ticketUrl).catch(() => undefined);
               }}
             >
               <ExternalLink color={String(foreground)} size={14} strokeWidth={2} />

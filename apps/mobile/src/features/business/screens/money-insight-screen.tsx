@@ -974,7 +974,6 @@ export function MoneyInsightScreen() {
           initialNumToRender={16}
           maxToRenderPerBatch={16}
           windowSize={7}
-          removeClippedSubviews
           ListHeaderComponent={
             <View className="gap-5 pb-4">
               {topChrome}

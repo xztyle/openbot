@@ -54,6 +54,7 @@ import { ConnectionStatus } from "@/features/workspace/components/connection-sta
 import { useBrowserRequests } from "@/features/workspace/components/use-live-workspace";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import {
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -245,7 +246,7 @@ function resolveFirstUnreadDivider(
 }
 
 /** The longest wait for the open transition, for a chat that opens without one. */
-const OPEN_TRANSITION_DEADLINE_MS = isIOS ? 320 : 700;
+const OPEN_TRANSITION_DEADLINE_MS = isIOS ? 180 : 500;
 
 /**
  * Whether the full message list renders. While a chat pushes onto the stack, the list stages only
@@ -327,6 +328,7 @@ export function ChatView({
 }: ChatViewProps) {
   const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
+  const forkHost = useIsForkHost(target.serverId);
   const browserViewAvailable = useMobileWorkspaceSelector(
     (current) => current.browserViewSupport(target.serverId).view,
   );
@@ -1219,7 +1221,7 @@ export function ChatView({
     [canReply, onOpenThread, handleOpenThreadMessage, replyToMessage],
   );
   const stableOnOpenThread = onOpenThread ? handleOpenThreadMessage : undefined;
-  const canSaveSecretToVault = serverOnline && workspace().isForkHost(target.serverId);
+  const canSaveSecretToVault = serverOnline && forkHost;
   const latestSend = useRef(sendMessage);
   latestSend.current = sendMessage;
   const send = useCallback((value: string) => latestSend.current(value), []);

@@ -4,26 +4,38 @@ import { type StyleProp, StyleSheet, View, type ViewStyle } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useCSSVariable } from "uniwind";
 
-// Smooth cubic falloff with a deeper opaque plateau so floating headers and ticket chips stay
-// readable over scrolled message text without stacking expensive BlurView compositor passes.
-const FADE_STOPS = [
+// Smooth cubic falloff that reaches zero before the view edge, avoiding a clipping seam
+// without stacking multiple MaskedView + BlurView compositor passes.
+const SHEET_FADE_STOPS = [
   { offset: 0, opacity: 1 },
-  { offset: 0.42, opacity: 0.96 },
-  { offset: 0.65, opacity: 0.72 },
-  { offset: 0.82, opacity: 0.3 },
-  { offset: 0.93, opacity: 0.06 },
-  { offset: 0.99, opacity: 0 },
+  { offset: 0.24, opacity: 0.85 },
+  { offset: 0.48, opacity: 0.5 },
+  { offset: 0.7, opacity: 0.19 },
+  { offset: 0.88, opacity: 0.028 },
+  { offset: 0.96, opacity: 0 },
+] as const;
+
+// Solid opaque upper plateau for floating chat headers and ticket chips over scrolled messages.
+const OPAQUE_TOP_FADE_STOPS = [
+  { offset: 0, opacity: 1 },
+  { offset: 0.62, opacity: 1 },
+  { offset: 0.78, opacity: 0.92 },
+  { offset: 0.9, opacity: 0.35 },
+  { offset: 1, opacity: 0 },
 ] as const;
 
 export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
   style,
   edge = "top",
   surface = "sheet",
+  opaqueTop = false,
 }: {
   style: StyleProp<ViewStyle>;
   edge?: "top" | "bottom";
   /** The color of the edge fade: a sheet, or the canvas of a full screen. */
   surface?: "canvas" | "sheet";
+  /** Keeps the upper band solid opaque so floating headers stay readable over scrolled content. */
+  opaqueTop?: boolean;
 }) {
   const gradientId = `sheet-edge-${useId().replaceAll(":", "")}`;
   const background = useThemeColor("background");
@@ -32,6 +44,7 @@ export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
     surface === "sheet" && typeof sheetBackground === "string" && sheetBackground.length > 0
       ? sheetBackground
       : background;
+  const stops = opaqueTop ? OPAQUE_TOP_FADE_STOPS : SHEET_FADE_STOPS;
 
   return (
     <View
@@ -49,7 +62,7 @@ export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
             y1={edge === "top" ? "0%" : "100%"}
             y2={edge === "top" ? "100%" : "0%"}
           >
-            {FADE_STOPS.map(({ offset, opacity }) => (
+            {stops.map(({ offset, opacity }) => (
               <Stop key={offset} offset={offset} stopColor={stopColor} stopOpacity={opacity} />
             ))}
           </LinearGradient>

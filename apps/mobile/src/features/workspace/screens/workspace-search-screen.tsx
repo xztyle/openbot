@@ -23,7 +23,6 @@ import {
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
 import { useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Hash from "lucide-react-native/icons/hash";
@@ -31,13 +30,14 @@ import Lock from "lucide-react-native/icons/lock";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import User from "lucide-react-native/icons/user";
 import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, ScrollView, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { createChannelReaderMatcher, resolveChannelReaderId } from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow } from "@/features/settings/components/settings-content";
 import { isDarkTheme } from "@/features/settings/model/appearance";
@@ -51,12 +51,11 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
-import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
 import { openAgentChat, openChannelChat, openChannelThread } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
-import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
@@ -304,8 +303,6 @@ export function WorkspaceSearchScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
-  const headerHeight = useContext(HeaderHeightContext) ?? 0;
-  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string; query?: string; q?: string }>();
   const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const iconColor = String(foreground);
@@ -326,7 +323,16 @@ export function WorkspaceSearchScreen() {
   const channelsState = useChannels(serverId);
   const { activeMembers } = useServerMembers(serverId);
 
-  const [query, setQuery] = useState(params.query ?? params.q ?? "");
+  const paramQuery = params.query ?? params.q;
+  const [query, setQuery] = useState(paramQuery ?? "");
+  const prevParamQueryRef = useRef(paramQuery);
+  useEffect(() => {
+    if (paramQuery === prevParamQueryRef.current) return;
+    prevParamQueryRef.current = paramQuery;
+    if (paramQuery !== undefined) {
+      setQuery(paramQuery);
+    }
+  }, [paramQuery]);
   const [tab, setTab] = useState<SearchTab>("messages");
   const [everywhere, setEverywhere] = useState(false);
   const [sort, setSort] = useState<WorkspaceSearchSort>("relevance");
@@ -340,8 +346,9 @@ export function WorkspaceSearchScreen() {
   const requestSeq = useRef(0);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
-  const readerId = server?.membershipId ?? null;
+  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id, server?.memberId);
   const directory = useMemo<ChannelDirectory>(() => {
+    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id, server?.memberId);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -350,7 +357,7 @@ export function WorkspaceSearchScreen() {
     }));
     const readerName =
       workspacePersonName({ name: session?.user.name, email: session?.user.email }) ||
-      people.find((person) => person.id === readerId)?.name ||
+      people.find((person) => isReader(person.id))?.name ||
       "";
     return {
       agents: serverAgents.map((agent) => ({
@@ -362,10 +369,20 @@ export function WorkspaceSearchScreen() {
         sleepingSince: agent.sleepingSince ?? null,
       })),
       people,
-      isReader: (id) => Boolean(readerId && id === readerId),
+      isReader,
       reader: { id: readerId, name: readerName, avatarUrl: session?.user.avatarUrl ?? null },
     };
-  }, [activeMembers, readerId, serverAgents, session?.user.avatarUrl, session?.user.email, session?.user.name]);
+  }, [
+    activeMembers,
+    readerId,
+    server?.memberId,
+    server?.membershipId,
+    serverAgents,
+    session?.user.avatarUrl,
+    session?.user.email,
+    session?.user.id,
+    session?.user.name,
+  ]);
 
   const openChannels = useMemo(
     () => channelsState.channels.filter((channel) => !channel.archived),
@@ -646,7 +663,9 @@ export function WorkspaceSearchScreen() {
   const listItems = useMemo<SearchListItem[]>(() => {
     if (!hasQuery) return [];
     if (tab === "messages") {
-      if (resolved.unknown.length > 0 || resolved.invalid.length > 0 || resolved.noTerms || loading) return [];
+      if (!online || resolved.unknown.length > 0 || resolved.invalid.length > 0 || resolved.noTerms || loading) {
+        return [];
+      }
       return hits.map((hit) => {
         const channel = allChannelsById.get(hit.channelId);
         const channelTitle = channel
@@ -691,6 +710,7 @@ export function WorkspaceSearchScreen() {
     loading,
     matchedChannels,
     matchedPeople,
+    online,
     resolved.invalid.length,
     resolved.noTerms,
     resolved.unknown.length,
@@ -784,17 +804,23 @@ export function WorkspaceSearchScreen() {
         autoCapitalize="none"
         autoCorrect={false}
         trailing={
-          hasQuery ? (
+          <View
+            pointerEvents={hasQuery ? "auto" : "none"}
+            accessibilityElementsHidden={!hasQuery}
+            importantForAccessibility={hasQuery ? "yes" : "no-hide-descendants"}
+            style={{ opacity: hasQuery ? 1 : 0 }}
+          >
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("mobile.search.clear")}
+              disabled={!hasQuery}
               hitSlop={8}
               onPress={() => setQuery("")}
               className="pr-3"
             >
               <X size={16} color={mutedColor} strokeWidth={2.2} />
             </Pressable>
-          ) : undefined
+          </View>
         }
       />
 
@@ -882,7 +908,20 @@ export function WorkspaceSearchScreen() {
           onPressAction={({ nativeEvent }) => {
             void haptics.selection();
             const val = nativeEvent.event.slice(7);
-            setQuery((prev) => withSearchModifier(prev, "during", val === "__any__" ? null : val));
+            setQuery((prev) => {
+              if (val === "__any__") {
+                return withSearchModifier(
+                  withSearchModifier(
+                    withSearchModifier(withSearchModifier(prev, "during", null), "on", null),
+                    "before",
+                    null,
+                  ),
+                  "after",
+                  null,
+                );
+              }
+              return withSearchModifier(prev, "during", val);
+            });
           }}
         >
           <View
@@ -993,7 +1032,14 @@ export function WorkspaceSearchScreen() {
       </Typography.Paragraph>
     </View>
   ) : tab === "messages" ? (
-    resolved.unknown.length > 0 || resolved.invalid.length > 0 ? (
+    !online ? (
+      <View className="gap-1 px-2">
+        <Typography.Paragraph weight="semibold">{t("mobile.workspace.status.offline")}</Typography.Paragraph>
+        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+          {t("mobile.browser.status.offline")}
+        </Typography.Paragraph>
+      </View>
+    ) : resolved.unknown.length > 0 || resolved.invalid.length > 0 ? (
       <View className="gap-1 px-2">
         <Typography.Paragraph weight="semibold">{t("workspace.search.unknownTitle")}</Typography.Paragraph>
         <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
@@ -1036,32 +1082,15 @@ export function WorkspaceSearchScreen() {
     ) : null;
 
   return (
-    <View className="flex-1 bg-sheet">
-      <FlatList
-        data={listItems}
-        keyExtractor={(item) => item.key}
-        renderItem={renderSearchItem}
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
-        contentInsetAdjustmentBehavior="automatic"
-        alwaysBounceVertical={false}
-        overScrollMode="auto"
-        nestedScrollEnabled={isAndroid}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        windowSize={7}
-        ListHeaderComponent={listHeader}
-        ListEmptyComponent={listEmpty ?? undefined}
-        ListFooterComponent={listFooter ?? undefined}
-      />
-
-      {isIOS && headerShown ? (
-        <SheetScrollEdgeEffect
-          surface="sheet"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
-        />
-      ) : null}
-    </View>
+    <SheetFlatList
+      data={listItems}
+      keyExtractor={(item) => item.key}
+      renderItem={renderSearchItem}
+      contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
+      windowSize={7}
+      ListHeaderComponent={listHeader}
+      ListEmptyComponent={listEmpty ?? undefined}
+      ListFooterComponent={listFooter ?? undefined}
+    />
   );
 }

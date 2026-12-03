@@ -44,6 +44,38 @@ import { useText } from "@/shared/lib/text";
 /** How long a notification tap waits for the channel list of its server before it opens the agent chat. */
 const NOTIFICATION_CHANNEL_WAIT_MS = 8_000;
 
+/** Routes presented as `formSheet` modals in the `(app)` stack. */
+const FORM_SHEET_ROUTES = new Set([
+  "space-switcher",
+  "browser-tabs/[agentId]",
+  "browser-help",
+  "channel-info/[channelId]",
+  "channel-actions/[channelId]",
+  "add-channel",
+  "add-agent",
+  "agent-info/[agentId]",
+  "install-agent",
+  "marketplace-listing",
+  "section-form",
+  "new-task",
+  "add-server",
+  "hosted-server",
+  "needs-you",
+  "hidden-chats",
+  "deleted-chats",
+  "server-settings",
+  "server-motion-events",
+  "owner-away-settings",
+  "share",
+  "plan-limits",
+  "queued-messages",
+  "settings",
+  "browse-channels",
+  "new-message",
+  "workspace-search",
+  "jump-to",
+]);
+
 function readNotificationField(
   target: NotificationTarget,
   key: "channelId" | "messageId" | "requestId" | "kind",
@@ -105,11 +137,13 @@ function AuthenticatedStack() {
   const onChatList = useRef(false);
   onChatList.current = segments.at(-1) === "connected" || segments.some((segment) => segment === "(tabs)");
   const stackDepthRef = useRef(1);
+  const topIsModalRef = useRef(false);
   useEffect(
     () =>
       registerAppNavigationBridge({
         isAtTabs: () => onChatList.current,
         stackDepth: () => (onChatList.current ? 1 : Math.max(2, stackDepthRef.current)),
+        isTopModal: () => topIsModalRef.current,
         activeTargetKey: () => activeTargetKeyRef.current,
         afterReturnToTabs: (navigate) => navigationGate.request(navigate, () => onChatList.current),
         closeDrawer,
@@ -198,7 +232,7 @@ function AuthenticatedStack() {
     (targetServerId: string | null, channelId: string, rootId: string | null, messageId: string | null) => {
       whenUnlocked(() => {
         closeDrawer();
-        if (!rootId && !messageId && openChat.current === channelId) return;
+        if (!rootId && !messageId && activeTargetKeyRef.current === `channel:${channelId}`) return;
         if (router.canDismiss()) router.dismissAll();
         const ws = workspace();
         const resolvedServerId = focusServer(targetServerId);
@@ -338,11 +372,14 @@ function AuthenticatedStack() {
   return (
     <ChatNavigationGateContext value={navigationGate}>
       <Stack
-        activityEnabled={1}
         screenListeners={({ route, navigation }) => {
           const syncDepth = () => {
             const state = navigation.getState();
-            if (state?.routes) stackDepthRef.current = state.routes.length;
+            if (!state?.routes) return;
+            const activeIndex = state.index ?? state.routes.length - 1;
+            stackDepthRef.current = activeIndex + 1;
+            const activeRoute = state.routes[activeIndex];
+            topIsModalRef.current = Boolean(activeRoute && FORM_SHEET_ROUTES.has(activeRoute.name));
           };
           return route.name === "(tabs)" || route.name === "connected"
             ? {
@@ -392,7 +429,6 @@ function AuthenticatedStack() {
         <Stack.Screen name="connected" options={{ animation: "fade", gestureEnabled: false, title: "" }} />
         <Stack.Screen
           name="space-switcher"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -407,6 +443,7 @@ function AuthenticatedStack() {
           dangerouslySingular={singularParam("agentId")}
           options={{
             animation: pushAnimation,
+            animationTypeForReplace: "push",
             contentStyle: { backgroundColor: background },
             fullScreenGestureEnabled: true,
             gestureEnabled: true,
@@ -419,6 +456,7 @@ function AuthenticatedStack() {
           // A task is a chat of its own, so it opens as the agent's chat does.
           options={{
             animation: pushAnimation,
+            animationTypeForReplace: "push",
             contentStyle: { backgroundColor: background },
             fullScreenGestureEnabled: true,
             gestureEnabled: true,
@@ -453,7 +491,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browser-tabs/[agentId]"
-          dangerouslySingular={singularParam("agentId")}
           // No header: the address bar is the sheet's first row, and the page shows above it.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -466,7 +503,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browser-help"
-          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -482,6 +518,7 @@ function AuthenticatedStack() {
           dangerouslySingular={singularParam("channelId")}
           options={{
             animation: pushAnimation,
+            animationTypeForReplace: "push",
             contentStyle: { backgroundColor: background },
             fullScreenGestureEnabled: true,
             gestureEnabled: true,
@@ -501,7 +538,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="channel-info/[channelId]"
-          dangerouslySingular={singularParam("channelId")}
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -513,7 +549,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="channel-actions/[channelId]"
-          dangerouslySingular={singularParam("channelId")}
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -526,7 +561,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="add-channel"
-          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -539,7 +573,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="add-agent"
-          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -552,7 +585,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="agent-info/[agentId]"
-          dangerouslySingular={singularParam("agentId")}
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -564,7 +596,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="install-agent"
-          dangerouslySingular
           // The header comes from the stack in `install-agent/_layout.tsx`: Android draws no header on
           // a formSheet route, so Close and Add agent would not show there.
           options={{
@@ -581,7 +612,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="marketplace-listing"
-          dangerouslySingular
           // The header comes from the stack in `marketplace-listing/_layout.tsx`: Android draws no header
           // on a formSheet route, so Close would not show there.
           options={{
@@ -598,7 +628,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="section-form"
-          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           // Android: autoFocus focuses the name field while the sheet opens, and Android does not show
           // the keyboard then. Focusing the field again after the opening shows it.
@@ -626,7 +655,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="new-task"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -638,7 +666,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="add-server"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -650,7 +677,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="hosted-server"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -662,7 +688,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="needs-you"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -674,7 +699,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="hidden-chats"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -686,7 +710,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="deleted-chats"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -698,7 +721,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="server-settings"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -710,7 +732,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="server-motion-events"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -722,7 +743,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="owner-away-settings"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -763,7 +783,6 @@ function AuthenticatedStack() {
         <Stack.Screen name="server-marketplace/index" dangerouslySingular options={largeTitlePage} />
         <Stack.Screen
           name="share"
-          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -776,7 +795,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="plan-limits"
-          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -789,7 +807,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="queued-messages"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -801,7 +818,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="settings"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -813,7 +829,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browse-channels"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -825,7 +840,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="new-message"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -837,7 +851,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="workspace-search"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -850,7 +863,6 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="jump-to"
-          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -866,6 +878,7 @@ function AuthenticatedStack() {
           dangerouslySingular
           options={{
             animation: pushAnimation,
+            animationTypeForReplace: "push",
             fullScreenGestureEnabled: true,
             gestureEnabled: true,
             headerShown: false,

@@ -25,6 +25,7 @@ import LayoutDashboard from "lucide-react-native/icons/layout-dashboard";
 import Square from "lucide-react-native/icons/square";
 import Sunrise from "lucide-react-native/icons/sunrise";
 import Target from "lucide-react-native/icons/target";
+import WifiOff from "lucide-react-native/icons/wifi-off";
 import X from "lucide-react-native/icons/x";
 import Zap from "lucide-react-native/icons/zap";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -63,6 +64,7 @@ import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { agentSpaceFromSnapshot, createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { TodayDecisionCard } from "@/features/today/components/today-decision-card";
 import { TicketChip } from "@/features/workspace/components/ticket-chip";
+import { useAgentActivity } from "@/features/workspace/components/use-agent-activity";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -72,7 +74,7 @@ import {
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
-import { showsOnline } from "@/features/workspace/model/server-status";
+import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import { openAgentChat, openBusinessScreen, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
@@ -539,9 +541,7 @@ export function TodayTabScreen() {
             );
           } finally {
             openingArtifactRef.current = false;
-            if (mountedRef.current) {
-              setOpeningArtifactId((current) => (current === artifact.id ? null : current));
-            }
+            setOpeningArtifactId((current) => (current === artifact.id ? null : current));
           }
           return;
         }
@@ -579,12 +579,14 @@ export function TodayTabScreen() {
       ? Math.round(((weekUsd - previousWeekUsd) / previousWeekUsd) * 100)
       : null;
 
-  // A count of 0 or $0.00 is a fact only once the host has answered; until then show quiet skeletons.
-  const waitingPending = !live || (forkHost && !queue.answered);
-  const workingPending = !live || (forkHost && !fleetUnsupported && fleet === null);
-  const costPending = !live || (forkHost && !fleetUnsupported && fleet === null);
-  const waitingUnknown = waitingPending && queue.here.length === 0;
-  const workingUnknown = workingPending && workingAgents.length === 0;
+  // A count of 0 or $0.00 is a fact only once the host has answered; until then show quiet skeletons
+  // while connecting, or a calm offline state when the server is disconnected.
+  const disconnected = !online && !activeServer.initialConnectionPending;
+  const waitingPending = !disconnected && (!live || (forkHost && !queue.answered));
+  const workingPending = !disconnected && (!live || (forkHost && !fleetUnsupported && fleet === null));
+  const costPending = !disconnected && (!live || (forkHost && !fleetUnsupported && fleet === null));
+  const waitingUnknown = (waitingPending || disconnected) && queue.here.length === 0;
+  const workingUnknown = (workingPending || disconnected) && workingAgents.length === 0;
   const showSpendCard = (forkHost && !fleetUnsupported) || todayCostUsd !== undefined || weekUsd !== undefined;
 
   const briefingSentAt = insight?.briefing.lastSentAt ? Date.parse(insight.briefing.lastSentAt) : Number.NaN;
@@ -664,6 +666,28 @@ export function TodayTabScreen() {
             {queue.here.length === 0 ? (
               waitingPending ? (
                 <TodayPlaceholder label={t("workspace.today.checking")} />
+              ) : disconnected ? (
+                <View className="items-center gap-3 rounded-grouped bg-grouped px-6 py-8">
+                  <WifiOff size={24} color={mutedColor} strokeWidth={1.8} />
+                  <View className="items-center gap-1">
+                    <Typography.Paragraph weight="semibold" align="center" style={typeScale.body}>
+                      {serverStatusLabel(activeServer, t)}
+                    </Typography.Paragraph>
+                    <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
+                      {t("mobile.browser.status.offline")}
+                    </Typography.Paragraph>
+                  </View>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => {
+                      void haptics.impact("soft");
+                      void actions.refreshServer(serverId).catch(() => undefined);
+                    }}
+                  >
+                    <Button.Label>{t("common.tryAgain")}</Button.Label>
+                  </Button>
+                </View>
               ) : (
                 <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
                   <CheckCircle2 size={28} color={successColor} strokeWidth={1.8} />
@@ -704,7 +728,7 @@ export function TodayTabScreen() {
           </View>
 
           {/* Working now */}
-          {forkHost || !live ? (
+          {forkHost || (!live && !disconnected) ? (
             <View className="gap-3">
               <View className="flex-row items-center justify-between gap-2 px-1">
                 <View className="flex-row items-center gap-2">
@@ -736,6 +760,12 @@ export function TodayTabScreen() {
               {workingAgents.length === 0 ? (
                 workingPending ? (
                   <TodayPlaceholder label={t("workspace.today.checking")} />
+                ) : disconnected ? (
+                  <View className="rounded-grouped bg-grouped px-4 py-4">
+                    <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                      {t("mobile.browser.status.offline")}
+                    </Typography.Paragraph>
+                  </View>
                 ) : (
                   <View className="rounded-grouped bg-grouped px-4 py-4">
                     <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
@@ -749,8 +779,7 @@ export function TodayTabScreen() {
                     const agent = agentsById.get(entry.agentId);
                     const status = entry.status;
                     if (status.kind !== "working") return null;
-                    const liveTurnId = liveState.get().activityByServer[serverId]?.[entry.agentId]?.turnId ?? null;
-                    const canStop = Boolean((status.channelId && status.taskId) || liveTurnId);
+                    const hasTaskStop = Boolean(status.channelId && status.taskId);
                     const workerSpaceId = spaces.available ? agentSpaceFromSnapshot(spaces, entry.agentId) : null;
                     const workerSpaceName = workerSpaceId ? spaceNamesById.get(workerSpaceId) : undefined;
                     const workerChannelName = status.channelId ? channelsById.get(status.channelId) : undefined;
@@ -766,12 +795,14 @@ export function TodayTabScreen() {
                     return (
                       <TodayWorkerRow
                         key={entry.agentId}
+                        serverId={serverId}
                         entry={entry}
                         agent={agent}
                         what={status.what}
                         where={workerWhere}
                         elapsed={elapsed}
-                        canStop={canStop && online}
+                        online={online}
+                        hasTaskStop={hasTaskStop}
                         stopping={stoppingIds.has(entry.agentId)}
                         onStop={() => void stopWorker(entry)}
                         onOpen={() => {
@@ -849,6 +880,10 @@ export function TodayTabScreen() {
                         </Typography.Paragraph>
                         {costPending ? (
                           <TodayFigurePlaceholder label={t("workspace.today.checking")} />
+                        ) : disconnected && todayCostUsd === undefined ? (
+                          <Typography.Paragraph className="text-muted" style={typeScale.body}>
+                            {t("mobile.workspace.status.offline")}
+                          </Typography.Paragraph>
                         ) : (
                           <Typography.Heading type="h4">{format.currencyUsd(todayCostUsd ?? 0)}</Typography.Heading>
                         )}
@@ -1112,28 +1147,34 @@ function TodayImageViewer({
 }
 
 function TodayWorkerRow({
+  serverId,
   entry,
   agent,
   what,
   where,
   elapsed,
-  canStop,
+  online,
+  hasTaskStop,
   stopping,
   onStop,
   onOpen,
 }: {
+  serverId: string;
   entry: WorkspaceFleetAgent;
   agent: MobileAgent | undefined;
   what: string;
   where: string | undefined;
   elapsed: string | undefined;
-  canStop: boolean;
+  online: boolean;
+  hasTaskStop: boolean;
   stopping: boolean;
   onStop: () => void;
   onOpen: () => void;
 }) {
   const { t, format } = useText();
   const foreground = String(useThemeColor("foreground"));
+  const activity = useAgentActivity(entry.agentId, serverId);
+  const canStop = online && (hasTaskStop || Boolean(activity?.turnId));
   const agentName = agent?.name ?? t("mobile.workspace.needsYou.unknownAgent");
 
   return (

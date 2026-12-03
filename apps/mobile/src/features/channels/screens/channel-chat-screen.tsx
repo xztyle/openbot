@@ -47,8 +47,8 @@ import {
 } from "@/features/workspace/components/use-live-workspace";
 import {
   type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgentActivity, MobileAgentWaitReason } from "@/features/workspace/model/agent-activity";
@@ -188,7 +188,6 @@ function ChannelChat({
   const isFocused = useIsFocused();
   const { session } = useMobileSession();
   const leaveChat = useLeaveChat();
-  const readWorkspace = useMobileWorkspaceReader();
   const { channelsApi } = useMobileWorkspaceActions();
   const serverAgentsRef = useRef<MobileAgent[]>([]);
   const serverAgents = useMobileWorkspaceSelector((current) => {
@@ -254,7 +253,7 @@ function ChannelChat({
   const online = server?.state === "online";
   const isAdmin = canAdministerServer(server?.role);
   const archived = Boolean(channel?.archived);
-  const forkHost = readWorkspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
 
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
   const members = useMemo(

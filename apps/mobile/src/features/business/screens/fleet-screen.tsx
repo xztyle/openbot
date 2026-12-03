@@ -28,13 +28,22 @@ import Settings from "lucide-react-native/icons/settings";
 import Square from "lucide-react-native/icons/square";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import {
   type AgentPickerItem,
-  AgentPickerModal,
+  AgentPickerListContent,
   AgentPickerTrigger,
 } from "@/features/business/components/agent-picker-modal";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -1133,7 +1142,6 @@ export function FleetScreen() {
         initialNumToRender={12}
         maxToRenderPerBatch={12}
         windowSize={7}
-        removeClippedSubviews
       />
 
       {/* "Why is this slow?" Modal */}
@@ -1142,175 +1150,198 @@ export function FleetScreen() {
         animationType="slide"
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
+          if (!isIOS && slowPickerOpen) {
+            setSlowPickerOpen(false);
+            return;
+          }
           setSlowPickerOpen(false);
           setSlowModalOpen(false);
         }}
       >
-        <View className="flex-1 bg-sheet" style={{ paddingTop: isIOS ? 0 : insets.top }}>
+        <KeyboardAvoidingView
+          behavior={isIOS ? "padding" : undefined}
+          className="flex-1 bg-sheet"
+          style={{ paddingTop: isIOS ? 0 : insets.top }}
+        >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={() => {
-                setSlowPickerOpen(false);
-                setSlowModalOpen(false);
-              }}
-            >
-              <Button.Label>{t("common.close")}</Button.Label>
-            </Button>
-            <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
-              {t("insight.slow.title")}
-            </Typography.Paragraph>
-            <Button
-              variant="ghost"
-              size="sm"
-              isIconOnly
-              accessibilityLabel={t("common.retry")}
-              isDisabled={!slowAgentId || slowLoading}
-              onPress={() => {
-                if (slowAgentId) void loadWhySlow(slowAgentId);
-              }}
-            >
-              <RefreshCw size={16} color={fgColor} strokeWidth={2} />
-            </Button>
-          </View>
-
-          <ScrollView
-            className="flex-1"
-            contentContainerClassName="gap-4 px-4 py-4"
-            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-          >
-            {/* Compact selected-agent trigger opening searchable AgentPickerModal */}
-            {rows.length > 1 ? (
-              <AgentPickerTrigger
-                selectedAgent={selectedSlowPickerItem}
-                serverId={serverId}
-                fallbackLabel={t("workflow.agent.choose")}
-                onPress={() => setSlowPickerOpen(true)}
-              />
-            ) : null}
-
-            {/* Plain-language rate limit / guardrail pause / model fallback banners */}
-            {selectedSlowRow?.entry?.status.kind === "waiting" &&
-            selectedSlowRow.entry.status.reason === "usage-limit" ? (
-              <View
-                className="flex-row items-start gap-2.5 rounded-grouped border border-warning bg-grouped p-3.5"
-                style={{ borderCurve: "continuous" }}
-              >
-                <TriangleAlert size={16} color={warning} strokeWidth={2} />
-                <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.small}>
-                  {selectedSlowRow.entry.status.resetsAt
-                    ? t("workspace.agent.usageLimitUntil", {
-                        time: format.date(selectedSlowRow.entry.status.resetsAt, { timeStyle: "short" }),
-                      })
-                    : t("workspace.agent.usageLimit")}
+            {slowPickerOpen ? (
+              <>
+                <Button variant="ghost" size="sm" onPress={() => setSlowPickerOpen(false)}>
+                  <Button.Label>{t("common.back")}</Button.Label>
+                </Button>
+                <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+                  {t("workflow.agent.choose")}
                 </Typography.Paragraph>
-              </View>
-            ) : null}
-
-            {slowPauses.map((pause) => {
-              const untilMs = pause.until ? Date.parse(pause.until) : Number.NaN;
-              const untilText =
-                pause.until === null
-                  ? t("trust.guardrails.untilOwner")
-                  : Number.isFinite(untilMs)
-                    ? t("trust.guardrails.until", {
-                        time: format.date(untilMs, { weekday: "short", hour: "numeric", minute: "2-digit" }),
-                      })
-                    : null;
-              return (
-                <View
-                  key={`${pause.scope}:${pause.id}`}
-                  className="flex-row items-start gap-2.5 rounded-grouped border border-warning bg-grouped p-3.5"
-                  style={{ borderCurve: "continuous" }}
+                <View className="w-16" />
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => {
+                    setSlowPickerOpen(false);
+                    setSlowModalOpen(false);
+                  }}
                 >
-                  <CirclePause size={16} color={warning} strokeWidth={2} />
-                  <View className="min-w-0 flex-1 gap-0.5">
-                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                      {t("trust.guardrails.paused")}
-                    </Typography.Paragraph>
-                    <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                      {[pause.detail, untilText].filter(Boolean).join(" · ")}
-                    </Typography.Paragraph>
-                  </View>
-                </View>
-              );
-            })}
-
-            {slowFailover ? (
-              <View className="flex-row items-start gap-2.5 rounded-grouped bg-grouped p-3.5">
-                <ArrowRight size={16} color={muted} strokeWidth={2} />
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                    {t("trust.guardrails.failovers")}
-                  </Typography.Paragraph>
-                  <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                    {t("trust.guardrails.failoverRow", {
-                      from: shortModelName(slowFailover.from.model),
-                      to: shortModelName(slowFailover.to.model),
-                    })}
-                  </Typography.Paragraph>
-                </View>
-              </View>
-            ) : null}
-
-            {/* Timeline breakdown */}
-            {slowLoading && !slowTimeline ? (
-              <SettingsNote>{t("insight.slow.loading")}</SettingsNote>
-            ) : slowError ? (
-              <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6">
-                <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                  {slowError}
+                  <Button.Label>{t("common.close")}</Button.Label>
+                </Button>
+                <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+                  {t("insight.slow.title")}
                 </Typography.Paragraph>
                 <Button
+                  variant="ghost"
                   size="sm"
-                  variant="secondary"
+                  isIconOnly
+                  accessibilityLabel={t("common.retry")}
+                  isDisabled={!slowAgentId || slowLoading}
                   onPress={() => {
                     if (slowAgentId) void loadWhySlow(slowAgentId);
                   }}
                 >
-                  <Button.Label>{t("common.retry")}</Button.Label>
+                  <RefreshCw size={16} color={fgColor} strokeWidth={2} />
                 </Button>
-              </View>
-            ) : slowTimeline ? (
-              <SlowTimelineSection timeline={slowTimeline} modalOpen={slowModalOpen} />
-            ) : null}
+              </>
+            )}
+          </View>
 
-            {/* Direct link to the slow agent */}
-            {selectedSlowRow ? (
-              <Button
-                variant="primary"
-                size="sm"
-                onPress={() => {
-                  const target = selectedSlowRow;
-                  setSlowPickerOpen(false);
-                  setSlowModalOpen(false);
-                  if (pendingNavTimerRef.current !== null) clearTimeout(pendingNavTimerRef.current);
-                  pendingNavTimerRef.current = setTimeout(() => {
-                    pendingNavTimerRef.current = null;
-                    openAgent(target);
-                  }, MODAL_DISMISS_DELAY_MS);
-                }}
-              >
-                <MessageSquare size={15} color={accentFgColor} strokeWidth={2} />
-                <Button.Label>{`${t("workspace.org.openChat")} · ${selectedSlowRow.name}`}</Button.Label>
-              </Button>
-            ) : null}
-          </ScrollView>
+          {slowPickerOpen ? (
+            <AgentPickerListContent
+              agents={slowPickerItems}
+              serverId={serverId}
+              selectedId={slowAgentId}
+              onSelect={(agentId) => {
+                if (!agentId) return;
+                setSlowAgentId(agentId);
+                setSlowPickerOpen(false);
+                void loadWhySlow(agentId);
+              }}
+            />
+          ) : (
+            <ScrollView
+              className="flex-1"
+              contentContainerClassName="gap-4 px-4 py-4"
+              contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+            >
+              {/* Compact selected-agent trigger opening inline searchable agent picker */}
+              {rows.length > 1 ? (
+                <AgentPickerTrigger
+                  selectedAgent={selectedSlowPickerItem}
+                  serverId={serverId}
+                  fallbackLabel={t("workflow.agent.choose")}
+                  onPress={() => setSlowPickerOpen(true)}
+                />
+              ) : null}
 
-          <AgentPickerModal
-            visible={slowPickerOpen}
-            agents={slowPickerItems}
-            serverId={serverId}
-            selectedId={slowAgentId}
-            onSelect={(agentId) => {
-              if (!agentId) return;
-              setSlowAgentId(agentId);
-              void loadWhySlow(agentId);
-            }}
-            onClose={() => setSlowPickerOpen(false)}
-          />
-        </View>
+              {/* Plain-language rate limit / guardrail pause / model fallback banners */}
+              {selectedSlowRow?.entry?.status.kind === "waiting" &&
+              selectedSlowRow.entry.status.reason === "usage-limit" ? (
+                <View
+                  className="flex-row items-start gap-2.5 rounded-grouped border border-warning bg-grouped p-3.5"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <TriangleAlert size={16} color={warning} strokeWidth={2} />
+                  <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.small}>
+                    {selectedSlowRow.entry.status.resetsAt
+                      ? t("workspace.agent.usageLimitUntil", {
+                          time: format.date(selectedSlowRow.entry.status.resetsAt, { timeStyle: "short" }),
+                        })
+                      : t("workspace.agent.usageLimit")}
+                  </Typography.Paragraph>
+                </View>
+              ) : null}
+
+              {slowPauses.map((pause) => {
+                const untilMs = pause.until ? Date.parse(pause.until) : Number.NaN;
+                const untilText =
+                  pause.until === null
+                    ? t("trust.guardrails.untilOwner")
+                    : Number.isFinite(untilMs)
+                      ? t("trust.guardrails.until", {
+                          time: format.date(untilMs, { weekday: "short", hour: "numeric", minute: "2-digit" }),
+                        })
+                      : null;
+                return (
+                  <View
+                    key={`${pause.scope}:${pause.id}`}
+                    className="flex-row items-start gap-2.5 rounded-grouped border border-warning bg-grouped p-3.5"
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <CirclePause size={16} color={warning} strokeWidth={2} />
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                        {t("trust.guardrails.paused")}
+                      </Typography.Paragraph>
+                      <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                        {[pause.detail, untilText].filter(Boolean).join(" · ")}
+                      </Typography.Paragraph>
+                    </View>
+                  </View>
+                );
+              })}
+
+              {slowFailover ? (
+                <View className="flex-row items-start gap-2.5 rounded-grouped bg-grouped p-3.5">
+                  <ArrowRight size={16} color={muted} strokeWidth={2} />
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                      {t("trust.guardrails.failovers")}
+                    </Typography.Paragraph>
+                    <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                      {t("trust.guardrails.failoverRow", {
+                        from: shortModelName(slowFailover.from.model),
+                        to: shortModelName(slowFailover.to.model),
+                      })}
+                    </Typography.Paragraph>
+                  </View>
+                </View>
+              ) : null}
+
+              {/* Timeline breakdown */}
+              {slowLoading && !slowTimeline ? (
+                <SettingsNote>{t("insight.slow.loading")}</SettingsNote>
+              ) : slowError ? (
+                <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6">
+                  <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                    {slowError}
+                  </Typography.Paragraph>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      if (slowAgentId) void loadWhySlow(slowAgentId);
+                    }}
+                  >
+                    <Button.Label>{t("common.retry")}</Button.Label>
+                  </Button>
+                </View>
+              ) : slowTimeline ? (
+                <SlowTimelineSection timeline={slowTimeline} modalOpen={slowModalOpen} />
+              ) : null}
+
+              {/* Direct link to the slow agent */}
+              {selectedSlowRow ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onPress={() => {
+                    const target = selectedSlowRow;
+                    setSlowPickerOpen(false);
+                    setSlowModalOpen(false);
+                    if (pendingNavTimerRef.current !== null) clearTimeout(pendingNavTimerRef.current);
+                    pendingNavTimerRef.current = setTimeout(() => {
+                      pendingNavTimerRef.current = null;
+                      openAgent(target);
+                    }, MODAL_DISMISS_DELAY_MS);
+                  }}
+                >
+                  <MessageSquare size={15} color={accentFgColor} strokeWidth={2} />
+                  <Button.Label>{`${t("workspace.org.openChat")} · ${selectedSlowRow.name}`}</Button.Label>
+                </Button>
+              ) : null}
+            </ScrollView>
+          )}
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

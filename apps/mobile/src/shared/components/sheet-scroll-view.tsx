@@ -111,7 +111,7 @@ export function SheetScrollView({
         {androidClearHeader ? <View style={{ height: androidHeaderClearance }} /> : null}
         <View className={contentContainerClassName}>{children}</View>
       </StyledKeyboardAwareScrollView>
-      {nativeHeader && headerOverlaysContent ? (
+      {scrollEdgeEffect !== false && nativeHeader && headerOverlaysContent ? (
         <SheetScrollEdgeEffect
           surface="sheet"
           style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}

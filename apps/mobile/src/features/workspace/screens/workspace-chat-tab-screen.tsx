@@ -45,6 +45,7 @@ import Moon from "lucide-react-native/icons/moon";
 import Pencil from "lucide-react-native/icons/pencil";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import Star from "lucide-react-native/icons/star";
+import WifiOff from "lucide-react-native/icons/wifi-off";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, FlatList, Pressable, ScrollView, View, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -88,7 +89,12 @@ import {
   useUnreadAgentIds,
   useWorkspaceReadRevision,
 } from "@/features/workspace/components/use-live-workspace";
-import { useServerSidebar, useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
+import {
+  markAgentDmOpened,
+  useOpenedAgentIds,
+  useServerSidebar,
+  useServerSpaces,
+} from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
   useIsForkHost,
@@ -96,7 +102,7 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
-import { showsOnline } from "@/features/workspace/model/server-status";
+import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import { useAppLoadingOverlay, useScreenLoadingLabel } from "@/shared/components/app-loading-overlay";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { openAgentChat, openBusinessScreen, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
@@ -108,38 +114,7 @@ import { mobileWorkspaceFrecencyStore, useWorkspaceDrafts } from "@/shared/lib/w
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
-const openedAgentIdsByServer = new Map<string, Set<string>>();
-const openedAgentListeners = new Set<() => void>();
-let openedAgentsVersion = 0;
-
-/** Records that the reader opened an agent DM in this session so its row stays visible in Direct messages. */
-export function markAgentDmOpened(serverId: string, agentId: string): void {
-  if (!serverId || !agentId) return;
-  let set = openedAgentIdsByServer.get(serverId);
-  if (!set) {
-    set = new Set<string>();
-    openedAgentIdsByServer.set(serverId, set);
-  }
-  if (set.has(agentId)) return;
-  set.add(agentId);
-  openedAgentsVersion += 1;
-  for (const listener of openedAgentListeners) listener();
-}
-
-function subscribeOpenedAgents(listener: () => void): () => void {
-  openedAgentListeners.add(listener);
-  return () => {
-    openedAgentListeners.delete(listener);
-  };
-}
-
-function useOpenedAgentIds(serverId: string): ReadonlySet<string> {
-  const version = useSyncExternalStore(subscribeOpenedAgents, () => openedAgentsVersion);
-  return useMemo(() => {
-    void version;
-    return openedAgentIdsByServer.get(serverId) ?? EMPTY_STRING_SET;
-  }, [serverId, version]);
-}
+export { markAgentDmOpened };
 
 function useUnreadCounts(): Readonly<Record<string, number>> {
   const liveState = useMobileWorkspaceSelector(selectLiveState);
@@ -719,14 +694,19 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
   };
 
   const handleOpen = () => {
-    mobileWorkspaceFrecencyStore.record(conversationId);
     if (agent) {
-      workspace().sidebarStore.reopenDm(serverId, conversationId);
-      markAgentDmOpened(serverId, agent.id);
       openAgentChat(agent.id);
+      requestAnimationFrame(() => {
+        workspace().sidebarStore.reopenDm(serverId, conversationId);
+        markAgentDmOpened(serverId, agent.id);
+        mobileWorkspaceFrecencyStore.record(conversationId);
+      });
     } else if (channel) {
-      if (item.type === "direct") workspace().sidebarStore.reopenDm(serverId, channel.id);
       openChannelChat(channel.id, serverId);
+      requestAnimationFrame(() => {
+        if (item.type === "direct") workspace().sidebarStore.reopenDm(serverId, channel.id);
+        mobileWorkspaceFrecencyStore.record(conversationId);
+      });
     }
   };
 
@@ -908,13 +888,15 @@ export function WorkspaceChatTabScreen() {
   forkHostRef.current = forkHost;
   const serverIdRef = useRef(serverId);
   serverIdRef.current = serverId;
+  const showSearchBar = search.open || search.mounted || search.result !== null;
   useEffect(() => {
-    if (!listReady || !hasSelectedServer) {
+    if (!listReady) return;
+    if (!hasSelectedServer) {
       setHomeSearchUnavailable(true);
       return () => setHomeSearchUnavailable(false);
     }
     setHomeSearchUnavailable(false);
-    if (search.open) return;
+    if (showSearchBar) return;
     setHomeSearchOpener(() => {
       if (forkHostRef.current) {
         pushGuarded({ pathname: "/workspace-search", params: { serverId: serverIdRef.current } });
@@ -923,7 +905,7 @@ export function WorkspaceChatTabScreen() {
       }
     });
     return () => setHomeSearchOpener(null);
-  }, [hasSelectedServer, listReady, search.open]);
+  }, [hasSelectedServer, listReady, showSearchBar]);
 
   useEffect(() => {
     if (!search.open) return;
@@ -1516,13 +1498,7 @@ export function WorkspaceChatTabScreen() {
   return (
     <View className="flex-1 bg-background">
       <SpaceHeaderBar
-        onSearch={() => {
-          if (forkHost) {
-            pushGuarded({ pathname: "/workspace-search", params: { serverId } });
-          } else {
-            search.openSearch();
-          }
-        }}
+        onSearch={forkHost ? undefined : search.openSearch}
         overflowActions={overflowActions}
         onOverflowAction={(actionId) => {
           if (actionId === "jump-to") pushGuarded({ pathname: "/jump-to", params: { serverId } });
@@ -1598,17 +1574,50 @@ export function WorkspaceChatTabScreen() {
 
       <HomeSearchList search={search} barHeight={0}>
         {!listReady ? null : !hasAnyConversations && online ? (
-          <View className="flex-1 items-center justify-center px-6">
-            <EmptyAgentsScene onAddAgent={() => pushGuarded("/add-agent")} />
-            {channelsState.supported ? (
-              <Button
-                variant="secondary"
-                className="mt-3"
-                onPress={() => pushGuarded({ pathname: "/add-channel", params: { serverId } })}
-              >
-                <Button.Label>{t("workspace.app.menu.createChannel")}</Button.Label>
-              </Button>
-            ) : null}
+          <View className="flex-1">
+            {hasSelectedServer ? <NeedsYouEntry serverId={serverId} /> : null}
+            <View className="flex-1 items-center justify-center px-6">
+              <EmptyAgentsScene onAddAgent={() => pushGuarded("/add-agent")} />
+              {channelsState.supported ? (
+                <Button
+                  variant="secondary"
+                  className="mt-3"
+                  onPress={() => pushGuarded({ pathname: "/add-channel", params: { serverId } })}
+                >
+                  <Button.Label>{t("workspace.app.menu.createChannel")}</Button.Label>
+                </Button>
+              ) : null}
+            </View>
+          </View>
+        ) : !hasAnyConversations && !online ? (
+          <View className="flex-1">
+            {hasSelectedServer ? <NeedsYouEntry serverId={serverId} /> : null}
+            <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
+              <View className="size-16 items-center justify-center rounded-3xl bg-control">
+                <WifiOff size={28} color={mutedColor} strokeWidth={1.6} />
+              </View>
+              <View className="items-center gap-1.5">
+                <Typography.Heading type="h4" align="center">
+                  {serverStatusLabel(activeServer, t)}
+                </Typography.Heading>
+                <Typography.Paragraph align="center" className="text-text-secondary">
+                  {t("mobile.browser.status.offline")}
+                </Typography.Paragraph>
+              </View>
+              {hasSelectedServer ? (
+                <Button
+                  variant="secondary"
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    void workspace()
+                      .refreshServer(serverId)
+                      .catch(() => undefined);
+                  }}
+                >
+                  <Button.Label>{t("common.tryAgain")}</Button.Label>
+                </Button>
+              ) : null}
+            </View>
           </View>
         ) : (
           <FlatList
@@ -1625,7 +1634,7 @@ export function WorkspaceChatTabScreen() {
       </HomeSearchList>
 
       {listReady && hasSelectedServer ? <HomeSearchResults search={search} barHeight={0} /> : null}
-      {listReady && hasSelectedServer && search.open ? (
+      {listReady && hasSelectedServer && showSearchBar ? (
         <HomeSearchBar search={search} blurTarget={searchBlurTarget} />
       ) : null}
     </View>

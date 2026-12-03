@@ -7,10 +7,11 @@ import Search from "lucide-react-native/icons/search";
 import Users from "lucide-react-native/icons/users";
 import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, TextInput, View } from "react-native";
+import { FlatList, KeyboardAvoidingView, Modal, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { haptics } from "@/shared/lib/haptics";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -127,6 +128,193 @@ function PickerRowSeparator() {
   return <View className="h-1.5" />;
 }
 
+export interface AgentPickerListContentProps {
+  agents: readonly AgentPickerItem[];
+  serverId?: string;
+  selectedId: string | null;
+  onSelect: (agentId: string | null) => void;
+  hint?: string;
+  searchPlaceholder?: string;
+  allowAll?: boolean;
+  allOptionLabel?: string;
+  busy?: boolean;
+  active?: boolean;
+}
+
+/**
+ * Searchable, virtualized agent picker body without an outer `<Modal>`.
+ * Use inline inside an existing `<Modal>` to avoid nested iOS modals.
+ */
+export function AgentPickerListContent({
+  agents,
+  serverId,
+  selectedId,
+  onSelect,
+  hint,
+  searchPlaceholder,
+  allowAll = false,
+  allOptionLabel,
+  busy = false,
+  active = true,
+}: AgentPickerListContentProps) {
+  const { t } = useText();
+  const insets = useSafeAreaInsets();
+  const [foreground, muted, controlBackground, accent] = useThemeColor(["foreground", "muted", "default", "accent"]);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (!active) {
+      setQuery("");
+    }
+  }, [active]);
+
+  const foregroundStr = String(foreground);
+  const mutedStr = String(muted);
+  const accentStr = String(accent);
+  const resolvedAllLabel = allOptionLabel ?? t("mobile.server.usage.allAgents");
+
+  const entries = useMemo<PickerListEntry[]>(() => {
+    if (!active) return [];
+    const needle = query.trim().toLowerCase();
+    const list: PickerListEntry[] = [];
+    if (allowAll && (!needle || resolvedAllLabel.toLowerCase().includes(needle))) {
+      list.push({ kind: "all", key: ALL_ROW_KEY });
+    }
+    for (const agent of agents) {
+      if (needle) {
+        const hay = `${agent.name} ${agent.title ?? ""} ${agent.subtitle ?? ""}`.toLowerCase();
+        if (!hay.includes(needle)) continue;
+      }
+      list.push({ kind: "agent", key: agent.id, agent });
+    }
+    return list;
+  }, [active, agents, allowAll, query, resolvedAllLabel]);
+
+  const handleSelectAll = useCallback(() => {
+    if (busy) return;
+    void haptics.selection();
+    onSelect(null);
+  }, [busy, onSelect]);
+
+  const handleSelectAgent = useCallback(
+    (agentId: string) => {
+      if (busy) return;
+      void haptics.selection();
+      onSelect(agentId);
+    },
+    [busy, onSelect],
+  );
+
+  const keyExtractor = useCallback((item: PickerListEntry) => item.key, []);
+
+  const renderItem = useCallback(
+    ({ item }: { item: PickerListEntry }) => {
+      if (item.kind === "all") {
+        return (
+          <AgentPickerAllRow
+            label={resolvedAllLabel}
+            selected={selectedId === null}
+            disabled={busy}
+            accentColor={accentStr}
+            mutedColor={mutedStr}
+            onPress={handleSelectAll}
+          />
+        );
+      }
+      return (
+        <AgentPickerRow
+          agent={item.agent}
+          fallbackServerId={serverId}
+          selected={selectedId === item.agent.id}
+          disabled={busy}
+          accentColor={accentStr}
+          onSelect={handleSelectAgent}
+        />
+      );
+    },
+    [accentStr, busy, handleSelectAgent, handleSelectAll, mutedStr, resolvedAllLabel, selectedId, serverId],
+  );
+
+  return (
+    <View className="flex-1">
+      <View className="gap-2.5 px-4 pb-2 pt-3">
+        {hint ? (
+          <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+            {hint}
+          </Typography.Paragraph>
+        ) : null}
+
+        <View
+          className="flex-row items-center gap-2 rounded-2xl px-3 py-2"
+          style={{ backgroundColor: controlBackground, borderCurve: "continuous" }}
+        >
+          <Search size={17} color={mutedStr} strokeWidth={2} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            editable={!busy}
+            placeholder={searchPlaceholder ?? t("workspace.fleet.search")}
+            placeholderTextColor={mutedStr}
+            accessibilityLabel={searchPlaceholder ?? t("workspace.fleet.search")}
+            returnKeyType="search"
+            autoCapitalize="none"
+            autoCorrect={false}
+            clearButtonMode="never"
+            style={{ flex: 1, color: foregroundStr, fontSize: 15, paddingVertical: 2 }}
+          />
+          {query.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              disabled={busy}
+              hitSlop={8}
+              onPress={() => setQuery("")}
+              style={({ pressed }) => ({ opacity: pressed || busy ? 0.5 : 1 })}
+            >
+              <X size={16} color={mutedStr} strokeWidth={2} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {busy ? (
+          <View className="flex-row items-center gap-2 py-1">
+            <Spinner size="sm" />
+            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+              {t("common.saving")}
+            </Typography.Paragraph>
+          </View>
+        ) : null}
+      </View>
+
+      <FlatList
+        className="flex-1"
+        data={entries}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        ItemSeparatorComponent={PickerRowSeparator}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={16}
+        maxToRenderPerBatch={16}
+        windowSize={7}
+        removeClippedSubviews={isAndroid}
+        contentContainerStyle={{
+          paddingHorizontal: 16,
+          paddingTop: 6,
+          paddingBottom: Math.max(insets.bottom, 16) + 16,
+        }}
+        ListEmptyComponent={
+          <View className="items-center py-10">
+            <Typography.Paragraph className="text-muted" style={typeScale.small}>
+              {t("workspace.search.noResultsTitle")}
+            </Typography.Paragraph>
+          </View>
+        }
+      />
+    </View>
+  );
+}
+
 export interface AgentPickerModalProps {
   visible: boolean;
   agents: readonly AgentPickerItem[];
@@ -163,110 +351,43 @@ export function AgentPickerModal({
 }: AgentPickerModalProps) {
   const { t } = useText();
   const insets = useSafeAreaInsets();
-  const [background, foreground, muted, border, controlBackground, accent] = useThemeColor([
-    "background",
-    "foreground",
-    "muted",
-    "border",
-    "default",
-    "accent",
-  ]);
-  const [query, setQuery] = useState("");
-
-  useEffect(() => {
-    if (!visible) {
-      setQuery("");
-    }
-  }, [visible]);
-
+  const [background, foreground, border] = useThemeColor(["background", "foreground", "border"]);
   const foregroundStr = String(foreground);
-  const mutedStr = String(muted);
-  const accentStr = String(accent);
-  const resolvedAllLabel = allOptionLabel ?? t("mobile.server.usage.allAgents");
 
-  const entries = useMemo<PickerListEntry[]>(() => {
-    const needle = query.trim().toLowerCase();
-    const list: PickerListEntry[] = [];
-    if (allowAll && (!needle || resolvedAllLabel.toLowerCase().includes(needle))) {
-      list.push({ kind: "all", key: ALL_ROW_KEY });
-    }
-    for (const agent of agents) {
-      if (needle) {
-        const hay = `${agent.name} ${agent.title ?? ""} ${agent.subtitle ?? ""}`.toLowerCase();
-        if (!hay.includes(needle)) continue;
-      }
-      list.push({ kind: "agent", key: agent.id, agent });
-    }
-    return list;
-  }, [agents, allowAll, query, resolvedAllLabel]);
+  const handleRequestClose = useCallback(() => {
+    onClose();
+  }, [onClose]);
 
-  const handleClose = useCallback(() => {
+  const handleClosePress = useCallback(() => {
     if (busy) return;
-    setQuery("");
+    void haptics.selection();
     onClose();
   }, [busy, onClose]);
 
-  const handleSelectAll = useCallback(() => {
-    if (busy) return;
-    void haptics.selection();
-    onSelect(null);
-    if (!keepOpenOnSelect) {
-      setQuery("");
-      onClose();
-    }
-  }, [busy, keepOpenOnSelect, onClose, onSelect]);
-
-  const handleSelectAgent = useCallback(
-    (agentId: string) => {
+  const handleSelect = useCallback(
+    (agentId: string | null) => {
       if (busy) return;
-      void haptics.selection();
       onSelect(agentId);
       if (!keepOpenOnSelect) {
-        setQuery("");
         onClose();
       }
     },
     [busy, keepOpenOnSelect, onClose, onSelect],
   );
 
-  const keyExtractor = useCallback((item: PickerListEntry) => item.key, []);
-
-  const renderItem = useCallback(
-    ({ item }: { item: PickerListEntry }) => {
-      if (item.kind === "all") {
-        return (
-          <AgentPickerAllRow
-            label={resolvedAllLabel}
-            selected={selectedId === null}
-            disabled={busy}
-            accentColor={accentStr}
-            mutedColor={mutedStr}
-            onPress={handleSelectAll}
-          />
-        );
-      }
-      return (
-        <AgentPickerRow
-          agent={item.agent}
-          fallbackServerId={serverId}
-          selected={selectedId === item.agent.id}
-          disabled={busy}
-          accentColor={accentStr}
-          onSelect={handleSelectAgent}
-        />
-      );
-    },
-    [accentStr, busy, handleSelectAgent, handleSelectAll, mutedStr, resolvedAllLabel, selectedId, serverId],
-  );
-
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1">
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
+      onRequestClose={handleRequestClose}
+    >
+      <KeyboardAvoidingView behavior={isIOS ? "padding" : undefined} className="flex-1">
         <View
           className="flex-1"
           style={{
             backgroundColor: background,
-            paddingTop: Platform.OS === "android" ? insets.top : 0,
+            paddingTop: isAndroid ? insets.top : 0,
           }}
         >
           <View
@@ -281,10 +402,7 @@ export function AgentPickerModal({
               accessibilityLabel={t("common.close")}
               disabled={busy}
               hitSlop={8}
-              onPress={() => {
-                void haptics.selection();
-                handleClose();
-              }}
+              onPress={handleClosePress}
               className="size-9 items-center justify-center rounded-full"
               style={({ pressed }) => ({ opacity: pressed || busy ? 0.5 : 1 })}
             >
@@ -292,76 +410,17 @@ export function AgentPickerModal({
             </Pressable>
           </View>
 
-          <View className="gap-2.5 px-4 pb-2 pt-3">
-            {hint ? (
-              <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-                {hint}
-              </Typography.Paragraph>
-            ) : null}
-
-            <View
-              className="flex-row items-center gap-2 rounded-2xl px-3 py-2"
-              style={{ backgroundColor: controlBackground, borderCurve: "continuous" }}
-            >
-              <Search size={17} color={mutedStr} strokeWidth={2} />
-              <TextInput
-                value={query}
-                onChangeText={setQuery}
-                editable={!busy}
-                placeholder={searchPlaceholder ?? t("workspace.fleet.search")}
-                placeholderTextColor={mutedStr}
-                accessibilityLabel={searchPlaceholder ?? t("workspace.fleet.search")}
-                returnKeyType="search"
-                autoCapitalize="none"
-                autoCorrect={false}
-                clearButtonMode="never"
-                style={{ flex: 1, color: foregroundStr, fontSize: 15, paddingVertical: 2 }}
-              />
-              {query.length > 0 ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("common.close")}
-                  hitSlop={8}
-                  onPress={() => setQuery("")}
-                  style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-                >
-                  <X size={16} color={mutedStr} strokeWidth={2} />
-                </Pressable>
-              ) : null}
-            </View>
-
-            {busy ? (
-              <View className="flex-row items-center gap-2 py-1">
-                <Spinner size="sm" />
-                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                  {t("common.saving")}
-                </Typography.Paragraph>
-              </View>
-            ) : null}
-          </View>
-
-          <FlatList
-            data={entries}
-            keyExtractor={keyExtractor}
-            renderItem={renderItem}
-            ItemSeparatorComponent={PickerRowSeparator}
-            keyboardShouldPersistTaps="handled"
-            initialNumToRender={16}
-            maxToRenderPerBatch={16}
-            windowSize={7}
-            removeClippedSubviews
-            contentContainerStyle={{
-              paddingHorizontal: 16,
-              paddingTop: 6,
-              paddingBottom: Math.max(insets.bottom, 16) + 16,
-            }}
-            ListEmptyComponent={
-              <View className="items-center py-10">
-                <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                  {t("workspace.search.noResultsTitle")}
-                </Typography.Paragraph>
-              </View>
-            }
+          <AgentPickerListContent
+            active={visible}
+            agents={agents}
+            serverId={serverId}
+            selectedId={selectedId}
+            onSelect={handleSelect}
+            hint={hint}
+            searchPlaceholder={searchPlaceholder}
+            allowAll={allowAll}
+            allOptionLabel={allOptionLabel}
+            busy={busy}
           />
         </View>
       </KeyboardAvoidingView>

@@ -215,6 +215,16 @@ export function UntrustedAgentsScreen() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const requestRunRef = useRef(0);
   const saveLockRef = useRef(false);
+  const pendingAlertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingAlertTimerRef.current !== null) {
+        clearTimeout(pendingAlertTimerRef.current);
+        pendingAlertTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const dirty = useMemo(() => !sameSettings(view?.settings ?? null, draft), [draft, view]);
   const dirtyRef = useRef(false);
@@ -368,17 +378,24 @@ export function UntrustedAgentsScreen() {
     (nextAgentId: string) => {
       if (nextAgentId === effectiveAgentId) return;
       if (dirty) {
-        Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
-          { text: t("common.unsaved.keepEditing"), style: "cancel" },
-          {
-            text: t("common.unsaved.discard"),
-            style: "destructive",
-            onPress: () => {
-              void haptics.selection();
-              setSelectedAgentId(nextAgentId);
+        setAgentPickerOpen(false);
+        if (pendingAlertTimerRef.current !== null) {
+          clearTimeout(pendingAlertTimerRef.current);
+        }
+        pendingAlertTimerRef.current = setTimeout(() => {
+          pendingAlertTimerRef.current = null;
+          Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
+            { text: t("common.unsaved.keepEditing"), style: "cancel" },
+            {
+              text: t("common.unsaved.discard"),
+              style: "destructive",
+              onPress: () => {
+                void haptics.selection();
+                setSelectedAgentId(nextAgentId);
+              },
             },
-          },
-        ]);
+          ]);
+        }, 350);
         return;
       }
       void haptics.selection();

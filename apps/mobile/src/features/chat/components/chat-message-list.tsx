@@ -9,7 +9,7 @@ import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { createWorkspaceLinkUrl } from "@openbot/team-client/workspace-location";
 import * as Clipboard from "expo-clipboard";
 import { useIsFocused } from "expo-router";
-import { Button, Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import type { LucideIcon } from "lucide-react-native";
 import Activity from "lucide-react-native/icons/activity";
 import Bookmark from "lucide-react-native/icons/bookmark";
@@ -216,9 +216,46 @@ function previewLongBody(text: string): string {
     const boundary = Math.max(lastSpace, lastNewline);
     if (boundary > 1_000) cut = boundary;
   }
+  // Never split a UTF-16 surrogate pair when slicing at a character boundary.
+  if (cut > 0 && cut < text.length) {
+    const lead = text.charCodeAt(cut - 1);
+    const trail = text.charCodeAt(cut);
+    if (lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff) {
+      cut -= 1;
+    }
+  }
   const slice = text.slice(0, cut);
-  const fences = slice.match(/^```/gmu);
-  return fences && fences.length % 2 === 1 ? `${slice}\n\`\`\`` : slice;
+  let openFence: { char: "`" | "~"; length: number } | null = null;
+  let inMathBlock = false;
+  for (const line of slice.split("\n")) {
+    const trimmed = line.replace(/^ {0,3}/u, "");
+    if (openFence) {
+      const closeMatch = trimmed.match(/^(`{3,}|~{3,})\s*$/u);
+      if (closeMatch?.[1] && closeMatch[1][0] === openFence.char && closeMatch[1].length >= openFence.length) {
+        openFence = null;
+      }
+      continue;
+    }
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/u);
+    if (fenceMatch?.[1]) {
+      const char = fenceMatch[1][0] === "~" ? "~" : "`";
+      const rest = trimmed.slice(fenceMatch[1].length);
+      if (char === "~" || !rest.includes("`")) {
+        openFence = { char, length: fenceMatch[1].length };
+        continue;
+      }
+    }
+    if (trimmed.startsWith("$$")) {
+      if (/^\$\$\s*$/u.test(trimmed) || !trimmed.slice(2).includes("$$")) {
+        inMathBlock = !inMathBlock;
+      }
+    } else if (inMathBlock && /\$\$\s*$/u.test(trimmed)) {
+      inMathBlock = false;
+    }
+  }
+  if (openFence) return `${slice}\n${openFence.char.repeat(openFence.length)}`;
+  if (inMathBlock) return `${slice}\n$$`;
+  return slice;
 }
 
 /** The list keeps the sizes it measured by message, so rows that stay keep their place when the data changes. */
@@ -2041,10 +2078,10 @@ export const ChatMessageList = memo(function ChatMessageList({
   }, [messages, expandedBackgroundFolds, firstUnreadMessageId, unreadCount]);
   // Every image of the loaded messages, in chat order, for the viewer's carousel.
   const images = useMemo(() => conversationImages(visibleMessages), [visibleMessages]);
-  // On Android the first commit of the chat has no rows, so the open animation starts at once, then
-  // the latest opening rows render on the next frame. On iOS the latest opening rows render on frame 1
-  // so the chat looks full immediately, then expand to all rows after the open transition finishes.
-  const [openingShown, setOpeningShown] = useState(!isAndroid);
+  // Frame 1 commits no message rows so native navigation begins the open/replace transition on the
+  // next vsync without blocking JS on Markdown parsing. Frame 2 mounts the latest opening rows, and
+  // the full list expands once `rowsShown` flips.
+  const [openingShown, setOpeningShown] = useState(false);
   useEffect(() => {
     if (rowsShown || openingShown) return;
     const frame = requestAnimationFrame(() => setOpeningShown(true));
@@ -2481,8 +2518,8 @@ export const ChatMessageList = memo(function ChatMessageList({
     (activities?.length ? activities : [activity]).flatMap((entry) => activitySpec(entry) ?? []),
   );
   const onStartReached = useCallback(() => {
-    if (motion.historyVisible && canLoadOlder && !olderError) onLoadOlder();
-  }, [motion.historyVisible, canLoadOlder, olderError, onLoadOlder]);
+    if (rowsShown && motion.historyVisible && canLoadOlder && !olderError) onLoadOlder();
+  }, [rowsShown, motion.historyVisible, canLoadOlder, olderError, onLoadOlder]);
   const contentContainerStyle = useMemo(() => ({ paddingHorizontal: LIST_PADDING, paddingTop: header }), [header]);
   const listHeaderComponent = useMemo(
     () => (
@@ -2502,13 +2539,15 @@ export const ChatMessageList = memo(function ChatMessageList({
         ) : null}
         {historyState === "connecting" || historyState === "loading" ? (
           <View
-            className="flex-1"
+            className="flex-1 items-center justify-center py-12"
             accessible
             accessibilityLabel={
               historyState === "connecting" ? t("mobile.chat.history.connecting") : t("mobile.chat.history.loading")
             }
             accessibilityState={{ busy: true }}
-          />
+          >
+            <Spinner size="sm" />
+          </View>
         ) : historyState === "error" ? (
           <View className="flex-1 items-center justify-center gap-2">
             <Typography.Paragraph align="center" className="text-text-secondary">

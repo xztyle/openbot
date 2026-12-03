@@ -243,8 +243,7 @@ export function MobileChatView({
       );
       if (
         attention?.kind === "api-key" ||
-        (attention?.kind === "form" && attention.decision === true && Boolean(attention.options?.length)) ||
-        (attention?.kind === "question" && !attention.summary)
+        (attention?.kind === "form" && attention.decision === true && Boolean(attention.options?.length))
       ) {
         continue;
       }
@@ -297,21 +296,24 @@ export function MobileChatView({
           ],
         };
       }
+      const isPrivate = attention?.kind === "api-key";
       return {
         type: "prompt",
         agentId: escalation.agentId,
         threadId: escalation.threadId,
         turnId: escalation.turnId,
         requestId: escalation.requestId,
-        questions: [
-          {
-            id: "private",
-            header: attention?.summary ?? "",
-            question: attention?.summary ?? "",
-            isSecret: true,
-            options: null,
-          },
-        ],
+        questions: isPrivate
+          ? [
+              {
+                id: "private",
+                header: attention?.summary ?? "",
+                question: attention?.summary ?? "",
+                isSecret: true,
+                options: null,
+              },
+            ]
+          : [],
       };
     });
   }, [teammateStoreTick, delegatorPromptEscalations, conversationStore, serverAttentionItems]);
@@ -371,6 +373,7 @@ export function MobileChatView({
   const [focus, setFocus] = useState(focusMessageId ? { messageId: focusMessageId, loaded: false } : null);
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  const lastFocusMessageIdRef = useRef(focusMessageId);
   const clearFocus = useCallback(() => setFocus(null), []);
   const request = useRef(0);
   const fetchHistory = useCallback(() => {
@@ -417,6 +420,14 @@ export function MobileChatView({
     loadConversationAround,
     loadLatestMessages,
   ]);
+  useEffect(() => {
+    if (lastFocusMessageIdRef.current === focusMessageId) return;
+    lastFocusMessageIdRef.current = focusMessageId;
+    const next = focusMessageId ? { messageId: focusMessageId, loaded: false } : null;
+    focusRef.current = next;
+    setFocus(next);
+    if (focusMessageId) fetchHistory();
+  }, [focusMessageId, fetchHistory]);
   useEffect(() => {
     fetchHistory();
     return () => {

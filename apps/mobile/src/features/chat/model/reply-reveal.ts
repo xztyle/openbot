@@ -42,6 +42,8 @@ function isWholeWord(token: Token): boolean {
   return (
     token.type === "agentMention" ||
     token.type === "skillMention" ||
+    token.type === "memberMention" ||
+    token.type === "channelMention" ||
     token.type === "code" ||
     token.type === "inlineMath" ||
     token.type === "blockMath"

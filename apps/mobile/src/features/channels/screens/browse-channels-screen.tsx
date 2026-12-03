@@ -6,14 +6,13 @@ import {
 } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
 import { useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Hash from "lucide-react-native/icons/hash";
 import Lock from "lucide-react-native/icons/lock";
 import Plus from "lucide-react-native/icons/plus";
-import { memo, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { Alert, FlatList, Pressable, ScrollView, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
@@ -34,11 +33,10 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
-import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
 import { openChannelChat, replaceGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
-import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
@@ -123,8 +121,6 @@ export function BrowseChannelsScreen() {
   const { t, errorMessage } = useText();
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
-  const headerHeight = useContext(HeaderHeightContext) ?? 0;
-  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string }>();
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
@@ -402,31 +398,14 @@ export function BrowseChannelsScreen() {
   );
 
   return (
-    <View className="flex-1 bg-sheet">
-      <FlatList
-        data={filteredChannels}
-        keyExtractor={(item) => item.channel.id}
-        renderItem={renderChannelItem}
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
-        contentInsetAdjustmentBehavior="automatic"
-        alwaysBounceVertical={false}
-        overScrollMode="auto"
-        nestedScrollEnabled={isAndroid}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        windowSize={7}
-        ListHeaderComponent={listHeader}
-        ListEmptyComponent={<SettingsNote>{t("workspace.app.browse.empty")}</SettingsNote>}
-      />
-
-      {isIOS && headerShown ? (
-        <SheetScrollEdgeEffect
-          surface="sheet"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
-        />
-      ) : null}
-    </View>
+    <SheetFlatList
+      data={filteredChannels}
+      keyExtractor={(item) => item.channel.id}
+      renderItem={renderChannelItem}
+      contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
+      windowSize={7}
+      ListHeaderComponent={listHeader}
+      ListEmptyComponent={<SettingsNote>{t("workspace.app.browse.empty")}</SettingsNote>}
+    />
   );
 }

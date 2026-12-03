@@ -6,6 +6,8 @@ import { APP_GROUP } from "@/shared/lib/app-identity";
 const QUIET_FILE = "needs-you-quiet.json";
 
 let lastWrittenText: string | null = null;
+let pendingText: string | null = null;
+let writeChain: Promise<void> = Promise.resolve();
 
 /**
  * Gives the Notification Service Extension the owner's quiet hours, so the reminders it schedules for a
@@ -13,12 +15,19 @@ let lastWrittenText: string | null = null;
  */
 export function writeQuietHoursFile(quietHours: ReminderQuietHours | null): void {
   const text = JSON.stringify(quietHours ?? { enabled: false });
-  if (text === lastWrittenText) return;
+  if (text === (pendingText ?? lastWrittenText)) return;
   const directory = Paths.appleSharedContainers[APP_GROUP];
   if (!directory) return;
+  pendingText = text;
   const file = new File(directory, QUIET_FILE);
-  lastWrittenText = text;
-  void file.write(text).catch(() => {
-    if (lastWrittenText === text) lastWrittenText = null;
+  writeChain = writeChain.then(async () => {
+    try {
+      await file.write(text);
+      lastWrittenText = text;
+    } catch {
+      // Leave `lastWrittenText` unchanged so the next call retries.
+    } finally {
+      if (pendingText === text) pendingText = null;
+    }
   });
 }

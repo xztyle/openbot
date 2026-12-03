@@ -112,12 +112,12 @@ export function SpaceHeaderBar({
 
   const handleSearchPress = () => {
     void haptics.impact("soft");
-    if (forkHost) {
-      pushGuarded({ pathname: "/workspace-search", params: { serverId: activeServer.id } });
-      return;
-    }
     if (onSearch) {
       onSearch();
+      return;
+    }
+    if (forkHost) {
+      pushGuarded({ pathname: "/workspace-search", params: { serverId: activeServer.id } });
       return;
     }
     router.navigate("/(app)/(tabs)/chat");

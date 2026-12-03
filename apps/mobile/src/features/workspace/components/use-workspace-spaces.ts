@@ -6,7 +6,9 @@ import {
   type WorkspaceSpacesSnapshot,
 } from "@openbot/team-client/workspace-spaces-state";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannelList } from "@/features/channels/components/use-channels";
+import { isChannelReader } from "@/features/channels/model/channel-reader";
 import { useUnreadAgentIds } from "@/features/workspace/components/use-live-workspace";
 import {
   type MobileAgent,
@@ -16,9 +18,44 @@ import {
 import type { MobileSpacesStore } from "@/features/workspace/model/workspace-spaces-store";
 
 const NO_AGENT_IDS: readonly string[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const MAX_CACHE_ENTRIES = 16;
+
+const openedAgentIdsByServer = new Map<string, Set<string>>();
+const openedAgentListeners = new Set<() => void>();
+let openedAgentsVersion = 0;
+
+/** Records that the reader opened an agent DM in this session so its row stays visible in Direct messages. */
+export function markAgentDmOpened(serverId: string, agentId: string): void {
+  if (!serverId || !agentId) return;
+  let set = openedAgentIdsByServer.get(serverId);
+  if (!set) {
+    set = new Set<string>();
+    openedAgentIdsByServer.set(serverId, set);
+  }
+  if (set.has(agentId)) return;
+  set.add(agentId);
+  openedAgentsVersion += 1;
+  for (const listener of openedAgentListeners) listener();
+}
+
+function subscribeOpenedAgents(listener: () => void): () => void {
+  openedAgentListeners.add(listener);
+  return () => {
+    openedAgentListeners.delete(listener);
+  };
+}
+
+/** Subscribes to the set of agent ids whose DMs were opened on `serverId` during this session. */
+export function useOpenedAgentIds(serverId: string): ReadonlySet<string> {
+  const version = useSyncExternalStore(subscribeOpenedAgents, () => openedAgentsVersion);
+  return useMemo(() => {
+    void version;
+    return openedAgentIdsByServer.get(serverId) ?? EMPTY_STRING_SET;
+  }, [serverId, version]);
+}
 
 interface ServerAgentIdsCacheEntry {
-  isActive: boolean;
   source: readonly MobileAgent[];
   ids: readonly string[];
 }
@@ -30,30 +67,40 @@ interface SpaceUnreadSummaryCacheEntry {
   unreadAgentIds: readonly string[];
   sidebarPrefs: WorkspaceSidebarPrefs;
   serverAgentIds: readonly string[];
+  readerKey: string;
   result: SpaceUnreadCountsResult;
 }
 
 const serverAgentIdsCache = new Map<string, ServerAgentIdsCacheEntry>();
 const spaceUnreadSummaryCache = new Map<string, SpaceUnreadSummaryCacheEntry>();
 
-function getCachedServerAgentIds(serverId: string, isActive: boolean, list: readonly MobileAgent[]): readonly string[] {
+function setBounded<Key, Value>(cache: Map<Key, Value>, key: Key, value: Value): void {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function getCachedServerAgentIds(serverId: string, list: readonly MobileAgent[]): readonly string[] {
   const cached = serverAgentIdsCache.get(serverId);
-  if (cached && cached.isActive === isActive && cached.source === list) {
+  if (cached && cached.source === list) {
     return cached.ids;
   }
   const nextIds: string[] = [];
   for (const agent of list) {
-    if (isActive || agent.serverId === serverId) {
+    if (agent.serverId === serverId) {
       nextIds.push(agent.id);
     }
   }
   if (cached && cached.ids.length === nextIds.length && cached.ids.every((id, index) => id === nextIds[index])) {
-    cached.isActive = isActive;
     cached.source = list;
     return cached.ids;
   }
   const ids = nextIds.length === 0 ? NO_AGENT_IDS : nextIds;
-  serverAgentIdsCache.set(serverId, { isActive, source: list, ids });
+  setBounded(serverAgentIdsCache, serverId, { source: list, ids });
   return ids;
 }
 
@@ -65,7 +112,11 @@ function getCachedSpaceUnreadSummary(
   unreadAgentIds: readonly string[],
   sidebarPrefs: WorkspaceSidebarPrefs,
   serverAgentIds: readonly string[],
+  serverMembershipId: string | null,
+  accountUserId: string | null,
+  serverMemberId: string | null,
 ): SpaceUnreadCountsResult {
+  const readerKey = `${serverMembershipId ?? ""}\0${accountUserId ?? ""}\0${serverMemberId ?? ""}`;
   const cached = spaceUnreadSummaryCache.get(serverId);
   if (
     cached &&
@@ -74,7 +125,8 @@ function getCachedSpaceUnreadSummary(
     cached.channels === channels &&
     cached.unreadAgentIds === unreadAgentIds &&
     cached.sidebarPrefs === sidebarPrefs &&
-    cached.serverAgentIds === serverAgentIds
+    cached.serverAgentIds === serverAgentIds &&
+    cached.readerKey === readerKey
   ) {
     return cached.result;
   }
@@ -86,6 +138,7 @@ function getCachedSpaceUnreadSummary(
       .filter(
         (channel) =>
           !channel.archived &&
+          isChannelReader(null, serverMembershipId, accountUserId, channel, serverMemberId) &&
           !(channelKind(channel) !== "channel" && closedSet.has(channel.id) && channel.unreadCount === 0),
       )
       .map((channel) => ({
@@ -109,13 +162,14 @@ function getCachedSpaceUnreadSummary(
     prefs: sidebarPrefs,
   });
   const result = cached && sameSpaceUnreadCounts(cached.result, next) ? cached.result : next;
-  spaceUnreadSummaryCache.set(serverId, {
+  setBounded(spaceUnreadSummaryCache, serverId, {
     spacesStore,
     spaces,
     channels,
     unreadAgentIds,
     sidebarPrefs,
     serverAgentIds,
+    readerKey,
     result,
   });
   return result;
@@ -161,11 +215,23 @@ export function useServerSidebar(serverId: string): WorkspaceSidebarSnapshot {
 /** Computes per-space unread & mention counts plus "elsewhere" totals for `serverId`. */
 export function useSpaceUnreadSummary(serverId: string): SpaceUnreadCountsResult {
   const { spacesStore } = useMobileWorkspaceActions();
-  const serverAgentIds = useMobileWorkspaceSelector((workspace) => {
-    const isActive = serverId === workspace.activeServer.id;
-    const list = isActive ? workspace.activeAgents : workspace.agents;
-    return getCachedServerAgentIds(serverId, isActive, list);
+  const { session } = useMobileSession();
+  const serverAgentIds = useMobileWorkspaceSelector((workspace) => getCachedServerAgentIds(serverId, workspace.agents));
+  const serverMembershipId = useMobileWorkspaceSelector((workspace) => {
+    const server =
+      serverId === workspace.activeServer.id
+        ? workspace.activeServer
+        : workspace.servers.find((candidate) => candidate.id === serverId);
+    return server?.membershipId ?? null;
   });
+  const serverMemberId = useMobileWorkspaceSelector((workspace) => {
+    const server =
+      serverId === workspace.activeServer.id
+        ? workspace.activeServer
+        : workspace.servers.find((candidate) => candidate.id === serverId);
+    return server?.memberId ?? null;
+  });
+  const accountUserId = session?.user.id ?? null;
   const spaces = useServerSpaces(serverId);
   const sidebar = useServerSidebar(serverId);
   const channels = useChannelList(serverId);
@@ -181,7 +247,21 @@ export function useSpaceUnreadSummary(serverId: string): SpaceUnreadCountsResult
         unreadAgentIds,
         sidebar.prefs,
         serverAgentIds,
+        serverMembershipId,
+        accountUserId,
+        serverMemberId,
       ),
-    [channels, serverAgentIds, serverId, sidebar.prefs, spaces, spacesStore, unreadAgentIds],
+    [
+      accountUserId,
+      channels,
+      serverAgentIds,
+      serverId,
+      serverMemberId,
+      serverMembershipId,
+      sidebar.prefs,
+      spaces,
+      spacesStore,
+      unreadAgentIds,
+    ],
   );
 }

@@ -254,7 +254,11 @@ export class MobileChannelStore {
   }
   remove(serverId: string) {
     const entry = this.entries.get(serverId);
-    if (!entry) return;
+    if (!entry) {
+      this.listeners.delete(serverId);
+      this.listListeners.delete(serverId);
+      return;
+    }
     if (entry.summaryTimer) {
       clearTimeout(entry.summaryTimer);
       entry.summaryTimer = null;
@@ -263,9 +267,13 @@ export class MobileChannelStore {
     entry.valid = false;
     for (const id of entry.historyWaiters.keys()) this.finishHistory(entry, id, false);
     this.entries.delete(serverId);
+    this.listeners.delete(serverId);
+    this.listListeners.delete(serverId);
   }
   dispose() {
-    for (const id of this.entries.keys()) this.remove(id);
+    for (const id of [...this.entries.keys()]) this.remove(id);
+    this.listeners.clear();
+    this.listListeners.clear();
   }
   /** True while a screen shows a channel or a thread of this server. */
   isObserving(serverId: string) {

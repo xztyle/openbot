@@ -227,9 +227,9 @@ export class MobileConversationStore {
   applyPage(page: ConversationPage, cursor?: string, attach = false) {
     this.flush();
     const current = this.get(page.agentId);
-    if (cursor && (!current || current.threadId !== page.threadId || current.pageInfo.olderCursor !== cursor)) return;
-    if (!cursor && current && page.revision < current.revision) return;
     const sameThread = current?.threadId === page.threadId;
+    if (cursor && (!current || !sameThread || current.pageInfo.olderCursor !== cursor)) return;
+    if (!cursor && current && sameThread && page.revision < current.revision) return;
     const indices = sameThread ? this.#indices.get(page.agentId) : undefined;
     const overlap = page.messages.find((message) => indices?.has(message.id));
     // A window around a searched message stays until a latest page meets it or the reader asks for the latest messages.
@@ -407,6 +407,8 @@ export class MobileConversationStore {
       const updates = new Map<string, { event: Delta; parts: string[] }>();
       for (const event of deltas) {
         if (event.revision <= revision || (threadId !== null && event.threadId !== threadId)) continue;
+        // A window around a searched message does not reach the newest messages.
+        if (current.detached && !indices.has(event.messageId)) continue;
         threadId = event.threadId;
         const update = updates.get(event.messageId);
         if (update) update.parts.push(event.delta);

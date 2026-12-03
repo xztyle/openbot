@@ -27,6 +27,7 @@ import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar"
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChannelAvatar } from "@/features/channels/components/channel-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
+import { createChannelReaderMatcher, resolveChannelReaderId } from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
@@ -109,9 +110,10 @@ export function JumpToScreen() {
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsMap = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
-  const readerId = server?.membershipId ?? null;
+  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id, server?.memberId);
 
   const directory = useMemo<ChannelDirectory>(() => {
+    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id, server?.memberId);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -120,7 +122,7 @@ export function JumpToScreen() {
     }));
     const readerName =
       workspacePersonName({ name: session?.user.name, email: session?.user.email }) ||
-      people.find((person) => person.id === readerId)?.name ||
+      people.find((person) => isReader(person.id))?.name ||
       "";
     return {
       agents: serverAgents.map((agent) => ({
@@ -132,10 +134,20 @@ export function JumpToScreen() {
         sleepingSince: agent.sleepingSince ?? null,
       })),
       people,
-      isReader: (id) => Boolean(readerId && id === readerId),
+      isReader,
       reader: { id: readerId, name: readerName, avatarUrl: session?.user.avatarUrl ?? null },
     };
-  }, [activeMembers, readerId, serverAgents, session?.user.avatarUrl, session?.user.email, session?.user.name]);
+  }, [
+    activeMembers,
+    readerId,
+    server?.memberId,
+    server?.membershipId,
+    serverAgents,
+    session?.user.avatarUrl,
+    session?.user.email,
+    session?.user.id,
+    session?.user.name,
+  ]);
 
   const spaceNameById = useMemo(
     () => new Map(spaces.data.spaces.map((space) => [space.id, space.name])),
@@ -143,6 +155,10 @@ export function JumpToScreen() {
   );
 
   const candidates = useMemo<JumpCandidate[]>(() => {
+    // Recompute space subtitles when host space assignments or optimistic placements change.
+    void spaces.data.agents;
+    void spaces.data.channels;
+    void spaces.placed;
     const controller = spaces.available ? workspace().spacesStore.controller(serverId) : null;
     const list: JumpCandidate[] = [];
 
@@ -207,7 +223,10 @@ export function JumpToScreen() {
     serverId,
     spaceNameById,
     spaces.available,
+    spaces.data.agents,
+    spaces.data.channels,
     spaces.data.spaces,
+    spaces.placed,
     t,
     workspace,
   ]);
@@ -296,17 +315,23 @@ export function JumpToScreen() {
         autoCapitalize="none"
         autoCorrect={false}
         trailing={
-          trimmedQuery ? (
+          <View
+            pointerEvents={trimmedQuery ? "auto" : "none"}
+            accessibilityElementsHidden={!trimmedQuery}
+            importantForAccessibility={trimmedQuery ? "yes" : "no-hide-descendants"}
+            style={{ opacity: trimmedQuery ? 1 : 0 }}
+          >
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("mobile.search.clear")}
+              disabled={!trimmedQuery}
               hitSlop={8}
               onPress={() => setQuery("")}
               className="pr-3"
             >
               <X size={16} color={mutedColor} strokeWidth={2.2} />
             </Pressable>
-          ) : undefined
+          </View>
         }
       />
 

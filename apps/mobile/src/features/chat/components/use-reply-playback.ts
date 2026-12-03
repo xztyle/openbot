@@ -28,14 +28,27 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
   const enabled = playback?.enabled ?? false;
   const id = playback?.id;
   const progress = playback?.progress;
+  const lastSessionRef = useRef<{ id: string; progress: Map<string, number> } | null>(null);
+  if (id && progress) {
+    lastSessionRef.current = { id, progress };
+  }
   useEffect(() => {
     if (enabled && !finishedPlayback) return;
     setVisible(plan.words.length);
-    if (id && progress) progress.set(id, plan.words.length);
+    const session = id && progress ? { id, progress } : lastSessionRef.current;
+    if (session) {
+      const prev = session.progress.get(session.id) ?? 0;
+      if (plan.words.length > prev) session.progress.set(session.id, plan.words.length);
+    }
   }, [enabled, finishedPlayback, id, progress, plan.words.length]);
   useEffect(() => {
     if (!enabled || !id || !progress) {
       setFinishedPlayback(false);
+      return;
+    }
+    if (callbacks.current?.complete && currentPlan.current.words.length === 0) {
+      setFinishedPlayback(true);
+      callbacks.current.onFlush();
       return;
     }
     setFinishedPlayback(false);
@@ -65,6 +78,7 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
         if (callbacks.current?.complete) {
           setFinishedPlayback(true);
           if (played) callbacks.current.onComplete();
+          else if (words.length === 0) callbacks.current.onFlush();
           return;
         }
         // Keep one clock while the provider streams. Incoming chunks must not

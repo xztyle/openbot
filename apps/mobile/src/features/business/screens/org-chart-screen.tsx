@@ -649,9 +649,12 @@ export function OrgChartScreen() {
       </View>
 
       <FlatList
+        className="flex-1"
         data={visibleNodes}
         keyExtractor={(node) => node.agent.id}
         renderItem={renderItem}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
         contentContainerStyle={{
           paddingTop: 8,
@@ -688,9 +691,7 @@ export function OrgChartScreen() {
         busy={savingManager}
         keepOpenOnSelect
         onSelect={(managerId) => void handleSelectManager(managerId)}
-        onClose={() => {
-          if (!savingManager) setPickerAgent(null);
-        }}
+        onClose={() => setPickerAgent(null)}
       />
     </View>
   );

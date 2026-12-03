@@ -22,8 +22,8 @@ import { isDarkTheme } from "@/features/settings/model/appearance";
 import { TicketChip } from "@/features/workspace/components/ticket-chip";
 import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceActions,
-  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
@@ -85,13 +85,12 @@ export const ChatHeader = memo(function ChatHeader({
   const { t } = useText();
   const { theme } = useUniwind();
   const [warning, muted] = useThemeColor(["warning", "muted"]);
-  const read = useMobileWorkspaceReader();
   const { sidebarStore, channelsApi } = useMobileWorkspaceActions();
   const sidebar = useServerSidebar(target.serverId);
   const disconnected = useMobileWorkspaceSelector(
     (current) => !current.servers.some((server) => server.id === target.serverId && showsOnline(server)),
   );
-  const forkHost = read().isForkHost(target.serverId);
+  const forkHost = useIsForkHost(target.serverId);
   const fleetQuery = useQuery({
     queryKey: ["workspace-fleet", target.serverId],
     queryFn: () => channelsApi(target.serverId).workspaceFleet({}),
@@ -168,7 +167,11 @@ export const ChatHeader = memo(function ChatHeader({
         importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}
         style={{ top: topInset + 8 }}
       >
-        <GlassContainer spacing={8} style={{ alignItems: "center", flexDirection: "row", gap: 8 }}>
+        <GlassContainer
+          pointerEvents="box-none"
+          spacing={8}
+          style={{ alignItems: "center", flexDirection: "row", gap: 8 }}
+        >
           <ChatGlassIconButton
             accessibilityLabel={t("common.back")}
             fallbackBackground={fallbackBackground}
@@ -261,7 +264,7 @@ export const ChatHeader = memo(function ChatHeader({
             </Pressable>
           </GlassView>
 
-          <View className="flex-1" />
+          <View className="flex-1" pointerEvents="none" />
           {trailing !== undefined ? (
             trailing
           ) : (
@@ -353,6 +356,7 @@ export const ChatHeader = memo(function ChatHeader({
         ) : null}
       </View>
       <SheetScrollEdgeEffect
+        opaqueTop
         style={{
           height: topInset + (activeTicket ? 96 + CHAT_HEADER_TICKET_EXTRA_HEIGHT : 84),
           left: 0,

@@ -10,7 +10,7 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Globe from "lucide-react-native/icons/globe";
 import KeyRound from "lucide-react-native/icons/key-round";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -53,6 +53,14 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const openingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (openingTimerRef.current !== null) clearTimeout(openingTimerRef.current);
+    },
+    [],
+  );
 
   const currentQuestion: AgentPromptQuestion | undefined =
     canAnswerInline && questions ? (questions[index] ?? questions[0]) : undefined;
@@ -134,6 +142,13 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
   })();
 
   const handleOpen = () => {
+    if (opening) return;
+    setOpening(true);
+    if (openingTimerRef.current !== null) clearTimeout(openingTimerRef.current);
+    openingTimerRef.current = setTimeout(() => {
+      openingTimerRef.current = null;
+      setOpening(false);
+    }, 600);
     void haptics.selection();
     if (request.kind === "browser-takeover" && onOpenBrowser) {
       onOpenBrowser();
@@ -173,6 +188,8 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
         <Button
           variant={canAnswerInline ? "ghost" : "primary"}
           size="sm"
+          isDisabled={opening}
+          style={opening ? { opacity: 0.65 } : undefined}
           accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: request.name })}
           onPress={handleOpen}
         >

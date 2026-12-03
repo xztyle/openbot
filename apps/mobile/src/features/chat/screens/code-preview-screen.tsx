@@ -33,7 +33,7 @@ import { useMermaidDiagram } from "@/features/chat/model/mermaid-diagrams";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
-import { backGuarded } from "@/shared/lib/app-navigation";
+import { backGuarded, HOME_TAB_ROUTE } from "@/shared/lib/app-navigation";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
@@ -76,7 +76,9 @@ export function CodePreviewScreen() {
 
   // The blocks are kept in memory only, so a screen restored after a restart has nothing to show.
   useEffect(() => {
-    if (!entry && router.canGoBack()) router.back();
+    if (entry) return;
+    if (router.canGoBack()) router.back();
+    else router.replace(HOME_TAB_ROUTE);
   }, [entry]);
   return entry ? <PreviewContent entry={entry} /> : null;
 }
@@ -213,11 +215,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
             dom={{ ...expoGoDomOptions, style: { flex: 1 }, containerStyle: { flex: 1 }, scrollEnabled: false }}
           />
         ) : entry.kind === "markdown" ? (
-          <MarkdownPreview
-            source={entry.source}
-            note={truncatedNote}
-            insets={{ top: headerBottom, bottom: insets.bottom }}
-          />
+          <MarkdownPreview source={entry.source} insets={{ top: headerBottom, bottom: insets.bottom }} />
         ) : entry.kind === "mermaid" ? (
           <DiagramPreview
             source={entry.source}
@@ -336,16 +334,7 @@ function GlassCapsule({
 }
 
 /** A Markdown file, drawn as the chat draws a reply, with selectable text. */
-function MarkdownPreview({
-  source,
-  note,
-  insets,
-}: {
-  source: string;
-  /** Says that the file goes on past what the screen shows. */
-  note: string | null;
-  insets: { top: number; bottom: number };
-}) {
+function MarkdownPreview({ source, insets }: { source: string; insets: { top: number; bottom: number } }) {
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="never"
@@ -353,11 +342,6 @@ function MarkdownPreview({
       scrollIndicatorInsets={{ top: insets.top, bottom: insets.bottom }}
     >
       <ChatMarkdown body={source} color={undefined} finished selectable />
-      {note ? (
-        <Typography.Paragraph type="body-sm" className="pt-4 text-muted">
-          {note}
-        </Typography.Paragraph>
-      ) : null}
     </ScrollView>
   );
 }

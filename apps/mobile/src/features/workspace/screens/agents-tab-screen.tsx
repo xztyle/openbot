@@ -13,9 +13,19 @@ import Network from "lucide-react-native/icons/network";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import Search from "lucide-react-native/icons/search";
 import Users from "lucide-react-native/icons/users";
+import WifiOff from "lucide-react-native/icons/wifi-off";
 import X from "lucide-react-native/icons/x";
-import { type ComponentRef, memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Pressable, ScrollView, TextInput, View } from "react-native";
+import {
+  type ComponentRef,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { ActivityIndicator, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
@@ -36,7 +46,7 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
-import { showsOnline } from "@/features/workspace/model/server-status";
+import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { openAgentChat, openBusinessScreen, pushGuarded } from "@/shared/lib/app-navigation";
@@ -100,17 +110,21 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({
     }
   };
 
+  const handleOpenAgent = () => {
+    void haptics.impact("soft");
+    openAgentChat(agent.id);
+    requestAnimationFrame(() => {
+      workspace().sidebarStore.reopenDm(agent.serverId, agentDmConversationId(agent.id));
+      markAgentDmOpened(agent.serverId, agent.id);
+    });
+  };
+
   return (
     <View className="flex-row items-center gap-2 px-4 py-3" style={{ opacity: isSleeping ? 0.72 : 1 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={agent.name}
-        onPress={() => {
-          void haptics.impact("soft");
-          workspace().sidebarStore.reopenDm(agent.serverId, agentDmConversationId(agent.id));
-          markAgentDmOpened(agent.serverId, agent.id);
-          openAgentChat(agent.id);
-        }}
+        onPress={handleOpenAgent}
         className="min-w-0 flex-1 flex-row items-center gap-3"
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
@@ -206,6 +220,7 @@ export function AgentsTabScreen() {
   const textColor = String(foreground);
   const mutedColor = String(muted);
   const accentForegroundColor = String(accentForeground);
+  const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const liveState = useMobileWorkspaceSelector(selectLiveState);
@@ -220,6 +235,13 @@ export function AgentsTabScreen() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+
+  useEffect(() => {
+    void serverId;
+    void spaces.currentSpaceId;
+    setSearchQuery("");
+    setStatusFilter("all");
+  }, [serverId, spaces.currentSpaceId]);
 
   // Primitive working-agent key so unrelated activity field updates do not re-render the list.
   const selectWorkingKey = useCallback((): string => {
@@ -521,6 +543,40 @@ export function AgentsTabScreen() {
               >
                 <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
               </Button>
+            </View>
+          ) : activeServer.initialConnectionPending ? (
+            <View className="flex-1 items-center justify-center gap-3 px-8 py-16">
+              <ActivityIndicator size="small" color={mutedColor} />
+              <Typography.Paragraph align="center" className="text-text-secondary">
+                {t("mobile.agent.home.connecting")}
+              </Typography.Paragraph>
+            </View>
+          ) : !online && activeAgents.length === 0 ? (
+            <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
+              <View className="size-16 items-center justify-center rounded-3xl bg-control">
+                <WifiOff size={28} color={mutedColor} strokeWidth={1.6} />
+              </View>
+              <View className="items-center gap-1.5">
+                <Typography.Heading type="h4" align="center">
+                  {serverStatusLabel(activeServer, t)}
+                </Typography.Heading>
+                <Typography.Paragraph align="center" className="text-text-secondary">
+                  {t("mobile.browser.status.offline")}
+                </Typography.Paragraph>
+              </View>
+              {serverId ? (
+                <Button
+                  variant="secondary"
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    void workspace()
+                      .refreshServer(serverId)
+                      .catch(() => undefined);
+                  }}
+                >
+                  <Button.Label>{t("common.tryAgain")}</Button.Label>
+                </Button>
+              ) : null}
             </View>
           ) : (
             <View className="flex-1 items-center justify-center gap-4 px-8 py-16">

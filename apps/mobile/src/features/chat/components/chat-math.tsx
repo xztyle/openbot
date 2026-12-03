@@ -12,8 +12,9 @@ import sansSerifRegular from "katex/dist/fonts/KaTeX_SansSerif-Regular.ttf";
 import size1Regular from "katex/dist/fonts/KaTeX_Size1-Regular.ttf";
 import size2Regular from "katex/dist/fonts/KaTeX_Size2-Regular.ttf";
 import typewriterRegular from "katex/dist/fonts/KaTeX_Typewriter-Regular.ttf";
-import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { type ColorValue, type LayoutChangeEvent, ScrollView, View, type ViewStyle } from "react-native";
+import { ScrollView as GestureScrollView } from "react-native-gesture-handler";
 import {
   LARGE_OPERATORS,
   type MathElement,
@@ -23,6 +24,7 @@ import {
   mathTree,
   operatorSpacing,
 } from "../model/chat-math";
+import { useChatMessageSwipeGesture } from "./chat-message-gesture";
 
 const KATEX_FONTS = {
   "KaTeX_AMS-Regular": amsRegular,
@@ -405,17 +407,9 @@ export const ChatMath = memo(function ChatMath({
   const formula = ready ? <MathRow nodes={tree.children} context={context} /> : null;
   if (block) {
     return (
-      <ScrollView
-        horizontal
-        alwaysBounceHorizontal={false}
-        showsHorizontalScrollIndicator={false}
-        style={{ flexGrow: 0 }}
-        contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingVertical: textSize * 0.25 }}
-        accessible
-        accessibilityLabel={tex}
-      >
+      <BlockMathScroll tex={tex} textSize={textSize}>
         {formula}
-      </ScrollView>
+      </BlockMathScroll>
     );
   }
   // The middle of the formula is its math axis. A view inside text has its bottom a descender below
@@ -436,6 +430,68 @@ export const ChatMath = memo(function ChatMath({
     </View>
   );
 });
+
+function BlockMathScroll({ tex, textSize, children }: { tex: string; textSize: number; children: ReactNode }) {
+  const swipeGesture = useChatMessageSwipeGesture();
+  const scrollMetrics = useRef({ viewport: 0, content: 0 });
+  const [scrollable, setScrollable] = useState(false);
+  const updateScrollable = useCallback(() => {
+    const next = scrollMetrics.current.content > scrollMetrics.current.viewport + 1;
+    setScrollable((current) => (current === next ? current : next));
+  }, []);
+  const handleScrollLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      scrollMetrics.current.viewport = event.nativeEvent.layout.width;
+      updateScrollable();
+    },
+    [updateScrollable],
+  );
+  const handleContentSizeChange = useCallback(
+    (contentWidth: number) => {
+      scrollMetrics.current.content = contentWidth;
+      updateScrollable();
+    },
+    [updateScrollable],
+  );
+  const contentContainerStyle = {
+    flexGrow: 1,
+    justifyContent: "center" as const,
+    paddingVertical: textSize * 0.25,
+  };
+  if (swipeGesture) {
+    return (
+      <GestureScrollView
+        horizontal
+        alwaysBounceHorizontal={false}
+        showsHorizontalScrollIndicator={false}
+        nestedScrollEnabled
+        disallowInterruption={scrollable}
+        block={scrollable ? swipeGesture : undefined}
+        onLayout={handleScrollLayout}
+        onContentSizeChange={handleContentSizeChange}
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={contentContainerStyle}
+        accessible
+        accessibilityLabel={tex}
+      >
+        {children}
+      </GestureScrollView>
+    );
+  }
+  return (
+    <ScrollView
+      horizontal
+      alwaysBounceHorizontal={false}
+      showsHorizontalScrollIndicator={false}
+      style={{ flexGrow: 0 }}
+      contentContainerStyle={contentContainerStyle}
+      accessible
+      accessibilityLabel={tex}
+    >
+      {children}
+    </ScrollView>
+  );
+}
 
 function MathRow({ nodes, context, style }: { nodes: readonly MathNode[]; context: MathContext; style?: ViewStyle }) {
   const keyed = keyedElements(nodes);

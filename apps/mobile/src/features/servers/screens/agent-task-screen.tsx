@@ -417,6 +417,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
           kicker={t("mobile.app.route.task")}
           title={task?.title ?? ""}
           trailing={actions}
+          ticket={null}
           fallbackBackground={fieldBackground}
           foreground={foreground}
           liquidGlassAvailable={liquidGlassAvailable}

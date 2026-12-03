@@ -1,11 +1,10 @@
 import type { ChannelSummary } from "@openbot/contracts/ipc";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Typography } from "heroui-native";
 import Check from "lucide-react-native/icons/check";
 import Hash from "lucide-react-native/icons/hash";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -20,11 +19,10 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
-import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
 import { backGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
-import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 
 type MoveListItem =
@@ -126,8 +124,6 @@ const SpaceMoveChannelRow = memo(function SpaceMoveChannelRow({
 export function SpaceMoveScreen() {
   const { t, errorMessage } = useText();
   const insets = useSafeAreaInsets();
-  const headerHeight = useContext(HeaderHeightContext) ?? 0;
-  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string; spaceId?: string }>();
   const workspace = useMobileWorkspaceReader();
   const [serverId] = useState(() => params.serverId ?? workspace().activeServer.id);
@@ -319,7 +315,7 @@ export function SpaceMoveScreen() {
   ) : null;
 
   return (
-    <View className="flex-1 bg-sheet">
+    <>
       <Stack.Screen
         options={{
           title: targetSpace
@@ -335,19 +331,11 @@ export function SpaceMoveScreen() {
         onSave={() => void save()}
       />
 
-      <FlatList
+      <SheetFlatList
         data={rows}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
-        style={{ flex: 1 }}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
-        contentInsetAdjustmentBehavior="automatic"
-        alwaysBounceVertical={false}
-        overScrollMode="auto"
-        nestedScrollEnabled={isAndroid}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
         windowSize={7}
         ListHeaderComponent={listHeader}
         ListEmptyComponent={
@@ -357,13 +345,6 @@ export function SpaceMoveScreen() {
         }
         ListFooterComponent={listFooter ?? undefined}
       />
-
-      {isIOS && headerShown ? (
-        <SheetScrollEdgeEffect
-          surface="sheet"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
-        />
-      ) : null}
-    </View>
+    </>
   );
 }

@@ -3,13 +3,12 @@ import { workspacePersonName } from "@openbot/team-client/workspace-channel-mode
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
 import { useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, ScrollView, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -27,12 +26,11 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
-import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
 import { openAgentChat, openChannelChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
-import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
@@ -135,8 +133,6 @@ const NewMessageAgentRow = memo(function NewMessageAgentRow({
 export function NewMessageScreen() {
   const { t, errorMessage } = useText();
   const insets = useSafeAreaInsets();
-  const headerHeight = useContext(HeaderHeightContext) ?? 0;
-  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string }>();
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
@@ -492,7 +488,7 @@ export function NewMessageScreen() {
   );
 
   return (
-    <View className="flex-1 bg-sheet">
+    <>
       <SheetSaveAction
         dirty={selectedCount > 0}
         canSave={selectedCount > 0 && online && !submitting}
@@ -501,19 +497,11 @@ export function NewMessageScreen() {
         onSave={() => void handleStart()}
       />
 
-      <FlatList
+      <SheetFlatList
         data={rows}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
-        style={{ flex: 1 }}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
-        contentInsetAdjustmentBehavior="automatic"
-        alwaysBounceVertical={false}
-        overScrollMode="auto"
-        nestedScrollEnabled={isAndroid}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
         windowSize={7}
         ListHeaderComponent={listHeader}
         ListEmptyComponent={
@@ -522,13 +510,6 @@ export function NewMessageScreen() {
           </SettingsNote>
         }
       />
-
-      {isIOS && headerShown ? (
-        <SheetScrollEdgeEffect
-          surface="sheet"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
-        />
-      ) : null}
-    </View>
+    </>
   );
 }

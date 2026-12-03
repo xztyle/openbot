@@ -58,11 +58,14 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { UsageSegments } from "@/features/agents/components/usage-segments";
-import { AgentPickerModal, AgentPickerTrigger } from "@/features/business/components/agent-picker-modal";
+import {
+  AgentPickerListContent,
+  AgentPickerModal,
+  AgentPickerTrigger,
+} from "@/features/business/components/agent-picker-modal";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
-  type MobileAgent,
   useIsForkHost,
   useIsServerLive,
   useMobileWorkspaceActions,
@@ -409,6 +412,7 @@ export function WorkflowsScreen() {
   const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null);
   const [linkBusyId, setLinkBusyId] = useState<string | null>(null);
   const [linkEditor, setLinkEditor] = useState<LinkEditorState | null>(null);
+  const [pickingField, setPickingField] = useState<"from" | "to" | null>(null);
   const [linkSaveBusy, setLinkSaveBusy] = useState(false);
   const [linkSaveError, setLinkSaveError] = useState<string | null>(null);
 
@@ -434,6 +438,7 @@ export function WorkflowsScreen() {
     setPreviewGraph(null);
     setPreviewError(null);
     setCreateModalOpen(false);
+    setPickingField(null);
     setLinkEditor(null);
   }, [serverId]);
 
@@ -1137,6 +1142,7 @@ export function WorkflowsScreen() {
       const defaultFrom = entry.routine.agentId;
       const defaultTo = serverAgents.find((agent) => agent.id !== defaultFrom)?.id ?? "";
       setLinkSaveError(null);
+      setPickingField(null);
       setLinkEditor({
         mode: "create",
         routineId: entry.routine.id,
@@ -1153,6 +1159,7 @@ export function WorkflowsScreen() {
   const openEditLinkModal = useCallback((entry: RoutineFlowRoutine, link: RoutineFlowLink) => {
     void haptics.selection();
     setLinkSaveError(null);
+    setPickingField(null);
     setLinkEditor({
       mode: "edit",
       routineId: entry.routine.id,
@@ -1186,6 +1193,7 @@ export function WorkflowsScreen() {
         });
       }
       void haptics.notification("success");
+      setPickingField(null);
       setLinkEditor(null);
       await invalidateRoutineFlows();
     } catch (caught: unknown) {
@@ -2303,7 +2311,13 @@ export function WorkflowsScreen() {
         animationType="slide"
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={() => {
-          if (!linkSaveBusy) setLinkEditor(null);
+          if (!isIOS && pickingField !== null) {
+            setPickingField(null);
+            return;
+          }
+          if (!isIOS && linkSaveBusy) return;
+          setPickingField(null);
+          setLinkEditor(null);
         }}
       >
         <KeyboardAvoidingView
@@ -2312,27 +2326,78 @@ export function WorkflowsScreen() {
           style={{ paddingTop: isIOS ? 0 : insets.top }}
         >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <Button variant="ghost" size="sm" isDisabled={linkSaveBusy} onPress={() => setLinkEditor(null)}>
-              <Button.Label>{t("common.cancel")}</Button.Label>
-            </Button>
-            <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
-              {linkEditor?.mode === "edit" ? t("common.edit") : t("workflow.canvas.menu.edge")}
-            </Typography.Paragraph>
-            <Button
-              variant="primary"
-              size="sm"
-              isDisabled={
-                linkSaveBusy ||
-                !linkEditor ||
-                (linkEditor.mode === "create" &&
-                  (!linkEditor.fromAgentId || !linkEditor.toAgentId || linkEditor.fromAgentId === linkEditor.toAgentId))
-              }
-              onPress={() => void submitLinkEditor()}
-            >
-              <Button.Label>{linkSaveBusy ? t("common.saving") : t("common.save")}</Button.Label>
-            </Button>
+            {pickingField !== null ? (
+              <>
+                <Button variant="ghost" size="sm" onPress={() => setPickingField(null)}>
+                  <Button.Label>{t("common.back")}</Button.Label>
+                </Button>
+                <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+                  {pickingField === "from" ? t("mobile.agent.record.from") : t("mobile.agent.record.to")}
+                </Typography.Paragraph>
+                <View className="w-16" />
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  isDisabled={linkSaveBusy}
+                  onPress={() => {
+                    setPickingField(null);
+                    setLinkEditor(null);
+                  }}
+                >
+                  <Button.Label>{t("common.cancel")}</Button.Label>
+                </Button>
+                <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+                  {linkEditor?.mode === "edit" ? t("common.edit") : t("workflow.canvas.menu.edge")}
+                </Typography.Paragraph>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  isDisabled={
+                    linkSaveBusy ||
+                    !linkEditor ||
+                    (linkEditor.mode === "create" &&
+                      (!linkEditor.fromAgentId ||
+                        !linkEditor.toAgentId ||
+                        linkEditor.fromAgentId === linkEditor.toAgentId))
+                  }
+                  onPress={() => void submitLinkEditor()}
+                >
+                  <Button.Label>{linkSaveBusy ? t("common.saving") : t("common.save")}</Button.Label>
+                </Button>
+              </>
+            )}
           </View>
-          {linkEditor ? (
+          {linkEditor && pickingField !== null ? (
+            <AgentPickerListContent
+              agents={
+                pickingField === "from"
+                  ? serverAgents
+                  : serverAgents.filter((agent) => agent.id !== linkEditor.fromAgentId)
+              }
+              serverId={serverId}
+              selectedId={(pickingField === "from" ? linkEditor.fromAgentId : linkEditor.toAgentId) || null}
+              onSelect={(agentId) => {
+                if (!agentId) return;
+                setLinkSaveError(null);
+                if (pickingField === "from") {
+                  setLinkEditor((current) => {
+                    if (!current) return null;
+                    const nextTo =
+                      current.toAgentId === agentId
+                        ? (serverAgents.find((a) => a.id !== agentId)?.id ?? "")
+                        : current.toAgentId;
+                    return { ...current, fromAgentId: agentId, toAgentId: nextTo };
+                  });
+                } else {
+                  setLinkEditor((current) => (current ? { ...current, toAgentId: agentId } : null));
+                }
+                setPickingField(null);
+              }}
+            />
+          ) : linkEditor ? (
             <ScrollView
               className="flex-1"
               contentContainerClassName="gap-4 px-4 py-4"
@@ -2359,32 +2424,21 @@ export function WorkflowsScreen() {
 
               {linkEditor.mode === "create" ? (
                 <>
-                  <AgentChipPicker
+                  <AgentPickerTrigger
                     label={t("mobile.agent.record.from")}
-                    agents={serverAgents}
+                    selectedAgent={agentsById.get(linkEditor.fromAgentId)}
                     serverId={serverId}
-                    selectedId={linkEditor.fromAgentId}
-                    onSelect={(agentId) => {
-                      setLinkSaveError(null);
-                      setLinkEditor((current) => {
-                        if (!current) return null;
-                        const nextTo =
-                          current.toAgentId === agentId
-                            ? (serverAgents.find((a) => a.id !== agentId)?.id ?? "")
-                            : current.toAgentId;
-                        return { ...current, fromAgentId: agentId, toAgentId: nextTo };
-                      });
-                    }}
+                    fallbackLabel={t("workflow.agent.choose")}
+                    disabled={linkSaveBusy}
+                    onPress={() => setPickingField("from")}
                   />
-                  <AgentChipPicker
+                  <AgentPickerTrigger
                     label={t("mobile.agent.record.to")}
-                    agents={serverAgents.filter((agent) => agent.id !== linkEditor.fromAgentId)}
+                    selectedAgent={agentsById.get(linkEditor.toAgentId)}
                     serverId={serverId}
-                    selectedId={linkEditor.toAgentId}
-                    onSelect={(agentId) => {
-                      setLinkSaveError(null);
-                      setLinkEditor((current) => (current ? { ...current, toAgentId: agentId } : null));
-                    }}
+                    fallbackLabel={t("workflow.agent.choose")}
+                    disabled={linkSaveBusy}
+                    onPress={() => setPickingField("to")}
                   />
                 </>
               ) : null}
@@ -2415,47 +2469,6 @@ export function WorkflowsScreen() {
         </KeyboardAvoidingView>
       </Modal>
     </View>
-  );
-}
-
-function AgentChipPicker({
-  label,
-  agents,
-  serverId,
-  selectedId,
-  onSelect,
-}: {
-  label: string;
-  agents: readonly MobileAgent[];
-  serverId: string;
-  selectedId: string;
-  onSelect: (agentId: string) => void;
-}) {
-  const { t } = useText();
-  const [open, setOpen] = useState(false);
-  const selectedAgent = useMemo(() => agents.find((agent) => agent.id === selectedId), [agents, selectedId]);
-
-  return (
-    <>
-      <AgentPickerTrigger
-        label={label}
-        selectedAgent={selectedAgent}
-        serverId={serverId}
-        fallbackLabel={t("workflow.agent.choose")}
-        onPress={() => setOpen(true)}
-      />
-      <AgentPickerModal
-        visible={open}
-        agents={agents}
-        serverId={serverId}
-        selectedId={selectedId || null}
-        title={label}
-        onSelect={(agentId) => {
-          if (agentId) onSelect(agentId);
-        }}
-        onClose={() => setOpen(false)}
-      />
-    </>
   );
 }
 

@@ -9,6 +9,8 @@ export interface AppNavigationBridge {
   isAtTabs(): boolean;
   /** Number of routes on the `(app)` stack (1 = `(tabs)`, 2 = `(tabs)` + one screen/sheet, >2 = deeper). */
   stackDepth(): number;
+  /** True when the active top route in the `(app)` stack is a `formSheet` modal. */
+  isTopModal?(): boolean;
   /** Active top-level route key (e.g. `chat:<id>`, `channel:<server>:<id>`, `thread:<channel>:<root>`), or null. */
   activeTargetKey(): string | null;
   /** Schedules a navigation once `(tabs)` is focused after `dismissAll()`. */
@@ -74,6 +76,7 @@ export function openTopLevel(
     if (options?.messageId) {
       router.setParams({ messageId: options.messageId });
     }
+    clearAppNavigationLock();
     return;
   }
 
@@ -139,6 +142,7 @@ export function openChannelThread(
   if (!claimNavigation(targetKey)) return;
   if (bridge && bridge.activeTargetKey() === targetKey) {
     if (options?.messageId) router.setParams({ messageId: options.messageId });
+    clearAppNavigationLock();
     return;
   }
   const href: Href = {
@@ -150,12 +154,17 @@ export function openChannelThread(
       ...(options?.messageId ? { messageId: options.messageId } : {}),
     },
   };
+  if (bridge?.isTopModal?.()) {
+    router.replace(href);
+    return;
+  }
   router.push(href);
 }
 
 /** Opens a Business screen as a Tier-1 destination above `(tabs)`. */
 export function openBusinessScreen(href: Href, key?: string): void {
-  const targetKey = key ?? `business:${hrefKey(href)}`;
+  const pathname = typeof href === "string" ? (href.split("?")[0] ?? href) : href.pathname;
+  const targetKey = key ?? `business:${pathname}`;
   openTopLevel(href, targetKey);
 }
 
@@ -166,7 +175,10 @@ export function openBusinessScreen(href: Href, key?: string): void {
 export function pushGuarded(href: Href, key?: string): void {
   const targetKey = key ?? `push:${hrefKey(href)}`;
   if (!claimNavigation(targetKey)) return;
-  if (bridge && bridge.activeTargetKey() === targetKey) return;
+  if (bridge && bridge.activeTargetKey() === targetKey) {
+    clearAppNavigationLock();
+    return;
+  }
   router.push(href);
 }
 

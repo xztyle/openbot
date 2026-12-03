@@ -22,14 +22,22 @@ export function useLeaveChat(): () => void {
   usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: leaving ? NO_DISMISSAL : undefined });
   useEffect(() => {
     const unsubscribes = [
+      navigation.addListener("focus", () => {
+        closing.current = false;
+        setLeaving(false);
+      }),
       navigation.addListener("transitionStart", (event) => {
         if (event.data.closing) closing.current = true;
       }),
       navigation.addListener("transitionEnd", (event) => {
-        if (!event.data.closing) closing.current = false;
+        if (!event.data.closing) {
+          closing.current = false;
+          setLeaving(false);
+        }
       }),
       navigation.addListener("gestureCancel", () => {
         closing.current = false;
+        setLeaving(false);
       }),
     ];
     return () => {

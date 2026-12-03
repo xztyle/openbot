@@ -135,7 +135,8 @@ export function useLiveActivity({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Nothing is known before the first event. Publishing then would end the activity from the last launch.
   const received = useRef(false);
-  const serverIds = useMemo(() => servers.map((server) => server.id), [servers]);
+  const serverIdsKey = servers.map((server) => server.id).join("\0");
+  const serverIds = useMemo(() => (serverIdsKey ? serverIdsKey.split("\0") : []), [serverIdsKey]);
   const serverOrder = useRef<string[]>([]);
   serverOrder.current = activeServerId
     ? [activeServerId, ...serverIds.filter((id) => id !== activeServerId)]
@@ -540,26 +541,36 @@ export function useLiveActivity({
     publish(true);
   }, [live, secret, activeServerId, publish]);
 
+  const applyUnread = useCallback(() => {
+    if (!live) return;
+    const { unreadAgentIds, unreadCounts } = liveState.get();
+    const unread = new Set(unreadAgentIds);
+    live.coordinator.retainServers(serverIds);
+    for (const serverId of serverIds) {
+      live.coordinator.replaceUnreadReplies(
+        serverId,
+        Object.fromEntries(
+          agentsRef.current
+            .filter((agent) => agent.serverId === serverId && unread.has(agent.id))
+            .map((agent) => [agent.id, Math.max(1, unreadCounts[agent.id] ?? 1)]),
+        ),
+      );
+    }
+    schedule();
+  }, [live, liveState, serverIds, schedule]);
+
+  // Re-apply unread replies when the agent list populates or changes (e.g., agents arrive after
+  // `conversationReads` on cold start) without tearing down the liveState subscription.
+  const agentIdsKey = useMemo(() => agents.map((agent) => `${agent.serverId}:${agent.id}`).join("\0"), [agents]);
+  useEffect(() => {
+    if (!live) return;
+    void agentIdsKey;
+    applyUnread();
+  }, [live, agentIdsKey, applyUnread]);
+
   useEffect(() => {
     if (!live) return;
     // The store changes many times in one turn. Reading it here does not re-render the workspace.
-    const applyUnread = () => {
-      const { unreadAgentIds, unreadCounts } = liveState.get();
-      const unread = new Set(unreadAgentIds);
-      live.coordinator.retainServers(serverIds);
-      for (const serverId of serverIds) {
-        live.coordinator.replaceUnreadReplies(
-          serverId,
-          Object.fromEntries(
-            agentsRef.current
-              .filter((agent) => agent.serverId === serverId && unread.has(agent.id))
-              .map((agent) => [agent.id, Math.max(1, unreadCounts[agent.id] ?? 1)]),
-          ),
-        );
-      }
-      schedule();
-    };
-    applyUnread();
     let shown = liveState.get();
     return liveState.subscribe(() => {
       const next = liveState.get();
@@ -578,7 +589,7 @@ export function useLiveActivity({
         schedule();
       }
     });
-  }, [live, liveState, serverIds, schedule]);
+  }, [live, liveState, applyUnread, schedule]);
 
   // Republish when spaces, sidebar preferences, channels, decision queue, or workspace face defaults change.
   useEffect(() => {

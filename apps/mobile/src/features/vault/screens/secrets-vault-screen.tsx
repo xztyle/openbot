@@ -26,6 +26,7 @@ import {
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams } from "expo-router";
+import { HeaderHeightContext } from "expo-router/react-navigation";
 import { Button, Chip, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
@@ -42,7 +43,7 @@ import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Search from "lucide-react-native/icons/search";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -252,6 +253,7 @@ export function SecretsVaultScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
   const params = useLocalSearchParams<{ serverId?: string }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
@@ -431,7 +433,7 @@ export function SecretsVaultScreen() {
         ? t("error.team.workspaceUnsupported")
         : t("secrets.value.ownerOnly");
     return (
-      <View className="flex-1 bg-background px-4 pt-6">
+      <View className="flex-1 bg-background px-4" style={{ paddingTop: isIOS ? headerHeight + 16 : 24 }}>
         <Typography.Paragraph className="text-muted">{unavailableText}</Typography.Paragraph>
       </View>
     );

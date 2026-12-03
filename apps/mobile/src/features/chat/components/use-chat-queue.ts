@@ -114,16 +114,21 @@ export function useChatQueue(
       }
       return;
     }
+    if (!userModifiedEditRef.current && editRef.current !== null) {
+      editRef.current = null;
+      setEdit(null);
+      setConfirmed(false);
+    }
     let active = true;
     void SecureStore.getItemAsync(storageKey)
       .then((raw) => {
         if (!active) return;
         const decoded = decodeQueueEditDraft(raw);
         queueEditDraftCache.set(storageKey, decoded);
-        if (decoded && !userModifiedEditRef.current) {
+        if (!userModifiedEditRef.current) {
           editRef.current = decoded;
           setEdit(decoded);
-          if (decoded.pendingSave) setConfirmed(true);
+          setConfirmed(Boolean(decoded?.pendingSave));
         }
       })
       .catch((cause: unknown) => {
@@ -202,13 +207,10 @@ export function useChatQueue(
   useEffect(
     () => () => {
       if (editRef.current) {
-        queueEditDraftCache.set(storageKey, editRef.current);
+        const pending = editRef.current;
+        queueEditDraftCache.set(storageKey, pending);
         // The host still holds the original if the final local write fails.
-        try {
-          SecureStore.setItem(storageKey, JSON.stringify(editRef.current));
-        } catch {
-          /* Previous durable draft remains available. */
-        }
+        void SecureStore.setItemAsync(storageKey, JSON.stringify(pending)).catch(() => undefined);
       }
     },
     [storageKey],
@@ -298,7 +300,7 @@ export function useChatQueue(
       await run(async () => {
         userModifiedEditRef.current = true;
         queueEditDraftCache.set(storageKey, next);
-        SecureStore.setItem(storageKey, JSON.stringify(next));
+        await SecureStore.setItemAsync(storageKey, JSON.stringify(next)).catch(() => undefined);
         editRef.current = next;
         setEdit(next);
         const currentQueue = await workspace()
@@ -324,7 +326,7 @@ export function useChatQueue(
             keepAttachmentIds: currentDelivery.attachments.map((file) => file.id),
           };
           queueEditDraftCache.set(storageKey, ready);
-          SecureStore.setItem(storageKey, JSON.stringify(ready));
+          await SecureStore.setItemAsync(storageKey, JSON.stringify(ready)).catch(() => undefined);
           editRef.current = ready;
           setEdit(ready);
         }
@@ -357,7 +359,7 @@ export function useChatQueue(
         const next = { ...editRef.current, addedAttachments };
         userModifiedEditRef.current = true;
         queueEditDraftCache.set(storageKey, next);
-        SecureStore.setItem(storageKey, JSON.stringify(next));
+        await SecureStore.setItemAsync(storageKey, JSON.stringify(next)).catch(() => undefined);
         editRef.current = next;
         setEdit(next);
         await Promise.allSettled(
@@ -427,7 +429,7 @@ export function useChatQueue(
             const next = { ...edit, text, pendingSave };
             userModifiedEditRef.current = true;
             queueEditDraftCache.set(storageKey, next);
-            SecureStore.setItem(storageKey, JSON.stringify(next));
+            await SecureStore.setItemAsync(storageKey, JSON.stringify(next)).catch(() => undefined);
             editRef.current = next;
             setEdit(next);
             updatedQueue = await workspace().editQueue(agentId, serverId, pendingSave);
@@ -479,14 +481,18 @@ export function useChatQueue(
       begin,
       save,
       refresh,
-      changeText: (text: string) =>
-        setEdit((current) => (current && !current.pendingSave && !busyRef.current ? { ...current, text } : current)),
-      removeAttachment: (id: string) =>
+      changeText: (text: string) => {
+        userModifiedEditRef.current = true;
+        setEdit((current) => (current && !current.pendingSave && !busyRef.current ? { ...current, text } : current));
+      },
+      removeAttachment: (id: string) => {
+        userModifiedEditRef.current = true;
         setEdit((current) =>
           current && !current.pendingSave && !busyRef.current
             ? { ...current, keepAttachmentIds: current.keepAttachmentIds.filter((item) => item !== id) }
             : current,
-        ),
+        );
+      },
       cancelUpload: () => {
         cancelled.current = true;
       },

@@ -49,6 +49,7 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  type ScrollViewProps,
   Share,
   TextInput,
   View,
@@ -75,6 +76,18 @@ import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
 const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
+
+function renderKeyboardAwareScroll(props: ScrollViewProps) {
+  return (
+    <KeyboardAwareScrollView
+      {...props}
+      bottomOffset={24}
+      disableScrollOnKeyboardHide
+      mode="insets"
+      automaticallyAdjustKeyboardInsets={false}
+    />
+  );
+}
 
 const PERIOD_DAYS = [7, 30, 90] as const;
 const VALIDATION_POLL_MS = 15_000;
@@ -2360,6 +2373,7 @@ export function PortfolioScreen() {
               </Typography.Paragraph>
             </View>
           }
+          renderScrollComponent={renderKeyboardAwareScroll}
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
           keyboardDismissMode="interactive"
@@ -2370,7 +2384,6 @@ export function PortfolioScreen() {
           initialNumToRender={16}
           maxToRenderPerBatch={16}
           windowSize={7}
-          removeClippedSubviews
         />
       ) : ready && tab === "quality" ? (
         <FlatList
@@ -2397,7 +2410,6 @@ export function PortfolioScreen() {
           initialNumToRender={16}
           maxToRenderPerBatch={16}
           windowSize={7}
-          removeClippedSubviews
         />
       ) : (
         <StyledKeyboardAwareScrollView

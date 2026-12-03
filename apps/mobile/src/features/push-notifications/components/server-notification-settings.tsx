@@ -12,6 +12,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
+import {
+  isPushwardDeliveryActive,
+  isPushwardModeSelected,
+  syncServerNotificationModes,
+  useServerNotificationModes,
+} from "@/features/push-notifications/model/notification-modes-store";
+import { TrailingValue } from "@/features/servers/components/trailing-value";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
@@ -24,7 +31,11 @@ import {
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
 import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
-import { useIsForkHost, useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useIsForkHost,
+  useMobileWorkspace,
+  useMobileWorkspaceActions,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { haptics } from "@/shared/lib/haptics";
@@ -59,25 +70,33 @@ export function ServerNotificationSettings({
   server,
   title,
   showAgentNoise = false,
+  showNotificationModes = false,
 }: {
   server: Pick<MobileServer, "id" | "state" | "role">;
   title: string;
   /** When true, also lists per-agent update levels on fork hosts. */
   showAgentNoise?: boolean;
+  /** When true, shows the Notification modes navigation row for fork-host admins. */
+  showNotificationModes?: boolean;
 }) {
   const { t, format } = useText();
   const { theme } = useUniwind();
   const { agents, canSendNotifications, sidebarStore } = useMobileWorkspace();
+  const actions = useMobileWorkspaceActions();
   const forkHost = useIsForkHost(server.id);
   const isAdmin = canAdministerServer(server.role);
   const online = showsOnline(server);
   const ownerAway = useOwnerAway(server.id, { poll: false });
+  const notificationModes = useServerNotificationModes(server.id);
+  const pushwardActive = isPushwardDeliveryActive(notificationModes);
+  const pushwardSelected = isPushwardModeSelected(notificationModes);
   const sidebar = useServerSidebar(server.id);
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
   const [showAllAgents, setShowAllAgents] = useState(false);
   const attemptedOwnerAwayRef = useRef<string | null>(null);
+  const attemptedModesRef = useRef<string | null>(null);
   const attemptedSidebarRef = useRef<string | null>(null);
   const dark = isDarkTheme(theme);
 
@@ -88,6 +107,14 @@ export function ServerNotificationSettings({
     attemptedOwnerAwayRef.current = server.id;
     void ownerAway.refresh().catch(() => undefined);
   }, [forkHost, isAdmin, online, ownerAway, server.id]);
+
+  // Passively hydrate notification delivery modes for online fork servers.
+  useEffect(() => {
+    if (!forkHost || !online) return;
+    if (attemptedModesRef.current === server.id) return;
+    attemptedModesRef.current = server.id;
+    void syncServerNotificationModes(server.id, actions.teamApi);
+  }, [actions.teamApi, forkHost, online, server.id]);
 
   // Ensure non-active online fork servers have synced sidebar noise preferences loaded.
   useEffect(() => {
@@ -135,12 +162,32 @@ export function ServerNotificationSettings({
 
   const footer =
     error ??
-    (server.state === "online" && !canSendNotifications(server.id)
-      ? t("mobile.settings.notifications.serverUnsupported")
-      : t("mobile.settings.notifications.serverFooter"));
+    (pushwardActive
+      ? t("mobile.settings.notifications.pushwardActive")
+      : server.state === "online" && !canSendNotifications(server.id)
+        ? t("mobile.settings.notifications.serverUnsupported")
+        : t("mobile.settings.notifications.serverFooter"));
   return (
     <>
       <SettingsSection title={title} footer={footer}>
+        {showNotificationModes && forkHost && isAdmin ? (
+          <SettingsRow
+            trailing={
+              <TrailingValue
+                value={t(
+                  pushwardSelected
+                    ? "mobile.server.notificationModes.summaryPushward"
+                    : "mobile.server.notificationModes.summaryNative",
+                )}
+              />
+            }
+            onPress={() =>
+              router.push({ pathname: "/server-settings/notification-modes", params: { serverId: server.id } })
+            }
+          >
+            <Typography.Paragraph>{t("mobile.server.notificationModes.row")}</Typography.Paragraph>
+          </SettingsRow>
+        ) : null}
         <SettingsRow
           trailing={
             <SettingsPicker

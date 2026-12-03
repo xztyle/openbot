@@ -63,8 +63,8 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useCSSVariable, useUniwind } from "uniwind";
+import { resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { ChannelReactionsRow } from "@/features/channels/components/channel-reactions-row";
 import { ChannelStepTrail } from "@/features/channels/components/channel-step-trail";
@@ -973,6 +973,7 @@ const MessageRow = memo(function MessageRow({
   shared: MessageRowShared;
 }) {
   const { t } = useText();
+  const { theme: uniwindTheme } = useUniwind();
   const [selectionHeight, setSelectionHeight] = useState(0);
   const [showOriginal, setShowOriginal] = useState(false);
   const [longExpanded, setLongExpanded] = useState(() => expandedLongMessageIds.has(message.id));
@@ -1044,7 +1045,9 @@ const MessageRow = memo(function MessageRow({
   // Another person in an agent chat: a person's bubble in their own colour, seeded by the member id
   // as on desktop, so it does not read as the reader's own.
   const memberColor =
-    message.kind === "message" && message.sender ? getBloubAvatarColor(message.sender.id, null) : undefined;
+    message.kind === "message" && message.sender
+      ? resolveAtelierAgentHue(message.sender.id, uniwindTheme).tile
+      : undefined;
   const textColor =
     message.kind === "message" && message.author === "user" && userBubbleStyle && !memberColor
       ? userForeground
@@ -1335,12 +1338,12 @@ const MessageRow = memo(function MessageRow({
             <View className="flex-row items-center gap-1.5 px-1">
               <View
                 className="size-5 items-center justify-center rounded-full"
-                style={{ backgroundColor: `${getBloubAvatarColor(message.speaker.id, null)}38` }}
+                style={{ backgroundColor: resolveAtelierAgentHue(message.speaker.id, uniwindTheme).tint }}
               >
                 <Typography
                   type="body-xs"
                   className="font-semibold"
-                  style={{ color: getBloubAvatarColor(message.speaker.id, null), fontSize: 10 }}
+                  style={{ color: resolveAtelierAgentHue(message.speaker.id, uniwindTheme).text, fontSize: 10 }}
                 >
                   {speakerInitials(message.speaker.name)}
                 </Typography>
@@ -1866,15 +1869,15 @@ export const ChatMessageList = memo(function ChatMessageList({
       );
     }
   }, [approvals, agentsById, target.name, t]);
-  const [userForegroundColor, themeForegroundColor, themeMutedColor, accentColorVar, accentTextColorVar] =
-    useCSSVariable([
-      "--openbot-text-on-light",
-      "--openbot-text-primary",
-      "--openbot-text-muted",
-      "--openbot-accent",
-      "--openbot-accent-text",
-    ]);
-  const userForeground = String(userForegroundColor);
+  const { theme: listTheme } = useUniwind();
+  const [themeForegroundColor, themeMutedColor, accentColorVar, accentTextColorVar] = useCSSVariable([
+    "--openbot-text-primary",
+    "--openbot-text-muted",
+    "--openbot-accent",
+    "--openbot-accent-text",
+  ]);
+  const userBubbleHue = resolveAtelierAgentHue(target.kind === "agent" ? target.avatarSeed : target.id, listTheme);
+  const userForeground = userBubbleHue.fg;
   const themeForeground = String(themeForegroundColor);
   const themeMuted = String(themeMutedColor);
   const accentColor = String(accentColorVar);
@@ -1911,10 +1914,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   );
   const arrivals = useMessageArrivals(replySession.key, messages, animateMessages && historyState === "ready");
   const agentColorMessages = useAgentColorMessages((state) => state.enabled);
-  const userBubbleColor = getBloubAvatarColor(
-    target.kind === "agent" ? target.avatarSeed : target.id,
-    target.kind === "agent" ? target.avatarHue : null,
-  );
+  const userBubbleColor = userBubbleHue.tile;
   const appearance = useConnectionAppearance(!canSend);
   const red = Number.parseInt(userBubbleColor.slice(1, 3), 16);
   const green = Number.parseInt(userBubbleColor.slice(3, 5), 16);

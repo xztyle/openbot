@@ -1,27 +1,26 @@
 import { useCSSVariable } from "uniwind";
 
 /**
- * The colors of the sign-in controls. The brand lavender of the logo marks focus, so the controls
- * match the Scan QR code button. `--openbot-border-strong` is almost invisible on the dark canvas,
- * so a control shows as a filled surface with a clear ring only when it has focus or a state.
+ * The colors of the sign-in controls. The active Atelier workspace accent marks the primary action
+ * and input focus ring, defaulting to Atelier Craft terracotta (`#b4441f`) with crisp contrast text.
  */
 export function useSignInColors() {
   const surface = useCSSVariable("--openbot-bg-control-active");
-  const brand = useCSSVariable("--openbot-logo-production");
-  const onBrand = useCSSVariable("--openbot-logo-eye");
+  const brand = useCSSVariable("--openbot-accent");
+  const onBrand = useCSSVariable("--openbot-text-on-accent");
   const text = useCSSVariable("--openbot-text-primary");
   const muted = useCSSVariable("--openbot-text-muted");
   const danger = useCSSVariable("--openbot-danger");
   const success = useCSSVariable("--openbot-success");
   const radius = useCSSVariable("--openbot-radius-lg");
   return {
-    surface: String(surface ?? "#2a2a2a"),
-    brand: String(brand ?? "#d6adf2"),
-    onBrand: String(onBrand ?? "#040007"),
-    text: String(text ?? "#ffffff"),
-    muted: String(muted ?? "#979797"),
-    danger: String(danger ?? "#fd2f3b"),
-    success: String(success ?? "#31cf76"),
+    surface: String(surface ?? "#efe8da"),
+    brand: String(brand ?? "#b4441f"),
+    onBrand: String(onBrand ?? "#ffffff"),
+    text: String(text ?? "#1f1a15"),
+    muted: String(muted ?? "#6a5e50"),
+    danger: String(danger ?? "#b3261e"),
+    success: String(success ?? "#2f7a47"),
     radius: Number.parseFloat(String(radius ?? "12")),
   };
 }

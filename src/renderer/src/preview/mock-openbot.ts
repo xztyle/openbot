@@ -72,6 +72,7 @@ import {
   DEFAULT_CLAUDE_CONTEXT,
   DEFAULT_DYNAMIC_ISLAND_PREFERENCE,
   DEFAULT_EXTERNAL_LINK_PREFERENCE,
+  DEFAULT_NOTIFICATION_MODES_SETTINGS,
   DEFAULT_PROMPT_CACHE_TTL,
   DEFAULT_PROVIDER_ACCOUNT_ID,
   DEFAULT_PROVIDER_DETECTION_SETTINGS,
@@ -85,6 +86,7 @@ import {
   type DynamicIslandPreference,
   type DynamicIslandPresentation,
   decodeClaudeContextSetting,
+  decodeUpdateNotificationModesInput,
   decodeWorkspaceSettings,
   defaultProviderModel,
   type ExternalLinkBrowsers,
@@ -99,6 +101,8 @@ import {
   isPromptCacheTtl,
   isReleasedRoutineSchedule,
   type MacPermissionId,
+  maskPushWardApiKey,
+  type NotificationModesSettings,
   nextBrowserProfileHue,
   normalizeMcpConfig,
   type OpenAttachmentInput,
@@ -454,6 +458,8 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
     ...(options.workspaceAppearance ? { appearance: { ...options.workspaceAppearance } } : {}),
   };
   let agentAccess: AgentAccessChange = { revision: 0, everyone: {}, roles: [] };
+  const notificationModes: NotificationModesSettings = clone(DEFAULT_NOTIFICATION_MODES_SETTINGS);
+  let notificationModesKey: string | null = null;
   const agentMemoryLimitListeners = new Set<(preference: AgentMemoryLimitPreference) => void>();
   let remoteSessionReuse: RemoteSessionReusePreference = { ...DEFAULT_REMOTE_SESSION_REUSE_PREFERENCE };
   let externalLinks: ExternalLinkPreference = clone(DEFAULT_EXTERNAL_LINK_PREFERENCE);
@@ -3258,6 +3264,29 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
           mine: Object.fromEntries(agents.map((agent) => [agent.id, "manage" as const])),
         };
       },
+      getNotificationModes: async () => clone(notificationModes),
+      setNotificationModes: async (rawInput) => {
+        const input = decodeUpdateNotificationModesInput(rawInput);
+        if (input.mobileMode !== undefined) notificationModes.mobileMode = input.mobileMode;
+        if (input.webMode !== undefined) notificationModes.webMode = input.webMode;
+        if (input.pushwardApiKey !== undefined) {
+          notificationModesKey = input.pushwardApiKey?.trim() || null;
+          notificationModes.pushward.configured = notificationModesKey !== null;
+          notificationModes.pushward.keyHint = maskPushWardApiKey(notificationModesKey);
+        }
+        if (input.pushwardPushNotifications !== undefined) {
+          notificationModes.pushward.pushNotifications = input.pushwardPushNotifications;
+        }
+        if (input.pushwardLiveActivities !== undefined) {
+          notificationModes.pushward.liveActivities = input.pushwardLiveActivities;
+        }
+        if (input.pushwardReminders !== undefined) {
+          notificationModes.pushward.reminders = input.pushwardReminders;
+        }
+        return clone(notificationModes);
+      },
+      testPushward: async () =>
+        notificationModesKey ? { ok: true } : { ok: false, detail: "Add your PushWard integration key first." },
     },
     storage: createMockStorage(),
     storageHygiene: createMockStorageHygiene(),

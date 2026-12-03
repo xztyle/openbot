@@ -1,5 +1,9 @@
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import {
+  isPushwardDeliveryActive,
+  useServerNotificationModes,
+} from "@/features/push-notifications/model/notification-modes-store";
 import { usePushNotificationPreference } from "@/features/settings/model/push-notifications";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
 import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
@@ -39,6 +43,8 @@ export function AgentsWorkingNotification() {
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const online = useMobileWorkspaceSelector((workspace) => showsOnline(workspace.activeServer));
   const serverId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
+  const notificationModes = useServerNotificationModes(serverId);
+  const pushwardActive = isPushwardDeliveryActive(notificationModes);
   const enabled = usePushNotificationPreference((preference) => preference.ready && preference.enabled);
   // One key holds both counts, so an unrelated change does not render again.
   const select = useCallback(() => {
@@ -54,7 +60,7 @@ export function AgentsWorkingNotification() {
   useEffect(() => {
     if (!isAndroid) return;
     const [working = 0, waiting = 0] = key.split(":").map(Number);
-    if (!enabled || (working === 0 && waiting === 0)) {
+    if (!enabled || pushwardActive || (working === 0 && waiting === 0)) {
       void Notifications.dismissNotificationAsync(ONGOING_ID).catch(() => undefined);
       return;
     }
@@ -80,7 +86,7 @@ export function AgentsWorkingNotification() {
         }),
       )
       .catch(() => undefined);
-  }, [key, enabled]);
+  }, [key, enabled, pushwardActive]);
 
   // Signing out or leaving the server removes it.
   useEffect(

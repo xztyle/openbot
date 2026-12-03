@@ -96,6 +96,14 @@ import {
   type McpChatTarget,
 } from "@openbot/contracts/team-protocol/mcp-chat-v1";
 import {
+  decodeNotificationModesSettings,
+  decodePushWardTestResult,
+  NOTIFICATION_MODES_ROUTES,
+  type NotificationModesSettings,
+  type PushWardTestResult,
+  type UpdateNotificationModesInput,
+} from "@openbot/contracts/team-protocol/notification-modes-v1";
+import {
   decodeOwnerAwayState,
   OWNER_AWAY_ROUTES,
   type OwnerAwaySettings,
@@ -172,6 +180,22 @@ export function hostConnectorAccessCalls(request: () => TeamApiRequest): HostCon
         scheme,
         ...(secret ? { secret } : {}),
       }),
+  };
+}
+
+/** The `notification-modes` calls of one host (`fork-host-v1`). */
+export interface HostNotificationModesCalls {
+  getNotificationModes(): Promise<NotificationModesSettings>;
+  setNotificationModes(input: UpdateNotificationModesInput): Promise<NotificationModesSettings>;
+  testPushward(): Promise<PushWardTestResult>;
+}
+
+export function hostNotificationModesCalls(request: () => TeamApiRequest): HostNotificationModesCalls {
+  return {
+    getNotificationModes: () => request()("POST", NOTIFICATION_MODES_ROUTES.get, decodeNotificationModesSettings, {}),
+    setNotificationModes: (input) =>
+      request()("POST", NOTIFICATION_MODES_ROUTES.update, decodeNotificationModesSettings, plain(input)),
+    testPushward: () => request()("POST", NOTIFICATION_MODES_ROUTES.testPushward, decodePushWardTestResult, {}),
   };
 }
 

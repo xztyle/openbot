@@ -73,25 +73,63 @@
   color: var(--openbot-danger);
 }
 
+.server-settings-notification-mode-success {
+  color: var(--openbot-success-text);
+}
+
 .server-settings-readonly-name.ui-item {
   min-height: 72px;
 }
 
 .server-settings-publish-setting.ui-switch-field,
-.server-settings-mute-setting.ui-switch-field {
+.server-settings-mute-setting.ui-switch-field,
+.server-settings-notification-mode-switch.ui-switch-field {
   min-height: 64px;
 }
 
 .server-settings-publish-setting.ui-switch-field,
-.server-settings-mute-setting.ui-switch-field {
+.server-settings-mute-setting.ui-switch-field,
+.server-settings-notification-mode-switch.ui-switch-field {
   padding: var(--openbot-space-3) var(--openbot-space-4);
 }
 
 .server-settings-publish-setting.ui-switch-field,
-.server-settings-mute-setting.ui-switch-field {
+.server-settings-mute-setting.ui-switch-field,
+.server-settings-notification-mode-switch.ui-switch-field {
   width: 100%;
   justify-content: space-between;
   gap: var(--openbot-space-6);
+}
+
+.server-settings-pushward-key-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--openbot-space-3);
+}
+
+.server-settings-pushward-key-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--openbot-space-2);
+}
+
+.server-settings-pushward-key-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--openbot-space-2);
+  width: 100%;
+}
+
+.server-settings-pushward-key-input.ui-input {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: var(--openbot-font-mono);
+}
+
+.server-settings-pushward-key-input.ui-input::placeholder {
+  font-family: var(--openbot-font-sans);
 }
 
 .server-settings-readonly-value {
@@ -399,6 +437,11 @@
   .server-settings-invite-share {
     width: 100%;
     grid-column: 1;
+  }
+
+  .server-settings-pushward-key-controls {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 

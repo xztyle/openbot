@@ -32,4 +32,11 @@ export const messages = defineMessages("mobile.app", {
   // The quick actions of the app icon, which the phone shows when the icon is held.
   "mobile.app.quickAction.routines": "Routines",
   "mobile.app.quickAction.search": "Search",
+  // Rotating status lines for the Atelier Crew loading screen on mobile.
+  "mobile.app.loadingLine.wake": "Waking up the agents…",
+  "mobile.app.loadingLine.coffee": "Pouring coffee for the agents…",
+  "mobile.app.loadingLine.tokens": "Counting tokens on fingers…",
+  "mobile.app.loadingLine.prompts": "Untangling the prompts…",
+  "mobile.app.loadingLine.sleepy": "Asking the sleepy one nicely…",
+  "mobile.app.loadingLine.almost": "Almost there. Probably.",
 });

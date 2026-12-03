@@ -222,7 +222,7 @@ const OTHER_SERVERS_RETURN_DELAY_MS = 3_000;
 const COPY_SAVE_DELAY_MS = 5_000;
 const EMPTY_SERVER: MobileServer = {
   id: "unavailable",
-  name: "OpenBot",
+  name: "Atelier",
   logoKey: null,
   kind: "local",
   state: "connecting",

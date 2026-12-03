@@ -1,11 +1,15 @@
-import { avatarHueSwatch } from "@openbot/brand/bloub-avatar";
+import { agentHue, agentTraits } from "@openbot/brand/faces";
 import type { AvatarHue } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 
-/** A starting role for the first agent. Its look is an ordinary avatar seed and hue. */
+import { resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
+
+/** A starting role for the first agent, rendered as an Atelier face with role-matched hat. */
 export interface OnboardingRole {
   id: "builder" | "researcher" | "planner" | "writer" | "helper";
-  /** Each seed draws another body shape with a friendly resting face. */
+  /** Role keyword passed to AtelierFace so the face picks its matching hat in every locale. */
+  roleWord: string;
+  /** Stable seed driving the Atelier face identity and hue. */
   avatarSeed: string;
   avatarHue: AvatarHue;
   title: MobileTextKey;
@@ -16,6 +20,7 @@ export interface OnboardingRole {
 export const ONBOARDING_ROLES: readonly OnboardingRole[] = [
   {
     id: "builder",
+    roleWord: "Builder",
     avatarSeed: "onboarding:3",
     avatarHue: 245,
     title: "mobile.onboarding.role.builder",
@@ -24,6 +29,7 @@ export const ONBOARDING_ROLES: readonly OnboardingRole[] = [
   },
   {
     id: "researcher",
+    roleWord: "Researcher",
     avatarSeed: "onboarding:9",
     avatarHue: 185,
     title: "mobile.onboarding.role.researcher",
@@ -36,6 +42,7 @@ export const ONBOARDING_ROLES: readonly OnboardingRole[] = [
   },
   {
     id: "planner",
+    roleWord: "Planner",
     avatarSeed: "onboarding:6",
     avatarHue: 30,
     title: "mobile.onboarding.role.planner",
@@ -44,6 +51,7 @@ export const ONBOARDING_ROLES: readonly OnboardingRole[] = [
   },
   {
     id: "writer",
+    roleWord: "Writer",
     avatarSeed: "onboarding:25",
     avatarHue: 320,
     title: "mobile.onboarding.role.writer",
@@ -52,6 +60,7 @@ export const ONBOARDING_ROLES: readonly OnboardingRole[] = [
   },
   {
     id: "helper",
+    roleWord: "Support",
     avatarSeed: "onboarding:2",
     avatarHue: 150,
     title: "mobile.onboarding.role.helper",
@@ -65,11 +74,17 @@ export const CUSTOM_CHOICE = ONBOARDING_ROLES.length;
 export const CHOICE_COUNT = ONBOARDING_ROLES.length + 1;
 // The choice to start from scratch has no colour yet, so it glows in a neutral grey.
 const CUSTOM_SWATCH = "#8e8e93";
-/** The colour of each choice in the picker, in picker order. */
+
+/** Default Atelier Craft swatches for each choice in picker order. */
 export const CHOICE_SWATCHES: readonly string[] = [
-  ...ONBOARDING_ROLES.map((role) => avatarHueSwatch(role.avatarHue)),
+  ...ONBOARDING_ROLES.map((role) => agentHue("craft", agentTraits(role.avatarSeed).hue, "light").tile),
   CUSTOM_SWATCH,
 ];
+
+/** Theme-aware Atelier swatches for each choice in picker order. */
+export function onboardingChoiceSwatches(uniwindTheme: string): readonly string[] {
+  return [...ONBOARDING_ROLES.map((role) => resolveAtelierAgentHue(role.avatarSeed, uniwindTheme).tile), CUSTOM_SWATCH];
+}
 
 /** The ideas for an agent that the user makes from scratch: they fit any role. */
 export const CUSTOM_AGENT_IDEAS: OnboardingRole["ideas"] = [

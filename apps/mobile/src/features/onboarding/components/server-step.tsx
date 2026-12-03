@@ -76,7 +76,7 @@ export function ServerStep({
   onSkip: (() => void) | null;
 }) {
   const { t } = useText();
-  // The app loader covers the step while the server connects, and rolls up when it is online.
+  // The Atelier Crew loader covers the step while the server connects, and fades out when online.
   const focused = useIsFocused();
   useBloubStageRequest(
     connecting && focused

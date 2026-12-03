@@ -381,7 +381,13 @@ import type {
   TelegramChatInput,
   TelegramOverview,
 } from "./ipc-messaging";
-import type { NotificationOpenedEvent, NotificationPreference } from "./ipc-notifications";
+import type {
+  NotificationModesSettings,
+  NotificationOpenedEvent,
+  NotificationPreference,
+  PushWardTestResult,
+  UpdateNotificationModesInput,
+} from "./ipc-notifications";
 import type {
   OnePasswordConnectInput,
   OnePasswordConnectorStatus,
@@ -1215,6 +1221,12 @@ export const IPC_ENDPOINTS = {
     // The roles of the server and the level each gives for each agent. A member reads only `mine`.
     getAgentAccess: scopedQuery<AgentAccessSnapshot, "required">()("host-admin:get-agent-access"),
     setAgentAccess: scopedRequest<AgentAccessChange, AgentAccessSnapshot, "required">()("host-admin:set-agent-access"),
+    // Per-surface notification delivery modes (`notification-modes-v1`) and PushWard integration test.
+    getNotificationModes: scopedQuery<NotificationModesSettings, "required">()("host-admin:get-notification-modes"),
+    setNotificationModes: scopedRequest<UpdateNotificationModesInput, NotificationModesSettings, "required">()(
+      "host-admin:set-notification-modes",
+    ),
+    testPushward: scopedQuery<PushWardTestResult, "required">()("host-admin:test-pushward"),
   },
   // The built-in GitHub connection of this computer. The token stays in main; every answer is the
   // status only. The `host*` endpoints reach the connection of a joined server (`connectors-v1`): the

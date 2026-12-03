@@ -45,4 +45,15 @@ export const messages = defineMessages("mobile.liveActivity", {
   "mobile.liveActivity.island.approvalCommand": "Command needs review",
   "mobile.liveActivity.island.approvalFileChange": "File changes need review",
   "mobile.liveActivity.island.approvalPermissions": "Permissions need review",
+  "mobile.liveActivity.spaceRunning": {
+    one: "{count} running in {space}",
+    other: "{count} running in {space}",
+  },
+  "mobile.liveActivity.waitingPermissions": {
+    one: "{count} waiting on you",
+    other: "{count} waiting on you",
+  },
+  "mobile.liveActivity.waitingInline": "{count} waiting: {names}",
+  "mobile.liveActivity.moreRunning": "+{count} more",
+  "mobile.liveActivity.reviewWaiting": "Review now",
 });

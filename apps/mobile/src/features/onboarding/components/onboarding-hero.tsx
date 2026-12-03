@@ -1,5 +1,6 @@
 import type { AvatarMood } from "@openbot/brand/bloub-avatar-motion";
-import type { AvatarHue } from "@openbot/contracts/ipc";
+import type { FaceState } from "@openbot/brand/faces";
+import type { AgentFaceSkin } from "@openbot/contracts/agent-face";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { View, type ViewInstance } from "react-native";
 import Animated, {
@@ -13,17 +14,17 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
+import { useUniwind } from "uniwind";
 
-import { useAgentColorTransition } from "@/features/agents/components/agent-color-glow";
-import { BloubAvatarPreview } from "@/features/agents/components/bloub-avatar";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
+import { AtelierFace, resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
 import type { OnboardingMotion } from "@/features/onboarding/components/onboarding-motion";
+import { useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
+import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { SPLASH_EASE_OUT } from "@/shared/lib/splash-motion";
 
 /** The hero is drawn at this size and scaled down to each slot, so it stays sharp. */
 const HERO_SIZE = 180;
 const GLOW_SIZE = 260;
-// The hero moves between slots like a body with weight: it overshoots a little and settles.
 const FLIGHT = { duration: 620, dampingRatio: 0.82, reduceMotion: ReduceMotion.Never };
 const FADE = { duration: 160, easing: SPLASH_EASE_OUT, reduceMotion: ReduceMotion.Never };
 /**
@@ -31,10 +32,19 @@ const FADE = { duration: 160, easing: SPLASH_EASE_OUT, reduceMotion: ReduceMotio
  * at this moment, under the hero, and the hero fades off it.
  */
 export const HERO_LANDS_MS = 400;
-// A step slides in for 300 ms. The slot is measured again when the slide is over.
 const SETTLED_MEASURE_MS = 340;
-// The hero draws until its fade-out is over.
 const HIDE_LINGER_MS = HERO_LANDS_MS + FADE.duration + 80;
+
+const MOOD_TO_FACE_STATE: Readonly<Record<AvatarMood, FaceState>> = {
+  idle: "idle",
+  working: "working",
+  talking: "talking",
+  waiting: "waiting",
+  failed: "failed",
+  responded: "success",
+  connecting: "working",
+  asleep: "sleeping",
+};
 
 /** Where a step wants the hero: the centre and the size, in window coordinates. */
 export interface HeroSlotRect {
@@ -58,8 +68,6 @@ export function HeroSlot({ size }: { size: number }) {
       if (width > 0 && height > 0) report?.({ cx: x + width / 2, cy: y + height / 2, size: width });
     });
   }, [report]);
-  // The first measure can include the slide of the step; the second one is exact. The hero's
-  // spring takes the new target in its stride.
   useEffect(() => {
     const settled = setTimeout(measure, SETTLED_MEASURE_MS);
     return () => clearTimeout(settled);
@@ -78,14 +86,13 @@ export function HeroSlot({ size }: { size: number }) {
 }
 
 /**
- * The agent that the user is making. It flies to the slot of each step, keeps its colour as the
- * colour changes, hops when it is created, and follows a finger while the user swipes its look.
- * Only views move: the SVG keeps its own props (an animated opacity on its filtered group crashes
- * Android).
+ * The Atelier agent face that the user is making. It flies to the slot of each step, hops when it
+ * is created, and follows a finger while the user swipes its look.
  */
 export function OnboardingHero({
   seed,
-  hue,
+  roleName,
+  faceSkin,
   mood,
   slot,
   origin,
@@ -96,7 +103,8 @@ export function OnboardingHero({
   celebrate,
 }: {
   seed: string;
-  hue: AvatarHue | null;
+  roleName?: string | null;
+  faceSkin?: AgentFaceSkin | null;
   mood: AvatarMood;
   /** The target, in window coordinates. */
   slot: HeroSlotRect | null;
@@ -110,6 +118,11 @@ export function OnboardingHero({
   pulse: number;
   celebrate: boolean;
 }) {
+  const { theme: uniwindTheme } = useUniwind();
+  const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
+  const appearance = useWorkspaceAppearance(activeServerId);
+  const faceStyle = appearance ? (appearance.faces === "mixed" ? "auto" : appearance.faces) : undefined;
+  const resolvedSkin = faceSkin ?? appearance?.skin;
   const full = motion === "full";
   const cx = useSharedValue(0);
   const cy = useSharedValue(0);
@@ -118,10 +131,6 @@ export function OnboardingHero({
   const squash = useSharedValue(1);
   const hop = useSharedValue(0);
   const placed = useRef(false);
-  // Hidden, the hero draws nothing: a picker swipe changes its look and colour, and an unseen
-  // filtered SVG must not be drawn again for each one. It keeps drawing, with a live face, from the
-  // render that hides it until its fade-out is over: drawn again, it would start blank and with a
-  // new face.
   const [drawn, setDrawn] = useState(visible);
   if (visible && !drawn) setDrawn(true);
   useEffect(() => {
@@ -129,14 +138,12 @@ export function OnboardingHero({
     const timer = setTimeout(() => setDrawn(false), HIDE_LINGER_MS);
     return () => clearTimeout(timer);
   }, [visible]);
-  const color = useAgentColorTransition(getBloubAvatarColor(seed, hue));
 
   useLayoutEffect(() => {
     if (!slot) return;
     const x = slot.cx - origin.x;
     const y = slot.cy - origin.y;
     const s = slot.size / HERO_SIZE;
-    // The first slot places the hero without a flight. Later slots fly, unless motion is reduced.
     if (!placed.current || !full) {
       placed.current = true;
       cx.set(x);
@@ -151,8 +158,6 @@ export function OnboardingHero({
 
   useEffect(() => {
     cancelAnimation(opacity);
-    // It appears at once where the step left its character, and fades only on the way out, when it
-    // has landed on the picker and the character there has taken over.
     opacity.set(visible ? 1 : withDelay(full ? HERO_LANDS_MS : 0, withTiming(0, FADE)));
   }, [full, opacity, visible]);
 
@@ -168,7 +173,6 @@ export function OnboardingHero({
 
   useEffect(() => {
     if (!celebrate || !full) return;
-    // A hop of joy once it lands in the last step.
     hop.set(
       withDelay(
         380,
@@ -193,9 +197,7 @@ export function OnboardingHero({
       ],
     };
   });
-  // The glow belongs to the large slots. Next to a title it would only blur the text. Only its
-  // opacity animates: a shadow redrawn on every frame is expensive on Android.
-  const glowColor = getBloubAvatarColor(seed, hue);
+  const glowColor = resolveAtelierAgentHue(seed, uniwindTheme).tile;
   const glowStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, (scale.get() * HERO_SIZE - 70) / 50)),
   }));
@@ -222,15 +224,15 @@ export function OnboardingHero({
           glowStyle,
         ]}
       />
-      {/* Only the hero animates its face while it shows; hidden, it is not drawn at all. */}
       {drawn ? (
-        <BloubAvatarPreview
-          seed={seed}
-          hue={hue}
+        <AtelierFace
+          id={seed}
+          name={roleName ?? undefined}
+          style={faceStyle}
+          skin={resolvedSkin}
           size={HERO_SIZE}
-          mood={mood}
-          animateIdle={full}
-          animatedColor={color}
+          state={MOOD_TO_FACE_STATE[mood]}
+          animated={full}
         />
       ) : null}
     </Animated.View>

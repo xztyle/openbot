@@ -1,8 +1,11 @@
 import {
   agentFaceSVG,
+  agentHue,
+  agentTraits,
   type Brand,
   type FaceState,
   type FaceStyle,
+  type HueColors,
   resolveStyle,
   SKIN_TONES,
   type Theme,
@@ -21,7 +24,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { SvgXml } from "react-native-svg";
 import { useUniwind } from "uniwind";
-import { isDarkTheme } from "@/features/settings/model/appearance";
+import { atelierBrandFromTheme, isDarkTheme } from "@/features/settings/model/appearance";
 import {
   DISCONNECTED_APPEARANCE,
   useConnectionAppearance,
@@ -30,10 +33,11 @@ import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import { useScreenFocusedWhile } from "@/shared/lib/use-screen-focused-while";
 
-function brandFromUniwindTheme(themeName: string): Brand {
-  if (themeName.startsWith("modern-")) return "modern";
-  if (themeName.startsWith("riso-")) return "riso";
-  return "craft";
+/** Computes the Atelier hue palette (`tile`, `fg`, `text`, `tint`, `muted`) for an agent or member id. */
+export function resolveAtelierAgentHue(id: string, uniwindTheme: string, brand?: Brand): HueColors {
+  const resolvedBrand = brand ?? atelierBrandFromTheme(uniwindTheme);
+  const resolvedTheme: Theme = isDarkTheme(uniwindTheme) ? "dark" : "light";
+  return agentHue(resolvedBrand, agentTraits(id).hue, resolvedTheme);
 }
 
 const SMALL_FACE_MAX_SIZE = 24;
@@ -170,7 +174,7 @@ export const AtelierFace = memo(function AtelierFace({
 }: AtelierFaceProps) {
   const { theme: uniwindTheme } = useUniwind();
   const resolvedTheme: Theme = theme ?? (isDarkTheme(uniwindTheme) ? "dark" : "light");
-  const resolvedBrand: Brand = brand ?? brandFromUniwindTheme(uniwindTheme);
+  const resolvedBrand: Brand = brand ?? atelierBrandFromTheme(uniwindTheme);
   const reducedMotion = useReducedMotion();
   const facesMotion = useMotionPreference("agentFaces");
   const canAnimate = animated && !disconnected && !reducedMotion && facesMotion;
@@ -443,7 +447,7 @@ export const AtelierFaceThumbnail = memo(function AtelierFaceThumbnail({
 }: Omit<AtelierFaceProps, "animated">) {
   const { theme: uniwindTheme } = useUniwind();
   const resolvedTheme: Theme = theme ?? (isDarkTheme(uniwindTheme) ? "dark" : "light");
-  const resolvedBrand: Brand = brand ?? brandFromUniwindTheme(uniwindTheme);
+  const resolvedBrand: Brand = brand ?? atelierBrandFromTheme(uniwindTheme);
   const resolvedStyle = resolveStyle(id, style ?? undefined);
   const resolvedSkin = parseFaceSkin(skin);
   const roleWords = roleWordsOf(name, title);

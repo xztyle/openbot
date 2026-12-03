@@ -1,5 +1,5 @@
-import { AVATAR_HUE_CHOICES, avatarHueSwatch } from "@openbot/brand/bloub-avatar";
-import type { AvatarHue } from "@openbot/contracts/ipc";
+import { SKIN_TONES } from "@openbot/brand/faces";
+import { AGENT_FACE_SKINS, type AgentFaceSkin } from "@openbot/contracts/agent-face";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
@@ -12,7 +12,6 @@ import Animated, { ReduceMotion, type SharedValue, withSpring, withTiming } from
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
-import { HUE_LABELS } from "@/features/agents/components/agent-appearance-picker";
 import { createAvatarCandidates } from "@/features/agents/model/avatar-candidates";
 import { OnboardingIconButton, OnboardingPillButton } from "@/features/onboarding/components/onboarding-buttons";
 import { HeroSlot } from "@/features/onboarding/components/onboarding-hero";
@@ -35,31 +34,31 @@ const THROW = { duration: 170, easing: SPLASH_EASE_OUT, reduceMotion: ReduceMoti
 const SETTLE = { duration: 400, dampingRatio: 0.8, reduceMotion: ReduceMotion.Never };
 // The next look comes in from this share of the screen, on the other side.
 const ENTER_FROM = 0.6;
-// Nine colours fit one row on a 320 pt wide phone.
+// Nine swatches (8 skin tones + workspace default) fit one row cleanly.
 const SWATCH_SIZE = 28;
 const ARROW_SIZE = 44;
 
 /**
- * The look of an agent made from scratch. The character itself is the control: drag it aside and
- * it flies off, and the next look comes in from the other side. Arrows do the same with a tap, and
- * Surprise me draws new looks. The colours sit in one row below.
+ * The look of an agent made from scratch. The Atelier face itself is the control: drag it aside
+ * and it flies off, and the next look comes in from the other side. Arrows do the same with a tap,
+ * and Surprise me draws new looks. Atelier skin tone swatches sit in one row below.
  */
 export function LookStep({
   motion,
   seed,
-  hue,
+  faceSkin,
   drag,
   onSeedChange,
-  onHueChange,
+  onFaceSkinChange,
   onPulse,
 }: {
   motion: OnboardingMotion;
   seed: string;
-  hue: AvatarHue | null;
+  faceSkin: AgentFaceSkin | null;
   /** The hero's swipe offset, shared with the hero above the steps. */
   drag: SharedValue<number>;
   onSeedChange: (seed: string) => void;
-  onHueChange: (hue: AvatarHue | null) => void;
+  onFaceSkinChange: (skin: AgentFaceSkin | null) => void;
   /** Plays the hero's squash, when a new look appears in place. */
   onPulse: () => void;
 }) {
@@ -83,7 +82,6 @@ export function LookStep({
         onPulse();
         return;
       }
-      // The new look renders first, then flies in, so the old one never comes back.
       requestAnimationFrame(() => {
         drag.set(direction * width * ENTER_FROM);
         drag.set(withSpring(0, SETTLE));
@@ -106,7 +104,6 @@ export function LookStep({
             drag.set(withSpring(0, { ...SETTLE, velocity: event.velocityX }));
             return;
           }
-          // It leaves on the side it is thrown to; the next look comes from the other side.
           const side = (flick ? event.velocityX : event.translationX) < 0 ? -1 : 1;
           const direction = side < 0 ? 1 : -1;
           if (!full) {
@@ -171,40 +168,43 @@ export function LookStep({
           <View
             className="w-full flex-row items-center justify-between"
             accessibilityRole="radiogroup"
-            accessibilityLabel={t("mobile.agent.appearance.color")}
+            accessibilityLabel={t("agentSettings.face.skin")}
           >
-            {AVATAR_HUE_CHOICES.map((option) => {
-              // A stored hue 100 or 280 shows as its same-colour choice.
-              const checked = hue !== null && avatarHueSwatch(hue) === avatarHueSwatch(option.hue);
+            {AGENT_FACE_SKINS.map((tone, index) => {
+              const checked = faceSkin === tone;
+              const swatch = SKIN_TONES[index] ?? SKIN_TONES[0];
               return (
                 <Swatch
-                  key={option.hue}
-                  label={t(HUE_LABELS[option.hue])}
+                  key={tone}
+                  label={`${t("agentSettings.face.skin")} ${tone}`}
                   checked={checked}
                   ring={String(foreground)}
                   motion={motion}
                   onPress={() => {
                     void haptics.selection();
-                    onHueChange(option.hue);
+                    onFaceSkinChange(tone);
                   }}
                 >
-                  <View className="size-full rounded-full" style={{ backgroundColor: avatarHueSwatch(option.hue) }} />
+                  <View
+                    className="size-full rounded-full border border-grouped-border"
+                    style={{ backgroundColor: swatch }}
+                  />
                 </Swatch>
               );
             })}
             <Swatch
-              label={t("mobile.agent.appearance.automatic")}
-              checked={hue === null}
+              label={t("agentSettings.face.workspaceSkin")}
+              checked={faceSkin === null}
               ring={String(foreground)}
               motion={motion}
               onPress={() => {
                 void haptics.selection();
-                onHueChange(null);
+                onFaceSkinChange(null);
               }}
             >
               <View className="size-full items-center justify-center rounded-full bg-grouped">
                 <Typography type="body-xs" className="font-semibold">
-                  {t("mobile.agent.appearance.automaticShort")}
+                  {t("agentSettings.avatar.autoInitial")}
                 </Typography>
               </View>
             </Swatch>
@@ -215,7 +215,7 @@ export function LookStep({
   );
 }
 
-/** One colour. The chosen one grows a little and gets a ring. */
+/** One skin tone swatch. The chosen one grows a little and gets a ring. */
 function Swatch({
   label,
   checked,

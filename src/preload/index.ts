@@ -273,6 +273,10 @@ import {
   decodeMessagingOverviewReply,
   decodeTelegramOverviewReply,
 } from "./messaging-decoding";
+import {
+  decodeNotificationModesSettingsFromMain,
+  decodePushWardTestResultFromMain,
+} from "./notification-modes-decoding";
 import { decodeProviderRuntimeSnapshot } from "./provider-runtime";
 import { decodeRoutineFlowCanvas, decodeRoutineFlowLink } from "./routine-flow-decoding";
 import {
@@ -1087,6 +1091,9 @@ const openbotApi: OpenBotDesktopApi = {
     setProviderEnvironment: decodeProviderEnvironment,
     getAgentAccess: decodeAgentAccessSnapshot,
     setAgentAccess: decodeAgentAccessSnapshot,
+    getNotificationModes: decodeNotificationModesSettingsFromMain,
+    setNotificationModes: decodeNotificationModesSettingsFromMain,
+    testPushward: decodePushWardTestResultFromMain,
   }),
   agentImport: bridgeGroup(IPC_ENDPOINTS.agentImport, {
     choose: decodeAgentImportPreview,

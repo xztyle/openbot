@@ -1,5 +1,4 @@
-import type { AvatarMood } from "@openbot/brand/bloub-avatar-motion";
-import type { AvatarHue } from "@openbot/contracts/ipc";
+import type { FaceState } from "@openbot/brand/faces";
 import { useIsFocused } from "expo-router";
 import { useThemeColor } from "heroui-native/hooks";
 import type { LucideIcon } from "lucide-react-native";
@@ -11,7 +10,9 @@ import { type ReactNode, useState } from "react";
 import { View } from "react-native";
 import Animated, { cubicBezier } from "react-native-reanimated";
 
-import { BloubAvatarPreview } from "@/features/agents/components/bloub-avatar";
+import { AtelierFace, AtelierFaceThumbnail } from "@/features/agents/components/atelier-face";
+import { useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
+import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 
 // CSS animations take `cubicBezier`.
 const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
@@ -29,11 +30,11 @@ const FLOAT = { from: { transform: [{ translateY: 0 }] }, to: { transform: [{ tr
 /** How a group moves: fully, with fades only (Reduce Motion), or not at all. */
 export type CrowdMotion = "full" | "fade" | "none";
 
-/** A placeholder character in a scene. It is not an agent and opens nothing. */
-interface SceneBot {
-  seed: string;
-  hue: AvatarHue;
-  mood: AvatarMood;
+/** A placeholder Atelier agent face in a scene. It is not a real agent and opens nothing. */
+interface SceneAgent {
+  id: string;
+  name: string;
+  state: FaceState;
   size: number;
   /** The center of the character, as a share of the scene. */
   x: `${number}%`;
@@ -43,20 +44,19 @@ interface SceneBot {
 
 // One group stands in the welcome of the first run and on the home of a server with no agents, so
 // the welcome can hand its characters to the home. The biggest one stands in the middle and the
-// others close round it at different sizes, as in a group photo. The positions are shares of the
-// group's area, so the group keeps its shape on any phone. Placeholder characters only: no mood is
-// busy, because a working face would claim that something runs.
-const CROWD: readonly SceneBot[] = [
-  { seed: "onboarding:hello:main", hue: 245, mood: "responded", size: 124, x: "50%", y: "54%", floatMs: 3200 },
-  { seed: "onboarding:hello:left", hue: 30, mood: "idle", size: 78, x: "21%", y: "62%", floatMs: 2800 },
-  { seed: "onboarding:hello:right", hue: 185, mood: "waiting", size: 86, x: "80%", y: "60%", floatMs: 3600 },
-  { seed: "onboarding:hello:top-left", hue: 320, mood: "asleep", size: 60, x: "28%", y: "27%", floatMs: 3400 },
-  { seed: "onboarding:hello:top-right", hue: 150, mood: "responded", size: 64, x: "72%", y: "25%", floatMs: 3000 },
-  { seed: "onboarding:hello:top", hue: 280, mood: "waiting", size: 40, x: "50%", y: "12%", floatMs: 2600 },
-  { seed: "onboarding:hello:far-left", hue: 55, mood: "idle", size: 42, x: "8%", y: "38%", floatMs: 3300 },
-  { seed: "onboarding:hello:far-right", hue: 0, mood: "asleep", size: 44, x: "92%", y: "36%", floatMs: 2900 },
-  { seed: "onboarding:hello:bottom-left", hue: 215, mood: "idle", size: 50, x: "33%", y: "88%", floatMs: 3100 },
-  { seed: "onboarding:hello:bottom-right", hue: 100, mood: "responded", size: 46, x: "67%", y: "89%", floatMs: 3500 },
+// others close round it at different sizes, as in a group photo. Placeholder faces only: no state
+// is working, because a working face would claim that something runs.
+const CROWD: readonly SceneAgent[] = [
+  { id: "atelier-crew-3", name: "Designer", state: "idle", size: 112, x: "50%", y: "54%", floatMs: 3200 },
+  { id: "atelier-crew-4", name: "Researcher", state: "idle", size: 74, x: "21%", y: "62%", floatMs: 2800 },
+  { id: "atelier-crew-14", name: "Writer", state: "waiting", size: 80, x: "80%", y: "60%", floatMs: 3600 },
+  { id: "onboarding:hello:top-left", name: "Planner", state: "sleeping", size: 58, x: "28%", y: "27%", floatMs: 3400 },
+  { id: "onboarding:hello:top-right", name: "Engineer", state: "idle", size: 62, x: "72%", y: "25%", floatMs: 3000 },
+  { id: "onboarding:hello:top", name: "Director", state: "waiting", size: 42, x: "50%", y: "12%", floatMs: 2600 },
+  { id: "onboarding:hello:far-left", name: "Builder", state: "idle", size: 44, x: "8%", y: "38%", floatMs: 3300 },
+  { id: "onboarding:hello:far-right", name: "Support", state: "sleeping", size: 46, x: "92%", y: "36%", floatMs: 2900 },
+  { id: "onboarding:hello:bottom-left", name: "Analyst", state: "idle", size: 50, x: "33%", y: "88%", floatMs: 3100 },
+  { id: "onboarding:hello:bottom-right", name: "Marketer", state: "idle", size: 46, x: "67%", y: "89%", floatMs: 3500 },
 ];
 
 // The kinds of work agents do float between them as small badges.
@@ -86,30 +86,33 @@ function share(value: `${number}%`): number {
 }
 
 /** A placeholder character that pops in at its point, then floats. Only index 0 animates its face. */
-function FloatingBot({
-  bot,
+function FloatingAgent({
+  member,
   index,
   reducedMotion,
   focused,
   instant = false,
+  faceStyle,
+  faceSkin,
 }: {
-  bot: SceneBot;
+  member: SceneAgent;
   index: number;
   reducedMotion: boolean;
   focused: boolean;
   /** It is there at once: the same character stood in its place on the screen before. */
   instant?: boolean;
+  faceStyle?: "portrait" | "sketch" | "flat" | "clay" | "character" | "auto";
+  faceSkin?: "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "varied";
 }) {
   const enterDelay = index * ENTER_STAGGER_MS;
   return (
     <Animated.View
       style={{
         position: "absolute",
-        left: bot.x,
-        top: bot.y,
-        // The margins center the character on its point. They are static; motion uses transforms.
-        marginLeft: -bot.size / 2,
-        marginTop: -bot.size / 2,
+        left: member.x,
+        top: member.y,
+        marginLeft: -member.size / 2,
+        marginTop: -member.size / 2,
         ...(instant
           ? null
           : {
@@ -127,19 +130,35 @@ function FloatingBot({
             ? undefined
             : {
                 animationName: FLOAT,
-                animationDuration: bot.floatMs,
+                animationDuration: member.floatMs,
                 animationDelay: instant ? 0 : enterDelay + ENTER_MS,
                 animationDirection: "alternate",
                 animationIterationCount: "infinite",
                 animationTimingFunction: EASE_IN_OUT,
-                // The avatar clocks stop when the screen loses focus; the float stops with them.
                 animationPlayState: focused ? "running" : "paused",
               }
         }
       >
-        {/* Only the main character runs a face animation. Each SVG frame redraws a mask and a
-            filter, so the others hold their face and move with the float transform alone. */}
-        <BloubAvatarPreview seed={bot.seed} hue={bot.hue} mood={bot.mood} size={bot.size} animateIdle={index === 0} />
+        {index === 0 ? (
+          <AtelierFace
+            id={member.id}
+            name={member.name}
+            style={faceStyle}
+            skin={faceSkin}
+            state={member.state}
+            size={member.size}
+            animated={!reducedMotion}
+          />
+        ) : (
+          <AtelierFaceThumbnail
+            id={member.id}
+            name={member.name}
+            style={faceStyle}
+            skin={faceSkin}
+            state={member.state}
+            size={member.size}
+          />
+        )}
       </Animated.View>
     </Animated.View>
   );
@@ -160,7 +179,6 @@ function Badge({
 }) {
   const muted = String(useThemeColor("muted"));
   const Icon = badge.icon;
-  // The whole badge pops in and floats; the icon stays in its centre.
   return (
     <Animated.View
       className="absolute"
@@ -247,9 +265,9 @@ function Departure({
 }
 
 /**
- * The group of placeholder characters and work badges. It fills its parent. `leaving` flies it off
- * the screen. `instant` shows it at once, with no entrance: the same group stood in the same places
- * on the screen before, which fades off it.
+ * The group of placeholder Atelier characters and work badges. It fills its parent. `leaving` flies
+ * it off the screen. `instant` shows it at once, with no entrance: the same group stood in the same
+ * places on the screen before, which fades off it.
  */
 export function AgentCrowd({
   motion,
@@ -261,6 +279,10 @@ export function AgentCrowd({
   instant?: boolean;
 }) {
   const focused = useIsFocused();
+  const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
+  const appearance = useWorkspaceAppearance(activeServerId);
+  const faceStyle = appearance ? (appearance.faces === "mixed" ? "auto" : appearance.faces) : undefined;
+  const faceSkin = appearance?.skin;
   const [area, setArea] = useState({ width: 0, height: 0 });
   const reach = Math.max(area.width, area.height) * 0.9;
   return (
@@ -271,9 +293,17 @@ export function AgentCrowd({
       importantForAccessibility="no-hide-descendants"
       onLayout={({ nativeEvent: { layout } }) => setArea({ width: layout.width, height: layout.height })}
     >
-      {CROWD.map((bot, index) => (
-        <Departure key={bot.seed} x={bot.x} y={bot.y} index={index} reach={reach} leaving={leaving}>
-          <FloatingBot bot={bot} index={index} reducedMotion={motion !== "full"} focused={focused} instant={instant} />
+      {CROWD.map((member, index) => (
+        <Departure key={member.id} x={member.x} y={member.y} index={index} reach={reach} leaving={leaving}>
+          <FloatingAgent
+            member={member}
+            index={index}
+            reducedMotion={motion !== "full"}
+            focused={focused}
+            instant={instant}
+            faceStyle={faceStyle}
+            faceSkin={faceSkin}
+          />
         </Departure>
       ))}
       {BADGES.map((badge, index) => (

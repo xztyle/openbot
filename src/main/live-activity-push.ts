@@ -9,7 +9,7 @@ import { DynamicIslandCoordinator } from "@openbot/team-client/dynamic-island-co
 import {
   type AgentLiveActivityProps,
   type LiveActivityUnreadAgent,
-  liveActivityBloubFile,
+  liveActivityFaceFile,
   liveActivityIslandText,
   liveActivityShorterProps,
   liveActivityView,
@@ -21,6 +21,7 @@ import {
   liveActivityKeys,
   sealLiveActivity,
 } from "@openbot/team-client/live-activity-seal";
+import type { LiveActivitySpaceSummary } from "@openbot/team-client/live-activity-space";
 import { Effect, Exit, Schema, Scope } from "effect";
 import type { TeamApiAgents } from "./team-api/dependencies";
 import type { markerExclusionsForCapabilities } from "./team-api/request-helpers";
@@ -52,6 +53,16 @@ export interface LiveActivityPushOptions {
   randomBytes(size: number): Uint8Array;
   /** Whether the member is still a member and not disabled. A removed member gets no more updates. */
   memberActive(memberId: string): boolean;
+  /** Optional workspace summary builder (latest messaged space, uncapped running & waiting agents). */
+  spaceSummary?: (
+    viewer: LiveActivityPushViewer,
+    serverId: string,
+    snapshot: AgentRuntimeSnapshot,
+  ) => LiveActivitySpaceSummary | null;
+  /** Workspace default Atelier face family and skin for avatar file names. */
+  faceAppearance?: () => { family: string; skin: string };
+  /** When true (e.g., PushWard handles Live Activities), skip Native APNs Live Activity relay pushes. */
+  suppressNativeLiveActivities?: () => boolean;
   logger?: { warn(message: string, ...values: unknown[]): void };
 }
 
@@ -163,6 +174,7 @@ export class LiveActivityPushService {
    * event can go to an activity that is gone.
    */
   showsEvent(sessionId: string, alert: LiveActivityRelayPush["alert"], startedAt: number | null): boolean {
+    if (this.#options.suppressNativeLiveActivities?.()) return false;
     const registration = this.#registrations.get(sessionId);
     if (!registration || !away(registration)) return false;
     if (this.#now() >= (startedAt ?? registration.startedAt) + ACTIVITY_LIFETIME_MS) return false;
@@ -187,6 +199,7 @@ export class LiveActivityPushService {
 
   /** Runs an update after `delay`, or keeps an earlier one that is already planned. */
   #schedule(registration: Registration, delay: number): void {
+    if (this.#options.suppressNativeLiveActivities?.()) return;
     if (this.#registrations.get(registration.sessionId) !== registration || !away(registration)) return;
     const at = Math.max(this.#now() + delay, registration.retryAt);
     if (registration.timer && registration.timer.at <= at) return;
@@ -206,6 +219,7 @@ export class LiveActivityPushService {
   }
 
   #update = Effect.fn("LiveActivityPush.update")(function* (this: LiveActivityPushService, registration: Registration) {
+    if (this.#options.suppressNativeLiveActivities?.()) return;
     if (this.#registrations.get(registration.sessionId) !== registration || !away(registration)) return;
     const now = this.#now();
     // Access can end while the phone is away: a removed or disabled member gets no more content.
@@ -305,13 +319,17 @@ export class LiveActivityPushService {
       return count && agent.notifications ? [{ ...agent, serverId: value.serverId, count }] : [];
     });
     const t = phoneText(value.locale);
+    const face = this.#options.faceAppearance?.();
+    const spaceSummary = this.#options.spaceSummary?.(viewer, value.serverId, snapshot) ?? null;
     const props = liveActivityView(coordinator.presentation([value.serverId]), {
       t,
       agentColor: avatarHeadColor,
       avatar: (_serverId, agent, mood) =>
-        registration.photos.get(agent.id) ?? liveActivityBloubFile(agent.avatarSeed, agent.avatarHue, mood),
+        registration.photos.get(agent.id) ??
+        liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, face?.family, face?.skin),
       unreadAgents,
       actionKey: registration.keys.action,
+      spaceSummary,
     });
     const needsYou = visibleAttentionItems(this.#options.agents.attentionItems?.() ?? [], hidden).length;
     if (props && !props.footer && needsYou > 0) {

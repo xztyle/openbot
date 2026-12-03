@@ -8,6 +8,7 @@ import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import type { MobileTranslate } from "@openbot/i18n/mobile";
 import type { DynamicIslandText } from "./dynamic-island-presentation";
 import { signLiveActivityLink, verifyLiveActivityLink } from "./live-activity-seal";
+import { formatCompactNameList, type LiveActivitySpaceSummary, liveActivityNeedsYouUrl } from "./live-activity-space";
 import { liveActivityMarkdown } from "./live-activity-text";
 
 /**
@@ -62,6 +63,32 @@ export interface AgentLiveActivityProps {
   appName: string;
   staleLabel: string;
   staleDetail: string;
+  /** Latest messaged space name (e.g. "General" or "Product"). */
+  spaceName?: string;
+  /** Uncapped count of running agents in `spaceName` (or across all spaces when `spaceName` is idle). */
+  runningCount?: number;
+  /** Uncapped count of running agents across the whole server. */
+  totalRunningCount?: number;
+  /** Compact comma-separated running agent names in the latest messaged space. */
+  runningNames?: string;
+  /** Uncapped count of agents currently waiting on permissions, answers, takeovers, or decisions. */
+  waitingCount?: number;
+  /** Plain-language summary of waiting agents (e.g. "2 waiting: Ada, Sam"). */
+  waitingSummary?: string;
+  /** Swift tappable waiting rows visible even while other agents run. */
+  waitingRows?: LiveActivityWaitingRow[];
+  /** Deep link straight to Needs you / waiting requests. */
+  waitingUrl?: string;
+  /** Short CTA label for the waiting strip (e.g. "Review now"). */
+  reviewLabel?: string;
+}
+
+export interface LiveActivityWaitingRow {
+  name: string;
+  kind: string;
+  detail: string;
+  avatar: string;
+  url: string;
 }
 
 export interface LiveActivityAgentRow {
@@ -102,7 +129,7 @@ export type LiveActivityMood = "working" | "responded" | "failed" | "idle" | "wa
 
 export interface LiveActivityViewInput {
   t: MobileTranslate;
-  /** The bloub color of an agent, which the working state takes. */
+  /** The Atelier accent color of an agent, which the working state takes. */
   agentColor(seed: string, hue: AvatarHue | null): string;
   /** The file name of the agent picture for `mood`, or empty when there is none. */
   avatar(serverId: string, agent: DynamicIslandAgentIdentity, mood: LiveActivityMood): string;
@@ -110,15 +137,19 @@ export interface LiveActivityViewInput {
   unreadAgents: readonly LiveActivityUnreadAgent[];
   /** Signs the button links. */
   actionKey: Uint8Array;
+  /** Optional uncapped workspace summary (latest messaged space, running agents, waiting permissions). */
+  spaceSummary?: LiveActivitySpaceSummary | null;
 }
 
 /**
  * ActivityKit fixes the URL of an activity when it starts, but the activity shows different chats
  * over its life. So the activity sets its tap link from the props, and each link says what it opens.
  */
-export const LIVE_ACTIVITY_URL = "openbot://live-activity";
+export const LIVE_ACTIVITY_URL = "atelier://live-activity";
 /** Opens the chat list. It starts no action, so it needs no signature. */
 export const LIVE_ACTIVITY_LIST_URL = `${LIVE_ACTIVITY_URL}?list=1`;
+/** Opens Needs you / waiting permissions directly. */
+export const LIVE_ACTIVITY_NEEDS_YOU_URL = `${LIVE_ACTIVITY_URL}?needsYou=1`;
 
 const TITLE_LIMIT = 80;
 const DETAIL_LIMIT = 180;
@@ -139,6 +170,100 @@ const AGENT_LIST_LINES = 3;
 /** The rows fit the expanded island, and all photos stay small next to the 4 KB state limit. */
 export const UNREAD_AGENT_ROWS = 4;
 
+const WAITING_ROWS_LIMIT = 3;
+
+function enrichWithSpaceSummary(
+  props: AgentLiveActivityProps,
+  presentation: DynamicIslandPresentation,
+  input: LiveActivityViewInput,
+): AgentLiveActivityProps {
+  const summary = input.spaceSummary;
+  if (!summary) return props;
+  const { t } = input;
+  const displayRunning = summary.spaceRunningCount > 0 ? summary.spaceRunningAgents : summary.allRunningAgents;
+  const runningCount = summary.spaceRunningCount > 0 ? summary.spaceRunningCount : summary.totalRunningCount;
+  const runningNames = formatCompactNameList(
+    displayRunning.map((agent) => agent.name),
+    3,
+    (count) => t("mobile.liveActivity.moreRunning", { count }),
+  );
+  const waitingNames = formatCompactNameList(
+    summary.waitingAgents.map((agent) => agent.name),
+    2,
+    (count) => t("mobile.liveActivity.moreRunning", { count }),
+  );
+  const waitingSummary =
+    summary.waitingCount > 0
+      ? waitingNames
+        ? t("mobile.liveActivity.waitingInline", { count: summary.waitingCount, names: waitingNames })
+        : t("mobile.liveActivity.waitingPermissions", { count: summary.waitingCount })
+      : "";
+  const waitingRows: LiveActivityWaitingRow[] = summary.waitingAgents.slice(0, WAITING_ROWS_LIMIT).map((item) => ({
+    name: limit(item.name, ROW_NAME_LIMIT),
+    kind: waitingKindBadge(item.kind, t),
+    detail: limit(item.title || item.detail, ROW_TEXT_LIMIT),
+    avatar:
+      item.avatar ||
+      input.avatar(
+        presentation.serverId,
+        {
+          id: item.agentId,
+          name: item.name,
+          avatarSeed: item.avatarSeed,
+          avatarHue: item.avatarHue,
+          avatarUrl: null,
+        },
+        "waiting",
+      ),
+    url: item.url,
+  }));
+  const spaceLabel =
+    summary.spaceRunningCount > 0
+      ? t("mobile.liveActivity.spaceRunning", {
+          count: summary.spaceRunningCount,
+          space: limit(summary.latestSpaceName, 24),
+        })
+      : props.label;
+
+  // In working mode, populate rows from the latest messaged space (falling back to all running)
+  // so the user immediately sees which agents are running in their latest space.
+  const spaceRows =
+    presentation.mode === "working" && displayRunning.length > 0
+      ? displayRunning.slice(0, WORKING_ROWS).map((item) => ({
+          name: limit(item.name, ROW_NAME_LIMIT),
+          text: liveActivityMarkdown(item.task || t("mobile.liveActivity.island.taskWorking"), ROW_TEXT_LIMIT),
+        }))
+      : props.rows;
+
+  return {
+    ...props,
+    label: presentation.mode === "working" ? spaceLabel : props.label,
+    rows: spaceRows,
+    compact: presentation.mode === "working" && runningCount > 1 ? String(runningCount) : props.compact,
+    spaceName: limit(summary.latestSpaceName, 32),
+    runningCount,
+    totalRunningCount: summary.totalRunningCount,
+    runningNames: limit(runningNames, 80),
+    waitingCount: summary.waitingCount,
+    waitingSummary: limit(waitingSummary, 90),
+    waitingRows,
+    waitingUrl: liveActivityNeedsYouUrl(presentation.serverId),
+    reviewLabel: t("mobile.liveActivity.reviewWaiting"),
+  };
+}
+
+function waitingKindBadge(kind: LiveActivitySpaceSummary["waitingAgents"][number]["kind"], t: MobileTranslate): string {
+  switch (kind) {
+    case "approval":
+      return t("mobile.liveActivity.badge.approval");
+    case "takeover":
+      return t("mobile.liveActivity.badge.takeover");
+    case "question":
+    case "decision":
+      return t("mobile.liveActivity.badge.question");
+  }
+}
+
 /** Returns `null` when nothing needs the user: the activity ends then, as the island goes quiet. */
 export function liveActivityView(
   presentation: DynamicIslandPresentation,
@@ -150,7 +275,7 @@ export function liveActivityView(
     presentation.mode === "message" ? sortUnreadAgents(input.unreadAgents, presentation.message.agent.id) : [];
   const unread = allUnread.slice(0, UNREAD_AGENT_ROWS);
   const command = presentation.mode === "approval" ? (presentation.item.approval.command ?? undefined) : undefined;
-  return liveActivityProps(
+  const base = liveActivityProps(
     presentation,
     {
       avatar: shown ? input.avatar(presentation.serverId, shown, liveActivityMood(presentation)) : "",
@@ -171,6 +296,7 @@ export function liveActivityView(
     },
     input,
   );
+  return base ? enrichWithSpaceSummary(base, presentation, input) : null;
 }
 
 export function liveActivityProps(
@@ -401,8 +527,9 @@ export function liveActivityButtons(presentation: DynamicIslandPresentation, t: 
  * The app still shows all of it when the user opens it.
  */
 export function liveActivityShorterProps(props: AgentLiveActivityProps): AgentLiveActivityProps[] {
-  const withoutLists = { ...props, agents: [], agentCount: 0, moreLabel: "", rows: [] };
-  return [props, withoutLists, { ...withoutLists, buttons: [], detail: "" }];
+  const withoutWaitingRows = { ...props, waitingRows: [] };
+  const withoutLists = { ...withoutWaitingRows, agents: [], agentCount: 0, moreLabel: "", rows: [] };
+  return [props, withoutWaitingRows, withoutLists, { ...withoutLists, buttons: [], detail: "" }];
 }
 
 /**
@@ -474,9 +601,23 @@ export function liveActivityAgent(presentation: DynamicIslandPresentation): Dyna
   }
 }
 
-/** The file name of a drawn bloub. The phone writes it and the host names it, so both use this. */
+/**
+ * The file name of a rasterized Atelier face in the iOS App Group. The phone writes it and the
+ * host names it, so both share this builder.
+ */
+export function liveActivityFaceFile(
+  seed: string,
+  hue: AvatarHue | null,
+  mood: LiveActivityMood,
+  family = "mixed",
+  skin = "varied",
+): string {
+  return `avatar-${liveActivityFileName(["atelier", seed, String(hue ?? ""), mood, family, skin])}.png`;
+}
+
+/** Compatibility alias for legacy callers; uses Atelier face naming. */
 export function liveActivityBloubFile(seed: string, hue: AvatarHue | null, mood: LiveActivityMood): string {
-  return `avatar-${liveActivityFileName(["bloub", seed, String(hue ?? ""), mood])}.png`;
+  return liveActivityFaceFile(seed, hue, mood);
 }
 
 /** A file name part that is different for each different list of parts. */
@@ -494,18 +635,27 @@ export function liveActivityActionUrl(action: LiveActivityAction, key: Uint8Arra
 
 export type LiveActivityLink =
   | { type: "list" }
+  | { type: "needs-you"; serverId?: string }
+  | { type: "channel"; serverId?: string; channelId: string }
   | { type: "open"; serverId: string; agentId: string }
   | { type: "action"; action: LiveActivityAction; command: string | null };
 
 /**
- * Reads a Live Activity link. Any app can open an `openbot://` link, so a link that changes host
- * state counts only with a valid signature. The key is the one of the host that the action goes to,
- * so one host cannot sign an action for another. Without a key, or with a wrong signature, the link
- * opens the list.
+ * Reads a Live Activity link. Any app can open an `atelier://` or `openbot://` link, so a link
+ * that changes host state counts only with a valid signature. The key is the one of the host that
+ * the action goes to, so one host cannot sign an action for another. Without a key, or with a
+ * wrong signature, the link opens the list.
  */
 export function readLiveActivityLink(url: string, keyFor: (serverId: string) => Uint8Array | null): LiveActivityLink {
   const params = new URL(url).searchParams;
   const serverId = params.get("server");
+  if (params.get("needsYou") === "1") {
+    return serverId ? { type: "needs-you", serverId } : { type: "needs-you" };
+  }
+  const channelId = params.get("channel");
+  if (channelId) {
+    return serverId ? { type: "channel", serverId, channelId } : { type: "channel", channelId };
+  }
   const agentId = params.get("agent");
   if (serverId && agentId) return { type: "open", serverId, agentId };
   const payload = params.get("action");

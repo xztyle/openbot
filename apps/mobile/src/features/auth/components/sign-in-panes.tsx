@@ -27,7 +27,7 @@ import {
   signInMotion,
 } from "@/features/auth/components/sign-in-motion";
 import { type EmailSignIn, formatTimer } from "@/features/auth/model/use-email-sign-in";
-import { BLOUB_MOVE_MS } from "@/shared/components/bloub-stage/bloub-look";
+import { BLOUB_MOVE_MS } from "@/shared/components/bloub-stage/bloub-stage-store";
 import { haptics } from "@/shared/lib/haptics";
 import { SPLASH_EASE_IN_OUT } from "@/shared/lib/splash-motion";
 import { useText } from "@/shared/lib/text";
@@ -66,7 +66,7 @@ function PaneItem({
   );
 }
 
-/** A full-width sign-in button. The lilac one is the main action; the gray one the other choice. */
+/** A full-width sign-in button. The accent one is the main action; the neutral one the other choice. */
 function SignInButton({
   label,
   labelKey = label,

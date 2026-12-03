@@ -25,7 +25,7 @@ import {
 } from "expo-widgets";
 import ExpoWidgetsModule from "expo-widgets/build/ExpoWidgets";
 import type { AgentLiveActivityLoader, AgentLiveActivityNative } from "./agent-live-activity.types";
-import { renderBloubAvatar } from "./model/live-activity-bloub";
+import { renderAtelierFaceAvatar } from "./model/live-activity-face";
 import { openSealedLiveActivity } from "./model/live-activity-open";
 import type { LiveActivityInstance } from "./model/live-activity-sync";
 
@@ -44,20 +44,49 @@ function agentLiveActivityLayout(
   "widget";
   // The app cannot update the activity while iOS suspends it, so old content does not claim a state.
   const stale = environment.isStale === true;
-  const tint = stale ? "#8E8E93" : props.tint;
-  // One agent's state takes the agent color, and several agents are white. A wait keeps its state
-  // color on the state line. The island is always black. The Lock Screen banner is light in the
-  // light appearance, so white is dark there. An older host sends no `compactTint`.
-  const islandTint = stale ? tint : (props.compactTint ?? tint);
-  const bannerTint = islandTint === "#FFFFFF" && environment.colorScheme === "light" ? "#1C1C1E" : islandTint;
+  const isLight = environment.colorScheme === "light";
+
+  // Atelier Craft warm palette (high-contrast on black Dynamic Island and light/dark Lock Screen).
+  const craftAccent = isLight ? "#B4441F" : "#EC8358";
+  const amber = isLight ? "#C8811A" : "#F0B44C";
+  const islandAmber = "#F0B44C";
+  const amberPillBg = isLight ? "#C8811A20" : "#F0B44C2A";
+  const islandAmberPillBg = "#F0B44C2E";
+  const waitingCardBg = isLight ? "#C8811A14" : "#F0B44C1E";
+  const islandWaitingCardBg = "#F0B44C22";
+  const waitingCtaBg = isLight ? "#C8811A" : "#F0B44C";
+  const waitingCtaFg = isLight ? "#FFFDF8" : "#171411";
+  const spacePillBg = isLight ? "#1F1A1512" : "#F3ECE11C";
+  const islandSpacePillBg = "#F3ECE122";
+  const mutedGray = "#8E8E93";
+
+  const tint = stale ? mutedGray : props.tint || craftAccent;
+  const islandTint = stale ? mutedGray : (props.compactTint ?? tint);
+  const bannerTint = islandTint === "#FFFFFF" && isLight ? "#1F1A15" : islandTint;
   const label = stale ? props.staleLabel : props.label;
   const detail = stale ? props.staleDetail : props.detail;
   const secondary = { type: "hierarchical", style: "secondary" } as const;
+  const primary = { type: "hierarchical", style: "primary" } as const;
   const rows = stale ? [] : props.rows;
   // Old answers can target a request that is gone. The app checks again, but the view offers none.
   const buttons = stale ? [] : props.buttons;
+  const spaceName = stale ? "" : (props.spaceName ?? "");
+  const runningCount = stale ? 0 : (props.runningCount ?? (props.mode === "working" ? rows.length : 0));
+  const runningNames = stale ? "" : (props.runningNames ?? "");
+  const waitingCount = stale ? 0 : (props.waitingCount ?? 0);
+  const waitingSummary = stale ? "" : (props.waitingSummary ?? "");
+  const waitingRows = stale ? [] : (props.waitingRows ?? []);
+  const waitingUrl = props.waitingUrl || props.tapUrl;
+  const reviewLabel = props.reviewLabel || "";
+
   // The props name a picture file, and the App Group folder is the same for all of them.
-  const photo = (file: string, size: number, key?: string) =>
+  const photo = (
+    file: string,
+    size: number,
+    fallbackSymbol?: typeof props.symbol,
+    fallbackColor?: string,
+    key?: string,
+  ) =>
     file ? (
       <Image
         key={key}
@@ -65,11 +94,12 @@ function agentLiveActivityLayout(
         modifiers={[resizable(), frame({ width: size, height: size }), clipShape("circle")]}
       />
     ) : (
-      <Image key={key} systemName={props.symbol} color={tint} size={size * 0.7} />
+      <Image key={key} systemName={fallbackSymbol ?? props.symbol} color={fallbackColor || tint} size={size * 0.65} />
     );
   const avatar = (size: number) => photo(props.avatar, size);
-  // An agent that waits for the user has the amber mark of the app list on its photo, with the same
-  // icon for each reason. The island is always black, so the mark has a black ring.
+
+  // An agent waiting on the user — or any waiting permission in the workspace — shows an amber badge
+  // on the island avatar so permissions are visible even while other agents run.
   const waitSymbol =
     props.mode === "question"
       ? "questionmark"
@@ -77,22 +107,23 @@ function agentLiveActivityLayout(
         ? "checkmark.shield.fill"
         : props.mode === "takeover"
           ? "cursorarrow"
-          : "";
-  // The mark stays inside the frame of the photo: the compact island cuts what leaves its region.
+          : waitingCount > 0
+            ? "checkmark.shield.fill"
+            : "";
+
   const islandAvatar = (size: number) =>
     waitSymbol && !stale ? (
       <ZStack alignment="bottomTrailing" modifiers={[frame({ width: size + 4, height: size + 3 })]}>
         <HStack modifiers={[frame({ width: size + 4, height: size + 3, alignment: "topLeading" })]}>
           {avatar(size)}
         </HStack>
-        {/* A background without a shape fills the safe area of the island too, so each one names its circle. */}
         <Image
           systemName={waitSymbol}
-          color="#000000"
+          color="#171411"
           size={5.5}
           modifiers={[
-            frame({ width: 9, height: 9 }),
-            background("#FF9F0A", shapes.circle()),
+            frame({ width: 9.5, height: 9.5 }),
+            background(islandAmber, shapes.circle()),
             padding({ all: 1.5 }),
             background("#000000", shapes.circle()),
           ]}
@@ -101,36 +132,36 @@ function agentLiveActivityLayout(
     ) : (
       avatar(size)
     );
-  // Several agents with unread replies: overlapping photos, and a row for each chat.
+
+  // Several agents with unread replies: overlapping Atelier faces, and a row for each chat.
   const agents = stale ? [] : props.agents;
   const photos = (size: number) => (
-    <HStack spacing={-size * 0.3}>{agents.slice(0, 3).map((agent) => photo(agent.avatar, size, agent.url))}</HStack>
+    <HStack spacing={-size * 0.3}>
+      {agents.slice(0, 3).map((agent) => photo(agent.avatar, size, "message.fill", tint, agent.url))}
+    </HStack>
   );
-  // A Live Activity cannot scroll, and each view has a fixed maximum height. So a view shows `lines`
-  // lines at most, and when agents do not fit, the last line opens the chat list for the others.
+
   const agentList = (lines: number, size: number) => {
-    // The app sends the last line only when not all agents fit.
     const shown = props.moreLabel ? lines - 1 : lines;
     return (
       <VStack alignment="leading" spacing={size > 24 ? 6 : 4}>
         {agents.slice(0, shown).map((agent) => (
-          <Link key={agent.url} destination={agent.url}>
+          <Link key={agent.url} destination={agent.url} modifiers={[buttonStyle("plain")]}>
             <HStack spacing={10}>
-              {photo(agent.avatar, size)}
+              {photo(agent.avatar, size, "message.fill", tint)}
               <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1)]}>{agent.name}</Text>
               <Spacer />
-              {/* A plain count, as a list row shows it. A shape here reads as a second button in the row. */}
-              <Text modifiers={[font({ size: 15, weight: "medium" }), foregroundStyle(secondary)]}>
+              <Text modifiers={[font({ size: 14, weight: "medium" }), foregroundStyle(secondary)]}>
                 {String(agent.count)}
               </Text>
-              <Image systemName="chevron.right" color="#8E8E93" size={12} />
+              <Image systemName="chevron.right" color={mutedGray} size={11} />
             </HStack>
           </Link>
         ))}
         {props.moreLabel ? (
-          <Link destination={props.listUrl}>
+          <Link destination={props.listUrl} modifiers={[buttonStyle("plain")]}>
             <HStack>
-              <Text modifiers={[font({ size: 14, weight: "medium" }), foregroundStyle(secondary)]}>
+              <Text modifiers={[font({ size: 13, weight: "medium" }), foregroundStyle(secondary)]}>
                 {props.moreLabel}
               </Text>
               <Spacer />
@@ -140,38 +171,73 @@ function agentLiveActivityLayout(
       </VStack>
     );
   };
+
+  const spacePill = (island: boolean) =>
+    spaceName ? (
+      <HStack
+        spacing={3}
+        modifiers={[
+          padding({ horizontal: 7, vertical: 2.5 }),
+          background(island ? islandSpacePillBg : spacePillBg, shapes.capsule()),
+        ]}
+      >
+        <Text
+          modifiers={[
+            font({ size: 11, weight: "semibold" }),
+            foregroundStyle(island ? "#F3ECE1" : secondary),
+            lineLimit(1),
+          ]}
+        >
+          {spaceName}
+        </Text>
+      </HStack>
+    ) : null;
+
   const status = (color: string) => (
     <HStack spacing={5}>
       <Image systemName={props.symbol} color={color} size={13} />
       <Text modifiers={[font({ size: 14, weight: "semibold" }), foregroundStyle(color), lineLimit(1)]}>{label}</Text>
     </HStack>
   );
+
+  // In working mode, show the running agents in the latest messaged space clearly, with overflow names.
+  const maxWorkingRows = waitingCount > 0 ? 2 : 3;
+  const visibleWorkingRows = rows.slice(0, maxWorkingRows);
+  const showRunningNamesSummary =
+    !stale && props.mode === "working" && runningNames !== "" && runningCount > visibleWorkingRows.length;
+
   const text = (
     <VStack alignment="leading" spacing={3}>
-      {rows.length > 1 ? (
-        rows.map((row) => (
-          <HStack key={row.name} spacing={6}>
-            <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1)]}>{row.name}</Text>
-            <Text
-              markdownEnabled
-              modifiers={[font({ size: 15 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}
-            >
-              {row.text}
+      {visibleWorkingRows.length > 1 ? (
+        <>
+          {visibleWorkingRows.map((row) => (
+            <HStack key={row.name} spacing={6}>
+              <Text modifiers={[font({ size: 14, weight: "semibold" }), lineLimit(1)]}>{row.name}</Text>
+              <Text
+                markdownEnabled
+                modifiers={[font({ size: 14 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}
+              >
+                {row.text}
+              </Text>
+            </HStack>
+          ))}
+          {showRunningNamesSummary ? (
+            <Text modifiers={[font({ size: 12, weight: "medium" }), foregroundStyle(secondary), lineLimit(1)]}>
+              {runningNames}
             </Text>
-          </HStack>
-        ))
+          ) : null}
+        </>
       ) : (
         <VStack alignment="leading" spacing={2}>
-          <Text modifiers={[font({ size: 16, weight: "semibold" }), lineLimit(1), privacySensitive()]}>
+          <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1), privacySensitive()]}>
             {props.title}
           </Text>
-          {/* Replies and questions come as inline Markdown. A command or an error shows as written. */}
           <Text
             markdownEnabled={!stale && props.detailMarkdown === true}
             modifiers={[
-              font({ size: 14 }),
+              font({ size: 13.5 }),
               foregroundStyle(secondary),
-              lineLimit(props.detailLines),
+              lineLimit(waitingCount > 0 ? Math.min(2, props.detailLines) : props.detailLines),
               privacySensitive(),
             ]}
           >
@@ -181,15 +247,108 @@ function agentLiveActivityLayout(
       )}
     </VStack>
   );
+
+  // Swift waiting strip: shows agents waiting on permissions/decisions EVEN while other agents run.
+  // Suppressed only when the card itself is already a single actionable approval/question with buttons.
+  const showWaitingStrip =
+    !stale &&
+    waitingCount > 0 &&
+    !(buttons.length > 0 && waitingCount <= 1 && (props.mode === "approval" || props.mode === "question"));
+
+  const waitingStrip = (island: boolean) => {
+    if (!showWaitingStrip) return null;
+    const accentColor = island ? islandAmber : amber;
+    const pillBg = island ? islandAmberPillBg : amberPillBg;
+    const cardBg = island ? islandWaitingCardBg : waitingCardBg;
+    const maxRows = island ? 1 : 2;
+    const shownWaiting = waitingRows.slice(0, maxRows);
+    return (
+      <VStack
+        alignment="leading"
+        spacing={6}
+        modifiers={[
+          padding({ horizontal: 10, vertical: 8 }),
+          background(cardBg, shapes.roundedRectangle({ cornerRadius: 12 })),
+        ]}
+      >
+        <Link destination={waitingUrl} modifiers={[buttonStyle("plain")]}>
+          <HStack spacing={6}>
+            <Image systemName="checkmark.shield.fill" color={accentColor} size={13} />
+            <Text
+              modifiers={[
+                font({ size: 13, weight: "semibold" }),
+                foregroundStyle(accentColor),
+                lineLimit(1),
+                privacySensitive(),
+              ]}
+            >
+              {waitingSummary || String(waitingCount)}
+            </Text>
+            <Spacer />
+            {reviewLabel ? (
+              <HStack
+                modifiers={[
+                  padding({ horizontal: 8, vertical: 3 }),
+                  background(island ? islandAmber : waitingCtaBg, shapes.capsule()),
+                ]}
+              >
+                <Text
+                  modifiers={[
+                    font({ size: 11.5, weight: "semibold" }),
+                    foregroundStyle(island ? "#171411" : waitingCtaFg),
+                    lineLimit(1),
+                  ]}
+                >
+                  {reviewLabel}
+                </Text>
+              </HStack>
+            ) : (
+              <Image systemName="chevron.right" color={accentColor} size={11} />
+            )}
+          </HStack>
+        </Link>
+        {shownWaiting.length > 0 ? (
+          <VStack alignment="leading" spacing={4}>
+            {shownWaiting.map((row) => (
+              <Link key={row.url + row.name} destination={row.url} modifiers={[buttonStyle("plain")]}>
+                <HStack spacing={7}>
+                  {photo(row.avatar, 18, "checkmark.shield.fill", accentColor)}
+                  <Text
+                    modifiers={[
+                      font({ size: 13, weight: "semibold" }),
+                      foregroundStyle(island ? "#FFFFFF" : primary),
+                      lineLimit(1),
+                    ]}
+                  >
+                    {row.name}
+                  </Text>
+                  <Text
+                    modifiers={[font({ size: 12.5 }), foregroundStyle(secondary), lineLimit(1), privacySensitive()]}
+                  >
+                    {row.detail}
+                  </Text>
+                  <Spacer />
+                  <HStack modifiers={[padding({ horizontal: 6, vertical: 2 }), background(pillBg, shapes.capsule())]}>
+                    <Text
+                      modifiers={[font({ size: 10.5, weight: "semibold" }), foregroundStyle(accentColor), lineLimit(1)]}
+                    >
+                      {row.kind}
+                    </Text>
+                  </HStack>
+                </HStack>
+              </Link>
+            ))}
+          </VStack>
+        ) : null}
+      </VStack>
+    );
+  };
+
   const footer =
-    props.footer && !stale ? (
-      <Text modifiers={[font({ size: 13 }), foregroundStyle(secondary), lineLimit(1)]}>{props.footer}</Text>
+    props.footer && !stale && !showWaitingStrip ? (
+      <Text modifiers={[font({ size: 12.5 }), foregroundStyle(secondary), lineLimit(1)]}>{props.footer}</Text>
     ) : null;
-  // The answers share the row in equal parts, as the actions of a notification do. The plain style
-  // removes the shape iOS draws around a link. In a widget, `@expo/ui` applies the modifiers of a
-  // `Text` twice, so the capsule is on a stack around the label: on the label it drew a capsule in a
-  // capsule. The island is always black, so its main answer is white. The Lock Screen can be light or
-  // dark, so its answers are neutral and follow the appearance.
+
   const actions = (island: boolean) =>
     buttons.length > 0 ? (
       <HStack spacing={8}>
@@ -201,13 +360,16 @@ function agentLiveActivityLayout(
                 modifiers={[
                   frame({ maxWidth: 10_000 }),
                   padding({ horizontal: 10, vertical: 8 }),
-                  background(solid ? "#FFFFFF" : button.prominent ? "#7878805C" : "#7878803D", shapes.capsule()),
+                  background(
+                    solid ? "#F3ECE1" : button.prominent ? (isLight ? "#B4441F26" : "#EC835833") : "#78788038",
+                    shapes.capsule(),
+                  ),
                 ]}
               >
                 <Text
                   modifiers={[
-                    font({ size: 15, weight: "semibold" }),
-                    foregroundStyle(solid ? "#000000" : { type: "hierarchical", style: "primary" }),
+                    font({ size: 14.5, weight: "semibold" }),
+                    foregroundStyle(solid ? "#171411" : button.prominent ? craftAccent : primary),
                     lineLimit(1),
                   ]}
                 >
@@ -219,27 +381,39 @@ function agentLiveActivityLayout(
         })}
       </HStack>
     ) : null;
+
+  const showSpacePillInHeader = !stale && spaceName !== "" && props.mode !== "working";
+
   return {
-    // Lock Screen: the state heads the view, and below it the photo and text read as a message from
-    // the agent. The photo lines up with the name, not with the state line.
-    // Each presentation has one tap link: iOS fixes the activity URL when it starts, so the link
-    // comes from the props, and it follows the state.
+    // Lock Screen: space-aware status + Atelier face + running list + swift amber waiting strip.
     banner: (
       <VStack
         alignment="leading"
         spacing={10}
         modifiers={[padding({ horizontal: 16, vertical: 14 }), widgetURL(props.tapUrl)]}
       >
-        <HStack>
-          {status(waitSymbol ? tint : bannerTint)}
+        <HStack spacing={6}>
+          {status(waitSymbol && props.mode !== "working" ? amber : bannerTint)}
+          {showSpacePillInHeader ? spacePill(false) : null}
           <Spacer />
-          <Text modifiers={[font({ size: 13, weight: "medium" }), foregroundStyle(secondary)]}>{props.appName}</Text>
+          {!stale && runningCount > 0 && props.mode !== "working" ? (
+            <HStack
+              spacing={3}
+              modifiers={[padding({ horizontal: 6, vertical: 2 }), background(spacePillBg, shapes.capsule())]}
+            >
+              <Image systemName="sparkles" color={craftAccent} size={10.5} />
+              <Text modifiers={[font({ size: 11.5, weight: "semibold" }), foregroundStyle(craftAccent)]}>
+                {String(runningCount)}
+              </Text>
+            </HStack>
+          ) : null}
+          <Text modifiers={[font({ size: 12.5, weight: "medium" }), foregroundStyle(secondary)]}>{props.appName}</Text>
         </HStack>
         {agents.length > 0 ? (
-          agentList(3, 26)
+          agentList(showWaitingStrip ? 2 : 3, 26)
         ) : (
           <HStack alignment="top" spacing={12}>
-            {avatar(44)}
+            {avatar(42)}
             <VStack alignment="leading" spacing={4}>
               {text}
               {footer}
@@ -247,46 +421,94 @@ function agentLiveActivityLayout(
             <Spacer />
           </HStack>
         )}
+        {waitingStrip(false)}
         {actions(false)}
       </VStack>
     ),
-    // The compact regions sit against the sides of the island. The padding keeps both off its rounded ends.
+    // Compact Dynamic Island: Atelier face with amber permission mark whenever anything waits.
     compactLeading: (
       <HStack modifiers={[padding({ leading: 6 }), widgetURL(props.tapUrl)]}>
         {agents.length > 0 ? photos(20) : islandAvatar(22)}
       </HStack>
     ),
-    // A waiting agent's name takes the agent color, as its work does. The mark on the photo carries the state.
+    // Compact trailing: shows both running count and amber waiting count when permissions wait.
     compactTrailing: (
-      <HStack modifiers={[padding({ trailing: 6 })]}>
-        <Text modifiers={[font({ size: 15, weight: "semibold" }), foregroundStyle(islandTint), lineLimit(1)]}>
-          {stale ? "…" : props.compact}
-        </Text>
+      <HStack spacing={4} modifiers={[padding({ trailing: 6 })]}>
+        {stale ? (
+          <Text modifiers={[font({ size: 15, weight: "semibold" }), foregroundStyle(mutedGray), lineLimit(1)]}>…</Text>
+        ) : waitingCount > 0 && runningCount > 0 ? (
+          <>
+            <Text modifiers={[font({ size: 14, weight: "semibold" }), foregroundStyle("#F3ECE1"), lineLimit(1)]}>
+              {String(runningCount)}
+            </Text>
+            <HStack
+              spacing={2}
+              modifiers={[padding({ horizontal: 5, vertical: 1.5 }), background(islandAmberPillBg, shapes.capsule())]}
+            >
+              <Image systemName="checkmark.shield.fill" color={islandAmber} size={10} />
+              <Text modifiers={[font({ size: 12.5, weight: "bold" }), foregroundStyle(islandAmber), lineLimit(1)]}>
+                {String(waitingCount)}
+              </Text>
+            </HStack>
+          </>
+        ) : waitingCount > 0 ? (
+          <HStack spacing={3}>
+            <Image systemName="checkmark.shield.fill" color={islandAmber} size={12} />
+            <Text modifiers={[font({ size: 14, weight: "semibold" }), foregroundStyle(islandAmber), lineLimit(1)]}>
+              {waitingCount > 1 ? String(waitingCount) : props.compact}
+            </Text>
+          </HStack>
+        ) : (
+          <Text modifiers={[font({ size: 15, weight: "semibold" }), foregroundStyle(islandTint), lineLimit(1)]}>
+            {props.compact}
+          </Text>
+        )}
       </HStack>
     ),
-    // The minimal view is one small circle, so it keeps one photo.
     minimal: <HStack modifiers={[widgetURL(props.tapUrl)]}>{islandAvatar(22)}</HStack>,
-    // Expanded island: the state and its count sit beside the camera. Below, the photo and text read
-    // as a notification from the agent, and the answers use the full width.
+    // Expanded Dynamic Island: status on leading, tappable amber waiting pill (or footer) on trailing.
     expandedLeading: (
-      <HStack modifiers={[padding({ leading: 8, top: 6 })]}>{status(waitSymbol ? tint : islandTint)}</HStack>
+      <HStack spacing={6} modifiers={[padding({ leading: 8, top: 6 })]}>
+        {status(waitSymbol && props.mode !== "working" ? islandAmber : islandTint)}
+      </HStack>
     ),
-    expandedTrailing: <HStack modifiers={[padding({ trailing: 8, top: 6 })]}>{footer}</HStack>,
+    expandedTrailing: (
+      <HStack modifiers={[padding({ trailing: 8, top: 6 })]}>
+        {!stale && waitingCount > 0 ? (
+          <Link destination={waitingUrl} modifiers={[buttonStyle("plain")]}>
+            <HStack
+              spacing={4}
+              modifiers={[padding({ horizontal: 7, vertical: 3 }), background(islandAmberPillBg, shapes.capsule())]}
+            >
+              <Image systemName="checkmark.shield.fill" color={islandAmber} size={11} />
+              <Text modifiers={[font({ size: 12, weight: "bold" }), foregroundStyle(islandAmber), lineLimit(1)]}>
+                {String(waitingCount)}
+              </Text>
+            </HStack>
+          </Link>
+        ) : !stale && spaceName !== "" && props.mode !== "working" ? (
+          spacePill(true)
+        ) : (
+          footer
+        )}
+      </HStack>
+    ),
     expandedBottom: (
       <VStack
         alignment="leading"
-        spacing={12}
-        modifiers={[padding({ horizontal: 8, top: 6, bottom: 8 }), widgetURL(props.tapUrl)]}
+        spacing={10}
+        modifiers={[padding({ horizontal: 8, top: 4, bottom: 8 }), widgetURL(props.tapUrl)]}
       >
         {agents.length > 0 ? (
-          agentList(3, 22)
+          agentList(showWaitingStrip ? 2 : 3, 22)
         ) : (
-          <HStack alignment="top" spacing={12}>
-            {avatar(44)}
+          <HStack alignment="top" spacing={10}>
+            {avatar(40)}
             {text}
             <Spacer />
           </HStack>
         )}
+        {waitingStrip(true)}
         {actions(true)}
       </VStack>
     ),
@@ -295,8 +517,8 @@ function agentLiveActivityLayout(
 
 const ACTIVITY_NAME = "AgentActivity";
 const AVATAR_PREFIX = "avatar-";
-/** Three pixels for each point of the largest view, the 44-point expanded island. */
-const BLOUB_PIXELS = 132;
+/** Crisp 64x64 Atelier face rasterization matching the 64x64 SVG viewBox. */
+const FACE_PIXELS = 64;
 const AVATAR_EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
 
 /**
@@ -397,8 +619,8 @@ export const agentLiveActivity: AgentLiveActivityLoader = () => {
         return toInstance(activity, startedAt);
       },
       getInstances: () =>
-        factory.getInstances().map((native) => {
-          const activity = new LiveActivity(native);
+        factory.getInstances().map((instance) => {
+          const activity = new LiveActivity(instance);
           return toInstance(activity, savedStart(activity.getId()));
         }),
     },
@@ -422,7 +644,7 @@ export const agentLiveActivity: AgentLiveActivityLoader = () => {
       return fileName;
     },
     hasAvatar: (fileName) => Boolean(widgetsDirectory) && new File(widgetsDirectory, fileName).exists,
-    renderBloub: (seed, hue, mood) => renderBloubAvatar(seed, hue, mood, BLOUB_PIXELS),
+    renderFace: (options) => renderAtelierFaceAvatar({ ...options, size: FACE_PIXELS }),
     removeAvatars(keep) {
       if (!widgetsDirectory) return;
       for (const entry of new Directory(widgetsDirectory).list()) {

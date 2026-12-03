@@ -5,7 +5,6 @@ import {
   ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
-  withDelay,
   withRepeat,
   withSequence,
   withTiming,
@@ -15,136 +14,85 @@ import { useReducedMotion } from "@/shared/lib/motion";
 
 export type AppLogoAnimation = "none" | "blink";
 
-const VIEWBOX_SIZE = 240;
-const BLINK_INTERVAL_MS = 4_800;
-const BLINK_START_DELAY_MS = 2_112;
-const BLINK_HALF_DURATION_MS = 96;
-const BLINK_END_DELAY_MS = BLINK_INTERVAL_MS - BLINK_START_DELAY_MS - BLINK_HALF_DURATION_MS * 2;
-const EASE_IN_OUT = Easing.bezier(0.77, 0, 0.175, 1);
+const BREATHE_HALF_MS = 1_200;
+const PRESS_DURATION_MS = 320;
+const EASE_SINE = Easing.inOut(Easing.sin);
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
-const WINK_DURATION_MS = 360;
-const WINK_CLOSE_DURATION_MS = 137;
-const WINK_HOLD_DURATION_MS = 72;
-const WINK_OPEN_DURATION_MS = WINK_DURATION_MS - WINK_CLOSE_DURATION_MS - WINK_HOLD_DURATION_MS;
-const WINK_RIGHT_REACTION_DURATION_MS = 173;
-const WINK_RIGHT_RECOVERY_DURATION_MS = WINK_DURATION_MS - WINK_RIGHT_REACTION_DURATION_MS;
 
-function createBlinkAnimation(): number {
-  return withRepeat(
-    withSequence(
-      ReduceMotion.Never,
-      withDelay(BLINK_START_DELAY_MS, withTiming(0.08, { duration: BLINK_HALF_DURATION_MS, easing: EASE_IN_OUT })),
-      withTiming(1, { duration: BLINK_HALF_DURATION_MS, easing: EASE_IN_OUT }),
-      withDelay(BLINK_END_DELAY_MS, withTiming(1, { duration: 0 })),
-    ),
-    -1,
-    false,
-    undefined,
-    ReduceMotion.Never,
-  );
-}
-
-export function useAppLogoMotion({ animation, size }: { animation: AppLogoAnimation; size: number }) {
+export function useAppLogoMotion({ animation }: { animation: AppLogoAnimation }) {
   const reduceMotion = useReducedMotion();
-  const leftEyeScaleY = useSharedValue(1);
-  const rightEyeScaleX = useSharedValue(1);
-  const rightEyeScaleY = useSharedValue(1);
-  const rightEyeTranslateY = useSharedValue(0);
-  const resumeBlinkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scale = useSharedValue(1);
+  const rotateDeg = useSharedValue(0);
+  const resumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const stopEyeAnimations = useCallback(() => {
-    cancelAnimation(leftEyeScaleY);
-    cancelAnimation(rightEyeScaleX);
-    cancelAnimation(rightEyeScaleY);
-    cancelAnimation(rightEyeTranslateY);
-  }, [leftEyeScaleY, rightEyeScaleX, rightEyeScaleY, rightEyeTranslateY]);
+  const stopAnimations = useCallback(() => {
+    cancelAnimation(scale);
+    cancelAnimation(rotateDeg);
+  }, [rotateDeg, scale]);
 
-  const resetEyes = useCallback(() => {
-    leftEyeScaleY.set(1);
-    rightEyeScaleX.set(1);
-    rightEyeScaleY.set(1);
-    rightEyeTranslateY.set(0);
-  }, [leftEyeScaleY, rightEyeScaleX, rightEyeScaleY, rightEyeTranslateY]);
+  const reset = useCallback(() => {
+    scale.set(1);
+    rotateDeg.set(0);
+  }, [rotateDeg, scale]);
 
-  const startIdleBlink = useCallback(() => {
-    stopEyeAnimations();
-    resetEyes();
-
+  const startIdle = useCallback(() => {
+    stopAnimations();
+    reset();
     if (animation !== "blink" || reduceMotion) return;
-
-    leftEyeScaleY.set(createBlinkAnimation());
-    rightEyeScaleY.set(createBlinkAnimation());
-  }, [animation, leftEyeScaleY, reduceMotion, resetEyes, rightEyeScaleY, stopEyeAnimations]);
+    scale.set(
+      withRepeat(
+        withSequence(
+          ReduceMotion.Never,
+          withTiming(1.045, { duration: BREATHE_HALF_MS, easing: EASE_SINE }),
+          withTiming(1, { duration: BREATHE_HALF_MS, easing: EASE_SINE }),
+        ),
+        -1,
+        false,
+        undefined,
+        ReduceMotion.Never,
+      ),
+    );
+  }, [animation, reduceMotion, reset, scale, stopAnimations]);
 
   useEffect(() => {
-    startIdleBlink();
-
+    startIdle();
     return () => {
-      if (resumeBlinkTimer.current) clearTimeout(resumeBlinkTimer.current);
-      stopEyeAnimations();
+      if (resumeTimer.current) clearTimeout(resumeTimer.current);
+      stopAnimations();
     };
-  }, [startIdleBlink, stopEyeAnimations]);
+  }, [startIdle, stopAnimations]);
 
   const handlePressIn = useCallback(() => {
     void haptics.impact();
-
-    if (resumeBlinkTimer.current) clearTimeout(resumeBlinkTimer.current);
-    stopEyeAnimations();
-    resetEyes();
+    if (resumeTimer.current) clearTimeout(resumeTimer.current);
+    stopAnimations();
+    reset();
 
     if (!reduceMotion) {
-      leftEyeScaleY.set(
+      scale.set(
         withSequence(
           ReduceMotion.Never,
-          withTiming(0.08, { duration: WINK_CLOSE_DURATION_MS, easing: EASE_OUT }),
-          withDelay(WINK_HOLD_DURATION_MS, withTiming(0.08, { duration: 0 })),
-          withTiming(1, { duration: WINK_OPEN_DURATION_MS, easing: EASE_OUT }),
+          withTiming(0.9, { duration: 100, easing: EASE_OUT }),
+          withTiming(1.07, { duration: 120, easing: EASE_OUT }),
+          withTiming(1, { duration: 100, easing: EASE_OUT }),
         ),
       );
-      rightEyeScaleX.set(
+      rotateDeg.set(
         withSequence(
           ReduceMotion.Never,
-          withTiming(0.96, { duration: WINK_RIGHT_REACTION_DURATION_MS, easing: EASE_OUT }),
-          withTiming(1, { duration: WINK_RIGHT_RECOVERY_DURATION_MS, easing: EASE_OUT }),
-        ),
-      );
-      rightEyeScaleY.set(
-        withSequence(
-          ReduceMotion.Never,
-          withTiming(1.08, { duration: WINK_RIGHT_REACTION_DURATION_MS, easing: EASE_OUT }),
-          withTiming(1, { duration: WINK_RIGHT_RECOVERY_DURATION_MS, easing: EASE_OUT }),
-        ),
-      );
-      rightEyeTranslateY.set(
-        withSequence(
-          ReduceMotion.Never,
-          withTiming(-2.4, { duration: WINK_RIGHT_REACTION_DURATION_MS, easing: EASE_OUT }),
-          withTiming(0, { duration: WINK_RIGHT_RECOVERY_DURATION_MS, easing: EASE_OUT }),
+          withTiming(-5, { duration: 100, easing: EASE_OUT }),
+          withTiming(3, { duration: 120, easing: EASE_OUT }),
+          withTiming(0, { duration: 100, easing: EASE_OUT }),
         ),
       );
     }
 
-    resumeBlinkTimer.current = setTimeout(startIdleBlink, WINK_DURATION_MS);
-  }, [
-    leftEyeScaleY,
-    reduceMotion,
-    resetEyes,
-    rightEyeScaleX,
-    rightEyeScaleY,
-    rightEyeTranslateY,
-    startIdleBlink,
-    stopEyeAnimations,
-  ]);
+    resumeTimer.current = setTimeout(startIdle, PRESS_DURATION_MS);
+  }, [reduceMotion, reset, rotateDeg, scale, startIdle, stopAnimations]);
 
-  const leftEyeAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: leftEyeScaleY.get() }],
+  const logoAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.get() }, { rotate: `${rotateDeg.get()}deg` }],
   }));
-  const rightEyeAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: (rightEyeTranslateY.get() * size) / VIEWBOX_SIZE },
-      { scaleX: rightEyeScaleX.get() },
-      { scaleY: rightEyeScaleY.get() },
-    ],
-  }));
-  return { handlePressIn, leftEyeAnimatedStyle, rightEyeAnimatedStyle };
+
+  return { handlePressIn, logoAnimatedStyle };
 }

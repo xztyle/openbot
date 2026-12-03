@@ -92,8 +92,8 @@ function RootNavigator() {
   );
   const reducedMotion = useReducedMotion();
 
-  // The stage takes over from the native splash with the same block and eyes. When the launch is
-  // slow, the eyes start to think and the status shows under them.
+  // The Atelier Crew stage takes over seamlessly from the native splash. When the launch takes
+  // longer than SLOW_LAUNCH_MS, the crew shifts into its working state with a status note.
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!covered) {

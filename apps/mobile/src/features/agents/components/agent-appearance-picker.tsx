@@ -15,12 +15,12 @@ import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Shuffle from "lucide-react-native/icons/shuffle";
 import { memo, type ReactNode, useCallback, useState } from "react";
 import { Pressable, View } from "react-native";
+import { useUniwind } from "uniwind";
 import { AgentColorGlow, useAgentColorTransition } from "@/features/agents/components/agent-color-glow";
-import { AtelierFaceThumbnail } from "@/features/agents/components/atelier-face";
+import { AtelierFaceThumbnail, resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
 import { AvatarThumbnail, BloubAvatarPreview } from "@/features/agents/components/bloub-avatar";
 import { createAvatarCandidates } from "@/features/agents/model/avatar-candidates";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
-import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
+import { useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -107,13 +107,12 @@ export function AgentAppearancePicker({
   onFaceChange,
 }: AgentAppearancePickerProps) {
   const { t } = useText();
-  const forkHost = useMobileWorkspaceSelector((workspace) => (serverId ? workspace.isForkHost(serverId) : false));
-  const useAtelierEditor = Boolean(
-    onFaceChange && (forkHost || faceStyle !== undefined || faceSeed !== undefined || faceSkin !== undefined),
-  );
+  const { theme: uniwindTheme } = useUniwind();
+  const appearance = useWorkspaceAppearance(serverId);
+  const useAtelierEditor = Boolean(onFaceChange);
   const [candidates, setCandidates] = useState(() => createAvatarCandidates(seed));
   const shuffle = useCallback(() => setCandidates((current) => createAvatarCandidates(seed, current)), [seed]);
-  const targetColor = getBloubAvatarColor(seed, hue);
+  const targetColor = resolveAtelierAgentHue(seed, uniwindTheme).tile;
   const color = useAgentColorTransition(targetColor);
 
   return (
@@ -151,6 +150,7 @@ export function AgentAppearancePicker({
             faceStyle={faceStyle ?? null}
             faceSeed={faceSeed ?? null}
             faceSkin={faceSkin ?? null}
+            workspaceSkin={appearance?.skin}
             disabled={disabled}
             onFaceChange={onFaceChange}
             photoField={photoField}
@@ -183,6 +183,7 @@ const AtelierFaceOptions = memo(function AtelierFaceOptions({
   faceStyle,
   faceSeed,
   faceSkin,
+  workspaceSkin,
   disabled,
   onFaceChange,
   photoField,
@@ -193,6 +194,7 @@ const AtelierFaceOptions = memo(function AtelierFaceOptions({
   faceStyle: AgentFaceStyle | null;
   faceSeed: string | null;
   faceSkin: AgentFaceSkin | null;
+  workspaceSkin?: AgentFaceSkin | "varied";
   disabled: boolean;
   onFaceChange: (change: AgentFaceChange) => void;
   photoField?: ReactNode;
@@ -270,7 +272,7 @@ const AtelierFaceOptions = memo(function AtelierFaceOptions({
                   title={title}
                   style={family}
                   faceSeed={faceSeed}
-                  skin={faceSkin}
+                  skin={faceSkin ?? workspaceSkin}
                   size={44}
                 />
               </Pressable>

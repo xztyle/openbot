@@ -24,9 +24,8 @@ import {
 } from "@/features/app-lock/model/app-lock";
 import { appLockEnabled, PIN_LENGTH } from "@/features/app-lock/model/app-lock-storage";
 import { type DeviceUnlockKind, deviceUnlockKind } from "@/features/app-lock/model/device-unlock";
+import { AppLogo } from "@/features/auth/components/app-logo";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
-import { BloubBlock } from "@/shared/components/bloub-stage/bloub-block";
-import { useBloubColors } from "@/shared/components/bloub-stage/bloub-look";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { isIOS } from "@/shared/lib/platform";
@@ -34,13 +33,11 @@ import { type MobileText, useText } from "@/shared/lib/text";
 
 /** The attempts left are shown when this many or fewer remain. */
 const SHOW_ATTEMPTS_LEFT = 5;
-// After unlock, the block rolls up and the app shows under it.
-const LOCK_EXIT_MS = 560;
-// The lock content comes in once the block has made room for it.
-const LOCK_ENTER_DELAY_MS = 320;
-// The header on the lock screen: never under the status bar alone, never more than this share.
+// After unlock, the overlay fades out smoothly to uncover the app below.
+const LOCK_EXIT_MS = 280;
+// The header logo sits cleanly below the status bar with room for the PIN controls below.
 const MIN_LOCK_HEADER = 96;
-const MAX_LOCK_HEADER_SHARE = 0.42;
+const MAX_LOCK_HEADER_SHARE = 0.34;
 
 export function deviceUnlockName(kind: DeviceUnlockKind | null, t: MobileText["t"]): string {
   if (kind === "faceId") return t("mobile.appLock.method.faceId");
@@ -77,9 +74,6 @@ export function AppLockOverlay() {
   const confirming = useAppLock((state) => state.confirming);
   const pathname = usePathname();
   const reduced = useReducedMotion();
-  // In dark mode the lock dims the block, as the loader does: it shows each time the app opens.
-  const { dark } = useBloubColors();
-  const [header, setHeader] = useState<number | null>(null);
 
   // A new sign-in proves who the user is, so it does not ask for the lock again.
   const signedOut = useRef(false);
@@ -122,20 +116,28 @@ export function AppLockOverlay() {
 
   if (!session || (mode === null && !leaving)) return null;
   const lockShown = mode === "lock" || leaving;
-  // The privacy cover fills the screen, as the splash does; the lock moves the block up to a header.
-  const edge = leaving ? "gone" : mode === "lock" && header !== null ? header : "cover";
 
   const content = (
     <GestureHandlerRootView style={StyleSheet.absoluteFill} pointerEvents={leaving ? "none" : "auto"}>
       <Animated.View
-        className="bg-background"
+        className="flex-1 bg-background"
         style={[
           StyleSheet.absoluteFill,
-          { opacity: leaving ? 0 : 1, transitionProperty: "opacity", transitionDuration: leaving ? 280 : 0 },
+          { opacity: leaving ? 0 : 1, transitionProperty: "opacity", transitionDuration: leaving ? LOCK_EXIT_MS : 0 },
         ]}
-      />
-      <BloubBlock edge={edge} dimmed={dark} />
-      {lockShown ? <LockScreen leaving={leaving} onHeaderLayout={setHeader} /> : null}
+      >
+        {lockShown ? (
+          <LockScreen leaving={leaving} />
+        ) : (
+          <View
+            className="flex-1 items-center justify-center bg-background"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <AppLogo size={72} />
+          </View>
+        )}
+      </Animated.View>
     </GestureHandlerRootView>
   );
 
@@ -160,7 +162,7 @@ export function AppLockOverlay() {
   );
 }
 
-function LockScreen({ leaving, onHeaderLayout }: { leaving: boolean; onHeaderLayout: (bottom: number) => void }) {
+function LockScreen({ leaving }: { leaving: boolean }) {
   const { t } = useText();
   const insets = useSafeAreaInsets();
   const foreground = useThemeColor("foreground");
@@ -288,7 +290,6 @@ function LockScreen({ leaving, onHeaderLayout }: { leaving: boolean; onHeaderLay
       <LockLayout
         insets={insets}
         leaving={leaving}
-        onHeaderLayout={onHeaderLayout}
         title={t("mobile.appLock.lock.title")}
         message={t("mobile.appLock.lock.loadFailed")}
         footer={
@@ -336,7 +337,6 @@ function LockScreen({ leaving, onHeaderLayout }: { leaving: boolean; onHeaderLay
     <LockLayout
       insets={insets}
       leaving={leaving}
-      onHeaderLayout={onHeaderLayout}
       title={confirming ? t("mobile.appLock.lock.confirmTitle") : t("mobile.appLock.lock.title")}
       message={waitText ?? message ?? (config.pin ? t("mobile.appLock.lock.enterPin") : null)}
       error={waitText !== null || message !== null}
@@ -372,14 +372,12 @@ function LockScreen({ leaving, onHeaderLayout }: { leaving: boolean; onHeaderLay
 }
 
 /**
- * The block is the header: it takes the space that the controls leave, up to a share of the
- * screen. The title, message and main control sit in the middle of the space under it. The number
- * pad, when there is one, sits low where the thumb reaches it.
+ * The Atelier symbol anchors the header space above the controls. The title, message and main
+ * control sit centered below it, and the number pad sits low where the thumb reaches it.
  */
 function LockLayout({
   insets,
   leaving,
-  onHeaderLayout,
   title,
   message,
   error = false,
@@ -389,7 +387,6 @@ function LockLayout({
 }: {
   insets: { top: number; bottom: number };
   leaving: boolean;
-  onHeaderLayout: (bottom: number) => void;
   title: string;
   message: string | null;
   error?: boolean;
@@ -402,16 +399,19 @@ function LockLayout({
   return (
     <View className="flex-1" style={{ paddingBottom: insets.bottom + 8 }}>
       <View
+        className="items-center justify-end pb-4"
         style={{
           flexGrow: 1,
           flexShrink: 1,
           minHeight: insets.top + MIN_LOCK_HEADER,
           maxHeight: height * MAX_LOCK_HEADER_SHARE,
+          paddingTop: insets.top + 16,
         }}
-        onLayout={({ nativeEvent: { layout } }) => onHeaderLayout(layout.y + layout.height)}
-      />
+      >
+        <AppLogo size={52} />
+      </View>
       <Animated.View
-        entering={FadeIn.duration(300).delay(reduced ? 0 : LOCK_ENTER_DELAY_MS)}
+        entering={FadeIn.duration(reduced ? 140 : 240)}
         className="grow items-center"
         style={{ flexShrink: 0, opacity: leaving ? 0 : 1, transitionProperty: "opacity", transitionDuration: 160 }}
       >

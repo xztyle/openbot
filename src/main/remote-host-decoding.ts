@@ -1,4 +1,11 @@
-import { decodeHostReleaseStatus, type HostReleaseStatus } from "@openbot/contracts/ipc";
+import {
+  decodeHostReleaseStatus,
+  decodeNotificationModesSettings,
+  decodePushWardTestResult,
+  type HostReleaseStatus,
+  type NotificationModesSettings,
+  type PushWardTestResult,
+} from "@openbot/contracts/ipc";
 // What the Team API client will accept from a remote host. `packages/contracts/src/ipc-decoding.ts`
 // supplies the primitives; this family says which shapes survive them.
 //
@@ -29,4 +36,14 @@ export const acceptEmpty = (): undefined => undefined;
 /** The web client uses the same remote boundary; the preload has its own decoder. */
 export function decodeHostReleaseStatusFromHost(value: unknown): HostReleaseStatus {
   return decodeHostReleaseStatus(value);
+}
+
+/** Untrusted remote host boundary for notification modes; preload has its own `FromMain` twin. */
+export function decodeNotificationModesSettingsFromHost(value: unknown): NotificationModesSettings {
+  return decodeNotificationModesSettings(value);
+}
+
+/** Untrusted remote host boundary for PushWard test results; preload has its own `FromMain` twin. */
+export function decodePushWardTestResultFromHost(value: unknown): PushWardTestResult {
+  return decodePushWardTestResult(value);
 }

@@ -23,8 +23,8 @@ interface AppLoadingOverlayContextValue {
 const AppLoadingOverlayContext = createContext<AppLoadingOverlayContextValue | null>(null);
 
 /**
- * The app loader: the stage block covers the screen, the eyes think, and the label shows at the
- * bottom. When the label clears, the block rolls up and the screen below comes in under it.
+ * The app loader: the Atelier Crew stage covers the screen with animated faces and rotating
+ * status lines (plus any explicit connection detail). When the label clears, the stage fades out.
  */
 export function AppLoadingOverlayProvider({ children }: PropsWithChildren) {
   const [label, setLabel] = useState<string | null>(null);

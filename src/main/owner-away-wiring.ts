@@ -4,6 +4,7 @@ import type { AgentService } from "../backend/agent-service";
 import type { OwnerAlert, OwnerAwayNotice, OwnerAwayService } from "../backend/owner-away";
 import type { HomeAssistantRelay } from "./home-assistant-relay";
 import type { PushNotificationService } from "./push-notifications";
+import type { PushWardService } from "./pushward-service";
 import type { WebPushOwnerNotice, WebPushService } from "./web-push";
 
 export interface OwnerAwayWiring {
@@ -11,6 +12,8 @@ export interface OwnerAwayWiring {
   webPush: Pick<WebPushService, "notifyOwner">;
   /** Sends away summaries and alerts to registered native phones. */
   pushNotifications?: Pick<PushNotificationService, "notifyOwner">;
+  /** Sends away summaries and alerts through PushWard when mobile PushWard mode is active. */
+  pushward?: Pick<PushWardService, "notifyOwner">;
   /** Sends privacy-safe counts and alert categories to Home Assistant, when configured. */
   homeAssistant?: Pick<HomeAssistantRelay, "notifyAlert" | "notifyAway"> | null;
   service: Pick<AgentService, "sendMessage" | "listAgents">;
@@ -31,7 +34,7 @@ export interface OwnerAwayWiring {
  * phones, and Home Assistant relay, and the held requests of an agent that is gone leave the list.
  */
 export function wireOwnerAway(wiring: OwnerAwayWiring): void {
-  const { ownerAway, webPush, pushNotifications, homeAssistant, service, logger } = wiring;
+  const { ownerAway, webPush, pushNotifications, pushward, homeAssistant, service, logger } = wiring;
   wiring.set.deliver((agentId, text, key) => {
     if (!service.listAgents().some((agent) => agent.id === agentId)) {
       ownerAway.forgetAgent(agentId);
@@ -71,6 +74,7 @@ export function wireOwnerAway(wiring: OwnerAwayWiring): void {
     };
     webPush.notifyOwner(ownerNotice);
     pushNotifications?.notifyOwner(ownerNotice);
+    pushward?.notifyOwner(ownerNotice);
     homeAssistant?.notifyAway({ kind: notice.kind, count: notice.count, held: notice.held });
   });
   wiring.set.alert((alert) => {
@@ -97,6 +101,7 @@ export function wireOwnerAway(wiring: OwnerAwayWiring): void {
     };
     webPush.notifyOwner(ownerNotice);
     pushNotifications?.notifyOwner(ownerNotice);
+    pushward?.notifyOwner(ownerNotice);
     homeAssistant?.notifyAlert(alert.category, alert.urgent);
   });
 }

@@ -52,6 +52,8 @@ import type {
   Channel,
   DirectMessageRealtimeEvent,
   DirectTypingRealtimeEvent,
+  NotificationModesSettings,
+  PushWardTestResult,
   RemoteControlAccess,
   RoutineResultConnectionOption,
   RoutineResultDestination,
@@ -60,6 +62,7 @@ import type {
   SidebarLayoutSnapshot,
   TeamPresenceSnapshot,
   UpdateHostIdentityInput,
+  UpdateNotificationModesInput,
 } from "@openbot/contracts/ipc";
 import type { Logger } from "@openbot/logging";
 import type { AgentService } from "../../backend/agent-service";
@@ -568,6 +571,13 @@ export type TeamApiGoogleFlowConnector = Pick<
 
 export type TeamApiAgentAccess = Pick<AgentAccessStore, "copyAgent" | "get" | "levels" | "set" | "subscribe">;
 
+/** `notification-modes-v1` (`fork-host-v1`): per-surface notification delivery modes and PushWard testing. */
+export interface TeamApiNotificationModes {
+  getPublicSettings(includeHint: boolean): NotificationModesSettings;
+  update(input: UpdateNotificationModesInput): NotificationModesSettings;
+  testPushward(): Effect.Effect<PushWardTestResult>;
+}
+
 export interface TeamApiOptions {
   /** `events-v1`: admin-only event source and routine management. */
   events?: HostEventsApi | undefined;
@@ -605,6 +615,8 @@ export interface TeamApiOptions {
   guardrails?: GuardrailsService | undefined;
   /** `web-push-v1`: a member's browser gives its push subscription, and the host sends it push messages. */
   webPush?: Pick<WebPushService, "publicKey" | "register" | "remove"> | undefined;
+  /** `notification-modes-v1` (`fork-host-v1`): per-surface mobile/web notification delivery modes. */
+  notificationModes?: TeamApiNotificationModes | undefined;
   /** `file-tickets-v1`: signed links that a browser downloads from the host's own download address. */
   downloadTickets?: Pick<DownloadTickets, "mint"> | undefined;
   /** `attachment-previews-v1`: small copies of image attachments for a client that shows them inline. */

@@ -66,6 +66,12 @@ import { HOST_TIMEZONE_CAPABILITY } from "@openbot/contracts/team-protocol/host-
 import { HOST_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/host-update-v1";
 import { HOSTED_SITES_CAPABILITY } from "@openbot/contracts/team-protocol/hosted-sites-v1";
 import { MCP_SIGN_IN_CAPABILITY } from "@openbot/contracts/team-protocol/mcp-sign-in-v1";
+import {
+  NOTIFICATION_MODES_CAPABILITY,
+  type NotificationModesSettings,
+  type PushWardTestResult,
+  type UpdateNotificationModesInput,
+} from "@openbot/contracts/team-protocol/notification-modes-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
 import {
   decodeOwnerAwayState,
@@ -85,6 +91,7 @@ import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { readHostAnalytics } from "@openbot/team-client";
 import { eventChecksApi } from "@openbot/team-client/event-checks-api";
+import { hostNotificationModesCalls } from "@openbot/team-client/host-feature-clients";
 import { readPlanLimits } from "@openbot/team-client/plan-limits";
 import type { RemoteFileUpload } from "@openbot/team-client/remote-peer";
 import { buildRoutineCalendar, type RoutineCalendarSource } from "@openbot/team-client/routine-calendar";
@@ -338,6 +345,28 @@ export async function writeHostAgentHidden(
   input: SetAgentHiddenInput,
 ): Promise<HiddenAgent[]> {
   return (await runTeamRequest(setAgentHidden(request, input))).agents;
+}
+
+/** Reads per-surface notification delivery modes on a fork host, or `null` when unsupported. */
+export async function readHostNotificationModes(
+  request: TeamApiRequest,
+  capabilities?: readonly string[],
+): Promise<NotificationModesSettings | null> {
+  if (capabilities && !capabilities.includes(NOTIFICATION_MODES_CAPABILITY)) return null;
+  return hostNotificationModesCalls(() => request).getNotificationModes();
+}
+
+/** Saves notification delivery modes and PushWard configuration on a fork host. */
+export function updateHostNotificationModes(
+  request: TeamApiRequest,
+  input: UpdateNotificationModesInput,
+): Promise<NotificationModesSettings> {
+  return hostNotificationModesCalls(() => request).setNotificationModes(input);
+}
+
+/** Sends a test alert through PushWard from a fork host. */
+export function testHostPushward(request: TeamApiRequest): Promise<PushWardTestResult> {
+  return hostNotificationModesCalls(() => request).testPushward();
 }
 
 /** Workspace actions that only send host requests and read advertised capabilities. */

@@ -12,7 +12,8 @@ import X from "lucide-react-native/icons/x";
 import { type PropsWithChildren, useEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
-import { BloubAvatarPreview } from "@/features/agents/components/bloub-avatar";
+import { AgentPhoto } from "@/features/agents/components/agent-photo";
+import { AtelierFace } from "@/features/agents/components/atelier-face";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ThinkingTextGradient } from "@/features/chat/components/thinking-text-gradient";
@@ -248,7 +249,9 @@ function TemplatePreview({ detail, apiUrl }: { detail: AgentTemplateDetail; apiU
       <Cascade step={0}>
         <View className="items-center gap-1">
           <View className="mb-2">
-            <BloubAvatarPreview seed={detail.avatarSeed} hue={detail.avatarHue} imageUrl={avatarUrl} size={72} />
+            <AgentPhoto imageUrl={avatarUrl} size={72}>
+              <AtelierFace id={detail.avatarSeed} name={detail.name} title={detail.title} size={72} />
+            </AgentPhoto>
           </View>
           <Typography.Heading type="h3" align="center">
             {detail.name}

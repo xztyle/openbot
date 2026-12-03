@@ -69,6 +69,7 @@ import { WEBHOOK_TESTS_CAPABILITY } from "@openbot/contracts/team-protocol/webho
 import { resolveLocale } from "@openbot/i18n";
 import { runTeamEffect } from "@openbot/team-client";
 import { channelForThread } from "@openbot/team-client/channel-notifications";
+import { hostNotificationModesCalls } from "@openbot/team-client/host-feature-clients";
 import {
   cancelHostUpdate,
   checkHostForUpdate,
@@ -247,6 +248,7 @@ import {
 import type { HostBackupsCalls } from "../servers/ServerBackupsPanel";
 import type { HostCloudBackupsCalls } from "../servers/ServerCloudBackupsPanel";
 import type { HostMemoryLimitCalls } from "../servers/ServerMemoryLimitSetting";
+import type { HostNotificationModesAdminCalls } from "../servers/ServerNotificationModesSetting";
 import type { HostAgentAccessCalls } from "../servers/ServerRolesSection";
 import type { ServerHostedSitesOptions } from "../servers/ServerSettingsModal";
 import type { HostTimezoneCalls } from "../servers/ServerTimezoneSetting";
@@ -1460,6 +1462,12 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
         turnLimit,
         agentTaskLimit,
       }),
+  };
+  const hostNotificationModesAdminCalls: HostNotificationModesAdminCalls = {
+    getNotificationModes: (serverId) => hostNotificationModesCalls(() => hostRequest(serverId)).getNotificationModes(),
+    setNotificationModes: (input, serverId) =>
+      hostNotificationModesCalls(() => hostRequest(serverId)).setNotificationModes(input),
+    testPushward: (serverId) => hostNotificationModesCalls(() => hostRequest(serverId)).testPushward(),
   };
   const hostMemoryLimitCalls: HostMemoryLimitCalls = {
     getAgentMemoryLimit: async (serverId) =>
@@ -3814,6 +3822,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                       hostTimezone={{ calls: hostTimezoneCalls }}
                       hostMemoryLimit={{ calls: hostMemoryLimitCalls }}
                       hostTurnLimits={{ calls: hostTurnLimitsCalls }}
+                      hostNotificationModes={{ calls: hostNotificationModesAdminCalls }}
                       hostPromptCacheTtl={{ calls: hostPromptCacheTtlCalls }}
                       providerEnvironment={{ calls: hostProviderEnvironmentCalls }}
                       agentAccess={{ calls: hostAgentAccessCalls, listAgents: () => workspace.runtime.listAgents() }}

@@ -4,8 +4,17 @@ import { Linking } from "react-native";
 import { useUniwind } from "uniwind";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { ServerNotificationSettings } from "@/features/push-notifications/components/server-notification-settings";
+import {
+  isPushwardDeliveryActive,
+  useServerNotificationModes,
+} from "@/features/push-notifications/model/notification-modes-store";
 import { pushNotificationsNative } from "@/features/push-notifications/push-notifications-native";
-import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import {
+  SettingsContent,
+  SettingsNote,
+  SettingsRow,
+  SettingsSection,
+} from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { saveLiveActivitiesPreference, useLiveActivitiesPreference } from "@/features/settings/model/live-activities";
@@ -27,7 +36,9 @@ import { useText } from "@/shared/lib/text";
 export function NotificationsSettingsScreen() {
   const { t } = useText();
   const { theme } = useUniwind();
-  const { servers } = useMobileWorkspace();
+  const { activeServer, servers } = useMobileWorkspace();
+  const activeModes = useServerNotificationModes(activeServer.id);
+  const activeUsesPushward = isPushwardDeliveryActive(activeModes);
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +72,7 @@ export function NotificationsSettingsScreen() {
 
   return (
     <SettingsContent>
+      {activeUsesPushward ? <SettingsNote>{t("mobile.settings.notifications.pushwardActive")}</SettingsNote> : null}
       <SettingsSection
         title={t("mobile.settings.notifications.title")}
         footer={

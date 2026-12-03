@@ -1,17 +1,20 @@
 /**
- * What the stage shows. One lilac block covers the screen, or its lower edge stops at `bottom` as a
- * header, or it fades away so a camera below it shows. The eyes always stay on the stage.
+ * What the Atelier stage shows. A full-screen canvas covers the screen during loading, a header
+ * stops at `bottom` above sign-in forms, or it clears away so the QR camera shows through.
  */
 type BloubShape = { kind: "cover" } | { kind: "header"; bottom: number } | { kind: "clear" };
 
 /**
- * How the eyes behave. `think` looks around while the app works; `frame` and `found` turn the
- * eyes into the corners of a scanner frame.
+ * How the Atelier crew responds: `think` animates working faces while the app connects; `frame`
+ * and `found` draw the white corner viewfinder over the QR camera.
  */
 export type BloubMood = "idle" | "think" | "down" | "sad" | "happy" | "frame" | "found";
 
+/** Duration of the stage transition when moving between cover and header heights. */
+export const BLOUB_MOVE_MS = 560;
+
 interface BloubCaption {
-  /** A title under the eyes. Without one, the text is a status line at the bottom of the screen. */
+  /** A title under the crew. Without one, the text is a secondary detail under the rotating status line. */
   title?: string;
   text: string;
 }
@@ -29,10 +32,7 @@ export interface BloubStageRequest {
   /** Shows only on a cover. */
   caption?: BloubCaption;
   back?: BloubBackAction;
-  /**
-   * The app loader: the splash and the waits that cover the app. In dark mode it dims the block,
-   * so a full-screen block does not flash the user. Screens keep the bright block.
-   */
+  /** True for splash and loading covers that display the rotating Atelier Crew status lines. */
   loader?: boolean;
 }
 

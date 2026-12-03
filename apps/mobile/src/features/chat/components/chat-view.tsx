@@ -20,7 +20,8 @@ import { KeyboardGestureArea } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
+import { useUniwind } from "uniwind";
+import { resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
 import { MobileConversationAnalytics } from "@/features/analytics/conversation";
 import { reportMobileNotification } from "@/features/analytics/failure-reports";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
@@ -883,15 +884,16 @@ export function ChatView({
   // mode and the attachment card keep the composer until they close. Other secret requests wait.
   const secretRequest =
     showBrowserRequests && !voiceOpen && !attachments.menuOpen ? chatBrowserRequests.find(asksForSecret) : undefined;
+  const { theme: uniwindTheme } = useUniwind();
   const dark = useColorScheme() === "dark";
-  // The glow and the filled voice controls take the agent's own colour. A channel mixes the colours
-  // of its first members.
+  // The glow and the filled voice controls take the agent's own Atelier colour. A channel mixes
+  // the colours of its first members.
   const voiceColors = useMemo(
     () =>
       target.kind === "agent"
-        ? [getBloubAvatarColor(target.avatarSeed, target.avatarHue)]
-        : target.members.slice(0, 4).map((member) => getBloubAvatarColor(member.avatarSeed, member.avatarHue)),
-    [target],
+        ? [resolveAtelierAgentHue(target.avatarSeed, uniwindTheme).tile]
+        : target.members.slice(0, 4).map((member) => resolveAtelierAgentHue(member.avatarSeed, uniwindTheme).tile),
+    [target, uniwindTheme],
   );
   const palette = useMemo(() => voicePalette(voiceColors, dark), [voiceColors, dark]);
   const accent = useMemo(() => voiceAccent(palette), [palette]);

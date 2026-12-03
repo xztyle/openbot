@@ -1,22 +1,22 @@
+import type { AgentFaceSkin } from "@openbot/contracts/agent-face";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
-import type { AvatarHue } from "@openbot/contracts/ipc";
 import * as Crypto from "expo-crypto";
 import { router } from "expo-router";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, BackHandler, StyleSheet, View, type ViewInstance } from "react-native";
 import { KeyboardAvoidingView, KeyboardController } from "react-native-keyboard-controller";
 import Animated, { useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useCSSVariable } from "uniwind";
+import { useCSSVariable, useUniwind } from "uniwind";
 
+import { resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
 import type { WelcomeHandOff } from "@/features/agents/components/empty-agents-scene";
 import { InstructionsLimit, instructionsTooLong } from "@/features/agents/components/instructions-limit";
 import { agentInitialMessage } from "@/features/agents/model/agent-initial-message";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { AgentStep } from "@/features/onboarding/components/agent-step";
@@ -37,10 +37,10 @@ import { type FooterAction, OnboardingFooter } from "@/features/onboarding/compo
 import { ReadyStep } from "@/features/onboarding/components/ready-step";
 import { ServerStep } from "@/features/onboarding/components/server-step";
 import {
-  CHOICE_SWATCHES,
   CUSTOM_AGENT_IDEAS,
   CUSTOM_CHOICE,
   ONBOARDING_ROLES,
+  onboardingChoiceSwatches,
 } from "@/features/onboarding/model/onboarding-roles";
 import { hostedServerCalls } from "@/features/servers/api/hosted-servers";
 import { useAppDrawer } from "@/features/servers/components/app-drawer-shell";
@@ -59,7 +59,6 @@ type Step = "hello" | "server" | "agent" | "look" | "name" | "role" | "task" | "
 // The whole screen takes the colour of the agent: softly, so text keeps its contrast.
 const TINT_ALPHA = "14";
 const TINT_MS = 320;
-const CHOICE_TINTS = CHOICE_SWATCHES.map((color) => `${color}${TINT_ALPHA}`);
 // The steps where the agent stands on the screen as the hero.
 const HERO_STEPS: ReadonlySet<Step> = new Set(["look", "name", "role", "task", "ready"]);
 // The steps with a text field. Only these make room for the keyboard.
@@ -191,9 +190,10 @@ export function OnboardingFlow({
   onFinish: (welcome?: WelcomeHandOff) => void;
 }) {
   const { t, errorMessage } = useText();
+  const { theme: uniwindTheme } = useUniwind();
   const motion = useOnboardingMotion();
   const { session, signOut } = useMobileSession();
-  const { servers, createAgent } = useMobileWorkspace();
+  const { servers, createAgent, updateAgent } = useMobileWorkspace();
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
   const [step, setStep] = useState<Step>("hello");
   const [direction, setDirection] = useState<1 | -1>(1);
@@ -201,9 +201,9 @@ export function OnboardingFlow({
   const choiceProgress = useSharedValue(0);
   const [name, setName] = useState("");
   const [task, setTask] = useState("");
-  // An agent from scratch starts with a new look and the automatic colour, as in the add-agent sheet.
+  // An agent from scratch starts with a fresh Atelier seed and workspace skin tone default.
   const [customSeed, setCustomSeed] = useState(() => `mobile:${Crypto.randomUUID().replaceAll("-", "")}`);
-  const [customHue, setCustomHue] = useState<AvatarHue | null>(null);
+  const [customFaceSkin, setCustomFaceSkin] = useState<AgentFaceSkin | null>(null);
   const [customDescription, setCustomDescription] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -250,18 +250,28 @@ export function OnboardingFlow({
     return () => setOpeningBlocked(false);
   }, [setOpeningBlocked]);
 
+  const choiceSwatches = useMemo(() => onboardingChoiceSwatches(uniwindTheme), [uniwindTheme]);
+  const choiceTints = useMemo(() => choiceSwatches.map((color) => `${color}${TINT_ALPHA}`), [choiceSwatches]);
   const role = choice === CUSTOM_CHOICE ? null : (ONBOARDING_ROLES[choice] ?? null);
   const custom = role === null;
   const draft = role
     ? {
         seed: role.avatarSeed,
         hue: role.avatarHue,
+        roleWord: role.roleWord,
         description: t(role.description),
         roleTitle: t(role.title),
         ideas: role.ideas,
       }
-    : { seed: customSeed, hue: customHue, description: customDescription, roleTitle: null, ideas: CUSTOM_AGENT_IDEAS };
-  const draftColor = getBloubAvatarColor(draft.seed, draft.hue);
+    : {
+        seed: customSeed,
+        hue: null,
+        roleWord: null,
+        description: customDescription,
+        roleTitle: null,
+        ideas: CUSTOM_AGENT_IDEAS,
+      };
+  const draftColor = resolveAtelierAgentHue(draft.seed, uniwindTheme).tile;
   // Before there is an agent colour, and for an agent made from scratch in the picker, the theme's
   // action colour (white in dark mode, black in light mode) stands in for it.
   const action = String(useCSSVariable("--openbot-action") ?? "#f0f0f0");
@@ -422,6 +432,9 @@ export function OnboardingFlow({
         avatarSeed: draft.seed,
         avatarHue: draft.hue,
       });
+      if (custom && customFaceSkin !== null) {
+        void updateAgent({ agentId, faceSkin: customFaceSkin }).catch(() => undefined);
+      }
       setCreated({ agentId, withTask: firstTask.trim().length > 0 });
       go("ready", 1);
     } catch (cause) {
@@ -442,9 +455,9 @@ export function OnboardingFlow({
   };
 
   // The main action wears the agent's colour from the picker on: the one in the middle while
-  // choosing, then the chosen one. Before that, it is the theme's black or white.
+  // choosing, then the chosen one. Before that, it is the theme's action colour.
   const accent =
-    step === "agent" ? (custom ? undefined : CHOICE_SWATCHES[choice]) : HERO_STEPS.has(step) ? draftColor : undefined;
+    step === "agent" ? (custom ? undefined : choiceSwatches[choice]) : HERO_STEPS.has(step) ? draftColor : undefined;
   const footerAction: FooterAction | null = (() => {
     switch (step) {
       case "hello":
@@ -518,10 +531,10 @@ export function OnboardingFlow({
       <LookStep
         motion={motion}
         seed={customSeed}
-        hue={customHue}
+        faceSkin={customFaceSkin}
         drag={heroDrag}
         onSeedChange={setCustomSeed}
-        onHueChange={setCustomHue}
+        onFaceSkinChange={setCustomFaceSkin}
         onPulse={() => setPulse((value) => value + 1)}
       />
     ) : step === "name" ? (
@@ -606,7 +619,7 @@ export function OnboardingFlow({
           style={[
             StyleSheet.absoluteFill,
             {
-              backgroundColor: CHOICE_TINTS[choice],
+              backgroundColor: choiceTints[choice],
               transitionProperty: "backgroundColor",
               transitionDuration: motion === "none" ? 0 : TINT_MS,
               transitionTimingFunction: EASE_OUT_CSS,
@@ -655,7 +668,8 @@ export function OnboardingFlow({
           </Animated.View>
           <OnboardingHero
             seed={draft.seed}
-            hue={draft.hue}
+            roleName={draft.roleWord}
+            faceSkin={custom ? customFaceSkin : null}
             mood={heroMood}
             slot={heroSlot}
             origin={heroOrigin}

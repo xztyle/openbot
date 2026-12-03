@@ -16,8 +16,9 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
+import { useUniwind } from "uniwind";
 
-import { BloubAvatarPreview } from "@/features/agents/components/bloub-avatar";
+import { AtelierFace } from "@/features/agents/components/atelier-face";
 import { HERO_LANDS_MS, HeroSlot } from "@/features/onboarding/components/onboarding-hero";
 import {
   arriveEntering,
@@ -31,10 +32,12 @@ import {
 import { STEP_TOP_GAP, StepHeader } from "@/features/onboarding/components/onboarding-parts";
 import {
   CHOICE_COUNT,
-  CHOICE_SWATCHES,
   CUSTOM_CHOICE,
   ONBOARDING_ROLES,
+  onboardingChoiceSwatches,
 } from "@/features/onboarding/model/onboarding-roles";
+import { useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
+import { useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { SPLASH_EASE_OUT } from "@/shared/lib/splash-motion";
 import { useText } from "@/shared/lib/text";
@@ -209,6 +212,12 @@ export function AgentStep({
   onChoiceChange: (index: number) => void;
 }) {
   const { t } = useText();
+  const { theme: uniwindTheme } = useUniwind();
+  const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
+  const appearance = useWorkspaceAppearance(activeServerId);
+  const faceStyle = appearance ? (appearance.faces === "mixed" ? "auto" : appearance.faces) : undefined;
+  const faceSkin = appearance?.skin;
+  const choiceSwatches = useMemo(() => onboardingChoiceSwatches(uniwindTheme), [uniwindTheme]);
   const insets = useSafeAreaInsets();
   const muted = String(useThemeColor("muted"));
   const { width: screenWidth } = useWindowDimensions();
@@ -346,8 +355,13 @@ export function AgentStep({
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            {CHOICE_SWATCHES.map((color, index) => (
-              <Glow key={color} color={color} visible={index === choice} motion={motion} />
+            {choiceSwatches.map((color, index) => (
+              <Glow
+                key={ONBOARDING_ROLES[index]?.id ?? "custom"}
+                color={color}
+                visible={index === choice}
+                motion={motion}
+              />
             ))}
             {/* The hero takes over from the character in the middle when the user goes on. */}
             <View className="absolute">
@@ -376,14 +390,14 @@ export function AgentStep({
                   leaving={leaving}
                   onPress={() => moveTo(index)}
                 >
-                  {/* Each SVG frame of a face redraws a mask and a filter, so only the
-                    character in the middle animates. The others hold their face. */}
-                  <BloubAvatarPreview
-                    seed={item.avatarSeed}
-                    hue={item.avatarHue}
+                  <AtelierFace
+                    id={item.avatarSeed}
+                    name={item.roleWord}
+                    style={faceStyle}
+                    skin={faceSkin}
                     size={AVATAR_SIZE}
-                    mood={index === smiling ? "responded" : "idle"}
-                    animateIdle={live(index)}
+                    state={index === smiling ? "success" : "idle"}
+                    animated={live(index)}
                   />
                 </StageItem>
               ))}
@@ -455,8 +469,8 @@ export function AgentStep({
               </Animated.View>
             </View>
             <View className="flex-row justify-center gap-2 pt-2" pointerEvents="none">
-              {CHOICE_SWATCHES.map((color, index) => (
-                <Dot key={color} index={index} progress={progress} />
+              {choiceSwatches.map((_, index) => (
+                <Dot key={ONBOARDING_ROLES[index]?.id ?? "custom"} index={index} progress={progress} />
               ))}
             </View>
           </Animated.View>

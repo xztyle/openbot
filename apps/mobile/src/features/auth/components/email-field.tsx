@@ -24,7 +24,7 @@ interface EmailFieldProps {
   kind?: "email" | "server";
 }
 
-/** The email field of the email step. A lavender ring marks focus; a red ring marks an error. */
+/** The email field of the email step. The accent ring marks focus; a red ring marks an error. */
 export function EmailField({
   ref,
   value,

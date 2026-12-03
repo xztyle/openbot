@@ -38,9 +38,9 @@ import {
 import { CodePane, EmailPane, HELP_MOVE, OptionsPane, type PaneMotion } from "@/features/auth/components/sign-in-panes";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { type SignInStep, useEmailSignIn } from "@/features/auth/model/use-email-sign-in";
-import { BLOUB_MOVE_MS } from "@/shared/components/bloub-stage/bloub-look";
 import { useBloubStage, useBloubStageRequest } from "@/shared/components/bloub-stage/bloub-stage-context";
 import {
+  BLOUB_MOVE_MS,
   BLOUB_PRIORITY,
   type BloubMood,
   type BloubStageRequest,
@@ -130,9 +130,9 @@ interface ScanState {
 }
 
 /**
- * The sign-in screen. The stage's lilac block is its header: the block covers the screen at
- * launch, rises to make room for the choices, shrinks for the email steps, covers the screen again
- * for the camera and fades so the camera shows through, while the eyes become the scanner frame.
+ * The sign-in screen. The Atelier stage is its header: it covers the screen at launch, rises to
+ * make room for the choices, compacts for the email steps, covers the screen again while the
+ * camera prepares, and clears so the live camera shows through under the white scanner frame.
  */
 export function SignInScreen({ notice }: { notice?: SignInNotice }) {
   const { t } = useText();

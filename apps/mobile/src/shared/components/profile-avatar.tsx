@@ -13,8 +13,8 @@ interface ProfileAvatarProps {
 }
 
 export function ProfileAvatar({ name, imageUrl, accent, size = 48, neutral = false }: ProfileAvatarProps) {
-  const brandBackground = String(useCSSVariable("--openbot-logo-production"));
-  const brandForeground = String(useCSSVariable("--openbot-text-on-light"));
+  const brandBackground = String(useCSSVariable("--openbot-accent") ?? "#b4441f");
+  const brandForeground = String(useCSSVariable("--openbot-text-on-accent") ?? "#ffffff");
   const neutralBackground = String(useCSSVariable("--openbot-border-grouped"));
   const neutralForeground = String(useCSSVariable("--openbot-text-grouped-secondary"));
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
@@ -48,7 +48,7 @@ export function ProfileAvatar({ name, imageUrl, accent, size = 48, neutral = fal
           color: neutral ? neutralForeground : brandForeground,
         }}
       >
-        {initials || "O"}
+        {initials || "A"}
       </Typography>
       {imageUrl && !imageFailed ? (
         <Image

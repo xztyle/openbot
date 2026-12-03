@@ -7,8 +7,9 @@ import Lock from "lucide-react-native/icons/lock";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import { memo, useCallback, useMemo } from "react";
 import { FlatList, type ListRenderItemInfo, View, type ViewStyle } from "react-native";
+import { useUniwind } from "uniwind";
+import { resolveAtelierAgentHue } from "@/features/agents/components/atelier-face";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import type { ComposerMentionItem } from "../model/composer-mentions";
@@ -43,6 +44,7 @@ export const ChatMentionPicker = memo(function ChatMentionPicker({
   onSelect,
 }: ChatMentionPickerProps) {
   const { t } = useText();
+  const { theme: uniwindTheme } = useUniwind();
   const iconColor = String(foreground);
 
   const pick = useCallback(
@@ -149,7 +151,7 @@ export const ChatMentionPicker = memo(function ChatMentionPicker({
             </Button>
           );
         case "member": {
-          const color = getBloubAvatarColor(item.member.id, null);
+          const hue = resolveAtelierAgentHue(item.member.id, uniwindTheme);
           return (
             <Button
               variant="ghost"
@@ -157,11 +159,8 @@ export const ChatMentionPicker = memo(function ChatMentionPicker({
               accessibilityLabel={t("mobile.chat.composer.mention", { name: item.member.name })}
               onPress={() => pick(item)}
             >
-              <View
-                className="size-7 items-center justify-center rounded-full"
-                style={{ backgroundColor: `${color}38` }}
-              >
-                <Typography type="body-xs" className="font-semibold" style={{ color }}>
+              <View className="size-7 items-center justify-center rounded-full" style={{ backgroundColor: hue.tint }}>
+                <Typography type="body-xs" className="font-semibold" style={{ color: hue.text }}>
                   {memberInitials(item.member.name)}
                 </Typography>
               </View>
@@ -247,7 +246,7 @@ export const ChatMentionPicker = memo(function ChatMentionPicker({
           );
       }
     },
-    [iconColor, pick, t],
+    [iconColor, pick, t, uniwindTheme],
   );
 
   if (rows.length === 0) return null;

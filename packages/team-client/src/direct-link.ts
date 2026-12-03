@@ -147,10 +147,11 @@ export function openDirectSocket(url: string, randomBytes: (size: number) => Uin
         clientFingerprint: directFingerprint(clientKey),
         hostFingerprint: directFingerprint(host),
         get bufferedAmount() {
-          return socket.bufferedAmount;
+          return Number.isFinite(socket.bufferedAmount) ? socket.bufferedAmount : 0;
         },
         get bytesSent() {
-          return Math.max(0, bytesSent - socket.bufferedAmount);
+          const buffered = Number.isFinite(socket.bufferedAmount) ? socket.bufferedAmount : 0;
+          return Math.max(0, bytesSent - buffered);
         },
         get bytesReceived() {
           return bytesReceived;

@@ -27,7 +27,7 @@ import {
 } from "@/features/auth/api/mobile-auth";
 import { cancelNeedsYouReminders } from "@/features/needs-you/model/needs-you-reminders";
 import { deleteAgentAvatars } from "@/features/workspace/model/agent-avatar-cache";
-import { clearCachedSignalUrls } from "@/features/workspace/model/native-webrtc";
+import { clearCachedDirectUrls, clearCachedSignalUrls } from "@/features/workspace/model/native-webrtc";
 import { type QueryScope, queryKeys } from "@/features/workspace/model/query-keys";
 import { clearMobileWorkspaceCopy } from "@/features/workspace/model/workspace-copy";
 import { queryClient } from "@/shared/lib/query-client";
@@ -81,6 +81,7 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     if (session === null && sessionRef.current !== null) {
       clearMobileWorkspaceCopy(null);
       clearCachedSignalUrls();
+      clearCachedDirectUrls();
     }
     sessionRef.current = session;
     setSessionState(session);

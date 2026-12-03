@@ -33,7 +33,12 @@ import {
 } from "@/features/browser/model/browser-view-bridge";
 import { recordConnectTiming } from "@/features/support/model/connect-timing";
 import { supportLog, supportLogUrl, supportLogValue } from "@/features/support/model/support-log";
-import { createNativeSignalUrlStore, ensureNativeWebRtc } from "@/features/workspace/model/native-webrtc";
+import {
+  createNativeDirectUrlStore,
+  createNativeSignalUrlStore,
+  ensureNativeWebRtc,
+  readCachedDirectUrls,
+} from "@/features/workspace/model/native-webrtc";
 import { InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { referencedError } from "@/features/workspace/model/referenced-error";
 import {
@@ -134,6 +139,7 @@ export const RemoteTeamTransport = memo(
       ? remoteHostFingerprint(JSON.stringify([new URL(session.apiUrl).origin, session.user.id]))
       : "signed-out";
     const [initialSignalUrl] = useState(() => createNativeSignalUrlStore(accountScope).read());
+    const [initialDirectUrls] = useState(() => readCachedDirectUrls(accountScope));
     const latest = useRef({ props, refreshProfile, accountScope });
     latest.current = { props, refreshProfile, accountScope };
 
@@ -156,12 +162,21 @@ export const RemoteTeamTransport = memo(
       onConnectionUpdate: async (update: RemoteTeamConnectionUpdate) => latest.current.props.onConnectionUpdate(update),
       onDiagnostic: async ({ hostId, step, detail }: RemoteTeamDiagnostic) => {
         if (
+          step === "direct" ||
           step === "signal-open" ||
           step === "channels-open" ||
           step === "authenticated" ||
           (step === "peer-state" && detail === "connected")
         ) {
-          recordConnectTiming(step === "peer-state" ? "webrtc_connected" : step.replace("-", "_"), detail, true);
+          recordConnectTiming(
+            step === "peer-state"
+              ? "webrtc_connected"
+              : step === "direct"
+                ? `direct_${(detail ?? "step").replace(/[^a-z0-9]+/gi, "_")}`
+                : step.replace("-", "_"),
+            detail,
+            step !== "direct",
+          );
         }
         supportLog.add(
           step === "failed" ? "warn" : "info",
@@ -191,7 +206,10 @@ export const RemoteTeamTransport = memo(
         };
         const peer = createRemoteTeamPeer(
           { current: peerActions },
-          { signalUrlStore: createNativeSignalUrlStore(accountScope) },
+          {
+            signalUrlStore: createNativeSignalUrlStore(accountScope),
+            directUrlStore: createNativeDirectUrlStore(accountScope),
+          },
         );
         browserView = createBrowserViewBridge(
           (data) => peer.sendHostStreamData(data),
@@ -472,6 +490,9 @@ export const RemoteTeamTransport = memo(
     const handleSignalUrlWrite = useCallback(async (url: string) => {
       createNativeSignalUrlStore(latest.current.accountScope).write(url);
     }, []);
+    const handleDirectUrlWrite = useCallback(async (hostId: string, url: string | null) => {
+      createNativeDirectUrlStore(latest.current.accountScope).write(hostId, url);
+    }, []);
 
     if (runtime.mode === "native") return null;
 
@@ -481,7 +502,9 @@ export const RemoteTeamTransport = memo(
         active={props.active}
         accountScope={accountScope}
         initialSignalUrl={initialSignalUrl}
+        initialDirectUrls={initialDirectUrls}
         onSignalUrlWrite={handleSignalUrlWrite}
+        onDirectUrlWrite={handleDirectUrlWrite}
         dom={BRIDGE_DOM}
         onCommandResult={handleCommandResult}
         onReady={handleReady}

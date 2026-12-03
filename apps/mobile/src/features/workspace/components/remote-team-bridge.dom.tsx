@@ -42,8 +42,12 @@ interface RemoteTeamBridgeProps extends RemoteTeamPeerActions {
   accountScope: string;
   /** Cached Signal URL read synchronously from the app's storage before mount. */
   initialSignalUrl: string | null;
+  /** Cached per-host direct WebSocket URLs read synchronously before mount. */
+  initialDirectUrls: Record<string, string>;
   /** Persists the latest Signal URL into the app's storage for the next cold launch. */
   onSignalUrlWrite?: (url: string) => Promise<void>;
+  /** Persists a host's direct WebSocket URL into the app's storage for the next cold launch. */
+  onDirectUrlWrite?: (hostId: string, url: string | null) => Promise<void>;
   onCommandResult: (result: RemoteTeamCommandResult) => Promise<void>;
   /** The page can take commands. It calls this once per load, after its handle is registered. */
   onReady?: () => Promise<void>;
@@ -93,12 +97,48 @@ function createSignalUrlStore(
   };
 }
 
+const DIRECT_URL_PREFIX = "openbot.mobile.direct-url:";
+function createDirectUrlStore(
+  accountScope: string,
+  initialDirectUrls: Record<string, string>,
+  onWrite: { current: ((hostId: string, url: string | null) => Promise<void>) | undefined },
+) {
+  const current = new Map<string, string | null>(Object.entries(initialDirectUrls));
+  const keyFor = (hostId: string) => `${DIRECT_URL_PREFIX}${accountScope}:${hostId}`;
+  return {
+    read(hostId: string): string | null {
+      if (current.has(hostId)) return current.get(hostId) ?? null;
+      try {
+        const stored = window.localStorage.getItem(keyFor(hostId));
+        current.set(hostId, stored);
+        return stored;
+      } catch {
+        return null;
+      }
+    },
+    write(hostId: string, url: string | null): void {
+      const next = url ? url.trim() : null;
+      if (current.has(hostId) && current.get(hostId) === next) return;
+      current.set(hostId, next);
+      void onWrite.current?.(hostId, next);
+      try {
+        if (next) window.localStorage.setItem(keyFor(hostId), next);
+        else window.localStorage.removeItem(keyFor(hostId));
+      } catch {
+        // The app storage already keeps the address for the next start.
+      }
+    },
+  };
+}
+
 export default function RemoteTeamBridge({
   ref,
   active,
   accountScope,
   initialSignalUrl,
+  initialDirectUrls,
   onSignalUrlWrite,
+  onDirectUrlWrite,
   onCommandResult,
   onReady,
   onBrowserViewEvent,
@@ -106,6 +146,8 @@ export default function RemoteTeamBridge({
 }: RemoteTeamBridgeProps) {
   const signalUrlWrite = useRef(onSignalUrlWrite);
   signalUrlWrite.current = onSignalUrlWrite;
+  const directUrlWrite = useRef(onDirectUrlWrite);
+  directUrlWrite.current = onDirectUrlWrite;
   const browserViewEvent = useRef(onBrowserViewEvent);
   browserViewEvent.current = onBrowserViewEvent;
   const browserView = useRef<ReturnType<typeof createBrowserViewBridge> | null>(null);
@@ -122,6 +164,7 @@ export default function RemoteTeamBridge({
   if (!runtime.current) {
     runtime.current = createRemoteTeamPeer(actions, {
       signalUrlStore: createSignalUrlStore(accountScope, initialSignalUrl, signalUrlWrite),
+      directUrlStore: createDirectUrlStore(accountScope, initialDirectUrls, directUrlWrite),
     });
   }
   const peer = runtime.current;

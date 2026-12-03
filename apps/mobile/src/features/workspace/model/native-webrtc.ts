@@ -1,3 +1,4 @@
+import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { NativeModules } from "react-native";
@@ -258,6 +259,88 @@ export function clearCachedSignalUrls(): void {
   signalUrlMemory.clear();
   try {
     const directory = signalUrlDirectory();
+    if (directory.exists) directory.delete();
+  } catch {
+    // Non-fatal: cache folder is optional.
+  }
+}
+
+const DIRECT_URL_FOLDER = "openbot-direct-url";
+const directUrlMemory = new Map<string, Record<string, string>>();
+let directUrlWrites: Promise<void> = Promise.resolve();
+
+function directUrlDirectory(): Directory {
+  return new Directory(Paths.cache, DIRECT_URL_FOLDER);
+}
+
+function directUrlFile(accountScope: string): File {
+  return new File(directUrlDirectory(), encodeURIComponent(accountScope));
+}
+
+function readDirectUrlMap(accountScope: string): Record<string, string> {
+  const cached = directUrlMemory.get(accountScope);
+  if (cached) return cached;
+  const loaded: Record<string, string> = {};
+  try {
+    const file = directUrlFile(accountScope);
+    if (file.exists) {
+      const parsed = JSON.parse(file.textSync());
+      if (isDynamicRecord(parsed)) {
+        for (const [hostId, value] of Object.entries(parsed)) {
+          if (isString(value) && value.trim()) loaded[hostId] = value.trim();
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt or missing cache; the next ticket answer refreshes it.
+  }
+  directUrlMemory.set(accountScope, loaded);
+  return loaded;
+}
+
+/** Reads the cached per-host direct addresses synchronously for the WebView fallback. */
+export function readCachedDirectUrls(accountScope: string): Record<string, string> {
+  return { ...readDirectUrlMap(accountScope) };
+}
+
+/**
+ * Persistent per-account, per-host direct WebSocket URL cache backed by app storage (`Paths.cache`),
+ * so cold starts open the host's direct socket while the ticket is being created.
+ */
+export function createNativeDirectUrlStore(accountScope: string) {
+  return {
+    read(hostId: string): string | null {
+      return readDirectUrlMap(accountScope)[hostId] ?? null;
+    },
+    write(hostId: string, url: string | null): void {
+      const map = readDirectUrlMap(accountScope);
+      const next = url ? url.trim() : null;
+      const current = map[hostId] ?? null;
+      if (current === next) return;
+      if (next) map[hostId] = next;
+      else delete map[hostId];
+      const snapshot = JSON.stringify(map);
+      directUrlWrites = directUrlWrites.then(async () => {
+        try {
+          const directory = directUrlDirectory();
+          if (!directory.exists) directory.create({ intermediates: true, idempotent: true });
+          const target = directUrlFile(accountScope);
+          const temporary = new File(directory, `${encodeURIComponent(accountScope)}.tmp`);
+          await temporary.write(snapshot);
+          await temporary.move(target, { overwrite: true });
+        } catch (error) {
+          supportLog.add("warn", "connection", `Direct URL cache write failed: ${supportLogValue(error)}`);
+        }
+      });
+    },
+  };
+}
+
+/** Removes all cached direct URLs on sign-out. */
+export function clearCachedDirectUrls(): void {
+  directUrlMemory.clear();
+  try {
+    const directory = directUrlDirectory();
     if (directory.exists) directory.delete();
   } catch {
     // Non-fatal: cache folder is optional.

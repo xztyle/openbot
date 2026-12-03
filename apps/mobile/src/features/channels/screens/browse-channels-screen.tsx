@@ -73,9 +73,9 @@ export function BrowseChannelsScreen() {
   }, [channelsState.store, serverId]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
-  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id);
+  const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id, server?.memberId);
   const directory = useMemo<ChannelDirectory>(() => {
-    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id);
+    const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id, server?.memberId);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -102,6 +102,7 @@ export function BrowseChannelsScreen() {
   }, [
     activeMembers,
     readerId,
+    server?.memberId,
     server?.membershipId,
     serverAgents,
     session?.user.avatarUrl,
@@ -118,7 +119,7 @@ export function BrowseChannelsScreen() {
       .filter((channel) => {
         if (channel.archived || channelKind(channel) !== "channel") return false;
         if (spaces.available && !membership.channelInCurrent(channel.id)) return false;
-        const joined = isChannelReader(directory, server?.membershipId, session?.user.id, channel);
+        const joined = isChannelReader(directory, server?.membershipId, session?.user.id, channel, server?.memberId);
         const visibility = channelVisibility(channel);
         if (visibility === "private" && !joined) return false;
         if (typeFilter !== "all" && visibility !== typeFilter) return false;
@@ -137,6 +138,7 @@ export function BrowseChannelsScreen() {
     hideMine,
     membership,
     query,
+    server?.memberId,
     server?.membershipId,
     session?.user.id,
     spaces.available,
@@ -277,7 +279,13 @@ export function BrowseChannelsScreen() {
       ) : (
         <SettingsSection>
           {filteredChannels.map((channel) => {
-            const joined = isChannelReader(directory, server?.membershipId, session?.user.id, channel);
+            const joined = isChannelReader(
+              directory,
+              server?.membershipId,
+              session?.user.id,
+              channel,
+              server?.memberId,
+            );
             const isPrivate = channelVisibility(channel) === "private";
             const count = channelMembers(directory, channel).length;
             const detailParts = [

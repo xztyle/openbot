@@ -142,6 +142,8 @@ export interface MobileServer {
   accent: string;
   publicKey: string;
   membershipId: string;
+  /** The reader's member id on the host (`GET /v1/me`), kept in the local copy for channel rows. */
+  memberId?: string | null;
   role: "owner" | "admin" | "member";
   /** The active members that the host's plan allows. Absent when the account server gave none. */
   memberLimit?: number;

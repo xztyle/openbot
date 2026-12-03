@@ -30,7 +30,14 @@ import Zap from "lucide-react-native/icons/zap";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import { useSharedValue } from "react-native-reanimated";
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, withUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
@@ -334,13 +341,16 @@ export function TodayTabScreen() {
     }
   }, [actions, serverId]);
 
+  // Read the host's fleet as soon as the host answers (even before Today is focused on first load)
+  // so Working now and today's spend populate promptly without waiting for a tab switch.
+  const needsInitialFleet = live && forkHost && !fleetUnsupported && fleet === null;
   const fleetPoller = useForegroundPoll({
     enabled: live && forkHost && !fleetUnsupported,
     intervalMs: POLL_INTERVALS_MS.loops,
     run: pollFleet,
     tag: "today-fleet",
     key: serverId,
-    requireFocus: true,
+    requireFocus: !needsInitialFleet,
   });
   useForegroundPoll({
     enabled: live && forkHost && isAdmin && !insightUnsupported,
@@ -570,10 +580,17 @@ export function TodayTabScreen() {
       ? Math.round(((weekUsd - previousWeekUsd) / previousWeekUsd) * 100)
       : null;
 
+  // A count of 0 or $0.00 is a fact only once the host has answered; until then show quiet skeletons.
+  const waitingPending = !live || (forkHost && !queue.answered);
+  const workingPending = !live || (forkHost && !fleetUnsupported && fleet === null);
+  const costPending = !live || (forkHost && !fleetUnsupported && fleet === null);
+  const waitingUnknown = waitingPending && queue.here.length === 0;
+  const workingUnknown = workingPending && workingAgents.length === 0;
+  const showSpendCard = (forkHost && !fleetUnsupported) || todayCostUsd !== undefined || weekUsd !== undefined;
+
   const briefingSentAt = insight?.briefing.lastSentAt ? Date.parse(insight.briefing.lastSentAt) : Number.NaN;
   const canConfigureBriefing = forkHost && isAdmin && !insightUnsupported;
-  const hasBriefingContent =
-    todayCostUsd !== undefined || weekUsd !== undefined || spaceGoals.length > 0 || Boolean(insight?.briefing.lastText);
+  const hasBriefingContent = showSpendCard || spaceGoals.length > 0 || Boolean(insight?.briefing.lastText);
   const showBriefingSection = hasBriefingContent || canConfigureBriefing;
 
   const openBriefingSettings = () => {
@@ -639,17 +656,23 @@ export function TodayTabScreen() {
             <View className="flex-row items-center gap-2 px-1">
               <Hand size={16} color={queue.here.length > 0 ? warningColor : mutedColor} strokeWidth={2} />
               <Typography.Heading type="h4">
-                {t("workspace.today.waiting", { count: queue.here.length })}
+                {waitingUnknown
+                  ? t("workspace.today.waitingTitle")
+                  : t("workspace.today.waiting", { count: queue.here.length })}
               </Typography.Heading>
             </View>
 
             {queue.here.length === 0 ? (
-              <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
-                <CheckCircle2 size={28} color={successColor} strokeWidth={1.8} />
-                <Typography.Paragraph align="center" className="text-text-secondary">
-                  {t("workspace.today.nothingWaits")}
-                </Typography.Paragraph>
-              </View>
+              waitingPending ? (
+                <TodayPlaceholder label={t("workspace.today.checking")} />
+              ) : (
+                <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
+                  <CheckCircle2 size={28} color={successColor} strokeWidth={1.8} />
+                  <Typography.Paragraph align="center" className="text-text-secondary">
+                    {t("workspace.today.nothingWaits")}
+                  </Typography.Paragraph>
+                </View>
+              )
             ) : (
               <View className="gap-3">
                 {queue.here.map((item) => (
@@ -682,37 +705,45 @@ export function TodayTabScreen() {
           </View>
 
           {/* Working now */}
-          {forkHost ? (
+          {forkHost || !live ? (
             <View className="gap-3">
               <View className="flex-row items-center justify-between gap-2 px-1">
                 <View className="flex-row items-center gap-2">
                   <Zap size={16} color={mutedColor} strokeWidth={2} />
                   <Typography.Heading type="h4">
-                    {t("workspace.today.working", { count: workingAgents.length })}
+                    {workingUnknown
+                      ? t("workspace.today.workingTitle")
+                      : t("workspace.today.working", { count: workingAgents.length })}
                   </Typography.Heading>
                 </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void haptics.impact("soft");
-                    router.push({ pathname: "/business/fleet", params: { serverId } });
-                  }}
-                  className="flex-row items-center gap-0.5 py-0.5"
-                  style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                >
-                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                    {t("workspace.view.fleet")}
-                  </Typography.Paragraph>
-                  <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-                </Pressable>
+                {forkHost ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      void haptics.impact("soft");
+                      router.push({ pathname: "/business/fleet", params: { serverId } });
+                    }}
+                    className="flex-row items-center gap-0.5 py-0.5"
+                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                  >
+                    <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                      {t("workspace.view.fleet")}
+                    </Typography.Paragraph>
+                    <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                  </Pressable>
+                ) : null}
               </View>
 
               {workingAgents.length === 0 ? (
-                <View className="rounded-grouped bg-grouped px-4 py-4">
-                  <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                    {t("workspace.today.nobodyWorking")}
-                  </Typography.Paragraph>
-                </View>
+                workingPending ? (
+                  <TodayPlaceholder label={t("workspace.today.checking")} />
+                ) : (
+                  <View className="rounded-grouped bg-grouped px-4 py-4">
+                    <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                      {t("workspace.today.nobodyWorking")}
+                    </Typography.Paragraph>
+                  </View>
+                )
               ) : (
                 <View className="gap-2.5">
                   {workingAgents.map((entry) => {
@@ -789,7 +820,7 @@ export function TodayTabScreen() {
                 ) : null}
               </View>
 
-              {todayCostUsd !== undefined || weekUsd !== undefined ? (
+              {showSpendCard ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t("workspace.today.openMoney")}
@@ -815,12 +846,16 @@ export function TodayTabScreen() {
                     </View>
                   </View>
                   <View className="flex-row gap-4">
-                    {todayCostUsd !== undefined ? (
+                    {costPending || todayCostUsd !== undefined || (forkHost && !fleetUnsupported) ? (
                       <View className="flex-1 gap-0.5">
                         <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                           {t("workspace.today.spendToday")}
                         </Typography.Paragraph>
-                        <Typography.Heading type="h4">{format.currencyUsd(todayCostUsd)}</Typography.Heading>
+                        {costPending ? (
+                          <TodayFigurePlaceholder label={t("workspace.today.checking")} />
+                        ) : (
+                          <Typography.Heading type="h4">{format.currencyUsd(todayCostUsd ?? 0)}</Typography.Heading>
+                        )}
                       </View>
                     ) : null}
                     {weekUsd !== undefined ? (
@@ -1168,6 +1203,46 @@ function TodayWorkerRow({
       </View>
 
       {entry.currentTicket ? <TicketChip ticket={entry.currentTicket} /> : null}
+    </View>
+  );
+}
+
+function useSkeletonPulseStyle() {
+  const reducedMotion = useReducedMotion();
+  const opacity = useSharedValue(reducedMotion ? 0.65 : 0.45);
+  useEffect(() => {
+    if (reducedMotion) {
+      opacity.value = 0.65;
+      return;
+    }
+    opacity.value = withRepeat(withTiming(0.85, { duration: 900, easing: Easing.inOut(Easing.ease) }), -1, true);
+  }, [opacity, reducedMotion]);
+  return useAnimatedStyle(() => ({ opacity: opacity.value }));
+}
+
+/** A quiet skeleton in place of a Today list while waiting for the host's first answer. */
+function TodayPlaceholder({ label }: { label: string }) {
+  const pulse = useSkeletonPulseStyle();
+  return (
+    <View
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel={label}
+      className="gap-2.5 rounded-grouped bg-grouped px-4 py-4"
+      style={{ borderCurve: "continuous" }}
+    >
+      <Animated.View style={pulse} className="h-3.5 w-3/4 rounded-full bg-control" />
+      <Animated.View style={pulse} className="h-3.5 w-1/2 rounded-full bg-control" />
+    </View>
+  );
+}
+
+/** A quiet skeleton in place of today's spend figure until the fleet answers. */
+function TodayFigurePlaceholder({ label }: { label: string }) {
+  const pulse = useSkeletonPulseStyle();
+  return (
+    <View accessible accessibilityRole="progressbar" accessibilityLabel={label} className="py-1">
+      <Animated.View style={pulse} className="h-5 w-16 rounded-md bg-control" />
     </View>
   );
 }

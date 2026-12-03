@@ -944,9 +944,9 @@ export function WorkspaceChatTabScreen() {
     [openChannels],
   );
 
-  const readerId = resolveChannelReaderId(activeServer.membershipId, session?.user.id);
+  const readerId = resolveChannelReaderId(activeServer.membershipId, session?.user.id, activeServer.memberId);
   const directory = useMemo<ChannelDirectory>(() => {
-    const isReader = createChannelReaderMatcher(activeServer.membershipId, session?.user.id);
+    const isReader = createChannelReaderMatcher(activeServer.membershipId, session?.user.id, activeServer.memberId);
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
       name: workspacePersonName({ name: member.name, email: member.email }),
@@ -972,6 +972,7 @@ export function WorkspaceChatTabScreen() {
     };
   }, [
     activeMembers,
+    activeServer.memberId,
     activeServer.membershipId,
     readerId,
     serverAgents,
@@ -1090,9 +1091,9 @@ export function WorkspaceChatTabScreen() {
       openChannels.filter(
         (channel) =>
           membership.channelInCurrent(channel.id) &&
-          isChannelReader(directory, activeServer.membershipId, session?.user.id, channel),
+          isChannelReader(directory, activeServer.membershipId, session?.user.id, channel, activeServer.memberId),
       ),
-    [activeServer.membershipId, directory, membership, openChannels, session?.user.id],
+    [activeServer.memberId, activeServer.membershipId, directory, membership, openChannels, session?.user.id],
   );
 
   const spaceAgents = useMemo(

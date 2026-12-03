@@ -42,6 +42,7 @@ import { useText } from "@/shared/lib/text";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 
 interface PolledDecisionSources {
+  answered: boolean;
   loopDecisions: readonly LoopDecision[];
   insightAlerts: readonly InsightAlert[];
   learningProposals: readonly DecisionQueueEntry[];
@@ -49,6 +50,7 @@ interface PolledDecisionSources {
 }
 
 const EMPTY_SOURCES: PolledDecisionSources = {
+  answered: false,
   loopDecisions: [],
   insightAlerts: [],
   learningProposals: [],
@@ -260,6 +262,8 @@ export interface UseDecisionQueueOptions {
 }
 
 export interface DecisionQueueHandle {
+  /** True once the host has answered with live attention items or polled decisions. */
+  answered: boolean;
   all: DecisionItem[];
   here: DecisionItem[];
   elsewhere: DecisionItem[];
@@ -401,11 +405,11 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     }
     if (sawUnsupported404 || (!sawSuccess && unsupportedCount === results.length && results.length > 0)) {
       unsupportedRef.current.loops = true;
-      writeSources(serverId, { loopDecisions: [] });
+      writeSources(serverId, { answered: true, loopDecisions: [] });
       return;
     }
     if (!sawSuccess && firstError !== null) throw firstError;
-    writeSources(serverId, { loopDecisions: collected });
+    writeSources(serverId, { answered: true, loopDecisions: collected });
   }, [actions, serverId, spaceIds]);
 
   const pollInsight = useCallback(async () => {
@@ -905,8 +909,11 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     [actions.spacesStore, serverId],
   );
 
+  const answered = Boolean(rawAttention !== undefined || polled.answered);
+
   return useMemo(
     () => ({
+      answered,
       all,
       here: partition.here,
       elsewhere: partition.elsewhere,
@@ -931,6 +938,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
       all,
       allowInjectionOnce,
       answerLoop,
+      answered,
       answerText,
       approveOrDeny,
       chooseOption,

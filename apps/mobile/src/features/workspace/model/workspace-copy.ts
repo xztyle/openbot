@@ -41,6 +41,8 @@ export interface MobileWorkspaceCopy {
   sidebarLayout: SidebarLayoutSnapshot | null;
   channels: ChannelSummary[];
   spaces: WorkspaceSpaces | null;
+  /** The reader's member id on the host (`GET /v1/me`), which says which channels the reader joined. */
+  memberId?: string | null;
   /** The newest messages of the last agent chats, the open chat first. */
   pages: ConversationPage[];
   /** The newest messages of the last channels, the open channel first. */
@@ -195,6 +197,7 @@ function decodeCopy(data: DynamicRecord): MobileWorkspaceCopy {
     sidebarLayout: optional(() => (data.sidebarLayout === null ? null : decodeSidebarLayout(data.sidebarLayout)), null),
     channels: optional(() => decodeChannelSummaries(data.channels), []),
     spaces: optional(() => (data.spaces === null ? null : decodeWorkspaceSpaces(data.spaces)), null),
+    memberId: isString(data.memberId) ? data.memberId : null,
     pages: pages.flatMap((page) => optional(() => [decodeConversationPage(page)], [])),
     channelPages: channelPages.flatMap((page) => optional(() => [decodeChannelPage(page)], [])),
   };

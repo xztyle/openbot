@@ -227,7 +227,7 @@ function ChannelChat({
   );
 
   const localUserId = session?.user.id ? `local-user:${session.user.id}` : null;
-  const readerId = server?.membershipId || localUserId || "";
+  const readerId = server?.memberId || server?.membershipId || localUserId || "";
   const directory = useMemo<ChannelDirectory>(() => {
     const people = (activeMembers ?? []).map((member) => ({
       id: member.membershipId,
@@ -249,9 +249,13 @@ function ChannelChat({
         id: readerId || null,
         name: session?.user.name ?? "",
       },
-      isReader: (id) => Boolean(id && (id === server?.membershipId || (localUserId !== null && id === localUserId))),
+      isReader: (id) =>
+        Boolean(
+          id &&
+            (id === server?.memberId || id === server?.membershipId || (localUserId !== null && id === localUserId)),
+        ),
     };
-  }, [activeMembers, serverAgents, readerId, session?.user.name, server?.membershipId, localUserId]);
+  }, [activeMembers, serverAgents, readerId, session?.user.name, server?.memberId, server?.membershipId, localUserId]);
 
   const mentionMembers = useMemo<MentionMember[]>(
     () =>

@@ -1,6 +1,7 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type { AvatarImageInput, ServerNotificationLevel } from "@openbot/contracts/ipc";
 import { SERVER_NOTIFICATION_LEVELS } from "@openbot/contracts/ipc";
+import { NOTIFICATION_MODES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-modes-v1";
 import {
   Button,
   ConfirmDialog,
@@ -31,9 +32,10 @@ import {
 import { ServerLogo } from "@openbot/ui/features/servers/ServerLogo";
 import { useText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createStore, Show, snapshot } from "solid-js";
+import { type Accessor, createStore, Show, snapshot, useContext } from "solid-js";
 import { actionToast } from "../../action-toast";
 import { ServerMemoryLimitSetting } from "./ServerMemoryLimitSetting";
+import { NotificationModesCallsContext, ServerNotificationModesSetting } from "./ServerNotificationModesSetting";
 import { ServerTimezoneSetting } from "./ServerTimezoneSetting";
 import { ServerTurnLimitsSetting } from "./ServerTurnLimitsSetting";
 import { serverCanAdminister } from "./server-capabilities";
@@ -114,7 +116,11 @@ export function createServerGeneralSection(host: ServerSettingsSectionHost): Ser
   const canEditIdentity = () => serverCanAdminister(props.server, "host-admin-v1") && actionsAvailable();
   const canSetTimezone = () => serverCanAdminister(props.server, "host-timezone-v1") && actionsAvailable();
   const canSetMemoryLimit = () => serverCanAdminister(props.server, "agent-memory-limit-v1") && actionsAvailable();
+  const defaultNotificationModesCalls = useContext(NotificationModesCallsContext);
   const canSetTurnLimits = () => serverCanAdminister(props.server, "host-turn-limits-v1") && actionsAvailable();
+  const canManageNotificationModes = () =>
+    serverCanAdminister(props.server, NOTIFICATION_MODES_CAPABILITY) && actionsAvailable();
+  const notificationModesCalls = () => props.hostNotificationModes?.calls ?? defaultNotificationModesCalls;
   const trimmedName = () => panels.identity.name.trim();
   const nameError = () => {
     if (!canEditIdentity()) return null;
@@ -496,6 +502,17 @@ export function createServerGeneralSection(host: ServerSettingsSectionHost): Ser
               </Item>
             </ItemGroup>
           </SettingsSection>
+        </Show>
+        <Show when={canManageNotificationModes() ? notificationModesCalls() : null}>
+          {(calls) => (
+            <ServerNotificationModesSetting
+              calls={calls()}
+              serverId={props.server.id}
+              disabled={Boolean(busy())}
+              menuMount={host.menuMount()}
+              run={run}
+            />
+          )}
         </Show>
         <Show when={canRotateKey()}>
           <SettingsSection title={t("server.settings.hostKeyTitle")}>

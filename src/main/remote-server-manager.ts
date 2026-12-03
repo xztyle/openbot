@@ -34,6 +34,8 @@ import type {
   LoginServerInput,
   MarkConversationReadInput,
   MarkDirectReadInput,
+  NotificationModesSettings,
+  PushWardTestResult,
   RemoteDesktopSession,
   SendDirectMessageInput,
   ServerNotificationLevel,
@@ -44,6 +46,7 @@ import type {
   TeamPresenceSnapshot,
   TeamRealtimeEvent,
   TeamRole,
+  UpdateNotificationModesInput,
   UpdateTeamMemberInput,
 } from "@openbot/contracts/ipc";
 import {
@@ -66,6 +69,10 @@ import { TEAM_MEMBER_LEAVE_CAPABILITY, type TeamCurrentCapability } from "@openb
 import { FOCUS_USE_CAPABILITY, FOCUS_USE_ROUTES } from "@openbot/contracts/team-protocol/focus-use-v1";
 import type { HostRestartEvent } from "@openbot/contracts/team-protocol/host-update-v1";
 import { INSTANCE_TRANSFER_ROUTES } from "@openbot/contracts/team-protocol/instance-transfer-v1";
+import {
+  NOTIFICATION_MODES_CAPABILITY,
+  NOTIFICATION_MODES_ROUTES,
+} from "@openbot/contracts/team-protocol/notification-modes-v1";
 import { decodeTeamProtocolV1CurrentHttpResponse } from "@openbot/contracts/team-protocol/v1-adapter";
 import {
   WORKSPACE_ARTIFACT_THUMBNAIL_BYTES,
@@ -104,7 +111,13 @@ import {
 } from "./remote-conversation-decoding";
 import { decodeRemoteDesktopSetupFromHost, decodeRemoteDesktopTestFromHost } from "./remote-desktop-setup-decoding";
 import { decodeRemoteDesktopSession } from "./remote-device-decoding";
-import { acceptEmpty, decodeVoid, type ResponseDecoder } from "./remote-host-decoding";
+import {
+  acceptEmpty,
+  decodeNotificationModesSettingsFromHost,
+  decodePushWardTestResultFromHost,
+  decodeVoid,
+  type ResponseDecoder,
+} from "./remote-host-decoding";
 import { type RemoteRequestInit, RemoteServerClient } from "./remote-server-client";
 import { RemoteServerConnections } from "./remote-server-connections";
 import { RemoteProtocolError, RemoteRequestError } from "./remote-server-errors";
@@ -1310,6 +1323,39 @@ export class RemoteServerManager extends EventEmitter<RemoteServerEvents> {
     return this.#owned(RemoteRequest.use((service) => service.request(serverId, path, decoder, init))).pipe(
       Effect.withSpan("RemoteManager.request"),
     );
+  }
+
+  getNotificationModes(serverId: string): Effect.Effect<NotificationModesSettings, RemoteWorkflowError> {
+    if (!this.supportsCapability(serverId, NOTIFICATION_MODES_CAPABILITY)) {
+      return Effect.fail(new RemoteWorkflowError({ cause: new Error(sourceText("error.team.routeNotFound")) }));
+    }
+    return this.request(serverId, NOTIFICATION_MODES_ROUTES.get, decodeNotificationModesSettingsFromHost, {
+      method: "POST",
+      body: {},
+    });
+  }
+
+  setNotificationModes(
+    serverId: string,
+    input: UpdateNotificationModesInput,
+  ): Effect.Effect<NotificationModesSettings, RemoteWorkflowError> {
+    if (!this.supportsCapability(serverId, NOTIFICATION_MODES_CAPABILITY)) {
+      return Effect.fail(new RemoteWorkflowError({ cause: new Error(sourceText("error.team.routeNotFound")) }));
+    }
+    return this.request(serverId, NOTIFICATION_MODES_ROUTES.update, decodeNotificationModesSettingsFromHost, {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  testPushward(serverId: string): Effect.Effect<PushWardTestResult, RemoteWorkflowError> {
+    if (!this.supportsCapability(serverId, NOTIFICATION_MODES_CAPABILITY)) {
+      return Effect.fail(new RemoteWorkflowError({ cause: new Error(sourceText("error.team.routeNotFound")) }));
+    }
+    return this.request(serverId, NOTIFICATION_MODES_ROUTES.testPushward, decodePushWardTestResultFromHost, {
+      method: "POST",
+      body: {},
+    });
   }
 
   readonly duplicateAgent = Effect.fn("RemoteManager.duplicateAgent")(

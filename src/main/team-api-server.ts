@@ -254,6 +254,7 @@ import { routeMcpOAuth } from "./team-api/route-mcp-oauth";
 import { routeMcpSignIn } from "./team-api/route-mcp-sign-in";
 import { routeMcpSignInApp } from "./team-api/route-mcp-sign-in-app";
 import { routeMediaAllowance } from "./team-api/route-media-allowance";
+import { routeNotificationModes } from "./team-api/route-notification-modes";
 import { routeOnePasswordConnector } from "./team-api/route-onepassword-connector";
 import { routeOwnerAway } from "./team-api/route-owner-away";
 import { routePortfolio } from "./team-api/route-portfolio";
@@ -1086,6 +1087,7 @@ export class TeamApiServer {
       )
         return;
       if ((await routeWebPush(context, this.#options.webPush)) === "handled") return;
+      if ((await routeNotificationModes(context, this.#options.notificationModes)) === "handled") return;
       if ((await routeOwnerAway(context, this.#options.ownerAway)) === "handled") return;
       if ((await routeConnectorAccess(context, this.#options.connectorAccess)) === "handled") return;
       if ((await routeAgentMailboxes(context, this.#options.agentMailboxes)) === "handled") return;
@@ -2448,6 +2450,7 @@ export class TeamApiServer {
             this.#options.mcpOAuth !== undefined ||
             this.#options.securityAudit !== undefined ||
             this.#options.webPush !== undefined ||
+            this.#options.notificationModes !== undefined ||
             this.#options.connectors !== undefined
           );
         return true;

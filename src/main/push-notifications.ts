@@ -103,6 +103,8 @@ interface PushNotificationOptions {
   workspace?: WebPushWorkspace;
   /** Quiet hours and focus mode of the owner. */
   away?: WebPushAway;
+  /** When true (e.g., PushWard handles mobile notifications), skip Native APNs/FCM delivery. */
+  suppressNativeMobile?: () => boolean;
   /** Wait time for agent noise digests. Scripts make it short. */
   digestMs?: number;
   randomBytes(size: number): Uint8Array;
@@ -306,7 +308,7 @@ export class PushNotificationService {
   #sendDigest = Effect.fn("PushNotifications.sendDigest")(function* (this: PushNotificationService, sessionId: string) {
     const digest = this.#digests.get(sessionId);
     this.#digests.delete(sessionId);
-    if (!digest || !this.#running) return;
+    if (!digest || !this.#running || this.#options.suppressNativeMobile?.()) return;
     const registration = this.#registrations.get(sessionId);
     if (!registration) return;
     const { stored } = registration;
@@ -357,7 +359,7 @@ export class PushNotificationService {
     }
     this.#activeAttention.clear();
     for (const [key, tracked] of next) this.#activeAttention.set(key, tracked);
-    if (removed.length === 0) return;
+    if (removed.length === 0 || this.#options.suppressNativeMobile?.()) return;
     for (const registration of [...this.#registrations.values()]) {
       const { stored, capabilities } = registration;
       const { value, memberId, protocol, sessionId } = stored;
@@ -389,6 +391,7 @@ export class PushNotificationService {
     this: PushNotificationService,
     event: Extract<AgentEvent, { type: "channel-message" }>,
   ) {
+    if (this.#options.suppressNativeMobile?.()) return;
     const { workspace } = this.#options;
     const { channelId, message } = event;
     if (!workspace || message.message.status === "streaming" || this.#decided.has(message.id)) return;
@@ -475,6 +478,7 @@ export class PushNotificationService {
     this: PushNotificationService,
     input: { agentId: string; title: string; body: string },
   ) {
+    if (this.#options.suppressNativeMobile?.()) return;
     const now = this.#now();
     const { workspace, away } = this.#options;
     const conversation = webPushAgentConversation(input.agentId);
@@ -509,6 +513,7 @@ export class PushNotificationService {
     this: PushNotificationService,
     notice: WebPushOwnerNotice,
   ) {
+    if (this.#options.suppressNativeMobile?.()) return;
     const now = this.#now();
     const { away } = this.#options;
     for (const registration of [...this.#registrations.values()]) {
@@ -541,6 +546,7 @@ export class PushNotificationService {
   });
 
   #deliver = Effect.fn("PushNotifications.deliver")(function* (this: PushNotificationService, event: AgentEvent) {
+    if (this.#options.suppressNativeMobile?.()) return;
     const subject = eventSubject(event);
     if (!subject) return;
     const now = this.#now();

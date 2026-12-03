@@ -35,7 +35,14 @@ import {
   type Theme,
 } from "./agent-hue";
 
-export type { AgentRole, Brand, Theme } from "./agent-hue";
+export {
+  type AgentRole,
+  agentHue,
+  agentTraits,
+  type Brand,
+  type HueColors,
+  type Theme,
+} from "./agent-hue";
 
 export const BRANDS: Brand[] = ["craft", "modern", "riso"];
 export type FaceStyle = "portrait" | "sketch" | "flat" | "clay" | "character";

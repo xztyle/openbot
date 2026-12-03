@@ -35,7 +35,13 @@ export interface ServersPort {
   browser: Pick<OpenBotDesktopApi["browser"], "setVisible">;
   hostAdmin: Pick<
     OpenBotDesktopApi["hostAdmin"],
-    "cancelUpdate" | "getUpdateStatus" | "startUpdate" | "updateIdentity"
+    | "cancelUpdate"
+    | "getNotificationModes"
+    | "getUpdateStatus"
+    | "setNotificationModes"
+    | "startUpdate"
+    | "testPushward"
+    | "updateIdentity"
   >;
   hostedServers: Pick<OpenBotDesktopApi["hostedServers"], "list" | "restart" | "wake">;
   host: Pick<

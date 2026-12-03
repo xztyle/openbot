@@ -56,7 +56,7 @@ import type { AgentAccessStore } from "./agent-access-store";
 import { BrowserViewGateway } from "./browser-view-gateway";
 import type { VerifiedRemoteSessionTicket } from "./central-auth-manager";
 import type { GoogleSignInWindows } from "./google-sign-in-windows";
-import { LiveActivityPushService, LiveActivitySendFailure } from "./live-activity-push";
+import { type LiveActivityPushOptions, LiveActivityPushService, LiveActivitySendFailure } from "./live-activity-push";
 import type { PushNotificationStore } from "./push-notification-store";
 import {
   type NotificationRelayRequest,
@@ -116,6 +116,8 @@ interface HostServiceOptions {
   guardrails?: ForwardedApiOptions["guardrails"];
   /** Present, so the host advertises the push routes. Its owner stops it with the application. */
   webPush?: ForwardedApiOptions["webPush"];
+  /** Per-surface mobile/web notification delivery modes (`notification-modes-v1`). */
+  notificationModes?: ForwardedApiOptions["notificationModes"];
   ownerAway?: ForwardedApiOptions["ownerAway"];
   connectorAccess?: ForwardedApiOptions["connectorAccess"];
   agentMailboxes?: ForwardedApiOptions["agentMailboxes"];
@@ -220,6 +222,14 @@ interface HostServiceOptions {
   away?: WebPushAway;
   /** Whether the owner uses the desktop app on this computer now and sees the event there, so the owner's phone stays quiet. */
   hostComputerInUse?: (event: AgentEvent) => boolean;
+  /** Suppresses native APNs/FCM mobile pushes when PushWard handles mobile push notifications. */
+  suppressNativeMobilePush?: () => boolean;
+  /** Suppresses native APNs Live Activity relay pushes when PushWard handles Live Activities. */
+  suppressNativeLiveActivities?: () => boolean;
+  /** Workspace summary builder for Native iOS background Live Activities. */
+  liveActivitySpaceSummary?: LiveActivityPushOptions["spaceSummary"];
+  /** Workspace face appearance defaults for Native iOS background Live Activities. */
+  liveActivityFaceAppearance?: LiveActivityPushOptions["faceAppearance"];
   verifyRemoteSessionTicket?: (ticket: string) => Effect.Effect<VerifiedRemoteSessionTicket, RemoteWorkflowError>;
   endRemoteSession?: (sessionId: string) => Effect.Effect<void, RemoteWorkflowError>;
   remoteControlPlaneUrl?: string;
@@ -405,6 +415,13 @@ export class HostService extends EventEmitter<HostEvents> {
             const member = options.store.getMember(memberId);
             return member !== null && !member.disabled;
           },
+          ...(options.liveActivitySpaceSummary === undefined ? {} : { spaceSummary: options.liveActivitySpaceSummary }),
+          ...(options.liveActivityFaceAppearance === undefined
+            ? {}
+            : { faceAppearance: options.liveActivityFaceAppearance }),
+          ...(options.suppressNativeLiveActivities === undefined
+            ? {}
+            : { suppressNativeLiveActivities: options.suppressNativeLiveActivities }),
           logger,
         })
       : undefined;
@@ -445,6 +462,9 @@ export class HostService extends EventEmitter<HostEvents> {
             channelById: (channelId) => this.#channelById(channelId),
             ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
             ...(options.away === undefined ? {} : { away: options.away }),
+            ...(options.suppressNativeMobilePush === undefined
+              ? {}
+              : { suppressNativeMobile: options.suppressNativeMobilePush }),
             logger,
           })
         : undefined;
@@ -471,6 +491,7 @@ export class HostService extends EventEmitter<HostEvents> {
       ...(options.trust === undefined ? {} : { trust: options.trust }),
       ...(options.guardrails === undefined ? {} : { guardrails: options.guardrails }),
       ...(options.webPush === undefined ? {} : { webPush: options.webPush }),
+      ...(options.notificationModes === undefined ? {} : { notificationModes: options.notificationModes }),
       ...(options.ownerAway === undefined ? {} : { ownerAway: options.ownerAway }),
       ...(options.connectorAccess === undefined ? {} : { connectorAccess: options.connectorAccess }),
       ...(options.agentMailboxes === undefined ? {} : { agentMailboxes: options.agentMailboxes }),

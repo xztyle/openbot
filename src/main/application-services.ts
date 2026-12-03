@@ -59,6 +59,8 @@ import { localSkillTools } from "./local-skill-tools";
 import { MAC_PERMISSION_URLS } from "./mac-permission-urls";
 import { PushNotificationStore } from "./push-notification-store";
 import { DESKTOP_USE_MS } from "./push-notifications";
+import { PushWardClient } from "./pushward-client";
+import { PushWardService } from "./pushward-service";
 import { RemoteMcpSignIn } from "./remote-mcp-sign-in";
 import { RemoteWorkflowError, toRemoteWorkflowError } from "./remote-service-effects";
 import { safeStorageCipher } from "./safe-storage-cipher";
@@ -255,6 +257,7 @@ import { InterfaceSizeService } from "./interface-size-service";
 import { parseUpdateRoutine } from "./ipc/agent-inputs";
 import { prepareToolRuntimeForTest } from "./ipc/mcp-server-handlers";
 import { LanguageService } from "./language-service";
+import { buildHostLiveActivitySpaceSummary } from "./live-activity-space-summary";
 import { localRoutineFeedDocument } from "./local-routine-calendar";
 import { createLoginItem } from "./login-item";
 import { LogoColorService } from "./logo-color-service";
@@ -288,6 +291,7 @@ import { MessagingCredentialStore } from "./messaging-credential-store";
 import { type MotionEventsHost, motionServer, startMotionEventsHost } from "./motion-events/motion-events-host";
 import { createHumanBackfill } from "./motion-events/motion-human-backfill";
 import { motionPageOfUrl } from "./motion-events/motion-human-text";
+import { NotificationModesStore } from "./notification-modes-store";
 import { NotificationPreferenceStore } from "./notification-preference-store";
 import { OnePasswordConnectorService } from "./onepassword-connector-service";
 import { OnePasswordConnectorStore } from "./onepassword-connector-store";
@@ -420,6 +424,7 @@ const APPEARANCE_PREFERENCE_FILE = "openbot-appearance-preference-v1.json";
 const INTERFACE_SIZE_PREFERENCE_FILE = "openbot-interface-size-preference-v1.json";
 const UPDATE_PREFERENCE_FILE = "openbot-update-preference-v1.json";
 const NOTIFICATION_PREFERENCE_FILE = "openbot-notification-preference-v1.json";
+const NOTIFICATION_MODES_FILE = "openbot-notification-modes-v1.json";
 const PUSH_NOTIFICATION_FILE = "openbot-push-notifications-v1.json";
 const BUSY_MESSAGE_MODE_PREFERENCE_FILE = "openbot-busy-message-mode-v1.json";
 const PROVIDER_CLI_APP_VERSION_FILE = "openbot-provider-cli-app-version-v1.json";
@@ -663,6 +668,8 @@ export interface ApplicationServices {
   appearance: AppearanceService;
   interfaceSize: InterfaceSizeService;
   notificationPreference: NotificationPreferenceStore;
+  notificationModes: NotificationModesStore;
+  pushward: PushWardService;
   busyMessageMode: BusyMessageModePreferenceStore;
   agentDefaults: AgentDefaultsPreferenceStore;
   agentMemoryLimit: AgentMemoryLimitSetting;
@@ -2698,6 +2705,40 @@ export async function createApplicationServices({
     logger,
   });
   teardown.push(TEARDOWN_ORDER.webPush, "the web push service", () => webPush.dispose());
+  const notificationModes = new NotificationModesStore(join(app.getPath("userData"), NOTIFICATION_MODES_FILE));
+  notificationModes.load();
+  const pushward = new PushWardService({
+    store: notificationModes,
+    client: new PushWardClient(),
+    agents: service,
+    spaces: () => service.spaces.snapshot(),
+    channels: () => {
+      const ownerId = teamStore.getOwnerMemberId() ?? pushHost?.channelActor().id ?? SIGNED_OUT_CHANNEL_MEMBER_ID;
+      return service.channels.store.list(ownerId);
+    },
+    pendingDecisions: () => service.loops?.pendingDecisions() ?? [],
+    preferredSpaceId: () => {
+      const ownerId = teamStore.getOwnerMemberId() ?? pushHost?.channelActor().id;
+      return ownerId ? (workspaceSidebar.get(ownerId)?.space ?? null) : null;
+    },
+    subscribeSidebar: (listener) => workspaceSidebar.onChanged(() => listener()),
+    workspace: pushWorkspace,
+    ownerAway,
+    hostId: () => teamStore.getIdentity()?.serverId ?? null,
+    serverName: () => teamStore.getIdentity()?.serverName ?? "Atelier",
+    ownerMemberId: () => teamStore.getOwnerMemberId() ?? pushHost?.channelActor().id ?? null,
+    locale: () => language.locale,
+    channelForThread: (threadId) => pushHost?.channelForThread(threadId) ?? null,
+    channelById: (channelId) =>
+      service.channels.store.exists(channelId)
+        ? { id: channelId, name: service.channels.store.get(channelId).name }
+        : null,
+    logger,
+  });
+  pushward.start();
+  teardown.push(TEARDOWN_ORDER.webPush, "the PushWard notification service", () =>
+    Effect.runPromise(pushward.dispose()),
+  );
   // The phones of a host whose iPhone app has no Apple push: cards, alerts, summaries and a Live Activity, counts only.
   const homeAssistant = startHomeAssistantRelay({
     environment: process.env,
@@ -2712,6 +2753,7 @@ export async function createApplicationServices({
     ownerAway,
     webPush,
     pushNotifications: { notifyOwner: (notice) => pushHost?.notifyOwner(notice) },
+    pushward,
     homeAssistant,
     service,
     agentName: (agentId) => service.listAgents().find((agent) => agent.id === agentId)?.name,
@@ -2736,6 +2778,7 @@ export async function createApplicationServices({
     notifyOwner: (input) => {
       webPush.notifyTicket(input);
       pushHost?.notifyTicket(input);
+      pushward.notifyTicket(input);
     },
     timeZone: () => serverTimezone.effective(),
     mcpServers: () => service.storedMcpServers(),
@@ -2893,6 +2936,7 @@ export async function createApplicationServices({
       const notice = { kind: "alert", agentId: "", view: "activity", urgent: true, text } as const;
       webPush.notifyOwner(notice);
       pushHost?.notifyOwner(notice);
+      pushward.notifyOwner(notice);
       homeAssistant?.notifyAlert("backup", true);
     },
     log: (message) => logger.info(message),
@@ -2932,6 +2976,12 @@ export async function createApplicationServices({
     // Present, so the host advertises the push routes. The key pair and the subscriptions are in a file
     // of this profile, not in the database.
     webPush,
+    // Per-surface notification delivery modes (`notification-modes-v1`, under `fork-host-v1`).
+    notificationModes: {
+      getPublicSettings: (includeHint) => notificationModes.getPublicSettings(includeHint),
+      update: (input) => notificationModes.update(input),
+      testPushward: () => pushward.testConnection(),
+    },
     // The owner's quiet hours, focus and "When you're back" list (`owner-away-v1`, `fork-host-v1`).
     ownerAway,
     // The owner's MCP tokens and the webhook inbox senders (`connector-access-v1`, `fork-host-v1`).
@@ -3053,6 +3103,23 @@ export async function createApplicationServices({
     pushNotificationStore,
     workspace: pushWorkspace,
     away: pushAway,
+    suppressNativeMobilePush: () => notificationModes.isPushWardActiveFor("pushNotifications"),
+    suppressNativeLiveActivities: () => notificationModes.isPushWardActiveFor("liveActivities"),
+    liveActivityFaceAppearance: () => {
+      const face = workspaceSettings.get().appearance;
+      return { family: face?.faces ?? "mixed", skin: face?.skin ?? "varied" };
+    },
+    liveActivitySpaceSummary: (viewer, serverId, snapshot) =>
+      buildHostLiveActivitySpaceSummary({
+        serverId,
+        snapshot,
+        attentionItems: service.attentionItems(),
+        pendingDecisions: service.loops?.pendingDecisions() ?? [],
+        spaces: service.spaces.snapshot(),
+        channels: service.channels.store.list(viewer.memberId),
+        preferredSpaceId: workspaceSidebar.get(viewer.memberId)?.space ?? null,
+        hiddenAgentIds: viewer.hiddenAgentIds(),
+      }),
     // The owner is at this computer only with recent input, also when the window was left in focus.
     // Then the focused window shows the event, or the desktop notifies. When mute or the level of
     // this server keeps the desktop quiet about the event, the phone tells the owner.
@@ -3833,6 +3900,7 @@ export async function createApplicationServices({
           } as const;
           webPush.notifyOwner(notice);
           host.notifyOwner(notice);
+          pushward.notifyOwner(notice);
           homeAssistant?.notifyAlert("ops", true);
         },
       })
@@ -3956,6 +4024,8 @@ export async function createApplicationServices({
     appearance,
     interfaceSize,
     notificationPreference,
+    notificationModes,
+    pushward,
     busyMessageMode,
     agentDefaults,
     agentMemoryLimit: agentMemoryLimitSetting,

@@ -21,6 +21,7 @@ import {
   decodeHostTurnLimits,
   decodeHostUpdateStatus,
   decodePromptCacheTtlSetting,
+  decodeUpdateNotificationModesInput,
   decodeWorkspaceSettings,
   type HostTurnLimitsInput,
   type HostUpdateSettingsChange,
@@ -29,16 +30,19 @@ import {
   isPromptCacheTtl,
   isProviderEnvironmentProvider,
   LOCAL_SERVER_ID,
+  type NotificationModesSettings,
   PROVIDER_ENVIRONMENT_LIMITS,
   type PromptCacheTtl,
   type ProviderEnvironmentProvider,
   type ProviderEnvironmentUpdate,
   type ProviderEnvironmentVariableInput,
+  type PushWardTestResult,
   parseAgentAccessChange,
   parseHostTurnLimitsInput,
   type ServerSummary,
   UPDATE_RESTART_MODES,
   type UpdateHostIdentityInput,
+  type UpdateNotificationModesInput,
   type UpdateRestartMode,
   type WorkspaceSettings,
   withKeptAgentChannelDefaults,
@@ -75,8 +79,10 @@ import type { AgentMemoryLimitSetting } from "../agent-memory-limit-preference-s
 import type { ClaudeContextPreferenceStore } from "../claude-context-preference-store";
 import type { HostService } from "../host-service";
 import type { HostTurnLimitsPreferenceStore } from "../host-turn-limits-preference-store";
+import type { NotificationModesStore } from "../notification-modes-store";
 import type { PromptCacheTtlPreferenceStore } from "../prompt-cache-ttl-preference-store";
 import type { ProviderEnvironmentControl } from "../provider-environment-store";
+import type { PushWardService } from "../pushward-service";
 import { acceptEmpty, decodeHostReleaseStatusFromHost, type ResponseDecoder } from "../remote-host-decoding";
 import type { RemoteRequestInit } from "../remote-server-client";
 import { parseServerTimezone, type ServerTimezonePreferenceStore } from "../server-timezone-preference-store";
@@ -98,6 +104,12 @@ interface HostAdminRemoteServers {
     init?: RemoteRequestInit,
   ): Effect.Effect<T, RemoteWorkflowError>;
   refreshIdentity(serverId: string): Effect.Effect<ServerSummary, RemoteWorkflowError>;
+  getNotificationModes(serverId: string): Effect.Effect<NotificationModesSettings, RemoteWorkflowError>;
+  setNotificationModes(
+    serverId: string,
+    input: UpdateNotificationModesInput,
+  ): Effect.Effect<NotificationModesSettings, RemoteWorkflowError>;
+  testPushward(serverId: string): Effect.Effect<PushWardTestResult, RemoteWorkflowError>;
 }
 
 interface HostAdminIpcDependencies {
@@ -111,6 +123,8 @@ interface HostAdminIpcDependencies {
   workspaceSettings: WorkspaceSettingsStore;
   providerEnvironment: Pick<ProviderEnvironmentControl, "get" | "set">;
   agentAccess: Pick<AgentAccessStore, "levels" | "set">;
+  notificationModes: Pick<NotificationModesStore, "getPublicSettings" | "update">;
+  pushward: Pick<PushWardService, "testConnection">;
   /** The server ID of this computer's host, when it has one. Roles are stored by it. */
   localServerId: () => string | undefined;
   localAgentIds: () => string[];
@@ -133,6 +147,8 @@ export function hostAdminIpcHandlers({
   workspaceSettings,
   providerEnvironment,
   agentAccess,
+  notificationModes,
+  pushward,
   localServerId,
   localAgentIds,
 }: HostAdminIpcDependencies): Pick<IpcGroupHandlers, "hostAdmin"> {
@@ -357,6 +373,18 @@ export function hostAdminIpcHandlers({
           return agentAccessSnapshot(agentAccess.levels(serverId), LOCAL_OWNER, [...shown]);
         },
         remote: (change, serverId) => remoteAccess(serverId, AGENT_ACCESS_ROUTES.set, change),
+      }),
+      getNotificationModes: scopedQueryHandler({
+        local: () => notificationModes.getPublicSettings(true),
+        remote: (serverId) => runCauseEffect(remoteServers.getNotificationModes(serverId)),
+      }),
+      setNotificationModes: scopedHandler(decodeUpdateNotificationModesInput, {
+        local: (input) => notificationModes.update(input),
+        remote: (input, serverId) => runCauseEffect(remoteServers.setNotificationModes(serverId, input)),
+      }),
+      testPushward: scopedQueryHandler({
+        local: () => Effect.runPromise(pushward.testConnection()),
+        remote: (serverId) => runCauseEffect(remoteServers.testPushward(serverId)),
       }),
     },
   };

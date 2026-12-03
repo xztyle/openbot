@@ -16,11 +16,12 @@ import type {
   UpdateTeamMemberInput,
 } from "@openbot/contracts/ipc";
 import { currentText } from "@openbot/ui/text";
-import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, onCleanup, type ParentProps } from "solid-js";
 import { desktopAnalytics } from "../../analytics";
 import { createSimpleContext } from "../../simple-context";
 import { useAuth } from "../account/account-context";
 import { mcpSignInRecord } from "./mcp-servers";
+import { type HostNotificationModesAdminCalls, NotificationModesCallsContext } from "./ServerNotificationModesSetting";
 import type { ServerSettingsSection } from "./ServerSettingsModal";
 import { serverCanAdminister, serverRoleCanAdminister, serverSupportsCapability } from "./server-capabilities";
 import { useServers } from "./servers-context";
@@ -72,6 +73,15 @@ function generatedServerName(user: CentralAuthUser | null): string {
     name = t("server.settings.generatedName", { name: characters.slice(0, length).join("") });
   return parseHostedServerName(name) ?? FALLBACK_SERVER_NAME;
 }
+
+/** Desktop hostAdmin calls, read through `serversPort` on each invocation so tests can swap the bridge. */
+const hostAdminPort = () => serversPort().hostAdmin;
+
+const desktopNotificationModesCalls: HostNotificationModesAdminCalls = {
+  getNotificationModes: (serverId) => hostAdminPort().getNotificationModes(serverId),
+  setNotificationModes: (input, serverId) => hostAdminPort().setNotificationModes(input, serverId),
+  testPushward: (serverId) => hostAdminPort().testPushward(serverId),
+};
 
 const ServerSettings = createSimpleContext({
   name: "Server settings",
@@ -248,7 +258,7 @@ const ServerSettings = createSimpleContext({
             : await serversPort().host.configure(input);
           setHostStatus(status);
         } else {
-          await serversPort().hostAdmin.updateIdentity(input, server.id);
+          await hostAdminPort().updateIdentity(input, server.id);
         }
         analytics.track("team_action", {
           action: "identity_saved",
@@ -762,5 +772,11 @@ const ServerSettings = createSimpleContext({
   },
 });
 
-export const ServerSettingsProvider = ServerSettings.provider;
+export function ServerSettingsProvider(props: ParentProps) {
+  return (
+    <NotificationModesCallsContext value={desktopNotificationModesCalls}>
+      <ServerSettings.provider>{props.children}</ServerSettings.provider>
+    </NotificationModesCallsContext>
+  );
+}
 export const useServerSettings = ServerSettings.use;

@@ -76,6 +76,7 @@ import { type ServerImportDetail, type ServerImportOptions, ServerImportPanel } 
 import { type McpPanelDetail, type McpPanelSignIn, ServerMcpPanel } from "./ServerMcpPanel";
 import { createServerMembersSection } from "./ServerMembersSection";
 import type { ServerMemoryLimitOptions } from "./ServerMemoryLimitSetting";
+import type { ServerNotificationModesOptions } from "./ServerNotificationModesSetting";
 import { createServerRolesSection, type ServerAgentAccessOptions } from "./ServerRolesSection";
 import { type ServerRoutineFeedOptions, ServerRoutineFeedPanel } from "./ServerRoutineFeedPanel";
 import type { ServerTimezoneOptions } from "./ServerTimezoneSetting";
@@ -223,6 +224,11 @@ export interface ServerSettingsModalProps {
    * or a remote host with `host-turn-limits-v1` that this member administers.
    */
   hostTurnLimits?: ServerTurnLimitsOptions | undefined;
+  /**
+   * General shows per-surface notification modes (Web and Mobile, including PushWard) for the local
+   * server or a remote host with `fork-host-v1` that this member administers.
+   */
+  hostNotificationModes?: ServerNotificationModesOptions | undefined;
   /**
    * The Claude provider page shows how long Claude keeps the prompt cache only when a caller supplies
    * this, and only for the local server or a remote host with `prompt-cache-ttl-v1` that this member

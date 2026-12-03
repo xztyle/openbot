@@ -38,6 +38,7 @@
       "./plugins/with-unique-group-files",
       "./plugins/with-rocketsim",
       "./plugins/with-workspace-bundle-inputs",
+      "./plugins/with-native-webrtc",
       "expo-router",
       "expo-video",
       [

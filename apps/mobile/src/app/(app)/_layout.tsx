@@ -1,6 +1,6 @@
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
-import { router, useGlobalSearchParams, useSegments } from "expo-router";
+import { router, type UnknownOutputParams, useGlobalSearchParams, useSegments } from "expo-router";
 import { Stack } from "expo-router/stack";
 import { useThemeColor } from "heroui-native/hooks";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -327,16 +327,13 @@ function AuthenticatedStack() {
   );
   useNotificationTaps(openFromNotification, () => openChat.current);
 
-  const paramId =
-    (key: string) =>
-    ({ params }: { params?: object }) =>
-      isDynamicRecord(params) && isString(params[key]) && params[key] ? params[key] : key;
-  const threadId = ({ params }: { params?: object }) => {
+  const singularParam = (key: string) => (name: string, params: UnknownOutputParams) =>
+    isDynamicRecord(params) && isString(params[key]) && params[key] ? `${name}:${params[key]}` : name;
+  const singularThread = (name: string, params: UnknownOutputParams) => {
     const channel = isDynamicRecord(params) && isString(params.channelId) ? params.channelId : "";
     const root = isDynamicRecord(params) && isString(params.rootId) ? params.rootId : "";
-    return `${channel}:${root}`;
+    return `${name}:${channel}:${root}`;
   };
-  const singletonId = (name: string) => () => name;
 
   return (
     <ChatNavigationGateContext value={navigationGate}>
@@ -395,7 +392,7 @@ function AuthenticatedStack() {
         <Stack.Screen name="connected" options={{ animation: "fade", gestureEnabled: false, title: "" }} />
         <Stack.Screen
           name="space-switcher"
-          getId={singletonId("space-switcher")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -407,7 +404,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="chat/[agentId]"
-          getId={paramId("agentId")}
+          dangerouslySingular={singularParam("agentId")}
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: background },
@@ -418,7 +415,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="task/[taskId]"
-          getId={paramId("taskId")}
+          dangerouslySingular={singularParam("taskId")}
           // A task is a chat of its own, so it opens as the agent's chat does.
           options={{
             animation: pushAnimation,
@@ -430,7 +427,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="code-preview/[previewId]"
-          getId={paramId("previewId")}
+          dangerouslySingular={singularParam("previewId")}
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: background },
@@ -443,7 +440,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browser/[agentId]"
-          getId={paramId("agentId")}
+          dangerouslySingular={singularParam("agentId")}
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: background },
@@ -456,7 +453,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browser-tabs/[agentId]"
-          getId={paramId("agentId")}
+          dangerouslySingular={singularParam("agentId")}
           // No header: the address bar is the sheet's first row, and the page shows above it.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -469,7 +466,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browser-help"
-          getId={singletonId("browser-help")}
+          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -482,7 +479,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="channel/[channelId]"
-          getId={paramId("channelId")}
+          dangerouslySingular={singularParam("channelId")}
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: background },
@@ -493,7 +490,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="channel-thread/[channelId]"
-          getId={threadId}
+          dangerouslySingular={singularThread}
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: background },
@@ -504,7 +501,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="channel-info/[channelId]"
-          getId={paramId("channelId")}
+          dangerouslySingular={singularParam("channelId")}
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -516,7 +513,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="channel-actions/[channelId]"
-          getId={paramId("channelId")}
+          dangerouslySingular={singularParam("channelId")}
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -529,7 +526,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="add-channel"
-          getId={singletonId("add-channel")}
+          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -542,7 +539,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="add-agent"
-          getId={singletonId("add-agent")}
+          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -555,7 +552,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="agent-info/[agentId]"
-          getId={paramId("agentId")}
+          dangerouslySingular={singularParam("agentId")}
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -567,7 +564,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="install-agent"
-          getId={singletonId("install-agent")}
+          dangerouslySingular
           // The header comes from the stack in `install-agent/_layout.tsx`: Android draws no header on
           // a formSheet route, so Close and Add agent would not show there.
           options={{
@@ -584,7 +581,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="marketplace-listing"
-          getId={singletonId("marketplace-listing")}
+          dangerouslySingular
           // The header comes from the stack in `marketplace-listing/_layout.tsx`: Android draws no header
           // on a formSheet route, so Close would not show there.
           options={{
@@ -601,7 +598,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="section-form"
-          getId={singletonId("section-form")}
+          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           // Android: autoFocus focuses the name field while the sheet opens, and Android does not show
           // the keyboard then. Focusing the field again after the opening shows it.
@@ -629,7 +626,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="new-task"
-          getId={singletonId("new-task")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -641,7 +638,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="add-server"
-          getId={singletonId("add-server")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -653,7 +650,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="hosted-server"
-          getId={singletonId("hosted-server")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -665,7 +662,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="needs-you"
-          getId={singletonId("needs-you")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -677,7 +674,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="hidden-chats"
-          getId={singletonId("hidden-chats")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -689,7 +686,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="deleted-chats"
-          getId={singletonId("deleted-chats")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -701,7 +698,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="server-settings"
-          getId={singletonId("server-settings")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -713,7 +710,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="server-motion-events"
-          getId={singletonId("server-motion-events")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -725,7 +722,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="owner-away-settings"
-          getId={singletonId("owner-away-settings")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -736,10 +733,10 @@ function AuthenticatedStack() {
           }}
         />
         {/* Full screens with a big header that the screen draws: the native bar keeps only its buttons. */}
-        <Stack.Screen name="server-routines/index" getId={singletonId("server-routines")} options={largeTitlePage} />
+        <Stack.Screen name="server-routines/index" dangerouslySingular options={largeTitlePage} />
         <Stack.Screen
           name="server-routines/agent-routine"
-          getId={singletonId("agent-routine")}
+          dangerouslySingular
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: sheetBackground },
@@ -751,7 +748,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="server-routines/channel-routine"
-          getId={singletonId("channel-routine")}
+          dangerouslySingular
           options={{
             animation: pushAnimation,
             contentStyle: { backgroundColor: sheetBackground },
@@ -761,16 +758,12 @@ function AuthenticatedStack() {
             title: t("mobile.app.route.routine"),
           }}
         />
-        <Stack.Screen name="server-tasks" getId={singletonId("server-tasks")} options={largeTitlePage} />
-        <Stack.Screen name="server-usage/index" getId={singletonId("server-usage")} options={largeTitlePage} />
-        <Stack.Screen
-          name="server-marketplace/index"
-          getId={singletonId("server-marketplace")}
-          options={largeTitlePage}
-        />
+        <Stack.Screen name="server-tasks" dangerouslySingular options={largeTitlePage} />
+        <Stack.Screen name="server-usage/index" dangerouslySingular options={largeTitlePage} />
+        <Stack.Screen name="server-marketplace/index" dangerouslySingular options={largeTitlePage} />
         <Stack.Screen
           name="share"
-          getId={singletonId("share")}
+          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -783,7 +776,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="plan-limits"
-          getId={singletonId("plan-limits")}
+          dangerouslySingular
           // The header comes from the route's `_layout.tsx`: Android draws no header on a formSheet route.
           options={{
             contentStyle: { backgroundColor: sheetBackground },
@@ -796,7 +789,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="queued-messages"
-          getId={singletonId("queued-messages")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -808,7 +801,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="settings"
-          getId={singletonId("settings")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -820,7 +813,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="browse-channels"
-          getId={singletonId("browse-channels")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -832,7 +825,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="new-message"
-          getId={singletonId("new-message")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -844,7 +837,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="workspace-search"
-          getId={singletonId("workspace-search")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -857,7 +850,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="jump-to"
-          getId={singletonId("jump-to")}
+          dangerouslySingular
           options={{
             contentStyle: { backgroundColor: sheetBackground },
             headerShown: false,
@@ -870,7 +863,7 @@ function AuthenticatedStack() {
         />
         <Stack.Screen
           name="business"
-          getId={singletonId("business")}
+          dangerouslySingular
           options={{
             animation: pushAnimation,
             fullScreenGestureEnabled: true,

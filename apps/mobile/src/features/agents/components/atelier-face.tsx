@@ -13,7 +13,7 @@ import type { AgentFaceSkin, AgentFaceStyle } from "@openbot/contracts/agent-fac
 import { ImageFormat, type SkImage, Skia } from "@shopify/react-native-skia";
 import { Directory, File, Paths } from "expo-file-system";
 import { Image } from "expo-image";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { PixelRatio, View } from "react-native";
 import Animated, {
   cancelAnimation,
@@ -90,6 +90,9 @@ function thumbSizeBucket(size: number) {
   return 64;
 }
 
+const FACE_THUMB_CACHE_VERSION = "v2";
+const FACE_THUMB_PREFIX = `${FACE_THUMB_CACHE_VERSION}-`;
+
 function hashThumbKey(key: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b1;
@@ -98,7 +101,7 @@ function hashThumbKey(key: string): string {
     h1 = Math.imul(h1 ^ ch, 0x01000193);
     h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
   }
-  return `v1-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}.png`;
+  return `${FACE_THUMB_PREFIX}${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}.png`;
 }
 
 function rememberThumbUri(key: string, fileName: string, uri: string): void {
@@ -148,8 +151,16 @@ function scheduleThumbHydration(): void {
       thumbDirCreated = true;
       for (const entry of folder.list()) {
         if (entry instanceof Directory) continue;
-        if (entry.name.endsWith(".png")) {
+        if (!entry.name.endsWith(".png")) continue;
+        if (entry.name.startsWith(FACE_THUMB_PREFIX)) {
           diskThumbByFileName.set(entry.name, entry.uri);
+        } else {
+          // Remove stale pre-v2 thumbnails whose SVG rasterization was not scaled to full px.
+          try {
+            entry.delete();
+          } catch {
+            // Ignore cleanup errors for stale cache entries.
+          }
         }
       }
     } catch {
@@ -158,7 +169,7 @@ function scheduleThumbHydration(): void {
   }, 0);
 }
 
-function rasterizeFacePngBase64(xml: string, px: number): string | null {
+function rasterizeFacePngBase64(xml: string, px: number, small: boolean): string | null {
   if (!SKIA_AVAILABLE) return null;
   let svg: ReturnType<typeof Skia.SVG.MakeFromString> = null;
   let surface: ReturnType<typeof Skia.Surface.Make> = null;
@@ -168,9 +179,14 @@ function rasterizeFacePngBase64(xml: string, px: number): string | null {
     if (!svg) return null;
     surface = Skia.Surface.Make(px, px);
     if (!surface) return null;
+    const svgSize = small ? SMALL_FACE_MAX_SIZE : 48;
+    const scale = px / svgSize;
     const canvas = surface.getCanvas();
     canvas.clear(Skia.Color("transparent"));
-    canvas.drawSvg(svg, px, px);
+    canvas.save();
+    canvas.scale(scale, scale);
+    canvas.drawSvg(svg, svgSize, svgSize);
+    canvas.restore();
     surface.flush();
     snapshot = surface.makeImageSnapshot();
     const base64 = snapshot.encodeToBase64(ImageFormat.PNG);
@@ -198,7 +214,7 @@ async function processThumbJob(job: ThumbRasterJob): Promise<void> {
       return;
     }
     const xml = resolveFaceSvg(job.spec);
-    const base64 = rasterizeFacePngBase64(xml, job.px);
+    const base64 = rasterizeFacePngBase64(xml, job.px, job.spec.small);
     if (!base64) {
       thumbFailedKeys.add(job.key);
       notifyThumbKey(job.key);
@@ -660,53 +676,61 @@ export const AtelierFaceThumbnail = memo(function AtelierFaceThumbnail({
   ].join("|");
   const fileName = useMemo(() => hashThumbKey(thumbKey), [thumbKey]);
 
-  const [, setThumbRevision] = useState(0);
   const [failedUri, setFailedUri] = useState<string | null>(null);
 
   if (SKIA_AVAILABLE && !thumbHydrationStarted) scheduleThumbHydration();
 
-  const cachedUri = SKIA_AVAILABLE ? lookupCachedThumbUri(thumbKey, fileName) : undefined;
-  const useSvgFallback =
-    !SKIA_AVAILABLE || thumbFailedKeys.has(thumbKey) || (cachedUri !== undefined && cachedUri === failedUri);
-  const activeUri = useSvgFallback ? undefined : cachedUri;
-
-  useEffect(() => {
-    if (activeUri || useSvgFallback) return;
-    return subscribeFaceThumb(
-      {
-        key: thumbKey,
-        fileName,
-        px,
-        spec: {
-          id,
-          name: roleWords,
-          style: resolvedStyle,
-          faceSeed: cleanFaceSeed,
-          skin: resolvedSkin,
-          state,
-          theme: resolvedTheme,
-          brand: resolvedBrand,
-          small,
+  const subscribeThumb = useCallback(
+    (onStoreChange: () => void) => {
+      if (!SKIA_AVAILABLE) return () => undefined;
+      if (lookupCachedThumbUri(thumbKey, fileName) !== undefined || thumbFailedKeys.has(thumbKey)) {
+        return () => undefined;
+      }
+      return subscribeFaceThumb(
+        {
+          key: thumbKey,
+          fileName,
+          px,
+          spec: {
+            id,
+            name: roleWords,
+            style: resolvedStyle,
+            faceSeed: cleanFaceSeed,
+            skin: resolvedSkin,
+            state,
+            theme: resolvedTheme,
+            brand: resolvedBrand,
+            small,
+          },
         },
-      },
-      () => setThumbRevision((rev) => rev + 1),
-    );
-  }, [
-    activeUri,
-    cleanFaceSeed,
-    fileName,
-    id,
-    px,
-    resolvedBrand,
-    resolvedSkin,
-    resolvedStyle,
-    resolvedTheme,
-    roleWords,
-    small,
-    state,
-    thumbKey,
-    useSvgFallback,
-  ]);
+        onStoreChange,
+      );
+    },
+    [
+      cleanFaceSeed,
+      fileName,
+      id,
+      px,
+      resolvedBrand,
+      resolvedSkin,
+      resolvedStyle,
+      resolvedTheme,
+      roleWords,
+      small,
+      state,
+      thumbKey,
+    ],
+  );
+
+  const getThumbSnapshot = useCallback((): string | "failed" | undefined => {
+    if (!SKIA_AVAILABLE || thumbFailedKeys.has(thumbKey)) return "failed";
+    return lookupCachedThumbUri(thumbKey, fileName);
+  }, [fileName, thumbKey]);
+
+  const thumbState = useSyncExternalStore(subscribeThumb, getThumbSnapshot, getThumbSnapshot);
+  const useSvgFallback = thumbState === "failed" || (thumbState !== undefined && thumbState === failedUri);
+  const activeUri =
+    thumbState !== undefined && thumbState !== "failed" && thumbState !== failedUri ? thumbState : undefined;
 
   const fallbackXml = useMemo(
     () =>

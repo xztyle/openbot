@@ -77,31 +77,19 @@ export default function BusinessStackLayout() {
         };
       }}
     >
-      <Stack.Screen name="money" getId={() => "money"} options={{ title: t("workspace.view.money") }} />
-      <Stack.Screen name="loops" getId={() => "loops"} options={{ title: t("workspace.view.loops") }} />
-      <Stack.Screen name="fleet" getId={() => "fleet"} options={{ title: t("workspace.view.fleet") }} />
-      <Stack.Screen name="org" getId={() => "org"} options={{ title: t("workspace.view.org") }} />
-      <Stack.Screen name="reviews" getId={() => "reviews"} options={{ title: t("efficiency.view.weekly") }} />
-      <Stack.Screen name="knowledge" getId={() => "knowledge"} options={{ title: t("workspace.knowledge.title") }} />
-      <Stack.Screen name="artifacts" getId={() => "artifacts"} options={{ title: t("workspace.view.artifacts") }} />
-      <Stack.Screen
-        name="between-agents"
-        getId={() => "between-agents"}
-        options={{ title: t("workspace.view.agents") }}
-      />
-      <Stack.Screen name="portfolio" getId={() => "portfolio"} options={{ title: t("portfolio.title") }} />
-      <Stack.Screen name="trust" getId={() => "trust"} options={{ title: t("trust.title") }} />
-      <Stack.Screen
-        name="untrusted"
-        getId={() => "untrusted"}
-        options={{ title: t("agentSettings.trust.restricted") }}
-      />
-      <Stack.Screen
-        name="workflows"
-        getId={() => "workflows"}
-        options={{ title: t("workflow.canvas.switcher.label") }}
-      />
-      <Stack.Screen name="secrets" getId={() => "secrets"} options={{ title: t("workspace.view.secrets") }} />
+      <Stack.Screen name="money" dangerouslySingular options={{ title: t("workspace.view.money") }} />
+      <Stack.Screen name="loops" dangerouslySingular options={{ title: t("workspace.view.loops") }} />
+      <Stack.Screen name="fleet" dangerouslySingular options={{ title: t("workspace.view.fleet") }} />
+      <Stack.Screen name="org" dangerouslySingular options={{ title: t("workspace.view.org") }} />
+      <Stack.Screen name="reviews" dangerouslySingular options={{ title: t("efficiency.view.weekly") }} />
+      <Stack.Screen name="knowledge" dangerouslySingular options={{ title: t("workspace.knowledge.title") }} />
+      <Stack.Screen name="artifacts" dangerouslySingular options={{ title: t("workspace.view.artifacts") }} />
+      <Stack.Screen name="between-agents" dangerouslySingular options={{ title: t("workspace.view.agents") }} />
+      <Stack.Screen name="portfolio" dangerouslySingular options={{ title: t("portfolio.title") }} />
+      <Stack.Screen name="trust" dangerouslySingular options={{ title: t("trust.title") }} />
+      <Stack.Screen name="untrusted" dangerouslySingular options={{ title: t("agentSettings.trust.restricted") }} />
+      <Stack.Screen name="workflows" dangerouslySingular options={{ title: t("workflow.canvas.switcher.label") }} />
+      <Stack.Screen name="secrets" dangerouslySingular options={{ title: t("workspace.view.secrets") }} />
     </Stack>
   );
 }

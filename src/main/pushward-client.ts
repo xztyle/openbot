@@ -26,7 +26,10 @@ export interface PushWardNotificationPayload {
   subtitle?: string;
   level?: PushWardNotificationLevel;
   thread_id?: string;
-  url?: string;
+  /** Required: where a tap opens (the Atelier app deep link). */
+  url: string;
+  /** Open `url` straight on tap instead of opening the notification first. */
+  open_url_on_tap?: boolean;
   actions?: PushWardNotificationAction[];
 }
 
@@ -127,7 +130,17 @@ export class PushWardClient {
     apiKey: string,
     payload: PushWardNotificationPayload,
   ): Effect.fn.Return<void, PushWardClientError> {
-    yield* this.#request(apiKey, "POST", "/notifications", "application/json", payload);
+    // Every notification must open Atelier on tap; PushWard otherwise just opens its own inbox.
+    if (!payload.url.trim()) {
+      return yield* new PushWardClientError({
+        status: null,
+        detail: null,
+        retryAfterMs: null,
+        message: "PushWard notification skipped: missing url.",
+        cause: new Error("PushWard notification without url"),
+      });
+    }
+    yield* this.#request(apiKey, "POST", "/notifications", "application/json", { ...payload, open_url_on_tap: true });
   }).bind(this);
 
   /** Ensures a PushWard Live Activity exists (`POST /activities`), treating 200/201/409 as ready. */
@@ -183,6 +196,7 @@ export class PushWardClient {
     this: PushWardClient,
     apiKey: string,
     serverName: string,
+    url: string,
   ): Effect.fn.Return<PushWardTestResult> {
     const trimmedKey = apiKey.trim();
     if (!trimmedKey) {
@@ -194,6 +208,8 @@ export class PushWardClient {
       ...(subtitle ? { subtitle } : {}),
       body: "PushWard notifications are connected.",
       level: "active",
+      url,
+      open_url_on_tap: true,
     };
     return yield* this.#request(trimmedKey, "POST", "/notifications", "application/json", payload, {
       bypassBackoff: true,

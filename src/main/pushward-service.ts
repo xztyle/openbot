@@ -194,7 +194,7 @@ export class PushWardService {
     if (!apiKey) {
       return Effect.succeed({ ok: false, detail: "Add your PushWard integration key first." });
     }
-    return this.#options.client.testConnection(apiKey, this.#serverName());
+    return this.#options.client.testConnection(apiKey, this.#serverName(), liveActivityNeedsYouUrl(this.#hostId()));
   }
 
   /** Sends an owner-away summary or urgent alert (money, outage, security, backup) via PushWard. */
@@ -653,7 +653,7 @@ export class PushWardService {
     // 2. Permissions / Waiting alert activity
     if (summary.waitingCount > 0) {
       this.#waitingFiredAt ??= this.#now();
-      const content = buildWaitingAlertContent(summary, this.#waitingFiredAt);
+      const content = buildWaitingAlertContent(hostId, summary, this.#waitingFiredAt);
       const quiet = this.#options.ownerAway?.quietNow() !== null && this.#options.ownerAway !== undefined;
       const anyOwnerOnly = summary.waitingAgents.some((agent) => agent.ownerOnly);
       const patch: PushWardActivityPatch = {
@@ -850,7 +850,11 @@ function buildWorkspaceBoardContent(hostId: string, summary: LiveActivitySpaceSu
   };
 }
 
-function buildWaitingAlertContent(summary: LiveActivitySpaceSummary, firedAt: number): PushWardAlertContent {
+function buildWaitingAlertContent(
+  hostId: string,
+  summary: LiveActivitySpaceSummary,
+  firedAt: number,
+): PushWardAlertContent {
   const firstWaiting = summary.waitingAgents[0];
   const anyOwnerOnly = summary.waitingAgents.some((agent) => agent.ownerOnly);
   const names = formatCompactNameList(
@@ -870,7 +874,7 @@ function buildWaitingAlertContent(summary: LiveActivitySpaceSummary, firedAt: nu
     accent_color: "#D97706",
     fired_at: Math.floor(firedAt / 1000),
     tap_action: {
-      url: firstWaiting?.url ?? liveActivityNeedsYouUrl(),
+      url: firstWaiting?.url ?? liveActivityNeedsYouUrl(hostId),
     },
   };
 }

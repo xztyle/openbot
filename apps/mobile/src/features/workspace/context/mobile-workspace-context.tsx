@@ -235,32 +235,15 @@ const EMPTY_SERVER: MobileServer = {
   role: "member",
 };
 
-/**
- * The reads that make a server usable, chosen by its capabilities. Each connection reads the hidden
- * list again, because the events of an interrupted connection are lost. A failed hidden read keeps
- * the last list and does not stop the connection.
- */
-function startWorkspaceReads(client: RemoteTeamTransportRef, capabilities: readonly string[]) {
-  const sections = capabilities.includes(SIDEBAR_LAYOUT_CAPABILITY)
-    ? client.request("GET", TEAM_API_ROUTES.sidebarLayout.state, decodeSidebarLayout)
-    : null;
+/** Starts the roster read for a connection. Errors are caught if compatibility fails first. */
+function startAgentRosterRead(client: RemoteTeamTransportRef) {
   const agents = client.request("GET", TEAM_API_ROUTES.agents.all, (value) =>
     decodeAgentSummaries(value, (count) =>
       supportLog.add("warn", "connection", `${count} agent(s) of the server could not be read and are not shown`),
     ),
   );
-  // The hidden list loads with the agents, so a hidden agent does not show for a moment.
-  const hidden = readHostHiddenAgents(
-    (method, path, decode, body) => client.request(method, path, decode, body),
-    capabilities,
-  ).catch((error: unknown) => {
-    supportLog.add("warn", "connection", `Hidden agents read failed: ${supportLogValue(error)}`);
-    return undefined;
-  });
-  // Reads that start before the compatibility check can lose their reader when the check fails.
-  sections?.catch(() => undefined);
   agents.catch(() => undefined);
-  return { sections, agents, hidden };
+  return agents;
 }
 
 function sameCapabilities(a: readonly string[], b: readonly string[]): boolean {
@@ -1062,13 +1045,19 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       if (serverId === activeServerIdRef.current) recordConnectTiming("connect_started", undefined, true);
       await client.connect(serverId, publicKey);
       if (!context.isCurrent()) return;
-      // The chats that a screen shows (agent DMs and channels) are read first: their requests leave
-      // before the roster's, so their answers are not behind the roster on the ordered channel.
-      // Background reads wait for them (`BACKGROUND_READS_HOLD_MS` at most).
+      // Open-chat-first (`web-client-context.tsx` `startEarlyRead` / `loadBackground` pattern):
+      // 1. Open chats (DM / channel) leave first so their answers are not behind the roster.
+      // 2. Small reads (unread counts, channel list, spaces) go right after the open chat's request.
+      // 3. Large panel reads (sidebar layout, hidden agents, workspace sidebar, browser tabs) and
+      //    background queues wait until the open chat answers, at most `BACKGROUND_READS_HOLD_MS`.
       const known = serverCapabilities.current.get(serverId);
       const openDmReads = conversationStore
         .observedIds()
-        .filter((agentId) => agentsRef.current.some((agent) => agent.id === agentId && agent.serverId === serverId))
+        .filter((agentId) => {
+          const existing = agentsRef.current.find((agent) => agent.id === agentId);
+          if (existing) return existing.serverId === serverId;
+          return serverId === activeServerIdRef.current && serversRef.current.length <= 1;
+        })
         .map((agentId) =>
           conversationStore
             .loadLatest(
@@ -1086,24 +1075,25 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               supportLog.add("warn", "connection", `Open chat read failed for ${agentId}: ${supportLogValue(error)}`);
             }),
         );
-      const openChannelReads = known?.includes(CHANNEL_CHATS_CAPABILITY)
-        ? channelStore.observedChannelIds(serverId).map((channelId) =>
-            channelStore
-              .loadOpenChannel(
-                serverId,
-                channelId,
-                () => client.request("POST", CHANNEL_ROUTES.read, decodeChannelPage, { channelId }),
-                context.isCurrent,
-              )
-              .catch((error: unknown) => {
-                supportLog.add(
-                  "warn",
-                  "connection",
-                  `Open channel read failed for ${channelId}: ${supportLogValue(error)}`,
-                );
-              }),
-          )
-        : [];
+      const openChannelReads =
+        known === undefined || known.includes(CHANNEL_CHATS_CAPABILITY)
+          ? channelStore.observedChannelIds(serverId).map((channelId) =>
+              channelStore
+                .loadOpenChannel(
+                  serverId,
+                  channelId,
+                  () => client.request("POST", CHANNEL_ROUTES.read, decodeChannelPage, { channelId }),
+                  context.isCurrent,
+                )
+                .catch((error: unknown) => {
+                  supportLog.add(
+                    "warn",
+                    "connection",
+                    `Open channel read failed for ${channelId}: ${supportLogValue(error)}`,
+                  );
+                }),
+            )
+          : [];
       const openReads = [...openDmReads, ...openChannelReads];
       const openChatsRead = Promise.all(openReads).then(() => {
         if (openReads.length > 0 && serverId === activeServerIdRef.current) {
@@ -1118,30 +1108,24 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
               openChatsRead,
               new Promise<void>((resolve) => setTimeout(resolve, BACKGROUND_READS_HOLD_MS)),
             ]);
-      /** Starts `read` after the open chats answered, when this attempt is still the current one. */
-      const afterOpenChat = (read: () => void) =>
+      /** Starts `loadBackground` panels once open chats answer, or after `BACKGROUND_READS_HOLD_MS`. */
+      const scheduleBackground = (read: () => void) =>
         void afterOpenChats.then(() => {
           if (context.isCurrent()) read();
         });
       context.stage = "compatibility";
       const compatibilityRead = client.request("GET", TEAM_API_ROUTES.compatibility, decodeTeamProtocolSupportWide);
-      // On a reconnect the capabilities of the last connection are known, so the workspace reads go
-      // out with the compatibility read and do not wait one more round trip. Their results apply only
-      // after the check. When an open chat is loading, unread counts wait behind the open chat.
+      // Small reads (unread counts) go right after the open chat's request, matching web's
+      // `loadReads()` / `loadMember()` timing so Unreads and Chat lists are immediately current.
       const loadReads = () =>
         refreshConversationReads(serverId, {
           read: () => client.request("GET", TEAM_API_ROUTES.agents.conversationReads, decodeConversationReads),
           isCurrent: context.isCurrent,
           immediate: true,
         });
-      const early = known
-        ? {
-            capabilities: known,
-            reads: startWorkspaceReads(client, known),
-            conversationReads: openReads.length === 0 ? loadReads() : null,
-          }
-        : null;
-      early?.conversationReads?.catch(() => undefined);
+      const earlyAgents = known ? startAgentRosterRead(client) : null;
+      const earlyReads = known ? loadReads() : null;
+      earlyReads?.catch(() => undefined);
       const compatibility = await compatibilityRead;
       if (!context.isCurrent()) return;
       supportLog.add(
@@ -1161,64 +1145,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         return next;
       });
       channelStore.configure(serverId, compatibility.capabilities);
-      // A channel that a screen shows is an open chat too: its list and page are read now.
-      if (channelStore.isObserving(serverId)) void channelStore.refresh(serverId);
-      else afterOpenChat(() => void channelStore.refresh(serverId));
+      // Small reads (channel list + unread counts, workspace spaces) go right after compatibility.
+      void channelStore.refresh(serverId);
       if (hasCapability(serverCapabilities.current, serverId, FORK_HOST_CAPABILITY)) {
-        afterOpenChat(() => {
-          void sidebarStore.readFromHost(serverId).then(() => {
-            if (!context.isCurrent()) return;
-            const localPrefs = preferencesRef.current[serverId];
-            if (localPrefs) {
-              sidebarStore.migrateLocalPinsOnce(serverId, localPrefs.pinned, localPrefs.pinnedChannels ?? []);
-            }
-          });
-          void spacesStore.load(serverId);
-        });
+        void spacesStore.load(serverId);
       }
-      if (supportsBrowserView(compatibility.capabilities)) {
-        // The tabs only add the browser button. A host that cannot list them still loads.
-        afterOpenChat(
-          () =>
-            void client
-              .request("GET", TEAM_API_ROUTES.browser.tabs, decodeMobileBrowserTabs)
-              .then((tabs) => {
-                if (!context.isCurrent()) return;
-                liveState.update("browserTabs", (current) => {
-                  const previous = current[serverId];
-                  const nextTabs = replaceEqualDeep(previous?.tabs, tabs);
-                  const activeTabId = previous?.activeTabId ?? null;
-                  if (previous && nextTabs === previous.tabs && previous.activeTabId === activeTabId) return current;
-                  return { ...current, [serverId]: { tabs: nextTabs, activeTabId } };
-                });
-              })
-              .catch((error: unknown) => {
-                supportLog.add(
-                  "warn",
-                  "connection",
-                  `Browser tabs read failed for ${serverId}: ${supportLogValue(error)}`,
-                );
-              }),
-        );
-      }
-      // A host that changed its capabilities, such as after an update, gets the reads that they select.
-      const reads =
-        early && sameCapabilities(early.capabilities, compatibility.capabilities)
-          ? early.reads
-          : startWorkspaceReads(client, compatibility.capabilities);
-      const conversationReads =
-        early?.conversationReads ?? (openReads.length === 0 ? loadReads() : afterOpenChats.then(() => loadReads()));
-      // The sections, the agents and the read state do not depend on each other, so they load together.
-      // The first read that fails names the stage.
-      let failed = false;
-      const step = <T,>(stage: RemoteConnectionStage, read: Promise<T>) =>
-        read.catch((error: unknown) => {
-          if (!failed) context.stage = stage;
-          failed = true;
-          throw error;
-        });
-      const sections = reads.sections
-        ? reads.sections.then(
+      // Large panel reads (`loadBackground`): sidebar layout, hidden agents, workspace sidebar,
+      // and browser tabs wait behind the open chat's page (at most `BACKGROUND_READS_HOLD_MS`).
+      const loadBackground = () => {
+        if (compatibility.capabilities.includes(SIDEBAR_LAYOUT_CAPABILITY)) {
+          void client.request("GET", TEAM_API_ROUTES.sidebarLayout.state, decodeSidebarLayout).then(
             (layout) => {
               if (context.isCurrent()) applySidebarLayout(serverId, layout);
             },
@@ -1234,25 +1170,76 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
                 },
               }));
             },
-          )
-        : setSidebarByServer((current) => {
+          );
+        } else {
+          setSidebarByServer((current) => {
             const entry = current[serverId];
             if (entry && entry.layout === null && entry.error === null) return current;
             return { ...current, [serverId]: { layout: null, error: null } };
           });
+        }
+        void readHostHiddenAgents(
+          (method, path, decode, body) => client.request(method, path, decode, body),
+          compatibility.capabilities,
+        )
+          .then((hiddenAgents) => {
+            if (context.isCurrent()) applyHostHidden(serverId, hiddenAgents);
+          })
+          .catch((error: unknown) => {
+            supportLog.add("warn", "connection", `Hidden agents read failed: ${supportLogValue(error)}`);
+          });
+        if (hasCapability(serverCapabilities.current, serverId, FORK_HOST_CAPABILITY)) {
+          void sidebarStore.readFromHost(serverId).then(() => {
+            if (!context.isCurrent()) return;
+            const localPrefs = preferencesRef.current[serverId];
+            if (localPrefs) {
+              sidebarStore.migrateLocalPinsOnce(serverId, localPrefs.pinned, localPrefs.pinnedChannels ?? []);
+            }
+          });
+        }
+        if (supportsBrowserView(compatibility.capabilities)) {
+          // The tabs only add the browser button. A host that cannot list them still loads.
+          void client
+            .request("GET", TEAM_API_ROUTES.browser.tabs, decodeMobileBrowserTabs)
+            .then((tabs) => {
+              if (!context.isCurrent()) return;
+              liveState.update("browserTabs", (current) => {
+                const previous = current[serverId];
+                const nextTabs = replaceEqualDeep(previous?.tabs, tabs);
+                const activeTabId = previous?.activeTabId ?? null;
+                if (previous && nextTabs === previous.tabs && previous.activeTabId === activeTabId) return current;
+                return { ...current, [serverId]: { tabs: nextTabs, activeTabId } };
+              });
+            })
+            .catch((error: unknown) => {
+              supportLog.add(
+                "warn",
+                "connection",
+                `Browser tabs read failed for ${serverId}: ${supportLogValue(error)}`,
+              );
+            });
+        }
+      };
+      scheduleBackground(loadBackground);
+      const agentsRead = earlyAgents ?? startAgentRosterRead(client);
+      const conversationReads = earlyReads ?? loadReads();
+      // The roster and unread counts load together without waiting on large background panels.
+      let failed = false;
+      const step = <T,>(stage: RemoteConnectionStage, read: Promise<T>) =>
+        read.catch((error: unknown) => {
+          if (!failed) context.stage = stage;
+          failed = true;
+          throw error;
+        });
       const [summaries] = await Promise.all([
         step(
           "agents",
-          Promise.all([reads.agents, reads.hidden]).then(([summaries, hiddenAgents]) => {
-            if (context.isCurrent()) {
-              if (hiddenAgents !== undefined) applyHostHidden(serverId, hiddenAgents);
-              replaceServerAgents(serverId, summaries);
-            }
+          agentsRead.then((summaries) => {
+            if (context.isCurrent()) replaceServerAgents(serverId, summaries);
             return summaries;
           }),
         ),
         step("reads", conversationReads),
-        sections,
       ]);
       if (!context.isCurrent()) return;
       if (serverId === activeServerIdRef.current) {

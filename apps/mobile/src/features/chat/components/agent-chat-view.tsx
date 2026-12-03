@@ -14,13 +14,12 @@ import {
 } from "@openbot/team-client/teammate-requests";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { useQuery } from "@tanstack/react-query";
-import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
 import { useMobileSession, useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { useBrowserFeature } from "@/features/browser/components/use-browser-feature";
 import { ChatChannelWorkRow } from "@/features/channels/components/chat-channel-work-row";
-import { useChannels } from "@/features/channels/components/use-channels";
+import { useWorkChannelForThread } from "@/features/channels/components/use-channels";
 import { PinnedCards } from "@/features/needs-you/components/pinned-cards";
 import { useAgentViewOnly } from "@/features/servers/model/use-server-roles";
 import { useAgentActivity } from "@/features/workspace/components/use-agent-activity";
@@ -40,6 +39,7 @@ import {
 import { openTurnActivity } from "@/features/workspace/model/agent-activity";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { openAgentChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { useText } from "@/shared/lib/text";
 import {
   hydrateWorkspaceLocalStores,
@@ -55,6 +55,23 @@ import { TeammateRequestCard } from "./teammate-request-card";
 import { useChatQueue } from "./use-chat-queue";
 import { useQuestionPrompt } from "./use-question-prompt";
 
+function sameAgentIdentity(left: MobileAgent, right: MobileAgent): boolean {
+  return (
+    left.id === right.id &&
+    left.serverId === right.serverId &&
+    left.name === right.name &&
+    left.avatarUrl === right.avatarUrl &&
+    left.avatarSeed === right.avatarSeed &&
+    left.avatarHue === right.avatarHue &&
+    left.sleepingSince === right.sleepingSince &&
+    left.faceStyle === right.faceStyle &&
+    left.faceSeed === right.faceSeed &&
+    left.faceSkin === right.faceSkin &&
+    left.provider === right.provider &&
+    left.model === right.model
+  );
+}
+
 /** `focusMessageId` opens the chat at a message from search instead of at the latest message. */
 export function MobileChatView({
   agent,
@@ -67,7 +84,22 @@ export function MobileChatView({
 }) {
   const { t } = useText();
   const workspace = useMobileWorkspaceReader();
-  const agents = useMobileWorkspaceSelector((current) => current.agents);
+  const serverAgentsRef = useRef<MobileAgent[]>([]);
+  const serverAgents = useMobileWorkspaceSelector((current) => {
+    const next = current.agents.filter((item) => item.serverId === agent.serverId);
+    const prev = serverAgentsRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every((item, index) => {
+        const candidate = next[index];
+        return candidate !== undefined && sameAgentIdentity(item, candidate);
+      })
+    ) {
+      return prev;
+    }
+    serverAgentsRef.current = next;
+    return next;
+  });
   const conversationStore = useMobileWorkspaceSelector((current) => current.conversationStore);
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === agent.serverId));
   const draftKey = useMemo(
@@ -118,10 +150,6 @@ export function MobileChatView({
     [agent.id, agent.serverId, workspace],
   );
   const conversation = useSyncExternalStore(subscribe, snapshot);
-  const serverAgents = useMemo(
-    () => agents.filter((item) => item.serverId === agent.serverId),
-    [agents, agent.serverId],
-  );
   const mentionAgents = useMemo(() => serverAgents.filter((item) => item.id !== agent.id), [serverAgents, agent.id]);
   const memberId = server?.membershipId ?? null;
   const accountUserId = useMobileSession().session?.user.id ?? null;
@@ -139,12 +167,7 @@ export function MobileChatView({
   // A turn on another thread, such as channel work, is not this chat's work, as on desktop. A host
   // with channel-attention-v1 names the channel of the thread, and a row below opens it.
   const otherThread = Boolean(liveActivity?.threadId && threadId && liveActivity.threadId !== threadId);
-  const channels = useChannels(agent.serverId).channels;
-  const workChannel = otherThread
-    ? channels.find(
-        (channel) => !channel.archived && channel.threads?.some((thread) => thread.threadId === liveActivity?.threadId),
-      )
-    : undefined;
+  const workChannel = useWorkChannelForThread(agent.serverId, otherThread ? liveActivity?.threadId : null);
   // A task turn is the task's work, not this chat's: its row below says that the agent works.
   const activity =
     otherThread || (liveActivity?.turnId && tasks.some((task) => task.activeTurnId === liveActivity.turnId))
@@ -325,7 +348,7 @@ export function MobileChatView({
           }
         },
         open: (teammateId) => {
-          router.push({ pathname: "/chat/[agentId]", params: { agentId: teammateId } });
+          openAgentChat(teammateId);
         },
       }),
     [teammateSources, t, workspace, agent.serverId, loadConversation],
@@ -491,7 +514,7 @@ export function MobileChatView({
       const openBrowser =
         view.kind === "browser-takeover" && browserAllowed && browserViewAvailable
           ? () =>
-              router.push({
+              pushGuarded({
                 pathname: "/browser/[agentId]",
                 params: {
                   agentId: view.agentId,

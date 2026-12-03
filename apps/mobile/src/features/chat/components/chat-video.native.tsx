@@ -223,8 +223,9 @@ export function ChatVideoAttachment({
               {poster ? (
                 <Image
                   source={poster.thumbnail}
+                  recyclingKey={uri ?? `${serverId}:${attachment.id}`}
                   contentFit="contain"
-                  transition={220}
+                  transition={0}
                   accessible={false}
                   style={FILL}
                   onLoad={() => setPosterLoaded(true)}

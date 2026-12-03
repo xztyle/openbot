@@ -47,6 +47,9 @@ const EMPTY_MESSAGES: readonly ConversationMessage[] = [];
 const EMPTY_AWAITING_REPLIES: AwaitingReply[] = [];
 const EMPTY_ATTACHMENTS: ChatAttachment[] = [];
 
+/** In-memory cache of decoded queue edit drafts so revisiting a chat never blocks on Keychain IPC. */
+const queueEditDraftCache = new Map<string, QueueEditDraft | null>();
+
 function sameAwaitingReplies(left: readonly AwaitingReply[], right: readonly AwaitingReply[]): boolean {
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
@@ -89,25 +92,53 @@ export function useChatQueue(
     retry: false,
   });
   const [error, setError] = useState<string | null>(null);
-  const [restored] = useState(() => {
-    try {
-      return { edit: decodeQueueEditDraft(SecureStore.getItem(storageKey)), error: null };
-    } catch (cause) {
-      const { t, errorMessage } = currentText();
-      return {
-        edit: null,
-        error:
+  const [restoredError, setRestoredError] = useState<string | null>(null);
+  const cachedDraft = queueEditDraftCache.get(storageKey) ?? null;
+  const [edit, setEdit] = useState<QueueEditDraft | null>(cachedDraft);
+  const editRef = useRef(edit);
+  editRef.current = edit;
+  const [confirmed, setConfirmed] = useState(Boolean(cachedDraft?.pendingSave));
+  const userModifiedEditRef = useRef(false);
+  const lastStorageKeyRef = useRef(storageKey);
+  if (lastStorageKeyRef.current !== storageKey) {
+    lastStorageKeyRef.current = storageKey;
+    userModifiedEditRef.current = false;
+  }
+  useEffect(() => {
+    if (queueEditDraftCache.has(storageKey)) {
+      const cached = queueEditDraftCache.get(storageKey) ?? null;
+      if (!userModifiedEditRef.current && editRef.current !== cached) {
+        editRef.current = cached;
+        setEdit(cached);
+        setConfirmed(Boolean(cached?.pendingSave));
+      }
+      return;
+    }
+    let active = true;
+    void SecureStore.getItemAsync(storageKey)
+      .then((raw) => {
+        if (!active) return;
+        const decoded = decodeQueueEditDraft(raw);
+        queueEditDraftCache.set(storageKey, decoded);
+        if (decoded && !userModifiedEditRef.current) {
+          editRef.current = decoded;
+          setEdit(decoded);
+          if (decoded.pendingSave) setConfirmed(true);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        const { t, errorMessage } = currentText();
+        setRestoredError(
           cause instanceof QueueEditDraftError
             ? t(DRAFT_ERROR_KEYS[cause.part])
             : errorMessage(cause, t("mobile.chat.queue.readEditFailed")),
-      };
-    }
-  });
-  const [restoredError, setRestoredError] = useState<string | null>(restored.error);
-  const [edit, setEdit] = useState<QueueEditDraft | null>(restored.edit);
-  const editRef = useRef(edit);
-  editRef.current = edit;
-  const [confirmed, setConfirmed] = useState(Boolean(restored.edit?.pendingSave));
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [storageKey]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -158,20 +189,20 @@ export function useChatQueue(
   // persisted synchronously BEFORE requesting the host hold, so a restart can recover it.
   useEffect(() => {
     if (!edit) return;
+    queueEditDraftCache.set(storageKey, edit);
     const timer = setTimeout(() => {
-      try {
-        if (editRef.current !== edit) return;
-        SecureStore.setItem(storageKey, JSON.stringify(edit));
-      } catch (cause) {
+      if (editRef.current !== edit) return;
+      void SecureStore.setItemAsync(storageKey, JSON.stringify(edit)).catch((cause: unknown) => {
         const { t, errorMessage } = currentText();
         setError(errorMessage(cause, t("mobile.chat.queue.saveEditFailed")));
-      }
+      });
     }, 300);
     return () => clearTimeout(timer);
   }, [edit, storageKey]);
   useEffect(
     () => () => {
       if (editRef.current) {
+        queueEditDraftCache.set(storageKey, editRef.current);
         // The host still holds the original if the final local write fails.
         try {
           SecureStore.setItem(storageKey, JSON.stringify(editRef.current));
@@ -234,6 +265,8 @@ export function useChatQueue(
     [online, queryClient, scheduleRefresh, serverId],
   );
   const clearEdit = useCallback(async () => {
+    userModifiedEditRef.current = true;
+    queueEditDraftCache.set(storageKey, null);
     await SecureStore.deleteItemAsync(storageKey);
     const previous = editRef.current;
     editRef.current = null;
@@ -263,6 +296,8 @@ export function useChatQueue(
         addedAttachments: [],
       };
       await run(async () => {
+        userModifiedEditRef.current = true;
+        queueEditDraftCache.set(storageKey, next);
         SecureStore.setItem(storageKey, JSON.stringify(next));
         editRef.current = next;
         setEdit(next);
@@ -288,6 +323,7 @@ export function useChatQueue(
             text: currentDelivery.text,
             keepAttachmentIds: currentDelivery.attachments.map((file) => file.id),
           };
+          queueEditDraftCache.set(storageKey, ready);
           SecureStore.setItem(storageKey, JSON.stringify(ready));
           editRef.current = ready;
           setEdit(ready);
@@ -319,6 +355,8 @@ export function useChatQueue(
         }
         if (editRef.current?.editId !== current.editId) throw new Error(currentText().t("mobile.chat.queue.editEnded"));
         const next = { ...editRef.current, addedAttachments };
+        userModifiedEditRef.current = true;
+        queueEditDraftCache.set(storageKey, next);
         SecureStore.setItem(storageKey, JSON.stringify(next));
         editRef.current = next;
         setEdit(next);
@@ -387,6 +425,8 @@ export function useChatQueue(
               attachmentDraftIds: ids,
             };
             const next = { ...edit, text, pendingSave };
+            userModifiedEditRef.current = true;
+            queueEditDraftCache.set(storageKey, next);
             SecureStore.setItem(storageKey, JSON.stringify(next));
             editRef.current = next;
             setEdit(next);

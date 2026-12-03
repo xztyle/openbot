@@ -53,7 +53,7 @@ function ChatGalleryTile({
 }) {
   const { t } = useText();
   const muted = useThemeColor("muted");
-  const { pending, localUri, uri, dimensions, query } = useAttachmentFile(serverId, attachment, true);
+  const { pending, uri, dimensions, query } = useAttachmentFile(serverId, attachment, true);
   const [loaded, setLoaded] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const source = useChatImageSource(attachment.id, TILE_RADIUS);
@@ -106,7 +106,8 @@ function ChatGalleryTile({
             <Skeleton isLoading={!loaded} className="rounded-none" style={FILL} />
             <Image
               source={uri}
-              transition={localUri ? 0 : 220}
+              recyclingKey={uri ?? undefined}
+              transition={0}
               contentFit="cover"
               accessible={false}
               style={FILL}

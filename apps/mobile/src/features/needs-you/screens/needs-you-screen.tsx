@@ -1,6 +1,5 @@
 import type { DecisionItem } from "@openbot/team-client/decision-queue";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
-import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useCallback, useMemo } from "react";
 import { View } from "react-native";
@@ -13,6 +12,7 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { openAgentChat, openBusinessScreen, openChannelChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -35,7 +35,7 @@ export function NeedsYouScreen() {
     [agents, serverId],
   );
 
-  // Replace the formSheet cleanly when navigating to the underlying conversation or business view.
+  // Open the underlying conversation or business view cleanly at Tier 1 above `(tabs)`.
   const openItemFromSheet = useCallback(
     (item: DecisionItem) => {
       void haptics.impact("soft");
@@ -44,7 +44,7 @@ export function NeedsYouScreen() {
           if (item.source.decision.spaceId) {
             actions.spacesStore.selectSpace(serverId, item.source.decision.spaceId);
           }
-          router.replace({
+          openBusinessScreen({
             pathname: "/business/loops",
             params: {
               serverId,
@@ -54,29 +54,29 @@ export function NeedsYouScreen() {
           });
           return;
         case "insight-alert":
-          router.replace({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
+          openBusinessScreen({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
           return;
         case "learning-proposal": {
           const entrySource = item.source.entry.source;
           const tab = entrySource === "playbook" ? "playbooks" : entrySource === "learning" ? "learning" : "reviews";
-          router.replace({ pathname: "/business/reviews", params: { serverId, tab } });
+          openBusinessScreen({ pathname: "/business/reviews", params: { serverId, tab } });
           return;
         }
         case "guardrail-pause":
         case "injection-blocked":
-          router.replace({ pathname: "/business/trust", params: { serverId, tab: "guardrails" } });
+          openBusinessScreen({ pathname: "/business/trust", params: { serverId, tab: "guardrails" } });
           return;
         case "attention":
           if (item.channelId) {
             actions.spacesStore.followConversation(serverId, { channelId: item.channelId });
-            router.replace({ pathname: "/channel/[channelId]", params: { channelId: item.channelId, serverId } });
+            openChannelChat(item.channelId, serverId);
             return;
           }
           if (item.agentId) {
             actions.spacesStore.followConversation(serverId, { agentId: item.agentId });
             actions.sidebarStore.reopenDm(serverId, agentDmConversationId(item.agentId));
             markAgentDmOpened(serverId, item.agentId);
-            router.replace({ pathname: "/chat/[agentId]", params: { agentId: item.agentId } });
+            openAgentChat(item.agentId);
           }
           return;
       }

@@ -32,7 +32,7 @@ import {
   withSectionOptions,
 } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { router, useIsFocused } from "expo-router";
+import { useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import BellOff from "lucide-react-native/icons/bell-off";
@@ -99,6 +99,7 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { useAppLoadingOverlay, useScreenLoadingLabel } from "@/shared/components/app-loading-overlay";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { openAgentChat, openBusinessScreen, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
@@ -330,11 +331,11 @@ const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
       return;
     }
     if (eventId === "new-section") {
-      router.push({ pathname: "/section-form", params: { serverId, mode: "workspace" } });
+      pushGuarded({ pathname: "/section-form", params: { serverId, mode: "workspace" } });
       return;
     }
     if (eventId === "rename-section") {
-      router.push({ pathname: "/section-form", params: { serverId, sectionId: section.id, mode: "workspace" } });
+      pushGuarded({ pathname: "/section-form", params: { serverId, sectionId: section.id, mode: "workspace" } });
       return;
     }
     if (eventId === "delete-section") {
@@ -642,17 +643,17 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
     }
     if (eventId === "agent-settings" && agent) {
       void haptics.impact("soft");
-      router.push({ pathname: "/agent-info/[agentId]", params: { agentId: agent.id, serverId: agent.serverId } });
+      pushGuarded({ pathname: "/agent-info/[agentId]", params: { agentId: agent.id, serverId: agent.serverId } });
       return;
     }
     if (eventId === "between-agents" && agent) {
       void haptics.impact("soft");
-      router.push({ pathname: "/business/between-agents", params: { serverId, agentId: agent.id } });
+      openBusinessScreen({ pathname: "/business/between-agents", params: { serverId, agentId: agent.id } });
       return;
     }
     if (eventId === "channel-details" && channel) {
       void haptics.impact("soft");
-      router.push({ pathname: "/channel-info/[channelId]", params: { channelId: channel.id, serverId } });
+      pushGuarded({ pathname: "/channel-info/[channelId]", params: { channelId: channel.id, serverId } });
       return;
     }
     if (eventId.startsWith("move-space:")) {
@@ -702,7 +703,7 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
       return;
     }
     if (eventId === "move:new") {
-      router.push({ pathname: "/section-form", params: { serverId, mode: "workspace", conversationId } });
+      pushGuarded({ pathname: "/section-form", params: { serverId, mode: "workspace", conversationId } });
       return;
     }
     if (eventId === "move:none") {
@@ -722,10 +723,10 @@ const WorkspaceConversationRow = memo(function WorkspaceConversationRow({
     if (agent) {
       workspace().sidebarStore.reopenDm(serverId, conversationId);
       markAgentDmOpened(serverId, agent.id);
-      router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+      openAgentChat(agent.id);
     } else if (channel) {
       if (item.type === "direct") workspace().sidebarStore.reopenDm(serverId, channel.id);
-      router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+      openChannelChat(channel.id, serverId);
     }
   };
 
@@ -916,7 +917,7 @@ export function WorkspaceChatTabScreen() {
     if (search.open) return;
     setHomeSearchOpener(() => {
       if (forkHostRef.current) {
-        router.push({ pathname: "/workspace-search", params: { serverId: serverIdRef.current } });
+        pushGuarded({ pathname: "/workspace-search", params: { serverId: serverIdRef.current } });
       } else {
         openSearchRef.current();
       }
@@ -1517,21 +1518,21 @@ export function WorkspaceChatTabScreen() {
       <SpaceHeaderBar
         onSearch={() => {
           if (forkHost) {
-            router.push({ pathname: "/workspace-search", params: { serverId } });
+            pushGuarded({ pathname: "/workspace-search", params: { serverId } });
           } else {
             search.openSearch();
           }
         }}
         overflowActions={overflowActions}
         onOverflowAction={(actionId) => {
-          if (actionId === "jump-to") router.push({ pathname: "/jump-to", params: { serverId } });
-          else if (actionId === "new-message") router.push({ pathname: "/new-message", params: { serverId } });
-          else if (actionId === "browse-channels") router.push({ pathname: "/browse-channels", params: { serverId } });
+          if (actionId === "jump-to") pushGuarded({ pathname: "/jump-to", params: { serverId } });
+          else if (actionId === "new-message") pushGuarded({ pathname: "/new-message", params: { serverId } });
+          else if (actionId === "browse-channels") pushGuarded({ pathname: "/browse-channels", params: { serverId } });
           else if (actionId === "workspace-search")
-            router.push({ pathname: "/workspace-search", params: { serverId } });
+            pushGuarded({ pathname: "/workspace-search", params: { serverId } });
           else if (actionId === "mark-all-read") void handleMarkSpaceAllRead();
           else if (actionId === "new-section")
-            router.push({ pathname: "/section-form", params: { serverId, mode: "workspace" } });
+            pushGuarded({ pathname: "/section-form", params: { serverId, mode: "workspace" } });
         }}
       />
 
@@ -1547,7 +1548,7 @@ export function WorkspaceChatTabScreen() {
               accessibilityLabel={t("workspace.app.switcher.jump")}
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/jump-to", params: { serverId } });
+                pushGuarded({ pathname: "/jump-to", params: { serverId } });
               }}
               className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -1564,7 +1565,7 @@ export function WorkspaceChatTabScreen() {
                 accessibilityLabel={t("workspace.app.menu.browseChannels")}
                 onPress={() => {
                   void haptics.impact("soft");
-                  router.push({ pathname: "/browse-channels", params: { serverId } });
+                  pushGuarded({ pathname: "/browse-channels", params: { serverId } });
                 }}
                 className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
                 style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -1581,7 +1582,7 @@ export function WorkspaceChatTabScreen() {
               accessibilityLabel={t("workspace.sidebar.newMessage")}
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/new-message", params: { serverId } });
+                pushGuarded({ pathname: "/new-message", params: { serverId } });
               }}
               className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -1598,12 +1599,12 @@ export function WorkspaceChatTabScreen() {
       <HomeSearchList search={search} barHeight={0}>
         {!listReady ? null : !hasAnyConversations && online ? (
           <View className="flex-1 items-center justify-center px-6">
-            <EmptyAgentsScene onAddAgent={() => router.push("/add-agent")} />
+            <EmptyAgentsScene onAddAgent={() => pushGuarded("/add-agent")} />
             {channelsState.supported ? (
               <Button
                 variant="secondary"
                 className="mt-3"
-                onPress={() => router.push({ pathname: "/add-channel", params: { serverId } })}
+                onPress={() => pushGuarded({ pathname: "/add-channel", params: { serverId } })}
               >
                 <Button.Label>{t("workspace.app.menu.createChannel")}</Button.Label>
               </Button>

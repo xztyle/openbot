@@ -14,6 +14,8 @@ type ReadPage = (cursor?: string) => Promise<ConversationPage>;
 const KEPT_MESSAGES = 50;
 /** Maximum number of closed (non-observed) conversations kept warm in memory. */
 const MAX_CLOSED_CONVERSATIONS = 20;
+/** Minimum interval between streaming delta flushes (~16fps) to avoid saturating the JS thread. */
+const DELTA_FLUSH_INTERVAL_MS = 60;
 
 /** In-memory chat windows. Only subscribers to a changed agent are notified. */
 export class MobileConversationStore {
@@ -22,6 +24,8 @@ export class MobileConversationStore {
   #indices = new Map<string, Map<string, number>>();
   #deltas = new Map<string, Delta[]>();
   #cancelFrame: (() => void) | null = null;
+  #throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  #lastFlushAt = 0;
   #olderLoads = new Map<string, symbol>();
   #loads = new Map<string, { promise: Promise<ConversationPage>; dirty: boolean; attach: boolean }>();
   /** The first message and the cursor of the last latest page, where a closed chat can be cut. */
@@ -31,7 +35,10 @@ export class MobileConversationStore {
   /** LRU order of non-observed conversations currently cached in `#entries` (oldest first). */
   #closedOrder = new Set<string>();
 
-  constructor(private schedule: (flush: () => void) => () => void) {}
+  constructor(
+    private schedule: (flush: () => void) => () => void,
+    private deltaFlushIntervalMs = DELTA_FLUSH_INTERVAL_MS,
+  ) {}
 
   get(agentId: string) {
     return this.#entries.get(agentId);
@@ -149,6 +156,10 @@ export class MobileConversationStore {
   }
 
   dispose() {
+    if (this.#throttleTimer !== null) {
+      clearTimeout(this.#throttleTimer);
+      this.#throttleTimer = null;
+    }
     this.#cancelFrame?.();
     this.#cancelFrame = null;
     this.#deltas.clear();
@@ -361,14 +372,31 @@ export class MobileConversationStore {
     const pending = this.#deltas.get(delta.agentId) ?? [];
     pending.push(delta);
     this.#deltas.set(delta.agentId, pending);
-    this.#cancelFrame ??= this.schedule(() => this.flush());
+    if (this.#cancelFrame || this.#throttleTimer !== null) return;
+    const elapsed = Date.now() - this.#lastFlushAt;
+    if (this.deltaFlushIntervalMs <= 0 || elapsed >= this.deltaFlushIntervalMs) {
+      this.#cancelFrame = this.schedule(() => this.flush());
+      return;
+    }
+    const remaining = this.deltaFlushIntervalMs - elapsed;
+    this.#throttleTimer = setTimeout(() => {
+      this.#throttleTimer = null;
+      if (this.#deltas.size === 0 || this.#cancelFrame) return;
+      this.#cancelFrame = this.schedule(() => this.flush());
+    }, remaining);
   }
 
   flush() {
+    if (this.#throttleTimer !== null) {
+      clearTimeout(this.#throttleTimer);
+      this.#throttleTimer = null;
+    }
     this.#cancelFrame?.();
     this.#cancelFrame = null;
     const pending = this.#deltas;
+    if (pending.size === 0) return;
     this.#deltas = new Map();
+    this.#lastFlushAt = Date.now();
     for (const [agentId, deltas] of pending) {
       const current = this.get(agentId);
       const indices = this.#indices.get(agentId);

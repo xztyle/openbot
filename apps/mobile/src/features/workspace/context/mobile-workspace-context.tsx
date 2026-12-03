@@ -1,6 +1,7 @@
 import {
   type AgentEvent,
   CHANNEL_CHATS_CAPABILITY,
+  type ChannelSummary,
   type ConversationPage,
   type CreateAgentInput,
   canAdministerServer,
@@ -11,6 +12,7 @@ import {
   type SidebarLayoutSnapshot,
   type TeamRealtimeEvent,
   type UpdateAgentInput,
+  type WorkspaceSpaces,
 } from "@openbot/contracts/ipc";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { AGENT_ACCESS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-access-v1";
@@ -195,7 +197,7 @@ import type {
 } from "@/features/workspace/model/workspace-types";
 import * as LockedKeychain from "@/shared/lib/locked-keychain";
 import { isAndroid } from "@/shared/lib/platform";
-import { currentText } from "@/shared/lib/text";
+import { currentLocale, currentText } from "@/shared/lib/text";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
 
 export {
@@ -253,6 +255,53 @@ function decodeHostMemberId(value: unknown): string | null {
 
 function sameCapabilities(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((capability) => b.includes(capability));
+}
+
+function agentProjectionContextKey(): string {
+  return `${new Date().toDateString()}|${currentLocale()}`;
+}
+
+interface SavedCopySignature {
+  serverId: string;
+  name: string;
+  logoKey: string | null;
+  publicKey: string;
+  membershipId: string;
+  role: MobileServer["role"];
+  memberLimit: number | undefined;
+  hosted: boolean | undefined;
+  capabilities: readonly string[] | undefined;
+  agents: RemoteAgent[];
+  hiddenAgentIds: string[] | null;
+  sidebarLayout: SidebarLayoutSnapshot | null;
+  channels: readonly ChannelSummary[] | null;
+  spaces: WorkspaceSpaces | null;
+  memberId: string | null;
+  pagesSignature: string;
+  channelPagesSignature: string;
+}
+
+function sameSavedCopySignature(left: SavedCopySignature | null, right: SavedCopySignature): boolean {
+  return (
+    left !== null &&
+    left.serverId === right.serverId &&
+    left.name === right.name &&
+    left.logoKey === right.logoKey &&
+    left.publicKey === right.publicKey &&
+    left.membershipId === right.membershipId &&
+    left.role === right.role &&
+    left.memberLimit === right.memberLimit &&
+    left.hosted === right.hosted &&
+    left.capabilities === right.capabilities &&
+    left.agents === right.agents &&
+    left.hiddenAgentIds === right.hiddenAgentIds &&
+    left.sidebarLayout === right.sidebarLayout &&
+    left.channels === right.channels &&
+    left.spaces === right.spaces &&
+    left.memberId === right.memberId &&
+    left.pagesSignature === right.pagesSignature &&
+    left.channelPagesSignature === right.channelPagesSignature
+  );
 }
 
 /** The record without `keys`, or the same record when it has none of them. */
@@ -390,6 +439,22 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const serverSummaries = useRef(
     new Map<string, RemoteAgent[]>(initialCopy ? [[initialCopy.serverId, initialCopy.copy.agents]] : []),
   );
+  /** Date+locale key when each server's `MobileAgent` labels were last projected. */
+  const serverProjectionContexts = useRef(
+    new Map<string, string>(initialCopy ? [[initialCopy.serverId, agentProjectionContextKey()]] : []),
+  );
+  const copySaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copySaveFrame = useRef<number | null>(null);
+  const lastSavedCopyRef = useRef<SavedCopySignature | null>(null);
+  const cancelScheduledCopySave = useCallback(() => {
+    clearTimeout(copySaveTimer.current);
+    copySaveTimer.current = undefined;
+    if (copySaveFrame.current !== null) {
+      cancelAnimationFrame(copySaveFrame.current);
+      copySaveFrame.current = null;
+    }
+  }, []);
+  useEffect(() => cancelScheduledCopySave, [cancelScheduledCopySave]);
   /** The reader's member id on each host (`GET /v1/me`), kept in the local copy for channel rows. */
   const serverMemberIds = useRef(
     new Map<string, string>(initialCopy?.server.memberId ? [[initialCopy.serverId, initialCopy.server.memberId]] : []),
@@ -530,6 +595,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     (serverIds: ReadonlySet<string>) => {
       if (!serverIds.size) return;
       // The copy is of one server. Without a check of which, it goes with any server that goes.
+      cancelScheduledCopySave();
+      lastSavedCopyRef.current = null;
       clearMobileWorkspaceCopy(copyAccount);
       const copied = copyServerIdRef.current;
       if (copied !== null && serverIds.has(copied)) {
@@ -540,6 +607,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const removedAgentIds = new Set<string>();
       for (const serverId of serverIds) {
         serverSummaries.current.delete(serverId);
+        serverProjectionContexts.current.delete(serverId);
         serverMemberIds.current.delete(serverId);
         removedServers.current.add(serverId);
         deleteServerAvatars(serverId);
@@ -613,7 +681,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       liveState.update("workspaceReadRevision", (current) => withoutKeys(current, serverIds));
       liveState.update("workspaceSavedRevision", (current) => withoutKeys(current, serverIds));
     },
-    [connectionWaits, readRefresh, queryClient, queryScope, conversationStore, liveState, copyAccount],
+    [
+      cancelScheduledCopySave,
+      connectionWaits,
+      readRefresh,
+      queryClient,
+      queryScope,
+      conversationStore,
+      liveState,
+      copyAccount,
+    ],
   );
 
   const installHosts = useCallback(
@@ -909,14 +986,39 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const knownIds = serverAgentIds.current.get(serverId) ?? new Set<string>();
       for (const agent of summaries) knownIds.add(agent.id);
       serverAgentIds.current.set(serverId, knownIds);
-      serverSummaries.current.set(serverId, summaries);
+      const previousSummaries = serverSummaries.current.get(serverId);
+      const previousRawById = previousSummaries
+        ? new Map(previousSummaries.map((agent) => [agent.id, agent]))
+        : undefined;
+      const projectionContext = agentProjectionContextKey();
+      const sameProjectionContext = serverProjectionContexts.current.get(serverId) === projectionContext;
+      serverProjectionContexts.current.set(serverId, projectionContext);
+      const stableSummaries = previousRawById
+        ? summaries.map((agent) => {
+            const previousRaw = previousRawById.get(agent.id);
+            return previousRaw ? replaceEqualDeep(previousRaw, agent) : agent;
+          })
+        : summaries;
+      const nextSummaries =
+        previousSummaries &&
+        stableSummaries.length === previousSummaries.length &&
+        stableSummaries.every((agent, index) => agent === previousSummaries[index])
+          ? previousSummaries
+          : stableSummaries;
+      serverSummaries.current.set(serverId, nextSummaries);
       setAgents((current) => {
         const previous = new Map(
           current.filter((agent) => agent.serverId === serverId).map((agent) => [agent.id, agent]),
         );
         const next = [
           ...current.filter((agent) => agent.serverId !== serverId),
-          ...summaries.map((agent) => replaceEqualDeep(previous.get(agent.id), projectAgent(serverId, agent))),
+          ...nextSummaries.map((agent) => {
+            const previousProjected = previous.get(agent.id);
+            if (sameProjectionContext && previousProjected && previousRawById?.get(agent.id) === agent) {
+              return previousProjected;
+            }
+            return replaceEqualDeep(previousProjected, projectAgent(serverId, agent));
+          }),
         ];
         return next.length === current.length && next.every((agent, index) => agent === current[index])
           ? current
@@ -1017,24 +1119,63 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     if (!server || !summaries || server.state !== "online" || copyServerIdRef.current === server.id) return;
     if (sortByPreference(serversRef.current)[0]?.id !== server.id) return;
     const agentIds = new Set(summaries.map((agent) => agent.id));
-    const pages: ConversationPage[] = [];
+    const keptConversations: { agentId: string; entry: NonNullable<ReturnType<typeof conversationStore.get>> }[] = [];
+    const pageSignatureParts: string[] = [];
     for (const agentId of conversationStore.keptIds()) {
-      if (pages.length >= COPY_CHATS) break;
+      if (keptConversations.length >= COPY_CHATS) break;
       const entry = conversationStore.get(agentId);
       if (!entry || entry.detached || !agentIds.has(agentId)) continue;
-      pages.push({
-        agentId,
-        threadId: entry.threadId,
-        activeTurnId: null,
-        revision: entry.revision,
-        messages: entry.messages.slice(-COPY_CHAT_MESSAGES),
-        references: entry.references,
-        pageInfo: { hasOlder: false, olderCursor: null },
-      });
+      keptConversations.push({ agentId, entry });
+      const lastMessage = entry.messages.at(-1);
+      pageSignatureParts.push(
+        `${agentId}:${entry.threadId ?? ""}:${entry.revision}:${entry.messages.length}:${lastMessage?.id ?? ""}:${lastMessage?.text.length ?? 0}`,
+      );
     }
     const channels = channelStore.get(server.id);
     const channelPages = channelStore.keptPages(server.id, COPY_CHATS, COPY_CHAT_MESSAGES);
+    const channelPagesSignature = channelPages
+      .map((page) => {
+        const lastMessage = page.messages.at(-1);
+        return `${page.channel.id}:${page.channel.revision}:${page.throughSequence}:${page.messages.length}:${lastMessage?.id ?? ""}`;
+      })
+      .join("\n");
     const spaces = spacesStore.get(server.id);
+    const capabilities = serverCapabilities.current.get(server.id);
+    const hiddenAgentIds = hostHiddenRef.current[server.id] ?? null;
+    const sidebarLayout = sidebarByServerRef.current[server.id]?.layout ?? null;
+    const listedChannels = channels.listed ? channels.channels : null;
+    const availableSpaces = spaces.available ? spaces.data : null;
+    const memberId = serverMemberIds.current.get(server.id) ?? server.memberId ?? (server.membershipId || null);
+    const signature: SavedCopySignature = {
+      serverId: server.id,
+      name: server.name,
+      logoKey: server.logoKey,
+      publicKey: server.publicKey,
+      membershipId: server.membershipId,
+      role: server.role,
+      memberLimit: server.memberLimit,
+      hosted: server.hosted,
+      capabilities,
+      agents: summaries,
+      hiddenAgentIds,
+      sidebarLayout,
+      channels: listedChannels,
+      spaces: availableSpaces,
+      memberId,
+      pagesSignature: pageSignatureParts.join("\n"),
+      channelPagesSignature,
+    };
+    if (sameSavedCopySignature(lastSavedCopyRef.current, signature)) return;
+    lastSavedCopyRef.current = signature;
+    const pages: ConversationPage[] = keptConversations.map(({ agentId, entry }) => ({
+      agentId,
+      threadId: entry.threadId,
+      activeTurnId: null,
+      revision: entry.revision,
+      messages: entry.messages.slice(-COPY_CHAT_MESSAGES),
+      references: entry.references,
+      pageInfo: { hasOlder: false, olderCursor: null },
+    }));
     writeMobileWorkspaceCopy(copyAccount, {
       host: {
         hostId: server.id,
@@ -1046,19 +1187,17 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         ...(server.memberLimit === undefined ? {} : { memberLimit: server.memberLimit }),
         ...(server.hosted === undefined ? {} : { hosted: server.hosted }),
       },
-      capabilities: [...(serverCapabilities.current.get(server.id) ?? [])],
+      capabilities: [...(capabilities ?? [])],
       agents: summaries,
-      hiddenAgentIds: hostHiddenRef.current[server.id] ?? null,
-      sidebarLayout: sidebarByServerRef.current[server.id]?.layout ?? null,
-      channels: channels.listed ? channels.channels : [],
-      spaces: spaces.available ? spaces.data : null,
-      memberId: serverMemberIds.current.get(server.id) ?? server.memberId ?? (server.membershipId || null),
+      hiddenAgentIds,
+      sidebarLayout,
+      channels: listedChannels ? [...listedChannels] : [],
+      spaces: availableSpaces,
+      memberId,
       pages,
       channelPages,
     });
   }, [copyAccount, sortByPreference, conversationStore, channelStore, spacesStore]);
-  const copySaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(copySaveTimer.current), []);
 
   const loadServer = useCallback(
     async (serverId: string, publicKey: string, client: RemoteTeamTransportRef, context: ServerLoadContext) => {
@@ -1322,11 +1461,18 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       // The copy of the server that a start opens is kept a short time after its load, so a stop of
       // the app before the next background entry keeps it too.
       if (serverId === activeServerIdRef.current) {
-        clearTimeout(copySaveTimer.current);
-        copySaveTimer.current = setTimeout(saveCopy, COPY_SAVE_DELAY_MS);
+        cancelScheduledCopySave();
+        copySaveTimer.current = setTimeout(() => {
+          copySaveTimer.current = undefined;
+          copySaveFrame.current = requestAnimationFrame(() => {
+            copySaveFrame.current = null;
+            saveCopy();
+          });
+        }, COPY_SAVE_DELAY_MS);
       }
     },
     [
+      cancelScheduledCopySave,
       saveCopy,
       replaceServerAgents,
       applyHostHidden,
@@ -1359,6 +1505,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           return;
         }
         supportLog.add("warn", "app", "The saved server key does not match the copy; the copy is removed");
+        cancelScheduledCopySave();
+        lastSavedCopyRef.current = null;
         clearMobileWorkspaceCopy(copyAccount);
         // The server list has the server with the key of the account service; only the copy goes.
         if (directoryAnswered.current) return;
@@ -1368,7 +1516,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       },
       () => undefined,
     );
-  }, [copyAccount, dropServerState, hostKeys, initialCopy]);
+  }, [cancelScheduledCopySave, copyAccount, dropServerState, hostKeys, initialCopy]);
 
   const registerConnection = useCallback((hostId: string, handle: ServerConnectionHandle | null) => {
     if (handle) connections.current.set(hostId, handle);
@@ -1524,10 +1672,11 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     if (!foreground) {
       wasBackgrounded.current = true;
       setLiveServerIds((current) => (current.size === 0 ? current : EMPTY_LIVE_SERVER_IDS));
+      conversationStore.flush();
+      cancelScheduledCopySave();
       saveCopy();
       loadGeneration.current += 1;
       conversationStore.cancelRequests();
-      conversationStore.flush();
       // The peer refuses requests in the background too. The next return starts a new quiet time.
       connectionWaits.dropAll(new Error(sourceText("error.remote.appInBackground")));
     } else if (wasBackgrounded.current) {
@@ -1535,7 +1684,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       markConnectCycle("foreground");
     }
     directoryRefresh.setActive(foreground);
-  }, [foreground, directoryRefresh, conversationStore, connectionWaits, saveCopy]);
+  }, [foreground, directoryRefresh, conversationStore, connectionWaits, cancelScheduledCopySave, saveCopy]);
 
   // On a return to the app the selected server connects first; the others follow when it is online,
   // or after a short wait. The phone then sets up the connection the user waits for alone, and the
@@ -1821,6 +1970,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
             );
           });
       } else if (event.type === "turn-completed") {
+        conversationStore.flush();
         // The host sends the conversation of the ended turn first, so this joins the read that it started.
         if (conversationStore.get(event.agentId) && conversationStore.invalidate(event.agentId))
           void loadConversation(event.agentId, serverId).catch((error: unknown) => {
@@ -2004,6 +2154,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         conversationStore.cancelRequests();
         // The copy is of the server that a start opens. A switch removes it; the next load keeps it again.
         if (id !== activeServerIdRef.current) {
+          cancelScheduledCopySave();
+          lastSavedCopyRef.current = null;
           clearMobileWorkspaceCopy(copyAccount);
           setCopyServerId(null);
           setCopySavedAt(null);
@@ -2381,6 +2533,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       pinnedAgentIds: currentPinnedAgentIds(),
     }));
   }, [
+    cancelScheduledCopySave,
     copyAccount,
     browser,
     hostRequests,

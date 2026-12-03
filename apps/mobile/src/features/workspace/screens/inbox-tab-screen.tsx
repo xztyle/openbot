@@ -11,7 +11,7 @@ import {
 import { activityGroupKey } from "@openbot/team-client/workspace-channel-model";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { router, useIsFocused, useLocalSearchParams } from "expo-router";
+import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bookmark from "lucide-react-native/icons/bookmark";
@@ -24,7 +24,7 @@ import MessageSquare from "lucide-react-native/icons/message-square";
 import Send from "lucide-react-native/icons/send";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import Trash2 from "lucide-react-native/icons/trash";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -48,6 +48,7 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { openAgentChat, openChannelChat, openChannelThread, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
@@ -114,6 +115,106 @@ interface InboxListEntry {
   onDelete?: () => void;
   deleteLabel?: string;
 }
+
+const InboxEntryRow = memo(function InboxEntryRow({
+  item,
+  muted,
+  accent,
+}: {
+  item: InboxListEntry;
+  muted: string;
+  accent: string;
+}) {
+  return (
+    <View className="flex-row items-center gap-2 px-4 py-3">
+      <Pressable
+        accessibilityRole="button"
+        onPress={item.onPress}
+        className="min-w-0 flex-1 flex-row items-center gap-3"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        {item.agentAvatar ? (
+          <BloubAvatarThumbnail
+            agentId={item.agentAvatar.id}
+            serverId={item.agentAvatar.serverId}
+            seed={item.agentAvatar.seed}
+            hue={item.agentAvatar.hue}
+            size={38}
+          />
+        ) : (
+          <View className="size-10 items-center justify-center rounded-xl bg-control">
+            {item.kind === "saved" ? (
+              <Bookmark size={18} color={muted} strokeWidth={2} />
+            ) : item.kind === "thread" ? (
+              <MessageSquare size={18} color={muted} strokeWidth={2} />
+            ) : item.kind === "draft" ? (
+              <FilePenLine size={18} color={muted} strokeWidth={2} />
+            ) : item.kind === "sent" ? (
+              <Send size={18} color={muted} strokeWidth={2} />
+            ) : (
+              <Hash size={18} color={muted} strokeWidth={2} />
+            )}
+          </View>
+        )}
+        <View className="min-w-0 flex-1 gap-0.5">
+          <View className="flex-row items-center gap-1.5">
+            {item.unread ? <View className="size-2 rounded-full bg-accent" /> : null}
+            <Typography.Paragraph
+              className="min-w-0 flex-1"
+              weight={item.unread ? "semibold" : "medium"}
+              numberOfLines={1}
+              style={typeScale.body}
+            >
+              {item.title}
+            </Typography.Paragraph>
+            {item.badge ? (
+              <View className="rounded-full bg-accent/15 px-2 py-0.5">
+                <Typography.Paragraph weight="semibold" style={{ ...typeScale.caption, color: accent }}>
+                  {item.badge}
+                </Typography.Paragraph>
+              </View>
+            ) : null}
+            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+              {item.timeLabel}
+            </Typography.Paragraph>
+          </View>
+          {item.subtitle ? (
+            <Typography.Paragraph className="text-muted" numberOfLines={1} style={typeScale.small}>
+              {item.subtitle}
+            </Typography.Paragraph>
+          ) : null}
+          <Typography.Paragraph className="text-text-secondary" numberOfLines={2} style={typeScale.preview}>
+            {item.preview}
+          </Typography.Paragraph>
+        </View>
+      </Pressable>
+
+      {item.onDelete ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={item.deleteLabel}
+          hitSlop={8}
+          onPress={item.onDelete}
+          className="size-9 items-center justify-center rounded-full"
+          style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}
+        >
+          <Trash2 size={16} color={muted} strokeWidth={2} />
+        </Pressable>
+      ) : null}
+
+      {item.menuActions && item.menuActions.length > 0 && item.onMenuAction ? (
+        <MenuView
+          actions={item.menuActions}
+          onPressAction={({ nativeEvent }) => item.onMenuAction?.(nativeEvent.event)}
+        >
+          <View className="size-9 items-center justify-center rounded-full">
+            <Ellipsis size={18} color={muted} strokeWidth={2} />
+          </View>
+        </MenuView>
+      ) : null}
+    </View>
+  );
+});
 
 /**
  * Full Inbox tab: unified screen for Activity, Unreads, Threads, Later, Drafts & sent, and DMs
@@ -739,20 +840,9 @@ export function InboxTabScreen() {
             }
             mobileWorkspaceFrecencyStore.record(item.channelId);
             if (item.threadRootId) {
-              router.push({
-                pathname: "/channel-thread/[channelId]",
-                params: {
-                  channelId: item.channelId,
-                  rootId: item.threadRootId,
-                  serverId,
-                  messageId: item.messageId,
-                },
-              });
+              openChannelThread(item.channelId, item.threadRootId, serverId, { messageId: item.messageId });
             } else {
-              router.push({
-                pathname: "/channel/[channelId]",
-                params: { channelId: item.channelId, serverId, messageId: item.messageId },
-              });
+              openChannelChat(item.channelId, serverId, { messageId: item.messageId });
             }
           },
         };
@@ -783,7 +873,7 @@ export function InboxTabScreen() {
             workspace().sidebarStore.reopenDm(serverId, conversationId);
             markAgentDmOpened(serverId, agent.id);
             mobileWorkspaceFrecencyStore.record(conversationId);
-            router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+            openAgentChat(agent.id);
           },
         };
       });
@@ -820,7 +910,7 @@ export function InboxTabScreen() {
               workspace().sidebarStore.reopenDm(serverId, channel.id);
             }
             mobileWorkspaceFrecencyStore.record(channel.id);
-            router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+            openChannelChat(channel.id, serverId);
           },
         };
       });
@@ -857,10 +947,7 @@ export function InboxTabScreen() {
             void haptics.impact("soft");
             markThreadReadOptimistic(thread.channelId, thread.rootId);
             mobileWorkspaceFrecencyStore.record(thread.channelId);
-            router.push({
-              pathname: "/channel-thread/[channelId]",
-              params: { channelId: thread.channelId, rootId: thread.rootId, serverId },
-            });
+            openChannelThread(thread.channelId, thread.rootId, serverId);
           },
         };
       });
@@ -914,10 +1001,7 @@ export function InboxTabScreen() {
               markThreadReadOptimistic(thread.channelId, thread.rootId);
             }
             mobileWorkspaceFrecencyStore.record(thread.channelId);
-            router.push({
-              pathname: "/channel-thread/[channelId]",
-              params: { channelId: thread.channelId, rootId: thread.rootId, serverId },
-            });
+            openChannelThread(thread.channelId, thread.rootId, serverId);
           },
         };
       });
@@ -963,20 +1047,9 @@ export function InboxTabScreen() {
               void haptics.impact("soft");
               mobileWorkspaceFrecencyStore.record(item.channelId);
               if (item.threadRootId) {
-                router.push({
-                  pathname: "/channel-thread/[channelId]",
-                  params: {
-                    channelId: item.channelId,
-                    rootId: item.threadRootId,
-                    serverId,
-                    messageId: item.messageId,
-                  },
-                });
+                openChannelThread(item.channelId, item.threadRootId, serverId, { messageId: item.messageId });
               } else {
-                router.push({
-                  pathname: "/channel/[channelId]",
-                  params: { channelId: item.channelId, serverId, messageId: item.messageId },
-                });
+                openChannelChat(item.channelId, serverId, { messageId: item.messageId });
               }
             },
           };
@@ -1024,20 +1097,17 @@ export function InboxTabScreen() {
                   workspace().sidebarStore.reopenDm(serverId, conversationId);
                   markAgentDmOpened(serverId, draft.targetId);
                   mobileWorkspaceFrecencyStore.record(conversationId);
-                  router.push({ pathname: "/chat/[agentId]", params: { agentId: draft.targetId } });
+                  openAgentChat(draft.targetId);
                 } else if (draft.kind === "thread" && draft.threadRootId) {
                   mobileWorkspaceFrecencyStore.record(draft.targetId);
-                  router.push({
-                    pathname: "/channel-thread/[channelId]",
-                    params: { channelId: draft.targetId, rootId: draft.threadRootId, serverId },
-                  });
+                  openChannelThread(draft.targetId, draft.threadRootId, serverId);
                 } else {
                   const targetChannel = channelsById.get(draft.targetId);
                   if (targetChannel && channelKind(targetChannel) !== "channel") {
                     workspace().sidebarStore.reopenDm(serverId, draft.targetId);
                   }
                   mobileWorkspaceFrecencyStore.record(draft.targetId);
-                  router.push({ pathname: "/channel/[channelId]", params: { channelId: draft.targetId, serverId } });
+                  openChannelChat(draft.targetId, serverId);
                 }
               },
             };
@@ -1059,20 +1129,9 @@ export function InboxTabScreen() {
               void haptics.impact("soft");
               mobileWorkspaceFrecencyStore.record(hit.channelId);
               if (hit.threadRootId) {
-                router.push({
-                  pathname: "/channel-thread/[channelId]",
-                  params: {
-                    channelId: hit.channelId,
-                    rootId: hit.threadRootId,
-                    serverId,
-                    messageId: hit.messageId,
-                  },
-                });
+                openChannelThread(hit.channelId, hit.threadRootId, serverId, { messageId: hit.messageId });
               } else {
-                router.push({
-                  pathname: "/channel/[channelId]",
-                  params: { channelId: hit.channelId, serverId, messageId: hit.messageId },
-                });
+                openChannelChat(hit.channelId, serverId, { messageId: hit.messageId });
               }
             },
           };
@@ -1110,7 +1169,7 @@ export function InboxTabScreen() {
           void haptics.impact("soft");
           workspace().sidebarStore.reopenDm(serverId, channel.id);
           mobileWorkspaceFrecencyStore.record(channel.id);
-          router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+          openChannelChat(channel.id, serverId);
         },
       });
     }
@@ -1136,7 +1195,7 @@ export function InboxTabScreen() {
           workspace().sidebarStore.reopenDm(serverId, conversationId);
           markAgentDmOpened(serverId, agent.id);
           mobileWorkspaceFrecencyStore.record(conversationId);
-          router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+          openAgentChat(agent.id);
         },
       });
     }
@@ -1309,7 +1368,7 @@ export function InboxTabScreen() {
             accessibilityRole="button"
             onPress={() => {
               void haptics.impact("soft");
-              router.push({ pathname: "/new-message", params: { serverId } });
+              pushGuarded({ pathname: "/new-message", params: { serverId } });
             }}
             className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
             style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -1325,6 +1384,11 @@ export function InboxTabScreen() {
 
     return null;
   };
+
+  const renderInboxItem = useCallback(
+    ({ item }: { item: InboxListEntry }) => <InboxEntryRow item={item} muted={muted} accent={accent} />,
+    [accent, muted],
+  );
 
   return (
     <View className="flex-1 bg-background">
@@ -1405,95 +1469,7 @@ export function InboxTabScreen() {
           paddingBottom: insets.bottom + 32,
           ...(entries.length === 0 ? { flexGrow: 1 } : undefined),
         }}
-        renderItem={({ item }) => (
-          <View className="flex-row items-center gap-2 px-4 py-3">
-            <Pressable
-              accessibilityRole="button"
-              onPress={item.onPress}
-              className="min-w-0 flex-1 flex-row items-center gap-3"
-              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-            >
-              {item.agentAvatar ? (
-                <BloubAvatarThumbnail
-                  agentId={item.agentAvatar.id}
-                  serverId={item.agentAvatar.serverId}
-                  seed={item.agentAvatar.seed}
-                  hue={item.agentAvatar.hue}
-                  size={38}
-                />
-              ) : (
-                <View className="size-10 items-center justify-center rounded-xl bg-control">
-                  {item.kind === "saved" ? (
-                    <Bookmark size={18} color={muted} strokeWidth={2} />
-                  ) : item.kind === "thread" ? (
-                    <MessageSquare size={18} color={muted} strokeWidth={2} />
-                  ) : item.kind === "draft" ? (
-                    <FilePenLine size={18} color={muted} strokeWidth={2} />
-                  ) : item.kind === "sent" ? (
-                    <Send size={18} color={muted} strokeWidth={2} />
-                  ) : (
-                    <Hash size={18} color={muted} strokeWidth={2} />
-                  )}
-                </View>
-              )}
-              <View className="min-w-0 flex-1 gap-0.5">
-                <View className="flex-row items-center gap-1.5">
-                  {item.unread ? <View className="size-2 rounded-full bg-accent" /> : null}
-                  <Typography.Paragraph
-                    className="min-w-0 flex-1"
-                    weight={item.unread ? "semibold" : "medium"}
-                    numberOfLines={1}
-                    style={typeScale.body}
-                  >
-                    {item.title}
-                  </Typography.Paragraph>
-                  {item.badge ? (
-                    <View className="rounded-full bg-accent/15 px-2 py-0.5">
-                      <Typography.Paragraph weight="semibold" style={{ ...typeScale.caption, color: accent }}>
-                        {item.badge}
-                      </Typography.Paragraph>
-                    </View>
-                  ) : null}
-                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                    {item.timeLabel}
-                  </Typography.Paragraph>
-                </View>
-                {item.subtitle ? (
-                  <Typography.Paragraph className="text-muted" numberOfLines={1} style={typeScale.small}>
-                    {item.subtitle}
-                  </Typography.Paragraph>
-                ) : null}
-                <Typography.Paragraph className="text-text-secondary" numberOfLines={2} style={typeScale.preview}>
-                  {item.preview}
-                </Typography.Paragraph>
-              </View>
-            </Pressable>
-
-            {item.onDelete ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={item.deleteLabel}
-                hitSlop={8}
-                onPress={item.onDelete}
-                className="size-9 items-center justify-center rounded-full"
-                style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}
-              >
-                <Trash2 size={16} color={muted} strokeWidth={2} />
-              </Pressable>
-            ) : null}
-
-            {item.menuActions && item.menuActions.length > 0 && item.onMenuAction ? (
-              <MenuView
-                actions={item.menuActions}
-                onPressAction={({ nativeEvent }) => item.onMenuAction?.(nativeEvent.event)}
-              >
-                <View className="size-9 items-center justify-center rounded-full">
-                  <Ellipsis size={18} color={muted} strokeWidth={2} />
-                </View>
-              </MenuView>
-            ) : null}
-          </View>
-        )}
+        renderItem={renderInboxItem}
         ListEmptyComponent={
           <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
             <View className="size-16 items-center justify-center rounded-3xl bg-control">
@@ -1522,7 +1498,7 @@ export function InboxTabScreen() {
                       variant="secondary"
                       onPress={() => {
                         void haptics.impact("soft");
-                        router.push({ pathname: "/new-message", params: { serverId } });
+                        pushGuarded({ pathname: "/new-message", params: { serverId } });
                       }}
                     >
                       <Button.Label>{t("workspace.sidebar.newMessage")}</Button.Label>

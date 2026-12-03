@@ -288,6 +288,18 @@ export function BloubStage({
   }, [request]);
 
   const dismissFade = !shape && shown;
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    if (!dismissFade) {
+      setDismissed(false);
+      return;
+    }
+    const delay = reduced ? 0 : SPLASH_DISMISS_FADE_MS + 32;
+    const timer = setTimeout(() => setDismissed(true), delay);
+    return () => clearTimeout(timer);
+  }, [dismissFade, reduced]);
+
+  const stageMounted = Boolean(request) || !shown || !dismissed;
   const isHeader = shape?.kind === "header";
   const isClear = shape?.kind === "clear";
   const isCover = !shape ? !shown : shape.kind === "cover";
@@ -386,52 +398,54 @@ export function BloubStage({
       }}
     >
       {statusStyle ? <StatusBar style={statusStyle} /> : null}
-      <View
-        pointerEvents={shape?.kind === "cover" ? "auto" : "none"}
-        accessibilityElementsHidden={!isCover}
-        importantForAccessibility={isCover ? "auto" : "no-hide-descendants"}
-        style={StyleSheet.absoluteFill}
-      >
-        <Animated.View style={[styles.surface, { height: span }, surfaceStyle]}>
-          <View
-            style={[
-              styles.surfaceClip,
-              {
-                backgroundColor: isHeader ? headerColor : canvasColor,
-                borderBottomWidth: isHeader ? StyleSheet.hairlineWidth : 0,
-                borderBottomColor: borderColor,
-              },
-            ]}
-          />
-        </Animated.View>
+      {stageMounted ? (
+        <View
+          pointerEvents={shape?.kind === "cover" ? "auto" : "none"}
+          accessibilityElementsHidden={!isCover}
+          importantForAccessibility={isCover ? "auto" : "no-hide-descendants"}
+          style={StyleSheet.absoluteFill}
+        >
+          <Animated.View style={[styles.surface, { height: span }, surfaceStyle]}>
+            <View
+              style={[
+                styles.surfaceClip,
+                {
+                  backgroundColor: isHeader ? headerColor : canvasColor,
+                  borderBottomWidth: isHeader ? StyleSheet.hairlineWidth : 0,
+                  borderBottomColor: borderColor,
+                },
+              ]}
+            />
+          </Animated.View>
 
-        <Animated.View pointerEvents="none" style={[styles.crewAnchor, crewContainerStyle]}>
-          <View style={styles.crewCentered}>
-            <AppLogo size={CREW_LOGO_SIZE} />
-            <View className="mt-5 flex-row items-center justify-center gap-4" accessibilityElementsHidden>
-              {ATELIER_CREW.map((member, index) => (
-                <CrewMember
-                  key={member.id}
-                  id={member.id}
-                  name={member.name}
-                  index={index}
-                  state={faceState}
-                  bobbing={bobbing}
+          <Animated.View pointerEvents="none" style={[styles.crewAnchor, crewContainerStyle]}>
+            <View style={styles.crewCentered}>
+              <AppLogo size={CREW_LOGO_SIZE} />
+              <View className="mt-5 flex-row items-center justify-center gap-4" accessibilityElementsHidden>
+                {ATELIER_CREW.map((member, index) => (
+                  <CrewMember
+                    key={member.id}
+                    id={member.id}
+                    name={member.name}
+                    index={index}
+                    state={faceState}
+                    bobbing={bobbing}
+                  />
+                ))}
+              </View>
+              {request ? (
+                <StageCaption
+                  request={request}
+                  textColor={textColor}
+                  mutedColor={mutedColor}
+                  reduced={reduced}
+                  lineKey={currentLine}
                 />
-              ))}
+              ) : null}
             </View>
-            {request ? (
-              <StageCaption
-                request={request}
-                textColor={textColor}
-                mutedColor={mutedColor}
-                reduced={reduced}
-                lineKey={currentLine}
-              />
-            ) : null}
-          </View>
-        </Animated.View>
-      </View>
+          </Animated.View>
+        </View>
+      ) : null}
 
       {showScanner ? (
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.scannerCenter]}>

@@ -11,6 +11,7 @@ import {
   ownerAwayQuietNow,
   ownerAwayWelcomeParts,
 } from "@openbot/team-client/owner-away";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file";
 import { supportLog } from "@/features/support/model/support-log";
@@ -31,6 +32,8 @@ interface SharedOwnerAwayEntry {
   providers: Map<symbol, OwnerAwayCalls>;
   pollers: Set<symbol>;
   timer: ReturnType<typeof setInterval> | null;
+  snapshot: OwnerAwaySnapshot;
+  snapshotListeners: Set<() => void>;
   welcome: NonNullable<OwnerAwayState["welcome"]> | null;
   welcomeListeners: Set<() => void>;
 }
@@ -51,22 +54,34 @@ function getEntry(serverId: string): SharedOwnerAwayEntry {
   if (existing) return existing;
 
   const welcomeListeners = new Set<() => void>();
+  const snapshotListeners = new Set<() => void>();
   const providers = new Map<symbol, OwnerAwayCalls>();
+  const controller = createOwnerAwayController({
+    calls: () => providers.values().next().value,
+    onWelcome: (welcome) => {
+      if (welcome.held === 0 && welcome.suppressed === 0) return;
+      entry.welcome = welcome;
+      for (const listener of entry.welcomeListeners) listener();
+    },
+  });
   const entry: SharedOwnerAwayEntry = {
     providers,
     pollers: new Set<symbol>(),
     timer: null,
+    snapshot: controller.snapshot(),
+    snapshotListeners,
     welcome: null,
     welcomeListeners,
-    controller: createOwnerAwayController({
-      calls: () => providers.values().next().value,
-      onWelcome: (welcome) => {
-        if (welcome.held === 0 && welcome.suppressed === 0) return;
-        entry.welcome = welcome;
-        for (const listener of entry.welcomeListeners) listener();
-      },
-    }),
+    controller,
   };
+  // Deduplicate structurally equal polled snapshots so 60s polls do not re-render consumers when unchanged.
+  controller.subscribe(() => {
+    const raw = controller.snapshot();
+    const next = replaceEqualDeep(entry.snapshot, raw);
+    if (next === entry.snapshot) return;
+    entry.snapshot = next;
+    for (const listener of entry.snapshotListeners) listener();
+  });
   entriesByServer.set(serverId, entry);
   return entry;
 }
@@ -182,8 +197,22 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
     };
   }, [calls, entry, token]);
 
-  const selectSnapshot = useCallback((): OwnerAwaySnapshot => entry.controller.snapshot(), [entry]);
-  const snapshot = useSyncExternalStore(entry.controller.subscribe, selectSnapshot);
+  const subscribeSnapshot = useCallback(
+    (listener: () => void) => {
+      entry.snapshotListeners.add(listener);
+      return () => {
+        entry.snapshotListeners.delete(listener);
+      };
+    },
+    [entry],
+  );
+  const selectSnapshot = useCallback((): OwnerAwaySnapshot => {
+    const raw = entry.controller.snapshot();
+    const next = replaceEqualDeep(entry.snapshot, raw);
+    if (next !== entry.snapshot) entry.snapshot = next;
+    return entry.snapshot;
+  }, [entry]);
+  const snapshot = useSyncExternalStore(subscribeSnapshot, selectSnapshot);
 
   const subscribeWelcome = useCallback(
     (listener: () => void) => {

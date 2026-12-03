@@ -11,7 +11,6 @@ import type { MobileTranslate } from "@openbot/i18n/mobile";
 import { hostFileCalls } from "@openbot/team-client/host-feature-clients";
 import { parseWorkspaceDeepLink, type WorkspaceLocationTarget } from "@openbot/team-client/workspace-location";
 import * as Linking from "expo-linking";
-import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Blocks from "lucide-react-native/icons/blocks";
@@ -46,7 +45,7 @@ import {
 import { applyWorkspaceTargetContext, navigateToWorkspaceTarget } from "@/features/links/model/incoming-links";
 import { useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
-import { graphemes } from "@/shared/lib/graphemes";
+import { openAgentChat, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useMotionPreference } from "@/shared/lib/motion";
 import { currentText, useText } from "@/shared/lib/text";
@@ -111,6 +110,7 @@ interface TextPresentation {
   style: TextStyle;
   offsetStyle: TextStyle;
   codeColor: ColorValue;
+  codeBackground: ColorValue;
   animateTail: boolean;
   /** The reply still streams, so a preview card shows code until its block is complete. */
   streaming: boolean;
@@ -145,7 +145,7 @@ function tokensNeedInlineOffset(tokens: readonly Token[], agents: readonly Mobil
     ) {
       return true;
     }
-    if (token.type === "codespan" && Platform.OS === "android") return true;
+    if (tokenIs(token, "codespan") && Platform.OS === "android" && isFileReference(token.text.trim())) return true;
     if (tokenIs(token, "text")) {
       if (token.tokens) {
         if (tokensNeedInlineOffset(token.tokens, agents)) return true;
@@ -300,44 +300,24 @@ function FileBadge({ name, color, soft }: { name: string; color: string; soft: s
   );
 }
 
-// A view cannot break across lines, so code is a row of one-line chips that touch. A line can break
-// after a space or a separator, and a long run without one breaks after this many characters.
-const CODE_PIECE_MAX_LENGTH = 12;
-
-function codePieces(text: string): string[] {
-  return (text.match(/[^\s\-/._]*(?:[\s\-/._]+|$)/gu) ?? []).flatMap((piece) => {
-    const characters = graphemes(piece);
-    if (!characters.length) return [];
-    const chunks: string[] = [];
-    for (let index = 0; index < characters.length; index += CODE_PIECE_MAX_LENGTH) {
-      chunks.push(characters.slice(index, index + CODE_PIECE_MAX_LENGTH).join(""));
-    }
-    return chunks;
-  });
-}
+const CODE_FONT = Platform.OS === "ios" ? "Menlo" : "monospace";
 
 function CodeSpan({ text, presentation }: { text: string; presentation: TextPresentation }) {
   if (isFileReference(text.trim())) return <FileReference text={text} presentation={presentation} />;
-  const pieces = codePieces(text);
-  const chipStyle = inlineChipStyle(presentation);
-  return sourceEntries(pieces, (piece) => piece).map(({ value: piece, offset }, index) => (
-    // Only the ends of the span are rounded, so touching pieces read as one chip.
-    <View
-      key={offset}
-      collapsable={false}
-      className={`max-w-full self-start bg-control ${index === 0 ? "rounded-l-xl pl-1" : ""} ${index === pieces.length - 1 ? "rounded-r-xl pr-1" : ""} ${presentation.type === "body-sm" ? "py-px" : "py-0.5"}`}
-      style={chipStyle}
+  const small = presentation.type === "body-sm";
+  return (
+    <Text
+      style={{
+        ...presentation.style,
+        color: presentation.codeColor,
+        backgroundColor: presentation.codeBackground,
+        fontFamily: CODE_FONT,
+        fontSize: small ? 12 : 14,
+      }}
     >
-      <Typography.Code
-        selectable={presentation.selectable}
-        numberOfLines={1}
-        className={presentation.type === "body-sm" ? "bg-transparent p-0 text-xs leading-4" : "bg-transparent p-0"}
-        style={{ ...presentation.style, color: presentation.codeColor }}
-      >
-        {piece}
-      </Typography.Code>
-    </View>
-  ));
+      {`${NO_BREAK_SPACE}${text}${NO_BREAK_SPACE}`}
+    </Text>
+  );
 }
 
 /**
@@ -372,7 +352,7 @@ function AgentMention({ agent, presentation }: { agent: MobileAgent; presentatio
       accessibilityLabel={presentation.t("mobile.chat.exchange.openChat", { name: agent.name })}
       onPress={() => {
         void haptics.selection();
-        router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+        openAgentChat(agent.id);
       }}
       className="max-w-full flex-row items-center gap-1 rounded-full bg-control/30 pr-1.5 pl-1"
       style={({ pressed }) => [chip.style, pressed ? { opacity: 0.65 } : undefined]}
@@ -437,7 +417,7 @@ function TagReferenceMention({
         accessibilityLabel={presentation.t("workspace.sidebar.publicChannel", { name })}
         onPress={() => {
           void haptics.selection();
-          router.push({ pathname: "/channel/[channelId]", params: { channelId, serverId: presentation.serverId } });
+          openChannelChat(channelId, presentation.serverId);
         }}
         className="max-w-full flex-row items-center rounded-full bg-control/30 px-1.5"
         style={({ pressed }) => [chip.style, pressed ? { opacity: 0.65 } : undefined]}
@@ -725,10 +705,30 @@ function selectableInline(tokens: Token[], presentation: TextPresentation, segme
     } else if (tokenIs(token, "escape")) {
       text(token.text);
     } else if (tokenIs(token, "codespan")) {
-      // `CodeSpan` draws one chip per piece, and each chip is one inline view.
-      const pieces = isFileReference(token.text.trim()) ? [token.text.trim()] : codePieces(token.text);
-      for (const piece of pieces) segments.push({ length: 1, text: piece });
-      nodes.push(<CodeSpan key={offset} text={token.text} presentation={presentation} />);
+      if (isFileReference(token.text.trim())) {
+        inlineView(<FileReference key={offset} text={token.text} presentation={presentation} />, token.text.trim());
+      } else {
+        const small = presentation.type === "body-sm";
+        segments.push(
+          { length: 1, text: "" },
+          { length: token.text.length, text: token.text },
+          { length: 1, text: "" },
+        );
+        nodes.push(
+          <UITextView
+            key={offset}
+            style={{
+              ...presentation.style,
+              color: presentation.codeColor,
+              backgroundColor: presentation.codeBackground,
+              fontFamily: CODE_FONT,
+              fontSize: small ? 12 : 14,
+            }}
+          >
+            {`${NO_BREAK_SPACE}${token.text}${NO_BREAK_SPACE}`}
+          </UITextView>,
+        );
+      }
     } else if (tokenIs(token, "strong") || tokenIs(token, "em") || tokenIs(token, "del")) {
       const style: TextStyle = {
         ...presentation.style,
@@ -792,7 +792,7 @@ function selectableInline(tokens: Token[], presentation: TextPresentation, segme
  * A paragraph or a heading as a native iOS text view: a touch and hold selects the word under the
  * finger, the handles change the range, and the formatting stays as it is drawn.
  */
-function SelectableParagraph({
+const SelectableParagraph = memo(function SelectableParagraph({
   tokens,
   presentation,
   style,
@@ -827,7 +827,7 @@ function SelectableParagraph({
       {children}
     </UITextView>
   );
-}
+});
 
 function MarkdownTable({ token, presentation }: { token: Tokens.Table; presentation: TextPresentation }) {
   const swipeGesture = useChatMessageSwipeGesture();
@@ -962,41 +962,45 @@ const MarkdownBlock = memo(function MarkdownBlock({
     );
   }
   if (tokenIs(token, "blockMath") || (tokenIs(token, "code") && token.lang?.trim().toLowerCase() === "math")) {
-    return (
-      <StreamingBlock enabled={presentation.animateTail}>
-        <ChatMath
-          tex={token.text}
-          display
-          block
-          textSize={textSize(presentation)}
-          color={presentation.style.color}
-          fallback={
-            <ChatCodeBlock
-              selectable={presentation.selectable}
-              text={token.text}
-              language="latex"
-              finished={presentation.finished}
-            />
-          }
-        />
-      </StreamingBlock>
+    const content = (
+      <ChatMath
+        tex={token.text}
+        display
+        block
+        textSize={textSize(presentation)}
+        color={presentation.style.color}
+        fallback={
+          <ChatCodeBlock
+            selectable={presentation.selectable}
+            text={token.text}
+            language="latex"
+            finished={presentation.finished}
+          />
+        }
+      />
+    );
+    return presentation.finished ? (
+      content
+    ) : (
+      <StreamingBlock enabled={presentation.animateTail}>{content}</StreamingBlock>
     );
   }
   if (tokenIs(token, "code")) {
     const preview = chatPreviewKind(token.lang);
-    return (
-      <StreamingBlock enabled={presentation.animateTail}>
-        {preview ? (
-          <ChatCodePreview kind={preview} text={token.text} language={token.lang} streaming={presentation.streaming} />
-        ) : (
-          <ChatCodeBlock
-            selectable={presentation.selectable}
-            text={token.text}
-            language={token.lang}
-            finished={presentation.finished}
-          />
-        )}
-      </StreamingBlock>
+    const content = preview ? (
+      <ChatCodePreview kind={preview} text={token.text} language={token.lang} streaming={presentation.streaming} />
+    ) : (
+      <ChatCodeBlock
+        selectable={presentation.selectable}
+        text={token.text}
+        language={token.lang}
+        finished={presentation.finished}
+      />
+    );
+    return presentation.finished ? (
+      content
+    ) : (
+      <StreamingBlock enabled={presentation.animateTail}>{content}</StreamingBlock>
     );
   }
   if (tokenIs(token, "blockquote")) {
@@ -1034,6 +1038,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
 });
 
 const NO_AGENTS: readonly MobileAgent[] = [];
+const EMPTY_WORDS: string[] = [];
 
 export const ChatMarkdown = memo(function ChatMarkdown({
   body,
@@ -1077,19 +1082,26 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 }) {
   const textReveal = useMotionPreference("textReveal");
   const { fontScale } = useWindowDimensions();
+  const effectiveAgents = body.includes("@") ? agents : NO_AGENTS;
+  const needsReveal = streaming || Boolean(playback?.enabled);
   const tokens = useMemo(
     () => (finished ? parseFinishedChatMarkdown(body) : parseStreamingChatMarkdown(body)),
     [body, finished],
   );
   const reveal = useMemo(
-    () => (finished ? finishedReplyReveal(tokens) : createReplyReveal(tokens)),
-    [tokens, finished],
+    () =>
+      needsReveal
+        ? finished
+          ? finishedReplyReveal(tokens)
+          : createReplyReveal(tokens)
+        : { words: EMPTY_WORDS, at: () => tokens },
+    [tokens, finished, needsReveal],
   );
-  const { tokens: visibleTokens, flushed } = useReplyPlayback(reveal, playback);
-  const codeColor = useThemeColor("foreground");
+  const { tokens: visibleTokens, flushed } = useReplyPlayback(reveal, needsReveal ? playback : undefined);
+  const [codeColor, codeBackground] = useThemeColor(["foreground", "default"]);
   const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
-  const resolvedServerId = serverId ?? agents[0]?.serverId ?? workspace().activeServer.id;
+  const resolvedServerId = serverId ?? effectiveAgents[0]?.serverId ?? workspace().activeServer.id;
   const openWorkspaceLink = useCallback(
     (target: WorkspaceLocationTarget) => {
       const targetServerId = applyWorkspaceTargetContext(target, workspace());
@@ -1111,7 +1123,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           });
           if (target.kind === "folder") {
             if (agentId) {
-              router.push({
+              pushGuarded({
                 pathname: "/agent-info/[agentId]/files",
                 params: { agentId, serverId: resolvedServerId },
               });
@@ -1184,7 +1196,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       style: baseStyle,
       offsetStyle: { ...baseStyle, paddingBottom: mentionOffset, overflow: "visible" },
       codeColor,
-      agents,
+      codeBackground,
+      agents: effectiveAgents,
       mentionOffset,
       fontScale,
       t,
@@ -1206,7 +1219,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     compact,
     color,
     codeColor,
-    agents,
+    codeBackground,
+    effectiveAgents,
     fontScale,
     t,
     streaming,
@@ -1214,9 +1228,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     animateTail,
     nativeSelectionTarget,
   ]);
-  return (
-    <StreamRevealProvider>
-      <MarkdownBlocks tokens={visibleTokens} presentation={presentation} />
-    </StreamRevealProvider>
-  );
+  const blocks = <MarkdownBlocks tokens={visibleTokens} presentation={presentation} />;
+  return needsReveal ? <StreamRevealProvider>{blocks}</StreamRevealProvider> : blocks;
 });

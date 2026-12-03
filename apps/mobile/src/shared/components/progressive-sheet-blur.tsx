@@ -4,15 +4,15 @@ import { type StyleProp, StyleSheet, View, type ViewStyle } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useCSSVariable } from "uniwind";
 
-// Smooth cubic falloff that reaches zero before the view edge, avoiding a clipping seam
-// without stacking multiple MaskedView + BlurView compositor passes.
+// Smooth cubic falloff with a deeper opaque plateau so floating headers and ticket chips stay
+// readable over scrolled message text without stacking expensive BlurView compositor passes.
 const FADE_STOPS = [
   { offset: 0, opacity: 1 },
-  { offset: 0.24, opacity: 0.85 },
-  { offset: 0.48, opacity: 0.5 },
-  { offset: 0.7, opacity: 0.19 },
-  { offset: 0.88, opacity: 0.028 },
-  { offset: 0.96, opacity: 0 },
+  { offset: 0.42, opacity: 0.96 },
+  { offset: 0.65, opacity: 0.72 },
+  { offset: 0.82, opacity: 0.3 },
+  { offset: 0.93, opacity: 0.06 },
+  { offset: 0.99, opacity: 0 },
 ] as const;
 
 export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({

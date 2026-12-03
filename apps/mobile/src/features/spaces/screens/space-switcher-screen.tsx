@@ -1,6 +1,6 @@
 import { canAdministerServer, GENERAL_SPACE_ID, type WorkspaceSpace } from "@openbot/contracts/ipc";
 import { hostEfficiencyCalls } from "@openbot/team-client/efficiency-port";
-import { router, Stack } from "expo-router";
+import { Stack } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
@@ -18,12 +18,14 @@ import { SpaceBadge } from "@/features/spaces/components/space-badge";
 import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { backGuarded, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
@@ -44,7 +46,7 @@ export function SpaceSwitcherScreen() {
 
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
-  const forkHost = workspace().isForkHost(serverId);
+  const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role) && forkHost && online;
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
@@ -77,7 +79,7 @@ export function SpaceSwitcherScreen() {
   const handleSelectSpace = useCallback(
     (spaceId: string) => {
       workspace().spacesStore.selectSpace(serverId, spaceId);
-      router.back();
+      backGuarded();
     },
     [serverId, workspace],
   );
@@ -138,7 +140,7 @@ export function SpaceSwitcherScreen() {
     (space: WorkspaceSpace) => {
       const stats = spaceStats.get(space.id) ?? { agents: 0, sleeping: 0, channels: 0 };
       if (stats.agents > 0 || stats.channels > 0) {
-        router.push({ pathname: "/space-switcher/delete", params: { serverId, spaceId: space.id } });
+        pushGuarded({ pathname: "/space-switcher/delete", params: { serverId, spaceId: space.id } });
         return;
       }
       Alert.alert(t("workspace.spaces.deleteTitle", { name: space.name }), t("workspace.spaces.deleteEmpty"), [
@@ -220,7 +222,7 @@ export function SpaceSwitcherScreen() {
 
   const openCreateSpace = () => {
     void haptics.impact("soft");
-    router.push({ pathname: "/space-switcher/edit", params: { serverId } });
+    pushGuarded({ pathname: "/space-switcher/edit", params: { serverId } });
   };
 
   return (
@@ -289,9 +291,9 @@ export function SpaceSwitcherScreen() {
                       onPressAction={({ nativeEvent }) => {
                         const action = nativeEvent.event;
                         if (action === "edit")
-                          router.push({ pathname: "/space-switcher/edit", params: { serverId, spaceId: space.id } });
+                          pushGuarded({ pathname: "/space-switcher/edit", params: { serverId, spaceId: space.id } });
                         else if (action === "move")
-                          router.push({ pathname: "/space-switcher/move", params: { serverId, spaceId: space.id } });
+                          pushGuarded({ pathname: "/space-switcher/move", params: { serverId, spaceId: space.id } });
                         else if (action === "up") handleReorder(space.id, -1);
                         else if (action === "down") handleReorder(space.id, 1);
                         else if (action === "sleep") handleToggleSleep(space.id, true);

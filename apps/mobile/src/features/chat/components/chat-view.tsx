@@ -6,7 +6,7 @@ import { serializeSelectionInstruction } from "@openbot/contracts/selection-inst
 import { type CauseCode, classifyFailure, type FailureProperties } from "@openbot/telemetry";
 import { useQueryClient } from "@tanstack/react-query";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
-import { router, useIsFocused } from "expo-router";
+import { useIsFocused } from "expo-router";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
@@ -61,6 +61,7 @@ import type { MobileAgentActivity } from "@/features/workspace/model/agent-activ
 import type { PendingApproval } from "@/features/workspace/model/pending-approvals";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -244,18 +245,16 @@ function resolveFirstUnreadDivider(
 }
 
 /** The longest wait for the open transition, for a chat that opens without one. */
-const OPEN_TRANSITION_DEADLINE_MS = 700;
+const OPEN_TRANSITION_DEADLINE_MS = isIOS ? 320 : 700;
 
 /**
- * Whether the message rows render. Android starts the push animation of a screen only after the
- * screen's first commit, and the rows made that commit long: the chat came seconds after the tap.
- * There the first commit has no rows. The list renders its latest rows while the chat slides in,
- * and the older rows when it is in place. iOS animates the screen while it renders, so it renders
- * them all at once.
+ * Whether the full message list renders. While a chat pushes onto the stack, the list stages only
+ * its latest opening rows (after frame 1 on Android, immediately on frame 1 on iOS), then expands
+ * to the full message list once the open transition completes or the short fallback deadline fires.
  */
 export function useRowsAfterOpenTransition(): boolean {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
-  const [shown, setShown] = useState(!isAndroid);
+  const [shown, setShown] = useState(false);
   useEffect(() => {
     if (shown) return;
     const unsubscribe = navigation.addListener("transitionEnd", (event) => {
@@ -647,7 +646,9 @@ export function ChatView({
   const messages = useMemo(
     () =>
       presentChatMessages(
-        projectedMessages.filter((item) => !queuedMessageIds.has(item.id)),
+        queuedMessageIds.size > 0
+          ? projectedMessages.filter((item) => !queuedMessageIds.has(item.id))
+          : projectedMessages,
         pendingMessages,
         messageAliases,
       ),
@@ -693,7 +694,20 @@ export function ChatView({
     key: string;
     divider: { firstUnreadId: string; unreadCount?: number } | null;
     settled: boolean;
-  }>({ key: unreadSessionKey, divider: null, settled: false });
+  }>(() => {
+    if (!ready) return { key: unreadSessionKey, divider: null, settled: false };
+    const hint = initialUnreadHintRef.current;
+    const convFirstUnreadId =
+      target.kind === "agent"
+        ? (workspace().conversationStore.get(target.id)?.readState?.firstUnreadMessageId ?? null)
+        : null;
+    const divider = resolveFirstUnreadDivider(
+      messages,
+      firstUnreadMessageId ?? hint?.firstUnreadId ?? convFirstUnreadId,
+      hint?.unreadCount ?? 0,
+    );
+    return { key: unreadSessionKey, divider, settled: true };
+  });
   useEffect(() => {
     if (!ready) return;
     if (unreadDividerState.key === unreadSessionKey && unreadDividerState.settled) return;
@@ -793,13 +807,28 @@ export function ChatView({
     if (!isFocused || !composerFocus || target.kind !== "agent") return;
     if (takeComposerFocus(target.serverId, target.id)) setHandoffFocusVersion((version) => version + 1);
   }, [isFocused, composerFocus, target.kind, target.serverId, target.id]);
-  const lastUserId =
-    messages.findLast((message) => message.kind === "message" && message.author === "user")?.id ?? null;
+  const { lastUserId, tailUserIndex, hasNonThinkingRows } = useMemo(() => {
+    let foundTailUserIndex = -1;
+    let foundNonThinking = false;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (!message) continue;
+      if (!foundNonThinking && message.kind !== "thinking") foundNonThinking = true;
+      if (foundTailUserIndex < 0 && message.kind === "message" && message.author === "user") {
+        foundTailUserIndex = index;
+      }
+      if (foundTailUserIndex >= 0 && foundNonThinking) break;
+    }
+    return {
+      tailUserIndex: foundTailUserIndex,
+      lastUserId: foundTailUserIndex >= 0 ? (messages[foundTailUserIndex]?.id ?? null) : null,
+      hasNonThinkingRows: foundNonThinking,
+    };
+  }, [messages]);
   // The host accepted a message to an idle agent, and nothing shows its turn yet. Turn events can
   // arrive after the read that holds the reply, so the activity row waits for the turn, the reply or
   // a failure in the conversation. The deadline only ends a turn that never shows.
   const [awaitingTurn, setAwaitingTurn] = useState(false);
-  const tailUserIndex = messages.findLastIndex((message) => message.kind === "message" && message.author === "user");
   const tailUser = messages[tailUserIndex];
   const turnShown =
     Boolean(effectiveActivity || effectiveActiveTurnId) ||
@@ -829,13 +858,16 @@ export function ChatView({
       }
   }, [outboxMessages, target.kind, serverOnline]);
   const rowsShown = useRowsAfterOpenTransition();
+  // On iOS, the latest opening rows render on frame 1 so the chat can reveal immediately during the
+  // push transition, then expand to the full message list once `rowsShown` flips.
+  const motionRowsReady = rowsShown || (!isAndroid && !holdOpening);
   const motion = useChatMotion(
     headerTopInset + 84,
     keyboardOffset,
     // The list takes its place at the latest message once its rows render.
-    ready && rowsShown,
+    ready && motionRowsReady,
     // The list draws a row for each message except the thinking steps, which the activity row shows.
-    rowsShown && messages.some((message) => message.kind !== "thinking"),
+    motionRowsReady && hasNonThinkingRows,
     lastUserId,
     questionForm?.question ? (questionForm.messageId ?? null) : null,
     holdOpening,
@@ -1423,7 +1455,7 @@ export function ChatView({
                         openBrowser={
                           browserAllowed && browserViewAvailable
                             ? () =>
-                                router.push({
+                                pushGuarded({
                                   pathname: "/browser/[agentId]",
                                   params: {
                                     agentId: request.agentId,

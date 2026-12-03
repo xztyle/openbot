@@ -78,6 +78,8 @@ const PHOTO_LOAD_CONCURRENCY = 4;
 const PUSH_REGISTER_DEBOUNCE_MS = 500;
 /** Backoff schedule for retrying failed Live Activity push registrations. */
 const REGISTER_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000] as const;
+/** Spacing between background Skia face rasterizations so warming moods does not stall frames. */
+const FACE_WARM_INTERVAL_MS = 180;
 /** The longest delay that `setTimeout` keeps. A longer one runs at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -165,6 +167,7 @@ export function useLiveActivity({
   );
   const warmedFacesRef = useRef(new Set<string>());
   const faceWarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const faceWarmFrame = useRef<number | null>(null);
   const pushRegisterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registerRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registerRetryAttempt = useRef(0);
@@ -290,26 +293,37 @@ export function useLiveActivity({
           continue;
         faceWarmQueueRef.current.push({ serverId, agent, mood });
       }
-      if (faceWarmTimer.current !== null || faceWarmQueueRef.current.length === 0) return;
-      const step = () => {
-        faceWarmTimer.current = null;
+      if (faceWarmTimer.current !== null || faceWarmFrame.current !== null || faceWarmQueueRef.current.length === 0) {
+        return;
+      }
+      const scheduleNext = () => {
         if (disposed.current) {
           faceWarmQueueRef.current = [];
           return;
         }
-        const next = faceWarmQueueRef.current.shift();
-        if (!next) {
-          if (avatars.current.size !== keptAvatars.current) keepAvatars();
-          return;
-        }
-        faceFile(next.serverId, next.agent, next.mood);
-        if (faceWarmQueueRef.current.length > 0) {
-          faceWarmTimer.current = setTimeout(step, 0);
-        } else if (avatars.current.size !== keptAvatars.current) {
-          keepAvatars();
-        }
+        faceWarmFrame.current = requestAnimationFrame(() => {
+          faceWarmFrame.current = null;
+          if (disposed.current) {
+            faceWarmQueueRef.current = [];
+            return;
+          }
+          const next = faceWarmQueueRef.current.shift();
+          if (!next) {
+            if (avatars.current.size !== keptAvatars.current) keepAvatars();
+            return;
+          }
+          faceFile(next.serverId, next.agent, next.mood);
+          if (faceWarmQueueRef.current.length > 0) {
+            faceWarmTimer.current = setTimeout(() => {
+              faceWarmTimer.current = null;
+              scheduleNext();
+            }, FACE_WARM_INTERVAL_MS);
+          } else if (avatars.current.size !== keptAvatars.current) {
+            keepAvatars();
+          }
+        });
       };
-      faceWarmTimer.current = setTimeout(step, 0);
+      scheduleNext();
     },
     [live, faceFile, keepAvatars],
   );
@@ -537,7 +551,7 @@ export function useLiveActivity({
         live.coordinator.replaceUnreadReplies(
           serverId,
           Object.fromEntries(
-            agents
+            agentsRef.current
               .filter((agent) => agent.serverId === serverId && unread.has(agent.id))
               .map((agent) => [agent.id, Math.max(1, unreadCounts[agent.id] ?? 1)]),
           ),
@@ -564,7 +578,7 @@ export function useLiveActivity({
         schedule();
       }
     });
-  }, [live, liveState, serverIds, agents, schedule]);
+  }, [live, liveState, serverIds, schedule]);
 
   // Republish when spaces, sidebar preferences, channels, decision queue, or workspace face defaults change.
   useEffect(() => {
@@ -877,6 +891,10 @@ export function useLiveActivity({
       registerRetryTimer.current = null;
       if (faceWarmTimer.current !== null) clearTimeout(faceWarmTimer.current);
       faceWarmTimer.current = null;
+      if (faceWarmFrame.current !== null) {
+        cancelAnimationFrame(faceWarmFrame.current);
+        faceWarmFrame.current = null;
+      }
       registerRetryAttempt.current = 0;
       photoQueueRef.current = [];
       faceWarmQueueRef.current = [];

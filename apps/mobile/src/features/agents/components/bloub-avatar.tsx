@@ -212,18 +212,32 @@ const BloubAvatarPreviewBody = memo(function BloubAvatarPreviewBody({
 
   const avatar = (
     <AgentPhoto {...props} imageUrl={resolvePhotoImageUrl(props.imageUrl, agent)} size={size}>
-      <AtelierFace
-        id={props.seed}
-        name={props.name ?? agent?.name}
-        title={props.title ?? agent?.title}
-        style={effectiveFaceStyle}
-        faceSeed={effectiveFaceSeed}
-        skin={effectiveFaceSkin}
-        state={resolvedFaceState}
-        size={size}
-        animated={animateFace}
-        disconnected={props.disconnected}
-      />
+      {animateFace ? (
+        <AtelierFace
+          id={props.seed}
+          name={props.name ?? agent?.name}
+          title={props.title ?? agent?.title}
+          style={effectiveFaceStyle}
+          faceSeed={effectiveFaceSeed}
+          skin={effectiveFaceSkin}
+          state={resolvedFaceState}
+          size={size}
+          animated
+          disconnected={props.disconnected}
+        />
+      ) : (
+        <AtelierFaceThumbnail
+          id={props.seed}
+          name={props.name ?? agent?.name}
+          title={props.title ?? agent?.title}
+          style={effectiveFaceStyle}
+          faceSeed={effectiveFaceSeed}
+          skin={effectiveFaceSkin}
+          state={resolvedFaceState}
+          size={size}
+          disconnected={props.disconnected}
+        />
+      )}
     </AgentPhoto>
   );
   if (!props.rings || !hasCustomPhoto) return avatar;

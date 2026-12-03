@@ -15,7 +15,7 @@ import { useThemeColor } from "heroui-native/hooks";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Square from "lucide-react-native/icons/square";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import type { MobileAgent } from "@/features/workspace/model/workspace-types";
@@ -58,7 +58,7 @@ function agentStateMessageKey(
 }
 
 /** Live indicator bar above the channel composer showing typing people and thinking/working/routing agents. */
-export function ChannelTypingBar({
+export const ChannelTypingBar = memo(function ChannelTypingBar({
   typingEntries,
   threadRootId,
   messages,
@@ -198,4 +198,4 @@ export function ChannelTypingBar({
       ) : null}
     </View>
   );
-}
+});

@@ -1,9 +1,10 @@
 import { useThemeColor } from "heroui-native/hooks";
 import Reply from "lucide-react-native/icons/reply";
-import { createContext, type PropsWithChildren, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { createContext, memo, type PropsWithChildren, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import {
   GestureDetector,
+  GestureStateManager,
   type LongPressGestureConfig,
   type PanGesture,
   type PanGestureConfig,
@@ -16,6 +17,8 @@ import { scheduleOnRN } from "react-native-worklets";
 import { haptics } from "@/shared/lib/haptics";
 
 const ChatMessageSwipeContext = createContext<PanGesture | null>(null);
+/** Left-edge zone reserved for native stack swipe-back so edge drags never trigger swipe-to-reply. */
+const EDGE_BACK_ZONE_PX = 36;
 
 /** Exposes the owning message's swipe-to-reply pan gesture so nested horizontal scrollers can block it. */
 export function useChatMessageSwipeGesture(): PanGesture | null {
@@ -26,7 +29,7 @@ export function useChatMessageSwipeGesture(): PanGesture | null {
  * A swipe to the right replies, and a touch and hold selects text in the bubble. The action row
  * under the message has the same actions, so a screen reader uses that row.
  */
-export function ChatMessageGesture({
+export const ChatMessageGesture = memo(function ChatMessageGesture({
   children,
   selecting,
   onReply,
@@ -66,6 +69,19 @@ export function ChatMessageGesture({
       failOffsetX: -8,
       failOffsetY: [-10, 10],
       cancelsTouchesInView: false,
+      onTouchesDown: (event) => {
+        "worklet";
+        const touch = event.changedTouches[0];
+        if (touch && touch.absoluteX < EDGE_BACK_ZONE_PX) {
+          GestureStateManager.fail(event.handlerTag);
+        }
+      },
+      onBegin: (event) => {
+        "worklet";
+        if (event.absoluteX < EDGE_BACK_ZONE_PX) {
+          GestureStateManager.fail(event.handlerTag);
+        }
+      },
       onActivate: () => {
         "worklet";
         scheduleOnRN(showIcon);
@@ -115,4 +131,4 @@ export function ChatMessageGesture({
       </GestureDetector>
     </View>
   );
-}
+});

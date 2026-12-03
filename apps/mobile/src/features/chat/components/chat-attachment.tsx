@@ -5,15 +5,15 @@ import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { requireOptionalNativeModule } from "expo";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
-import { router } from "expo-router";
-import { Button, Skeleton, Typography } from "heroui-native";
+import { Skeleton, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import ImageOff from "lucide-react-native/icons/image-off";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { attachmentFrame, FILL, FRAME_RADIUS, MAX_FRAME_WIDTH } from "../model/attachment-frame";
@@ -60,7 +60,7 @@ export interface AttachmentTint {
   foreground: string;
 }
 
-export function ChatAttachmentView(props: ChatAttachmentProps) {
+export const ChatAttachmentView = memo(function ChatAttachmentView(props: ChatAttachmentProps) {
   const { attachment } = props;
   // Media plays once it is on the host. While it uploads, the file card shows the progress.
   const playable =
@@ -78,7 +78,7 @@ export function ChatAttachmentView(props: ChatAttachmentProps) {
   )
     return <ChatVisualAttachment {...props} />;
   return <ChatFileAttachment {...props} />;
-}
+});
 
 /**
  * A visual reply. The live page shows in the chat with no card, as on desktop; in a build without
@@ -133,7 +133,7 @@ function ChatVisualAttachment(props: ChatAttachmentProps) {
           void haptics.impact("soft");
           const local = { uri: page.uri, name: attachment.name, mimeType: attachment.mimeType };
           const previewId = storeCodePreview({ kind: "html", source: page.source, language: "html", file: local });
-          router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+          pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
         }}
       >
         {/* The page takes no touches, so the chat scrolls over it and a tap opens it. */}
@@ -175,7 +175,7 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
   const tooLarge = attachment.size > MOBILE_ATTACHMENT_BYTES;
   // An image above the transfer limit cannot be shown here, so it is a file the user opens on desktop.
   const image = attachment.kind === "image" && !tooLarge;
-  const { pending, localUri, uri, dimensions, query, sharing, share } = useAttachmentFile(serverId, attachment, image);
+  const { pending, uri, dimensions, query, sharing, share } = useAttachmentFile(serverId, attachment, image);
   // The conversation's viewer measures this copy and hides it on the UI thread while it holds the picture.
   const source = useChatImageSource(image && isViewableImage(attachment) ? attachment.id : null, FRAME_RADIUS);
   const maxWidth = Math.min(MAX_FRAME_WIDTH, width - 80);
@@ -234,6 +234,7 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
                     // so the picture never looks cut while it comes into focus.
                     <Image
                       source={uri}
+                      recyclingKey={uri}
                       blurRadius={UPLOAD_BLUR_RADIUS}
                       transition={0}
                       contentFit="contain"
@@ -244,7 +245,8 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
                   <Animated.View style={[FILL, revealStyle]}>
                     <Image
                       source={uri}
-                      transition={localUri ? 0 : 220}
+                      recyclingKey={uri ?? undefined}
+                      transition={0}
                       // The frame has the image's shape, so this fills it; only an extremely
                       // narrow image leaves a margin at its sides instead of losing its ends.
                       contentFit="contain"
@@ -280,16 +282,19 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
           ) : null}
         </View>
         {failed ? (
-          <Button
-            variant="ghost"
-            size="sm"
+          <Pressable
+            accessibilityRole="button"
+            className="min-h-8 items-center justify-center rounded-full px-3 py-1 active:bg-default-hover/30"
+            style={({ pressed }) => (pressed ? { opacity: 0.65 } : undefined)}
             onPress={() => {
               setImageFailed(false);
               void query.refetch();
             }}
           >
-            <Button.Label>{t("mobile.chat.attachment.retryImage")}</Button.Label>
-          </Button>
+            <Typography.Paragraph type="body-xs" className="font-medium text-accent-text">
+              {t("mobile.chat.attachment.retryImage")}
+            </Typography.Paragraph>
+          </Pressable>
         ) : null}
       </View>
     );
@@ -302,13 +307,20 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
       : busy
         ? t("mobile.chat.attachment.downloading")
         : `${typeLabel} · ${format.fileSize(attachment.size)}`;
+  const cardDisabled = pending || busy || tooLarge;
   return (
     <View className={`max-w-full ${alignment === "right" ? "items-end" : "items-start"}`}>
-      <Button
-        variant="secondary"
-        className="h-auto flex-row justify-start gap-3 rounded-2xl border border-border bg-control p-3"
-        style={{ width: maxWidth, maxWidth: "100%" }}
-        isDisabled={pending || busy || tooLarge}
+      <Pressable
+        accessibilityRole="button"
+        className="flex-row items-center justify-start gap-3 rounded-2xl border border-border bg-control p-3"
+        style={({ pressed }) => ({
+          width: maxWidth,
+          maxWidth: "100%",
+          borderCurve: "continuous",
+          opacity: cardDisabled ? 0.5 : pressed ? 0.72 : 1,
+        })}
+        disabled={cardDisabled}
+        accessibilityState={{ disabled: cardDisabled }}
         accessibilityLabel={
           previewable
             ? t("mobile.chat.attachment.preview", { name: attachment.name })
@@ -344,7 +356,7 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
         ) : (
           <ExternalLink size={18} color={muted} />
         )}
-      </Button>
+      </Pressable>
     </View>
   );
 }

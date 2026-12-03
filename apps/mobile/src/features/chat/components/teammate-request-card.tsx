@@ -10,7 +10,7 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Globe from "lucide-react-native/icons/globe";
 import KeyRound from "lucide-react-native/icons/key-round";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { TextInput, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -34,7 +34,12 @@ export interface TeammateRequestCardProps {
  * Non-secret prompts can be answered inline or opened in the teammate's chat; secret prompts,
  * approvals, and browser takeovers show a plain summary and an Open action.
  */
-export function TeammateRequestCard({ request, attention, canAnswer, onOpenBrowser }: TeammateRequestCardProps) {
+export const TeammateRequestCard = memo(function TeammateRequestCard({
+  request,
+  attention,
+  canAnswer,
+  onOpenBrowser,
+}: TeammateRequestCardProps) {
   const { t, sourceText } = useText();
   const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const [warningText] = useCSSVariable(["--openbot-warning-text"]);
@@ -315,4 +320,4 @@ export function TeammateRequestCard({ request, attention, canAnswer, onOpenBrows
       )}
     </View>
   );
-}
+});

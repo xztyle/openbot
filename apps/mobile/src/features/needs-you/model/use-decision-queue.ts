@@ -19,10 +19,10 @@ import {
 import { hostEfficiencyCalls } from "@openbot/team-client/efficiency-port";
 import { answerTicket, ticketMessage } from "@openbot/team-client/ticket-answers";
 import { hostTrustCalls } from "@openbot/team-client/trust-port";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import * as Crypto from "expo-crypto";
-import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { useChannels } from "@/features/channels/components/use-channels";
+import { useChannelList } from "@/features/channels/components/use-channels";
 import {
   selectLiveState,
   useApprovalRequests,
@@ -36,6 +36,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { openAgentChat, openBusinessScreen, openChannelChat } from "@/shared/lib/app-navigation";
 import { mobileDeviceSeenStore, useDeviceSeenIds } from "@/shared/lib/device-seen-storage";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -69,7 +70,8 @@ function readSources(serverId: string): PolledDecisionSources {
 
 function writeSources(serverId: string, patch: Partial<PolledDecisionSources>): void {
   const previous = readSources(serverId);
-  const next: PolledDecisionSources = { ...previous, ...patch };
+  const next = replaceEqualDeep(previous, { ...previous, ...patch });
+  if (next === previous) return;
   sourcesByServer.set(serverId, next);
   for (const listener of sourceListeners) listener();
 }
@@ -299,7 +301,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   );
   const agents = useMobileWorkspaceSelector((workspace) => workspace.agents);
   const spaces = useServerSpaces(serverId);
-  const channelsState = useChannels(serverId);
+  const channels = useChannelList(serverId);
   const approvals = useApprovalRequests(serverId);
   const browserRequests = useBrowserRequests(serverId);
   const seenInjections = useDeviceSeenIds("dismissed-injections", serverId);
@@ -374,36 +376,45 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     return top;
   }, [spaces.available, spaces.currentSpaceId, spaces.data.spaces]);
   const spaceIdsKey = spaceIds.join("\n");
+  const currentSpaceIdRef = useRef(spaces.currentSpaceId);
+  currentSpaceIdRef.current = spaces.currentSpaceId;
 
   const pollLoops = useCallback(async () => {
     if (unsupportedRef.current.loops) return;
     const api = actions.channelsApi(serverId);
-    const results = await Promise.allSettled(
-      spaceIds.map((spaceId) => api.workspaceLoops({ spaceId, decisionsOnly: true })),
-    );
+    const activeSpaceId = currentSpaceIdRef.current;
+    const orderedSpaceIds = spaceIds.includes(activeSpaceId)
+      ? [activeSpaceId, ...spaceIds.filter((id) => id !== activeSpaceId)]
+      : spaceIds;
     const collected: LoopDecision[] = [];
     let sawSuccess = false;
     let sawUnsupported404 = false;
     let unsupportedCount = 0;
     let firstError: unknown = null;
-    for (const result of results) {
-      if (result.status === "fulfilled") {
+    let queriedCount = 0;
+    // Query the active space first and iterate sequentially so multi-space polling never starves the 2-slot background lane.
+    for (const spaceId of orderedSpaceIds) {
+      if (unsupportedRef.current.loops) return;
+      queriedCount += 1;
+      try {
+        const response = await api.workspaceLoops({ spaceId, decisionsOnly: true });
         sawSuccess = true;
-        for (const decision of result.value.decisions) {
+        for (const decision of response.decisions) {
           if (decision.status === "pending") collected.push(decision);
         }
-        continue;
-      }
-      if (isExpectedUnsupportedError(result.reason)) {
-        unsupportedCount += 1;
-        if (result.reason instanceof Error && "reference" in result.reason && result.reason.reference === "http/404") {
-          sawUnsupported404 = true;
+      } catch (reason: unknown) {
+        if (isExpectedUnsupportedError(reason)) {
+          unsupportedCount += 1;
+          if (reason instanceof Error && "reference" in reason && reason.reference === "http/404") {
+            sawUnsupported404 = true;
+            break;
+          }
+          continue;
         }
-        continue;
+        firstError ??= reason;
       }
-      firstError ??= result.reason;
     }
-    if (sawUnsupported404 || (!sawSuccess && unsupportedCount === results.length && results.length > 0)) {
+    if (sawUnsupported404 || (!sawSuccess && unsupportedCount === queriedCount && queriedCount > 0)) {
       unsupportedRef.current.loops = true;
       writeSources(serverId, { answered: true, loopDecisions: [] });
       return;
@@ -460,8 +471,9 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   const canPollFork = poll && isLeader && live && forkHost;
   const canPollAdmin = canPollFork && isAdmin;
 
+  const spacesReady = spaces.settled || spaces.available;
   const loopsPoller = useForegroundPoll({
-    enabled: canPollFork,
+    enabled: canPollFork && spacesReady,
     intervalMs: POLL_INTERVALS_MS.decisions,
     run: pollLoops,
     tag: "decision-loops",
@@ -523,20 +535,17 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   }, [forkHost, isLeader, online, serverId, triggerLocalPolls]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
-  const channelsById = useMemo(
-    () => new Map(channelsState.channels.map((channel) => [channel.id, channel])),
-    [channelsState.channels],
-  );
+  const channelsById = useMemo(() => new Map(channels.map((channel) => [channel.id, channel])), [channels]);
   const channelByThreadId = useMemo(() => {
     const map = new Map<string, { id: string; name: string }>();
-    for (const channel of channelsState.channels) {
+    for (const channel of channels) {
       if (channel.archived || !channel.threads?.length) continue;
       for (const thread of channel.threads) {
         map.set(thread.threadId, { id: channel.id, name: channel.name });
       }
     }
     return map;
-  }, [channelsState.channels]);
+  }, [channels]);
   const spaceNamesById = useMemo(
     () => new Map(spaces.data.spaces.map((space) => [space.id, space.name])),
     [spaces.data.spaces],
@@ -871,7 +880,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
           if (item.source.decision.spaceId) {
             actions.spacesStore.selectSpace(serverId, item.source.decision.spaceId);
           }
-          router.push({
+          openBusinessScreen({
             pathname: "/business/loops",
             params: {
               serverId,
@@ -881,27 +890,27 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
           });
           return;
         case "insight-alert":
-          router.push({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
+          openBusinessScreen({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
           return;
         case "learning-proposal": {
           const entrySource = item.source.entry.source;
           const tab = entrySource === "playbook" ? "playbooks" : entrySource === "learning" ? "learning" : "reviews";
-          router.push({ pathname: "/business/reviews", params: { serverId, tab } });
+          openBusinessScreen({ pathname: "/business/reviews", params: { serverId, tab } });
           return;
         }
         case "guardrail-pause":
         case "injection-blocked":
-          router.push({ pathname: "/business/trust", params: { serverId, tab: "guardrails" } });
+          openBusinessScreen({ pathname: "/business/trust", params: { serverId, tab: "guardrails" } });
           return;
         case "attention":
           if (item.channelId) {
             actions.spacesStore.followConversation(serverId, { channelId: item.channelId });
-            router.push({ pathname: "/channel/[channelId]", params: { channelId: item.channelId, serverId } });
+            openChannelChat(item.channelId, serverId);
             return;
           }
           if (item.agentId) {
             actions.spacesStore.followConversation(serverId, { agentId: item.agentId });
-            router.push({ pathname: "/chat/[agentId]", params: { agentId: item.agentId } });
+            openAgentChat(item.agentId);
           }
           return;
       }

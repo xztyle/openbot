@@ -98,7 +98,7 @@ export default function WorkspaceTabsLayout() {
   const inboxBadge = currentUnread?.unread || (currentUnread?.mentions ?? 0) > 0 || hasUnreadActivity ? "•" : undefined;
 
   return (
-    <NativeTabs>
+    <NativeTabs activityEnabled>
       <NativeTabs.Trigger name="today">
         <NativeTabs.Trigger.Icon
           sf={{ default: "sun.max", selected: "sun.max.fill" }}

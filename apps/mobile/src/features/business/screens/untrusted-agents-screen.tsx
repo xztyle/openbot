@@ -37,7 +37,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { AgentPickerModal, AgentPickerTrigger } from "@/features/business/components/agent-picker-modal";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
@@ -192,6 +192,7 @@ export function UntrustedAgentsScreen() {
     typeof params.agentId === "string" && pickerAgents.some((agent) => agent.id === params.agentId)
       ? params.agentId
       : (pickerAgents[0]?.id ?? "");
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
   const [selectedAgentId, setSelectedAgentId] = useState<string>(initialAgentId);
   const effectiveAgentId =
@@ -431,45 +432,22 @@ export function UntrustedAgentsScreen() {
         ) : (
           <>
             {/* Agent picker */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="flex-row items-center gap-2"
-            >
-              {pickerAgents.map((agent) => {
-                const selected = agent.id === effectiveAgentId;
-                return (
-                  <Pressable
-                    key={agent.id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    onPress={() => selectAgent(agent.id)}
-                    className={
-                      selected
-                        ? "flex-row items-center gap-2 rounded-full bg-accent px-3 py-1.5"
-                        : "flex-row items-center gap-2 rounded-full bg-grouped px-3 py-1.5"
-                    }
-                    style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                  >
-                    <BloubAvatar
-                      agentId={agent.id}
-                      serverId={agent.serverId}
-                      hue={agent.avatarHue}
-                      seed={agent.avatarSeed}
-                      size={20}
-                      animateIdle={false}
-                    />
-                    <Typography.Paragraph
-                      weight={selected ? "semibold" : "medium"}
-                      className={selected ? "text-accent-foreground" : "text-foreground"}
-                      style={typeScale.caption}
-                    >
-                      {agent.name}
-                    </Typography.Paragraph>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+            <AgentPickerTrigger
+              selectedAgent={pickerAgents.find((agent) => agent.id === effectiveAgentId)}
+              serverId={serverId}
+              fallbackLabel={t("workflow.agent.choose")}
+              onPress={() => setAgentPickerOpen(true)}
+            />
+            <AgentPickerModal
+              visible={agentPickerOpen}
+              agents={pickerAgents}
+              serverId={serverId}
+              selectedId={effectiveAgentId || null}
+              onSelect={(agentId) => {
+                if (agentId) selectAgent(agentId);
+              }}
+              onClose={() => setAgentPickerOpen(false)}
+            />
 
             {error ? (
               <View

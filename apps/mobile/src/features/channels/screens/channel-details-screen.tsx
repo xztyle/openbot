@@ -63,6 +63,7 @@ import {
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { openAgentChat, openBusinessScreen } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
@@ -1015,7 +1016,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                         accessibilityLabel={t("mobile.chat.exchange.openChat", { name: resolved.name })}
                         onPress={() => {
                           void haptics.selection();
-                          router.push({ pathname: "/chat/[agentId]", params: { agentId: member.agentId } });
+                          openAgentChat(member.agentId);
                         }}
                         className="min-w-0 flex-1 flex-row items-center gap-3"
                         style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -1572,7 +1573,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                 <SettingsRow
                   disabled={busy}
                   onPress={() =>
-                    router.push({ pathname: "/business/artifacts", params: { serverId, channelId: current.id } })
+                    openBusinessScreen({ pathname: "/business/artifacts", params: { serverId, channelId: current.id } })
                   }
                 >
                   <Typography.Paragraph>{t("workspace.view.artifacts")}</Typography.Paragraph>

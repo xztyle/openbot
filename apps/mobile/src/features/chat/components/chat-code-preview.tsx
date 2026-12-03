@@ -1,6 +1,5 @@
 import type { ChatPreviewKind } from "@openbot/contracts/chat-preview";
 import { Image } from "expo-image";
-import { router } from "expo-router";
 import { Skeleton, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -13,6 +12,7 @@ import { useUniwind } from "uniwind";
 import { type CodePreviewEntry, storeCodePreview } from "@/features/chat/model/code-preview-store";
 import { useMermaidDiagram } from "@/features/chat/model/mermaid-diagrams";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
@@ -58,8 +58,8 @@ export const ChatCodePreview = memo(function ChatCodePreview({
   const historyShown = useHistoryShown();
   const [muted, foreground] = useThemeColor(["muted", "foreground"]);
   const [pressed, setPressed] = useState(false);
-  const [width, setWidth] = useState(0);
   const screen = useWindowDimensions();
+  const [width, setWidth] = useState(() => Math.max(0, Math.round(screen.width - CARD_SIDE_SPACE) - 2));
   const previewHeight = Math.round(width / PREVIEW_ASPECT);
   const title = kind === "html" ? t("mobile.chat.preview.htmlTitle") : t("mobile.chat.preview.mermaidTitle");
   const lineCount = text.split("\n").length;
@@ -73,11 +73,14 @@ export const ChatCodePreview = memo(function ChatCodePreview({
       onPressOut={() => setPressed(false)}
       style={{ width: screen.width - CARD_SIDE_SPACE, maxWidth: "100%" }}
       // The picture fills the card inside its 1-point border.
-      onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width) - 2)}
+      onLayout={(event) => {
+        const next = Math.round(event.nativeEvent.layout.width) - 2;
+        if (next > 0) setWidth((current) => (current === next ? current : next));
+      }}
       onPress={() => {
         void haptics.impact("soft");
         const previewId = storeCodePreview({ kind, source: text, language, ...(file ? { file } : {}) });
-        router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+        pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
       }}
     >
       <Animated.View
@@ -210,8 +213,9 @@ function DiagramCardPreview({
     >
       <Image
         source={diagram.pngUrl}
+        recyclingKey={diagram.pngUrl}
         contentFit="fill"
-        transition={150}
+        transition={0}
         accessibilityLabel={title}
         style={{ width, height: imageHeight }}
       />

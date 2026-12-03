@@ -7,6 +7,7 @@ import { useThemeColor } from "heroui-native/hooks";
 import { memo, type PropsWithChildren, useEffect, useId, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, {
+  cancelAnimation,
   Easing,
   interpolate,
   ReduceMotion,
@@ -39,15 +40,19 @@ const AnimatedRect = Animated.createAnimatedComponent(Rect);
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 function AgentRowTextReveal({ active, children }: PropsWithChildren<{ active: boolean }>) {
+  if (!active) return children;
+  return <AgentRowTextRevealActive>{children}</AgentRowTextRevealActive>;
+}
+
+function AgentRowTextRevealActive({ children }: PropsWithChildren) {
   const gradientId = `agent-row-reveal-${useId().replaceAll(":", "")}`;
   const width = useSharedValue(0);
-  const progress = useSharedValue(active ? 0 : 1);
+  const progress = useSharedValue(0);
 
   useEffect(() => {
-    progress.set(
-      active ? withDelay(45, withTiming(1, { duration: 220, easing: EASE_OUT, reduceMotion: ReduceMotion.System })) : 1,
-    );
-  }, [active, progress]);
+    progress.set(withDelay(45, withTiming(1, { duration: 220, easing: EASE_OUT, reduceMotion: ReduceMotion.System })));
+    return () => cancelAnimation(progress);
+  }, [progress]);
 
   const contentStyle = useAnimatedStyle(() => ({
     opacity: interpolate(progress.get(), [0, 0.35, 1], [0, 0.78, 1]),
@@ -56,8 +61,6 @@ function AgentRowTextReveal({ active, children }: PropsWithChildren<{ active: bo
     opacity: interpolate(progress.get(), [0, 0.35, 0.8, 1], [0.72, 0.58, 0.1, 0]),
   }));
   const maskProps = useAnimatedProps(() => ({ width: width.get() * progress.get() }));
-
-  if (!active) return children;
 
   return (
     <Animated.View

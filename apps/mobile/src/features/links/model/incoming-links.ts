@@ -16,6 +16,13 @@ import {
   serverOrderKey,
 } from "@/features/workspace/model/server-order";
 import type { MobileWorkspaceContextValue } from "@/features/workspace/model/workspace-types";
+import {
+  HOME_TAB_ROUTE,
+  openAgentChat,
+  openChannelChat,
+  openChannelThread,
+  pushGuarded,
+} from "@/shared/lib/app-navigation";
 import * as LockedKeychain from "@/shared/lib/locked-keychain";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 
@@ -266,13 +273,23 @@ export function navigateToWorkspaceTarget(
   };
 
   const openStack = (href: Parameters<typeof router.push>[0]) => {
-    if (mode === "incoming") router.dismissTo("/(app)/(tabs)/chat");
-    router.push(href);
+    if (mode === "incoming") {
+      router.dismissTo(HOME_TAB_ROUTE);
+      router.push(href);
+      return;
+    }
+    pushGuarded(href);
   };
 
   switch (target.kind) {
     case "channel":
       if (target.threadRootId) {
+        if (mode === "in-app") {
+          openChannelThread(target.channelId, target.threadRootId, serverId, {
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          });
+          return;
+        }
         openStack({
           pathname: "/(app)/channel-thread/[channelId]",
           params: {
@@ -283,6 +300,12 @@ export function navigateToWorkspaceTarget(
           },
         });
       } else {
+        if (mode === "in-app") {
+          openChannelChat(target.channelId, serverId, {
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          });
+          return;
+        }
         openStack({
           pathname: "/(app)/channel/[channelId]",
           params: {
@@ -294,6 +317,12 @@ export function navigateToWorkspaceTarget(
       }
       return;
     case "thread":
+      if (mode === "in-app") {
+        openChannelThread(target.channelId, target.threadRootId, serverId, {
+          ...(target.messageId ? { messageId: target.messageId } : {}),
+        });
+        return;
+      }
       openStack({
         pathname: "/(app)/channel-thread/[channelId]",
         params: {
@@ -305,6 +334,10 @@ export function navigateToWorkspaceTarget(
       });
       return;
     case "agent":
+      if (mode === "in-app") {
+        openAgentChat(target.agentId, { ...(target.messageId ? { messageId: target.messageId } : {}) });
+        return;
+      }
       openStack({
         pathname: "/(app)/chat/[agentId]",
         params: {
@@ -315,6 +348,12 @@ export function navigateToWorkspaceTarget(
       return;
     case "dm":
       if (target.channelId) {
+        if (mode === "in-app") {
+          openChannelChat(target.channelId, serverId, {
+            ...(target.messageId ? { messageId: target.messageId } : {}),
+          });
+          return;
+        }
         openStack({
           pathname: "/(app)/channel/[channelId]",
           params: {
@@ -324,6 +363,10 @@ export function navigateToWorkspaceTarget(
           },
         });
       } else if (target.agentId) {
+        if (mode === "in-app") {
+          openAgentChat(target.agentId, { ...(target.messageId ? { messageId: target.messageId } : {}) });
+          return;
+        }
         openStack({
           pathname: "/(app)/chat/[agentId]",
           params: {

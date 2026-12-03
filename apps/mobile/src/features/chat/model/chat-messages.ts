@@ -379,6 +379,7 @@ export function presentChatMessages(
   pending: readonly PendingChatMessage[],
   aliases: ReadonlyMap<string, string>,
 ): ChatMessage[] {
+  if (pending.length === 0 && aliases.size === 0) return messages;
   // Events can precede the receipt. Wait for its ID rather than matching by text,
   // which could incorrectly merge another member's identical message.
   const baseline = pending.find((item) => !item.serverId && item.baseline)?.baseline;
@@ -428,7 +429,7 @@ export function presentChatMessages(
 }
 
 // The reader decides whether a user message is their own, so a bubble is kept for one reader.
-const projectedBubbles = new WeakMap<ConversationMessage, { readerKey: string; bubble: ChatMessage }>();
+const projectedBubbles = new WeakMap<ConversationMessage, { readerKey: string; bubble: ChatMessage | null }>();
 const projectedExchanges = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedQuestions = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedRoutines = new WeakMap<ConversationMessage, ChatMessage>();
@@ -887,16 +888,12 @@ export function projectChatMessages(
       );
       continue;
     }
-    const rawBody = message.exchange ? "" : message.text;
-    const card = message.author === "assistant" ? chatCardOf(rawBody) : null;
-    const body = card ? card.text : rawBody;
-    // A generation or voice recording may carry no text and still needs its row.
-    if (
-      (!body.trim() && !card && !message.attachments?.length && !message.voiceRecording && !message.imageGeneration) ||
-      message.author === "system"
-    )
-      continue;
+    if (message.author === "system") continue;
     if (message.author === "assistant" && message.itemType === "commentary") {
+      const rawBody = message.exchange ? "" : message.text;
+      if (!rawBody.trim() && !message.attachments?.length && !message.voiceRecording && !message.imageGeneration) {
+        continue;
+      }
       const key = message.turnId ?? message.id;
       let thinking = thinkingByTurn.get(key);
       if (!thinking) {
@@ -915,8 +912,23 @@ export function projectChatMessages(
       thinking.steps.push({ id: message.id, text: message.text });
     } else {
       const cached = projectedBubbles.get(message);
-      let bubble = cached?.readerKey === readerKey ? cached.bubble : undefined;
+      let bubble: ChatMessage | null | undefined = cached?.readerKey === readerKey ? cached.bubble : undefined;
+      if (bubble === null) continue;
       if (!bubble) {
+        const rawBody = message.exchange ? "" : message.text;
+        const card = message.author === "assistant" ? chatCardOf(rawBody) : null;
+        const body = card ? card.text : rawBody;
+        // A generation or voice recording may carry no text and still needs its row.
+        if (
+          !body.trim() &&
+          !card &&
+          !message.attachments?.length &&
+          !message.voiceRecording &&
+          !message.imageGeneration
+        ) {
+          projectedBubbles.set(message, { readerKey, bubble: null });
+          continue;
+        }
         const sender = message.author === "user" ? message.senderMember : undefined;
         const otherMember =
           sender !== undefined && reader !== null && sender.id !== reader && sender.id !== readerAccount;
@@ -1125,14 +1137,17 @@ interface ChannelProjectionRow extends ChannelFoldableRow {
 
 interface IndexedChannelDirectory {
   directory: ChannelDirectory;
+  /** Stable fingerprint of names and reader identity so fresh directory objects keep cached rows. */
+  directoryKey: string;
   agentsById: ReadonlyMap<string, ChannelDirectoryAgent>;
   peopleById: ReadonlyMap<string, ChannelDirectoryPerson>;
   peopleList: readonly string[];
 }
 
 interface CachedChannelProjection {
-  directory: ChannelDirectory | undefined;
+  directoryKey: string;
   memberId: string | null;
+  self: boolean;
   note: ChannelAgentNoteView | null;
   message: ChatMessage;
 }
@@ -1151,15 +1166,28 @@ function indexChannelDirectory(directory: ChannelDirectory): IndexedChannelDirec
   let indexed = indexedDirectories.get(directory);
   if (!indexed) {
     const agentsById = new Map<string, ChannelDirectoryAgent>();
+    const keyParts: string[] = [directory.reader.id ?? "", directory.reader.name];
     for (const agent of directory.agents) {
-      if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+      if (!agentsById.has(agent.id)) {
+        agentsById.set(agent.id, agent);
+        keyParts.push(`a:${agent.id}=${agent.name}`);
+      }
     }
     const peopleById = new Map<string, ChannelDirectoryPerson>();
     for (const person of directory.people) {
-      if (!peopleById.has(person.id)) peopleById.set(person.id, person);
+      if (!peopleById.has(person.id)) {
+        peopleById.set(person.id, person);
+        keyParts.push(`p:${person.id}=${person.name}`);
+      }
+    }
+    if (directory.names) {
+      for (const [id, name] of Object.entries(directory.names)) {
+        keyParts.push(`n:${id}=${name}`);
+      }
     }
     indexed = {
       directory,
+      directoryKey: keyParts.join("\u0000"),
       agentsById,
       peopleById,
       peopleList: peopleNames(directory),
@@ -1221,9 +1249,15 @@ function projectChannelMessage(
   const routine = routineMarker(entry.message);
   if (routine?.runId && !latestRuns.has(entry.message.id)) return null;
 
-  const directory = indexed?.directory;
+  const directoryKey = indexed?.directoryKey ?? "";
   const cached = projectedChannelMessages.get(entry);
-  if (cached && cached.directory === directory && cached.memberId === memberId && sameAgentNote(cached.note, note)) {
+  if (
+    cached &&
+    cached.directoryKey === directoryKey &&
+    cached.memberId === memberId &&
+    cached.self === self &&
+    sameAgentNote(cached.note, note)
+  ) {
     return cached.message;
   }
 
@@ -1332,7 +1366,7 @@ function projectChannelMessage(
     }
   }
 
-  projectedChannelMessages.set(entry, { directory, memberId, note, message: projected });
+  projectedChannelMessages.set(entry, { directoryKey, memberId, self, note, message: projected });
   return projected;
 }
 

@@ -5,7 +5,7 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Folder from "lucide-react-native/icons/folder";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { showWarningAlert } from "@/features/analytics/failure-reports";
@@ -81,7 +81,7 @@ function shortPath(path: string) {
  * and says what each answer does on the host. When an older host sends a truncated snapshot copy, it
  * notes that only the start is shown and keeps Allow available.
  */
-export function ChatApprovalCard({
+export const ChatApprovalCard = memo(function ChatApprovalCard({
   approval,
   agentName,
   showAgentName,
@@ -129,7 +129,7 @@ export function ChatApprovalCard({
     queryFn: () => workspace.loadAgentAdminSettings(approval.agentId, serverId),
     enabled: canManageAccess && canAnswer,
     retry: false,
-    staleTime: 0,
+    staleTime: 30_000,
   });
   const canAlwaysAllow =
     canManageAccess &&
@@ -443,4 +443,4 @@ export function ChatApprovalCard({
       ) : null}
     </View>
   );
-}
+});

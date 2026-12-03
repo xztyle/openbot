@@ -1,8 +1,8 @@
 import { type WorkspaceFleetTicket, workspaceNotifyLevel } from "@openbot/contracts/ipc";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { useQuery } from "@tanstack/react-query";
-import { GlassView } from "expo-glass-effect";
-import { Link, router } from "expo-router";
+import { GlassContainer, GlassView } from "expo-glass-effect";
+import { Link } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
@@ -29,13 +29,14 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import type { ChatTarget } from "../model/chat-target";
 
 /** Extra vertical clearance added below the header bar when a Motion ticket chip is visible. */
-export const CHAT_HEADER_TICKET_EXTRA_HEIGHT = 30;
+export const CHAT_HEADER_TICKET_EXTRA_HEIGHT = 36;
 
 interface ChatHeaderProps {
   target: ChatTarget;
@@ -167,7 +168,7 @@ export const ChatHeader = memo(function ChatHeader({
         importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}
         style={{ top: topInset + 8 }}
       >
-        <View className="flex-row items-center gap-2" pointerEvents="box-none">
+        <GlassContainer spacing={8} style={{ alignItems: "center", flexDirection: "row", gap: 8 }}>
           <ChatGlassIconButton
             accessibilityLabel={t("common.back")}
             fallbackBackground={fallbackBackground}
@@ -203,15 +204,21 @@ export const ChatHeader = memo(function ChatHeader({
               onPress={() => {
                 void haptics.impact("soft");
                 if (target.kind === "channel")
-                  router.push({
-                    pathname: "/channel-info/[channelId]",
-                    params: { channelId: target.id, serverId: target.serverId },
-                  });
+                  pushGuarded(
+                    {
+                      pathname: "/channel-info/[channelId]",
+                      params: { channelId: target.id, serverId: target.serverId },
+                    },
+                    `sheet:channel-info:${target.id}`,
+                  );
                 else
-                  router.push({
-                    pathname: "/agent-info/[agentId]",
-                    params: { agentId: target.id, serverId: target.serverId },
-                  });
+                  pushGuarded(
+                    {
+                      pathname: "/agent-info/[agentId]",
+                      params: { agentId: target.id, serverId: target.serverId },
+                    },
+                    `sheet:agent-info:${target.id}`,
+                  );
               }}
             >
               <Link.AppleZoomTarget>
@@ -266,10 +273,13 @@ export const ChatHeader = memo(function ChatHeader({
                   liquidGlassAvailable={liquidGlassAvailable}
                   onPress={() => {
                     void haptics.impact("soft");
-                    router.push({
-                      pathname: "/channel-actions/[channelId]",
-                      params: { channelId: target.id, serverId: target.serverId },
-                    });
+                    pushGuarded(
+                      {
+                        pathname: "/channel-actions/[channelId]",
+                        params: { channelId: target.id, serverId: target.serverId },
+                      },
+                      `sheet:channel-actions:${target.id}`,
+                    );
                   }}
                 >
                   <TriangleAlert color={String(warning)} size={24} strokeWidth={2.5} />
@@ -309,44 +319,42 @@ export const ChatHeader = memo(function ChatHeader({
                   </GlassView>
                 </MenuView>
               ) : null}
-              {/* Not in a BlurReveal: glass stops rendering under an ancestor with zero opacity, so the
-                button hides itself, and its glass turns off with the native animation. The agent's
-                browser on the host, live. The button shows when the agent has no tab yet too: the
-                browser screen opens a new one. A host that cannot stream a tab, or an app version
-                the account server has the browser off for, shows no button. */}
-              <ChatGlassIconButton
-                accessibilityLabel={t("mobile.browser.open")}
-                fallbackBackground={fallbackBackground}
-                hidden={!browserShown}
-                liquidGlassAvailable={liquidGlassAvailable}
-                onPress={() => {
-                  if (!browserAgent) return;
-                  void haptics.impact("soft");
-                  router.push({
-                    pathname: "/browser/[agentId]",
-                    params: {
-                      agentId: browserAgent.agentId,
-                      serverId: target.serverId,
-                      ...(browserAgent.tabId ? { tabId: browserAgent.tabId } : {}),
-                      ...(browserAgent.agentIds.length > 1 ? { agentIds: browserAgent.agentIds.join(",") } : {}),
-                    },
-                  });
-                }}
-              >
-                <Globe color={iconColor} size={24} strokeWidth={2} />
-              </ChatGlassIconButton>
+              {browserShown && browserAgent ? (
+                <ChatGlassIconButton
+                  accessibilityLabel={t("mobile.browser.open")}
+                  fallbackBackground={fallbackBackground}
+                  liquidGlassAvailable={liquidGlassAvailable}
+                  onPress={() => {
+                    void haptics.impact("soft");
+                    pushGuarded(
+                      {
+                        pathname: "/browser/[agentId]",
+                        params: {
+                          agentId: browserAgent.agentId,
+                          serverId: target.serverId,
+                          ...(browserAgent.tabId ? { tabId: browserAgent.tabId } : {}),
+                          ...(browserAgent.agentIds.length > 1 ? { agentIds: browserAgent.agentIds.join(",") } : {}),
+                        },
+                      },
+                      `browser:${browserAgent.agentId}`,
+                    );
+                  }}
+                >
+                  <Globe color={iconColor} size={24} strokeWidth={2} />
+                </ChatGlassIconButton>
+              ) : null}
             </View>
           )}
-        </View>
+        </GlassContainer>
         {activeTicket ? (
-          <View className="pl-14" pointerEvents="box-none">
+          <View className="pl-14 pt-0.5" pointerEvents="box-none">
             <TicketChip ticket={activeTicket} />
           </View>
         ) : null}
       </View>
       <SheetScrollEdgeEffect
         style={{
-          height: topInset + (activeTicket ? 82 + CHAT_HEADER_TICKET_EXTRA_HEIGHT : 82),
+          height: topInset + (activeTicket ? 96 + CHAT_HEADER_TICKET_EXTRA_HEIGHT : 84),
           left: 0,
           position: "absolute",
           right: 0,

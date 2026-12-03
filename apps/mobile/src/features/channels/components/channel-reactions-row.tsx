@@ -1,10 +1,10 @@
 import { MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
 import type { ChannelReactionView } from "@openbot/team-client/workspace-channel-model";
-import { Button, Typography } from "heroui-native";
+import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import SmilePlus from "lucide-react-native/icons/face-slightly-smiling-plus";
 import Plus from "lucide-react-native/icons/plus";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { EmojiPickerModal } from "@/features/chat/components/emoji-picker-modal";
@@ -13,6 +13,7 @@ import { useText } from "@/shared/lib/text";
 
 const PICKER_IN = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 const PICKER_OUT = FadeOut.duration(120).reduceMotion(ReduceMotion.System);
+const PRESSED = { transform: [{ scale: 0.94 }] };
 
 interface ChannelReactionsRowProps {
   reactions: readonly ChannelReactionView[];
@@ -23,7 +24,7 @@ interface ChannelReactionsRowProps {
 }
 
 /** Reaction pills and quick emoji picker for channel messages. */
-export function ChannelReactionsRow({
+export const ChannelReactionsRow = memo(function ChannelReactionsRow({
   reactions,
   align,
   disabled = false,
@@ -107,36 +108,38 @@ export function ChannelReactionsRow({
           entering={PICKER_IN}
           exiting={PICKER_OUT}
           accessibilityLabel={t("workspace.message.react")}
-          className="flex-row flex-wrap items-center rounded-3xl bg-control/60 px-1"
+          className="flex-row flex-wrap items-center rounded-3xl bg-control/60 px-1 py-0.5"
           style={{ borderCurve: "continuous" }}
         >
           {MESSAGE_REACTIONS.map((emoji) => {
             const active = reactedSet.has(emoji);
             return (
-              <Button
+              <Pressable
                 key={emoji}
-                isIconOnly
-                variant={active ? "secondary" : "ghost"}
+                accessibilityRole="button"
                 accessibilityLabel={t("workspace.reaction.add", { emoji })}
                 accessibilityState={{ selected: active }}
                 onPress={() => toggle(emoji)}
+                className={`size-10 items-center justify-center rounded-full active:bg-default-hover/30 ${active ? "bg-default" : ""}`}
+                style={({ pressed }) => (pressed ? PRESSED : undefined)}
               >
                 <Typography className="text-xl">{emoji}</Typography>
-              </Button>
+              </Pressable>
             );
           })}
-          <Button
-            isIconOnly
-            variant="ghost"
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel={t("workspace.reaction.more")}
             onPress={() => {
               void haptics.selection();
               setPickerOpen(false);
               setFullPickerOpen(true);
             }}
+            className="size-10 items-center justify-center rounded-full active:bg-default-hover/30"
+            style={({ pressed }) => (pressed ? PRESSED : undefined)}
           >
             <Plus size={18} color={muted} />
-          </Button>
+          </Pressable>
         </Animated.View>
       ) : null}
 
@@ -150,4 +153,4 @@ export function ChannelReactionsRow({
       ) : null}
     </View>
   );
-}
+});

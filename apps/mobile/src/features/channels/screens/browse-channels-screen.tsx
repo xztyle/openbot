@@ -5,14 +5,16 @@ import {
   workspacePersonName,
 } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
+import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Hash from "lucide-react-native/icons/hash";
 import Lock from "lucide-react-native/icons/lock";
 import Plus from "lucide-react-native/icons/plus";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Pressable, ScrollView, View } from "react-native";
+import { memo, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { Alert, FlatList, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -31,9 +33,12 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
-import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
+import { openChannelChat, replaceGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
@@ -42,9 +47,84 @@ type BrowseTypeFilter = "all" | "public" | "private";
 
 const BROWSE_FILTERS: readonly BrowseTypeFilter[] = ["all", "public", "private"];
 
+interface BrowseChannelItem {
+  channel: ChannelSummary;
+  joined: boolean;
+  isPrivate: boolean;
+  supportingText: string;
+}
+
+function groupedRowClass(isFirst: boolean, isLast: boolean) {
+  if (isFirst && isLast) return "overflow-hidden rounded-grouped bg-grouped";
+  if (isFirst) return "overflow-hidden rounded-t-grouped bg-grouped";
+  if (isLast) return "overflow-hidden rounded-b-grouped bg-grouped";
+  return "bg-grouped";
+}
+
+const BrowseChannelRow = memo(function BrowseChannelRow({
+  item,
+  online,
+  busy,
+  iconColor,
+  mutedColor,
+  actionLabel,
+  isFirst,
+  isLast,
+  onOpen,
+  onToggle,
+}: {
+  item: BrowseChannelItem;
+  online: boolean;
+  busy: boolean;
+  iconColor: string;
+  mutedColor: string;
+  actionLabel: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onOpen: (channel: ChannelSummary) => void;
+  onToggle: (channel: ChannelSummary, joined: boolean) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        disclosure={false}
+        leading={
+          <View className="size-9 items-center justify-center rounded-xl bg-control">
+            {item.isPrivate ? (
+              <Lock size={16} color={mutedColor} strokeWidth={2} />
+            ) : (
+              <Hash size={17} color={iconColor} strokeWidth={2} />
+            )}
+          </View>
+        }
+        supportingText={item.supportingText}
+        onPress={() => onOpen(item.channel)}
+        trailing={
+          <Button
+            size="sm"
+            variant={item.joined ? "secondary" : "primary"}
+            isDisabled={!online || busy}
+            onPress={() => onToggle(item.channel, item.joined)}
+          >
+            <Button.Label>{actionLabel}</Button.Label>
+          </Button>
+        }
+      >
+        <Typography.Paragraph weight="medium" numberOfLines={1}>
+          {item.channel.name}
+        </Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
 export function BrowseChannelsScreen() {
   const { t, errorMessage } = useText();
   const { theme } = useUniwind();
+  const insets = useSafeAreaInsets();
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
+  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string }>();
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
@@ -54,7 +134,7 @@ export function BrowseChannelsScreen() {
 
   const serverId = params.serverId ?? activeServer.id;
   const server = servers.find((item) => item.id === serverId);
-  const online = server?.state === "online";
+  const online = showsOnline(server);
   const spaces = useServerSpaces(serverId);
   const { activeMembers } = useServerMembers(serverId);
   const channelsState = useChannels(serverId);
@@ -113,7 +193,7 @@ export function BrowseChannelsScreen() {
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
 
-  const filteredChannels = useMemo(() => {
+  const filteredChannels = useMemo<BrowseChannelItem[]>(() => {
     const normalized = query.trim().toLocaleLowerCase();
     return channelsState.channels
       .filter((channel) => {
@@ -131,7 +211,23 @@ export function BrowseChannelsScreen() {
           (channel.description ?? "").toLocaleLowerCase().includes(normalized)
         );
       })
-      .sort((left, right) => left.name.localeCompare(right.name));
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .map((channel) => {
+        const joined = isChannelReader(directory, server?.membershipId, session?.user.id, channel, server?.memberId);
+        const isPrivate = channelVisibility(channel) === "private";
+        const count = channelMembers(directory, channel).length;
+        const detailParts = [
+          t("workspace.app.browse.members", { count }),
+          ...(joined ? [t("workspace.browse.joined")] : []),
+          ...(channel.topic ? [channel.topic] : []),
+        ];
+        return {
+          channel,
+          joined,
+          isPrivate,
+          supportingText: detailParts.join(" · "),
+        };
+      });
   }, [
     channelsState.channels,
     directory,
@@ -142,6 +238,7 @@ export function BrowseChannelsScreen() {
     server?.membershipId,
     session?.user.id,
     spaces.available,
+    t,
     typeFilter,
   ]);
 
@@ -191,19 +288,47 @@ export function BrowseChannelsScreen() {
     [busyId, online, runToggleMembership],
   );
 
+  const handleOpenChannel = useCallback(
+    (channel: ChannelSummary) => {
+      mobileWorkspaceFrecencyStore.record(channel.id);
+      workspace().spacesStore.followConversation(serverId, { channelId: channel.id });
+      openChannelChat(channel.id, serverId);
+    },
+    [serverId, workspace],
+  );
+
   const filterLabel = (filter: BrowseTypeFilter): string => {
     if (filter === "public") return t("workspace.browse.public");
     if (filter === "private") return t("workspace.browse.private");
     return t("workspace.browse.allChannels");
   };
 
-  return (
-    <SheetScrollView
-      className="bg-sheet"
-      contentContainerClassName="gap-4 px-4 pt-3 pb-safe-offset-5"
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
+  const lastChannelIndex = filteredChannels.length - 1;
+  const renderChannelItem = useCallback(
+    ({ item, index }: { item: BrowseChannelItem; index: number }) => {
+      const isRowBusy = busyId === item.channel.id;
+      return (
+        <BrowseChannelRow
+          item={item}
+          online={online}
+          busy={Boolean(busyId)}
+          iconColor={iconColor}
+          mutedColor={mutedColor}
+          actionLabel={
+            isRowBusy ? t("common.saving") : t(item.joined ? "workspace.browse.leave" : "workspace.app.channel.join")
+          }
+          isFirst={index === 0}
+          isLast={index === lastChannelIndex}
+          onOpen={handleOpenChannel}
+          onToggle={handleToggleMembership}
+        />
+      );
+    },
+    [busyId, handleOpenChannel, handleToggleMembership, iconColor, lastChannelIndex, mutedColor, online, t],
+  );
+
+  const listHeader = (
+    <View className="gap-4 pt-3 pb-4">
       <SheetFormField
         label={t("workspace.app.browse.search")}
         hideLabel
@@ -260,7 +385,7 @@ export function BrowseChannelsScreen() {
             disclosure={false}
             leading={<Plus size={18} color={iconColor} strokeWidth={2} />}
             onPress={() => {
-              router.replace({ pathname: "/add-channel", params: { serverId } });
+              replaceGuarded({ pathname: "/add-channel", params: { serverId } });
             }}
           >
             <Typography.Paragraph>{t("workspace.app.browse.create")}</Typography.Paragraph>
@@ -273,69 +398,35 @@ export function BrowseChannelsScreen() {
           {error}
         </Typography.Paragraph>
       ) : null}
+    </View>
+  );
 
-      {filteredChannels.length === 0 ? (
-        <SettingsNote>{t("workspace.app.browse.empty")}</SettingsNote>
-      ) : (
-        <SettingsSection>
-          {filteredChannels.map((channel) => {
-            const joined = isChannelReader(
-              directory,
-              server?.membershipId,
-              session?.user.id,
-              channel,
-              server?.memberId,
-            );
-            const isPrivate = channelVisibility(channel) === "private";
-            const count = channelMembers(directory, channel).length;
-            const detailParts = [
-              t("workspace.app.browse.members", { count }),
-              ...(joined ? [t("workspace.browse.joined")] : []),
-              ...(channel.topic ? [channel.topic] : []),
-            ];
-            const isRowBusy = busyId === channel.id;
-            return (
-              <SettingsRow
-                key={channel.id}
-                disclosure={false}
-                leading={
-                  <View className="size-9 items-center justify-center rounded-xl bg-control">
-                    {isPrivate ? (
-                      <Lock size={16} color={mutedColor} strokeWidth={2} />
-                    ) : (
-                      <Hash size={17} color={iconColor} strokeWidth={2} />
-                    )}
-                  </View>
-                }
-                supportingText={detailParts.join(" · ")}
-                onPress={() => {
-                  mobileWorkspaceFrecencyStore.record(channel.id);
-                  workspace().spacesStore.followConversation(serverId, { channelId: channel.id });
-                  router.replace({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
-                }}
-                trailing={
-                  <Button
-                    size="sm"
-                    variant={joined ? "secondary" : "primary"}
-                    isDisabled={!online || Boolean(busyId)}
-                    onPress={() => handleToggleMembership(channel, joined)}
-                  >
-                    <Button.Label>
-                      {isRowBusy
-                        ? t("common.saving")
-                        : t(joined ? "workspace.browse.leave" : "workspace.app.channel.join")}
-                    </Button.Label>
-                  </Button>
-                }
-              >
-                <Typography.Paragraph weight="medium" numberOfLines={1}>
-                  {channel.name}
-                </Typography.Paragraph>
-              </SettingsRow>
-            );
-          })}
-        </SettingsSection>
-      )}
-    </SheetScrollView>
+  return (
+    <View className="flex-1 bg-sheet">
+      <FlatList
+        data={filteredChannels}
+        keyExtractor={(item) => item.channel.id}
+        renderItem={renderChannelItem}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
+        contentInsetAdjustmentBehavior="automatic"
+        alwaysBounceVertical={false}
+        overScrollMode="auto"
+        nestedScrollEnabled={isAndroid}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        windowSize={7}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={<SettingsNote>{t("workspace.app.browse.empty")}</SettingsNote>}
+      />
+
+      {isIOS && headerShown ? (
+        <SheetScrollEdgeEffect
+          surface="sheet"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
+        />
+      ) : null}
+    </View>
   );
 }

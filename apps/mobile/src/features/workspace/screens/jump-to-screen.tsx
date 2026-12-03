@@ -13,7 +13,7 @@ import {
 } from "@openbot/team-client/workspace-channel-model";
 import { jumpMatch } from "@openbot/team-client/workspace-frecency";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Hash from "lucide-react-native/icons/hash";
@@ -40,6 +40,7 @@ import {
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { backGuarded, openAgentChat, openChannelChat, replaceGuarded } from "@/shared/lib/app-navigation";
 import { useText } from "@/shared/lib/text";
 import { hydrateWorkspaceLocalStores, mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 
@@ -262,19 +263,19 @@ export function JumpToScreen() {
     mobileWorkspaceFrecencyStore.record(candidate.id);
     if (candidate.kind === "space") {
       ws.spacesStore.selectSpace(serverId, candidate.spaceId);
-      router.back();
+      backGuarded();
       return;
     }
     if (candidate.kind === "agent") {
       ws.spacesStore.followConversation(serverId, { agentId: candidate.agent.id });
       ws.sidebarStore.reopenDm(serverId, candidate.id);
       markAgentDmOpened(serverId, candidate.agent.id);
-      router.replace({ pathname: "/chat/[agentId]", params: { agentId: candidate.agent.id } });
+      openAgentChat(candidate.agent.id);
       return;
     }
     ws.spacesStore.followConversation(serverId, { channelId: candidate.channel.id });
     if (candidate.kind === "dm") ws.sidebarStore.reopenDm(serverId, candidate.channel.id);
-    router.replace({ pathname: "/channel/[channelId]", params: { channelId: candidate.channel.id, serverId } });
+    openChannelChat(candidate.channel.id, serverId);
   };
 
   return (
@@ -394,7 +395,7 @@ export function JumpToScreen() {
             <SettingsRow
               leading={<Search size={17} color={mutedColor} strokeWidth={2} />}
               onPress={() => {
-                router.replace({ pathname: "/workspace-search", params: { serverId, query: trimmedQuery } });
+                replaceGuarded({ pathname: "/workspace-search", params: { serverId, query: trimmedQuery } });
               }}
             >
               <Typography.Paragraph numberOfLines={1}>
@@ -406,7 +407,7 @@ export function JumpToScreen() {
             <SettingsRow
               leading={<Plus size={17} color={iconColor} strokeWidth={2} />}
               onPress={() => {
-                router.replace({ pathname: "/add-channel", params: { serverId, initialName: createSlug } });
+                replaceGuarded({ pathname: "/add-channel", params: { serverId, initialName: createSlug } });
               }}
             >
               <Typography.Paragraph numberOfLines={1}>

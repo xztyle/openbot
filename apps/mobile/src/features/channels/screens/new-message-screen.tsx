@@ -2,38 +2,141 @@ import { CHANNEL_GROUP_LIMIT, channelKind } from "@openbot/contracts/ipc";
 import { workspacePersonName } from "@openbot/team-client/workspace-channel-model";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
+import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView } from "react-native";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { createChannelReaderMatcher, isChannelReader } from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
-import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { SettingsNote, SettingsRow } from "@/features/settings/components/settings-content";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  type MobileAgent,
+  useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
-import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
+import { openAgentChat, openChannelChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
 
 const MAX_RECIPIENTS = CHANNEL_GROUP_LIMIT - 1;
 
+interface SelectablePerson {
+  id: string;
+  name: string;
+  role: "owner" | "admin" | "member";
+}
+
+type NewMessageListItem =
+  | { kind: "section"; id: string; title: string; spaced: boolean }
+  | { kind: "person"; id: string; person: SelectablePerson; isFirst: boolean; isLast: boolean }
+  | { kind: "agent"; id: string; agent: MobileAgent; isFirst: boolean; isLast: boolean };
+
+function groupedRowClass(isFirst: boolean, isLast: boolean) {
+  if (isFirst && isLast) return "overflow-hidden rounded-grouped bg-grouped";
+  if (isFirst) return "overflow-hidden rounded-t-grouped bg-grouped";
+  if (isLast) return "overflow-hidden rounded-b-grouped bg-grouped";
+  return "bg-grouped";
+}
+
+const NewMessagePersonRow = memo(function NewMessagePersonRow({
+  person,
+  selected,
+  disabled,
+  accent,
+  isFirst,
+  isLast,
+  onToggle,
+}: {
+  person: SelectablePerson;
+  selected: boolean;
+  disabled: boolean;
+  accent: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        disclosure={false}
+        checked={selected}
+        disabled={disabled}
+        trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+        onPress={() => onToggle(person.id)}
+      >
+        <Typography.Paragraph>{person.name}</Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
+const NewMessageAgentRow = memo(function NewMessageAgentRow({
+  agent,
+  selected,
+  disabled,
+  accent,
+  isFirst,
+  isLast,
+  onToggle,
+}: {
+  agent: MobileAgent;
+  selected: boolean;
+  disabled: boolean;
+  accent: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        disclosure={false}
+        checked={selected}
+        disabled={disabled}
+        leading={
+          <BloubAvatarThumbnail
+            agentId={agent.id}
+            serverId={agent.serverId}
+            seed={agent.avatarSeed}
+            hue={agent.avatarHue}
+            size={32}
+          />
+        }
+        trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+        onPress={() => onToggle(agent.id)}
+      >
+        <Typography.Paragraph>{agent.name}</Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
 export function NewMessageScreen() {
   const { t, errorMessage } = useText();
+  const insets = useSafeAreaInsets();
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
+  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string }>();
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
@@ -49,8 +152,8 @@ export function NewMessageScreen() {
     current.activeServer.id === serverId ? current.hiddenAgents : null,
   );
   const server = servers.find((item) => item.id === serverId);
-  const online = server?.state === "online";
-  const forkHost = workspace().isForkHost(serverId);
+  const online = showsOnline(server);
+  const forkHost = useIsForkHost(serverId);
   const isReader = useMemo(
     () => createChannelReaderMatcher(server?.membershipId, session?.user.id),
     [server?.membershipId, session?.user.id],
@@ -91,7 +194,7 @@ export function NewMessageScreen() {
     };
   }, [forkHost, online, serverId, workspace]);
 
-  const people = useMemo(
+  const people = useMemo<SelectablePerson[]>(
     () =>
       (activeMembers ?? [])
         .filter((member) => !isReader(member.membershipId))
@@ -131,6 +234,8 @@ export function NewMessageScreen() {
     return selectableAgents.filter((agent) => agent.name.toLocaleLowerCase().includes(normalized));
   }, [query, selectableAgents]);
 
+  const selectedPeopleSet = useMemo(() => new Set(selectedPeopleIds), [selectedPeopleIds]);
+  const selectedAgentSet = useMemo(() => new Set(selectedAgentIds), [selectedAgentIds]);
   const selectedCount = selectedPeopleIds.length + selectedAgentIds.length;
   const full = selectedCount >= MAX_RECIPIENTS;
   const mainChatSet = useMemo(() => new Set(mainChatAgentIds), [mainChatAgentIds]);
@@ -186,7 +291,7 @@ export function NewMessageScreen() {
         ws.spacesStore.followConversation(serverId, { agentId: soleAgentId });
         ws.sidebarStore.reopenDm(serverId, conversationId);
         void haptics.notification("success");
-        router.replace({ pathname: "/chat/[agentId]", params: { agentId: soleAgentId } });
+        openAgentChat(soleAgentId);
         return;
       }
 
@@ -210,7 +315,7 @@ export function NewMessageScreen() {
         ws.spacesStore.followConversation(serverId, { channelId: existing.id });
         ws.sidebarStore.reopenDm(serverId, existing.id);
         void haptics.notification("success");
-        router.replace({ pathname: "/channel/[channelId]", params: { channelId: existing.id, serverId } });
+        openChannelChat(existing.id, serverId);
         return;
       }
 
@@ -231,7 +336,7 @@ export function NewMessageScreen() {
       ws.spacesStore.followConversation(serverId, { channelId: opened.id });
       ws.sidebarStore.reopenDm(serverId, opened.id);
       void haptics.notification("success");
-      router.replace({ pathname: "/channel/[channelId]", params: { channelId: opened.id, serverId } });
+      openChannelChat(opened.id, serverId);
     } catch (cause) {
       void haptics.notification("error");
       setError(errorMessage(cause, t("workspace.newMessage.failed")));
@@ -260,21 +365,85 @@ export function NewMessageScreen() {
     workspace,
   ]);
 
-  return (
-    <SheetScrollView
-      className="bg-sheet"
-      contentContainerClassName="gap-4 px-4 pt-3 pb-safe-offset-5"
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
-      <SheetSaveAction
-        dirty={selectedCount > 0}
-        canSave={selectedCount > 0 && online && !submitting}
-        pending={submitting}
-        label={t(selectedCount > 1 ? "workspace.newMessage.startGroup" : "workspace.newMessage.start")}
-        onSave={() => void handleStart()}
-      />
+  const rows = useMemo<NewMessageListItem[]>(() => {
+    const out: NewMessageListItem[] = [];
+    const showPeople = forkHost && filteredPeople.length > 0;
+    if (showPeople) {
+      out.push({ kind: "section", id: "sec:people", title: t("workspace.picker.people"), spaced: false });
+      const lastIndex = filteredPeople.length - 1;
+      for (let i = 0; i < filteredPeople.length; i += 1) {
+        const person = filteredPeople[i];
+        if (!person) continue;
+        out.push({
+          kind: "person",
+          id: `person:${person.id}`,
+          person,
+          isFirst: i === 0,
+          isLast: i === lastIndex,
+        });
+      }
+    }
+    if (filteredAgents.length > 0) {
+      out.push({ kind: "section", id: "sec:agents", title: t("workspace.picker.agents"), spaced: showPeople });
+      const lastIndex = filteredAgents.length - 1;
+      for (let i = 0; i < filteredAgents.length; i += 1) {
+        const agent = filteredAgents[i];
+        if (!agent) continue;
+        out.push({
+          kind: "agent",
+          id: `agent:${agent.id}`,
+          agent,
+          isFirst: i === 0,
+          isLast: i === lastIndex,
+        });
+      }
+    }
+    return out;
+  }, [filteredAgents, filteredPeople, forkHost, t]);
 
+  const renderItem = useCallback(
+    ({ item }: { item: NewMessageListItem }) => {
+      if (item.kind === "section") {
+        return (
+          <View className={item.spaced ? "px-4 pt-4 pb-2" : "px-4 pb-2"}>
+            <Typography type="body-xs" className="text-grouped-secondary">
+              {item.title}
+            </Typography>
+          </View>
+        );
+      }
+      if (item.kind === "person") {
+        const selected = selectedPeopleSet.has(item.person.id);
+        return (
+          <NewMessagePersonRow
+            person={item.person}
+            selected={selected}
+            disabled={submitting || (!selected && full)}
+            accent={accent}
+            isFirst={item.isFirst}
+            isLast={item.isLast}
+            onToggle={togglePerson}
+          />
+        );
+      }
+      const selected = selectedAgentSet.has(item.agent.id);
+      return (
+        <NewMessageAgentRow
+          agent={item.agent}
+          selected={selected}
+          disabled={submitting || (!selected && full)}
+          accent={accent}
+          isFirst={item.isFirst}
+          isLast={item.isLast}
+          onToggle={toggleAgent}
+        />
+      );
+    },
+    [accent, full, selectedAgentSet, selectedPeopleSet, submitting, toggleAgent, togglePerson],
+  );
+
+  const listHeader = (
+    <View className="gap-4 pt-3 pb-4">
       <SettingsNote>{t("workspace.newMessage.description")}</SettingsNote>
 
       <SheetFormField
@@ -319,63 +488,47 @@ export function NewMessageScreen() {
           {error}
         </Typography.Paragraph>
       ) : null}
+    </View>
+  );
 
-      {forkHost && filteredPeople.length > 0 ? (
-        <SettingsSection title={t("workspace.picker.people")}>
-          {filteredPeople.map((person) => {
-            const selected = selectedPeopleIds.includes(person.id);
-            const disabled = submitting || (!selected && full);
-            return (
-              <SettingsRow
-                key={person.id}
-                disclosure={false}
-                checked={selected}
-                disabled={disabled}
-                trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-                onPress={() => togglePerson(person.id)}
-              >
-                <Typography.Paragraph>{person.name}</Typography.Paragraph>
-              </SettingsRow>
-            );
-          })}
-        </SettingsSection>
-      ) : null}
+  return (
+    <View className="flex-1 bg-sheet">
+      <SheetSaveAction
+        dirty={selectedCount > 0}
+        canSave={selectedCount > 0 && online && !submitting}
+        pending={submitting}
+        label={t(selectedCount > 1 ? "workspace.newMessage.startGroup" : "workspace.newMessage.start")}
+        onSave={() => void handleStart()}
+      />
 
-      {filteredAgents.length > 0 ? (
-        <SettingsSection title={t("workspace.picker.agents")}>
-          {filteredAgents.map((agent) => {
-            const selected = selectedAgentIds.includes(agent.id);
-            const disabled = submitting || (!selected && full);
-            return (
-              <SettingsRow
-                key={agent.id}
-                disclosure={false}
-                checked={selected}
-                disabled={disabled}
-                leading={
-                  <BloubAvatarThumbnail
-                    agentId={agent.id}
-                    serverId={agent.serverId}
-                    seed={agent.avatarSeed}
-                    hue={agent.avatarHue}
-                    size={32}
-                  />
-                }
-                trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-                onPress={() => toggleAgent(agent.id)}
-              >
-                <Typography.Paragraph>{agent.name}</Typography.Paragraph>
-              </SettingsRow>
-            );
-          })}
-        </SettingsSection>
-      ) : null}
+      <FlatList
+        data={rows}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
+        contentInsetAdjustmentBehavior="automatic"
+        alwaysBounceVertical={false}
+        overScrollMode="auto"
+        nestedScrollEnabled={isAndroid}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        windowSize={7}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={
+          <SettingsNote>
+            {query.trim() ? t("workspace.picker.noMatch", { query: query.trim() }) : t("workspace.view.noMatch")}
+          </SettingsNote>
+        }
+      />
 
-      {filteredPeople.length === 0 && filteredAgents.length === 0 ? (
-        <SettingsNote>
-          {query.trim() ? t("workspace.picker.noMatch", { query: query.trim() }) : t("workspace.view.noMatch")}
-        </SettingsNote>
+      {isIOS && headerShown ? (
+        <SheetScrollEdgeEffect
+          surface="sheet"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
+        />
       ) : null}
-    </SheetScrollView>
+    </View>
   );
 }

@@ -1,32 +1,23 @@
-import { type SleepTarget, teamAgentIds } from "@openbot/contracts/agent-efficiency";
+import type { SleepTarget } from "@openbot/contracts/agent-efficiency";
 import { agentManagerRefusal, agentManagers } from "@openbot/contracts/agent-org";
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import { hostEfficiencyCalls } from "@openbot/team-client/efficiency-port";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { HeaderHeightContext } from "expo-router/react-navigation";
-import { Button, Input, Spinner, Typography } from "heroui-native";
+import { Input, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
-import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Moon from "lucide-react-native/icons/moon";
 import Network from "lucide-react-native/icons/network";
 import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useContext, useMemo, useState } from "react";
-import {
-  Alert,
-  FlatList,
-  KeyboardAvoidingView,
-  Modal,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  View,
-} from "react-native";
+import { Alert, FlatList, Pressable, RefreshControl, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import { AgentPickerModal } from "@/features/business/components/agent-picker-modal";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { agentSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useAgentActivity, useAgentWaitReason } from "@/features/workspace/components/use-agent-activity";
@@ -40,6 +31,7 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { openAgentChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -120,7 +112,7 @@ const OrgTreeRow = memo(function OrgTreeRow({
     (eventId: string) => {
       if (eventId === "open-chat") {
         void haptics.impact("soft");
-        router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+        openAgentChat(agent.id);
         return;
       }
       if (eventId === "change-manager") {
@@ -180,20 +172,19 @@ const OrgTreeRow = memo(function OrgTreeRow({
         accessibilityLabel={agent.name}
         onPress={() => {
           void haptics.impact("soft");
-          router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+          openAgentChat(agent.id);
         }}
         className="min-w-0 flex-1 flex-row items-center gap-3 py-2.5"
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <View className="relative">
-          <BloubAvatar
+          <BloubAvatarThumbnail
             agentId={agent.id}
             serverId={agent.serverId}
             hue={agent.avatarHue}
             seed={agent.avatarSeed}
             size={40}
-            animateIdle={false}
-            rings
+            disconnected={isSleeping}
           />
           {waitReason ? <AgentWaitBadge reason={waitReason} /> : null}
         </View>
@@ -304,7 +295,6 @@ export function OrgChartScreen() {
   const [search, setSearch] = useState("");
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pickerAgent, setPickerAgent] = useState<MobileAgent | null>(null);
-  const [managerSearch, setManagerSearch] = useState("");
   const [savingManager, setSavingManager] = useState(false);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -335,23 +325,19 @@ export function OrgChartScreen() {
     const childrenByManager = new Map<string | null, MobileAgent[]>();
     const agentById = new Map<string, MobileAgent>();
     const agentSpaceById = new Map<string, string>();
-    const teamByAgent = new Map<string, string[]>();
 
     for (const [spaceId, list] of bySpace) {
       const sorted = [...list].sort((left, right) => left.name.localeCompare(right.name));
       const spaceManagers = agentManagers(sorted);
-      const spaceIds = sorted.map((agent) => agent.id);
-      const managerOf = (id: string) => spaceManagers.get(id) ?? null;
 
       for (const agent of sorted) {
         agentById.set(agent.id, agent);
         agentSpaceById.set(agent.id, spaceId);
-        const managerId = managerOf(agent.id);
+        const managerId = spaceManagers.get(agent.id) ?? null;
         managers.set(agent.id, managerId);
         const siblings = childrenByManager.get(managerId);
         if (siblings) siblings.push(agent);
         else childrenByManager.set(managerId, [agent]);
-        teamByAgent.set(agent.id, teamAgentIds(agent.id, spaceIds, managerOf));
       }
     }
 
@@ -359,7 +345,33 @@ export function OrgChartScreen() {
       siblings.sort((left, right) => left.name.localeCompare(right.name));
     }
 
-    return { managers, childrenByManager, agentById, agentSpaceById, teamByAgent, totalCount: agentById.size };
+    // Single O(N) post-order traversal to compute subtree awake/sleeping flags per manager.
+    const teamSleepByAgent = new Map<string, { hasAwake: boolean; hasSleeping: boolean }>();
+    const visiting = new Set<string>();
+    const computeTeamSleep = (id: string): { hasAwake: boolean; hasSleeping: boolean } => {
+      const cached = teamSleepByAgent.get(id);
+      if (cached) return cached;
+      const self = agentById.get(id);
+      let hasAwake = Boolean(self && !self.sleepingSince);
+      let hasSleeping = Boolean(self?.sleepingSince);
+      if (!visiting.has(id)) {
+        visiting.add(id);
+        for (const child of childrenByManager.get(id) ?? []) {
+          const childSummary = computeTeamSleep(child.id);
+          if (childSummary.hasAwake) hasAwake = true;
+          if (childSummary.hasSleeping) hasSleeping = true;
+        }
+        visiting.delete(id);
+      }
+      const summary = { hasAwake, hasSleeping };
+      teamSleepByAgent.set(id, summary);
+      return summary;
+    };
+    for (const id of agentById.keys()) {
+      computeTeamSleep(id);
+    }
+
+    return { managers, childrenByManager, agentById, agentSpaceById, teamSleepByAgent, totalCount: agentById.size };
   }, [scope, serverAgents, spaces]);
 
   const managerIdsWithReports = useMemo(() => {
@@ -389,15 +401,9 @@ export function OrgChartScreen() {
     const visit = (agent: MobileAgent, depth: number) => {
       if (needle && !matchedIds.has(agent.id)) return;
       const children = orgData.childrenByManager.get(agent.id) ?? [];
-      const teamIds = orgData.teamByAgent.get(agent.id) ?? [agent.id];
-      let teamHasAwake = false;
-      let teamHasSleeping = false;
-      for (const id of teamIds) {
-        const member = orgData.agentById.get(id);
-        if (!member) continue;
-        if (member.sleepingSince) teamHasSleeping = true;
-        else teamHasAwake = true;
-      }
+      const sleepSummary = orgData.teamSleepByAgent.get(agent.id);
+      const teamHasAwake = sleepSummary?.hasAwake ?? !agent.sleepingSince;
+      const teamHasSleeping = sleepSummary?.hasSleeping ?? Boolean(agent.sleepingSince);
       const spaceId = orgData.agentSpaceById.get(agent.id) ?? spaces.currentSpaceId;
       const isCollapsed = !needle && collapsedIds.has(agent.id);
 
@@ -445,7 +451,6 @@ export function OrgChartScreen() {
   }, [allCollapsed, managerIdsWithReports]);
 
   const handleOpenManagerPicker = useCallback((agent: MobileAgent) => {
-    setManagerSearch("");
     setPickerAgent(agent);
   }, []);
 
@@ -455,16 +460,11 @@ export function OrgChartScreen() {
     const sameSpaceAgents = serverAgents.filter((agent) => agentSpaceFromSnapshot(spaces, agent.id) === targetSpaceId);
     const resolvedManagers = agentManagers(sameSpaceAgents);
     const currentManagerId = resolvedManagers.get(pickerAgent.id) ?? null;
-    const needle = managerSearch.trim().toLocaleLowerCase();
     const validManagers = sameSpaceAgents
-      .filter(
-        (candidate) =>
-          agentManagerRefusal(sameSpaceAgents, pickerAgent.id, candidate.id, () => true) === null &&
-          agentMatchesQuery(candidate, needle),
-      )
+      .filter((candidate) => agentManagerRefusal(sameSpaceAgents, pickerAgent.id, candidate.id, () => true) === null)
       .sort((left, right) => left.name.localeCompare(right.name));
     return { currentManagerId, validManagers };
-  }, [managerSearch, pickerAgent, serverAgents, spaces]);
+  }, [pickerAgent, serverAgents, spaces]);
 
   const handleSelectManager = useCallback(
     async (managerId: string | null) => {
@@ -513,6 +513,13 @@ export function OrgChartScreen() {
     [actions, busyAgentId, errorMessage, serverId, t],
   );
 
+  const onSleepTarget = useCallback(
+    (target: SleepTarget, sleeping: boolean) => {
+      void handleSleepTarget(target, sleeping);
+    },
+    [handleSleepTarget],
+  );
+
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
@@ -531,10 +538,10 @@ export function OrgChartScreen() {
         busy={busyAgentId === item.agent.id}
         onToggleCollapse={handleToggleCollapse}
         onOpenManagerPicker={handleOpenManagerPicker}
-        onSleepTarget={(target, sleeping) => void handleSleepTarget(target, sleeping)}
+        onSleepTarget={onSleepTarget}
       />
     ),
-    [busyAgentId, canManage, handleOpenManagerPicker, handleSleepTarget, handleToggleCollapse, scope, spaces.available],
+    [busyAgentId, canManage, handleOpenManagerPicker, handleToggleCollapse, onSleepTarget, scope, spaces.available],
   );
 
   return (
@@ -668,111 +675,23 @@ export function OrgChartScreen() {
         }
       />
 
-      <Modal
+      <AgentPickerModal
         visible={pickerAgent !== null}
-        animationType="slide"
-        presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
-        onRequestClose={() => {
+        agents={pickerCandidates.validManagers}
+        serverId={serverId}
+        selectedId={pickerCandidates.currentManagerId}
+        title={t("workspace.org.changeManager")}
+        hint={pickerAgent ? t("workspace.org.managerPickerHint", { name: pickerAgent.name }) : undefined}
+        searchPlaceholder={t("workspace.org.managerSearch")}
+        allowAll
+        allOptionLabel={t("workspace.org.topLevel")}
+        busy={savingManager}
+        keepOpenOnSelect
+        onSelect={(managerId) => void handleSelectManager(managerId)}
+        onClose={() => {
           if (!savingManager) setPickerAgent(null);
         }}
-      >
-        <KeyboardAvoidingView
-          behavior={isIOS ? "padding" : "height"}
-          className="flex-1 bg-sheet"
-          style={{ paddingTop: isIOS ? 12 : insets.top + 8 }}
-        >
-          <View className="flex-row items-center justify-between border-b border-grouped-border/50 px-4 py-3">
-            <Typography.Heading type="h4">{t("workspace.org.changeManager")}</Typography.Heading>
-            <Button variant="ghost" size="sm" isDisabled={savingManager} onPress={() => setPickerAgent(null)}>
-              <Button.Label>{t("common.close")}</Button.Label>
-            </Button>
-          </View>
-
-          {pickerAgent ? (
-            <View className="flex-1 gap-3 px-4 pt-3">
-              <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-                {t("workspace.org.managerPickerHint", { name: pickerAgent.name })}
-              </Typography.Paragraph>
-              <Input
-                value={managerSearch}
-                onChangeText={setManagerSearch}
-                editable={!savingManager}
-                placeholder={t("workspace.org.managerSearch")}
-                accessibilityLabel={t("workspace.org.managerSearch")}
-                className="min-h-10 rounded-xl bg-grouped px-3 font-sans text-body"
-              />
-
-              {savingManager ? (
-                <View className="flex-row items-center gap-2 py-2">
-                  <Spinner size="sm" />
-                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                    {t("common.saving")}
-                  </Typography.Paragraph>
-                </View>
-              ) : null}
-
-              <ScrollView
-                className="flex-1"
-                contentContainerStyle={{ paddingBottom: insets.bottom + 24, gap: 4 }}
-                keyboardShouldPersistTaps="handled"
-              >
-                <Pressable
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: pickerCandidates.currentManagerId === null, disabled: savingManager }}
-                  disabled={savingManager}
-                  onPress={() => void handleSelectManager(null)}
-                  className="flex-row items-center justify-between rounded-2xl bg-grouped px-4 py-3.5"
-                  style={({ pressed }) => ({ opacity: pressed || savingManager ? 0.6 : 1 })}
-                >
-                  <Typography.Paragraph weight="medium">{t("workspace.org.topLevel")}</Typography.Paragraph>
-                  {pickerCandidates.currentManagerId === null ? (
-                    <Check size={18} color={accent} strokeWidth={2.2} />
-                  ) : null}
-                </Pressable>
-
-                {pickerCandidates.validManagers.map((candidate) => {
-                  const selected = pickerCandidates.currentManagerId === candidate.id;
-                  return (
-                    <Pressable
-                      key={candidate.id}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked: selected, disabled: savingManager }}
-                      disabled={savingManager}
-                      onPress={() => void handleSelectManager(candidate.id)}
-                      className="flex-row items-center gap-3 rounded-2xl bg-grouped px-4 py-3"
-                      style={({ pressed }) => ({ opacity: pressed || savingManager ? 0.6 : 1 })}
-                    >
-                      <BloubAvatar
-                        agentId={candidate.id}
-                        serverId={candidate.serverId}
-                        hue={candidate.avatarHue}
-                        seed={candidate.avatarSeed}
-                        size={36}
-                        animateIdle={false}
-                      />
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <Typography.Paragraph weight="semibold" numberOfLines={1}>
-                          {candidate.name}
-                        </Typography.Paragraph>
-                        {candidate.title.trim() ? (
-                          <Typography.Paragraph
-                            className="text-text-secondary"
-                            numberOfLines={1}
-                            style={typeScale.caption}
-                          >
-                            {candidate.title.trim()}
-                          </Typography.Paragraph>
-                        ) : null}
-                      </View>
-                      {selected ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          ) : null}
-        </KeyboardAvoidingView>
-      </Modal>
+      />
     </View>
   );
 }

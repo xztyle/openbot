@@ -1,4 +1,3 @@
-import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronUp from "lucide-react-native/icons/chevron-up";
@@ -6,6 +5,7 @@ import Clock from "lucide-react-native/icons/clock";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import { memo } from "react";
 import { View, type ViewStyle } from "react-native";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { ChatGlassButton } from "./chat-glass-icon-button";
@@ -60,7 +60,7 @@ export const ChatQueueButton = memo(function ChatQueueButton({
         liquidGlassAvailable={liquidGlassAvailable}
         onPress={() => {
           void haptics.selection();
-          router.push({ pathname: "/queued-messages", params: { chat: chatId } });
+          pushGuarded({ pathname: "/queued-messages", params: { chat: chatId } });
         }}
       >
         {failed ? (

@@ -13,7 +13,7 @@ import Globe from "lucide-react-native/icons/globe";
 import Search from "lucide-react-native/icons/search";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import Sparkles from "lucide-react-native/icons/sparkles";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 import { useHistoryShown } from "@/features/chat/components/use-history-shown";
 import { useListSettled } from "@/features/chat/components/use-list-settled";
@@ -137,7 +137,7 @@ interface ChannelStepTrailProps {
 }
 
 /** Collapsible live step trail ("N steps · 12s") attached under an agent channel message. */
-export function ChannelStepTrail({
+export const ChannelStepTrail = memo(function ChannelStepTrail({
   serverId,
   channelId,
   messageId,
@@ -274,7 +274,7 @@ export function ChannelStepTrail({
       ) : null}
     </View>
   );
-}
+});
 
 function StepRow({ step, muted, danger }: { step: WorkspaceStep; muted: string; danger: string }) {
   const { t } = useText();

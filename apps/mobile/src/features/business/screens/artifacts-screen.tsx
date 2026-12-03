@@ -15,7 +15,7 @@ import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { useQuery } from "@tanstack/react-query";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
-import { router, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import AppWindow from "lucide-react-native/icons/app-window";
@@ -30,10 +30,11 @@ import LayoutDashboard from "lucide-react-native/icons/layout-dashboard";
 import Presentation from "lucide-react-native/icons/presentation";
 import Share2 from "lucide-react-native/icons/share-2";
 import X from "lucide-react-native/icons/x";
-import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Linking,
   Modal,
   Pressable,
@@ -44,7 +45,7 @@ import {
 } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { UsageSegments } from "@/features/agents/components/usage-segments";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -67,6 +68,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { openAgentChat, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
@@ -220,7 +222,7 @@ function useArtifactThumbnailUri(serverId: string, artifact: WorkspaceArtifactRe
  * Supports `initialTab` so `/business/between-agents` opens directly to Between agents.
  */
 export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: ArtifactsScreenTab }) {
-  const { t, format, sourceText } = useText();
+  const { t, sourceText } = useText();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{
     serverId?: string;
@@ -497,11 +499,11 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
   }, [hasActiveFilters, selectedAgentId, selectedChannelId, selectedKind, spaceArtifacts]);
 
   const artifactRows = useMemo(() => {
-    const rows: [WorkspaceArtifactRecord, WorkspaceArtifactRecord | null][] = [];
+    const rows: [WorkspaceArtifactRecord, WorkspaceArtifactRecord | undefined][] = [];
     for (let index = 0; index < filteredArtifacts.length; index += 2) {
       const first = filteredArtifacts[index];
       if (!first) continue;
-      rows.push([first, filteredArtifacts[index + 1] ?? null]);
+      rows.push([first, filteredArtifacts[index + 1]]);
     }
     return rows;
   }, [filteredArtifacts]);
@@ -579,7 +581,7 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
         await dismissDelay;
         if (!mountedRef.current) return;
         const previewId = storeCodePreview(entry);
-        router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+        pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
       } catch (error) {
         await dismissDelay;
         if (!mountedRef.current) return;
@@ -693,287 +695,295 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
         ? t("error.team.workspaceUnsupported")
         : null;
 
+  const screenTitle = tab === "between-agents" ? t("workspace.view.agents") : t("workspace.view.artifacts");
+
+  const handleLongPressArtifact = useCallback((artifact: WorkspaceArtifactRecord) => {
+    void haptics.impact("soft");
+    setSelectedArtifact(artifact);
+  }, []);
+
+  const handleSelectPair = useCallback((pair: WorkspaceAgentPair) => {
+    void haptics.impact("soft");
+    setSelectedPair(pair);
+  }, []);
+
+  const artifactRowKeyExtractor = useCallback(
+    ([left]: readonly [WorkspaceArtifactRecord, WorkspaceArtifactRecord | undefined]) => left.id,
+    [],
+  );
+
+  const renderArtifactRow = useCallback(
+    ({ item: [left, right] }: { item: readonly [WorkspaceArtifactRecord, WorkspaceArtifactRecord | undefined] }) => (
+      <View className="flex-row gap-3">
+        <ArtifactGridCard
+          serverId={serverId}
+          artifact={left}
+          agent={left.agentId ? agentsById.get(left.agentId) : undefined}
+          channelName={left.channelId ? channelsById.get(left.channelId)?.name : undefined}
+          online={online}
+          opening={openingArtifactId === left.id}
+          onPress={handlePressArtifact}
+          onLongPress={handleLongPressArtifact}
+        />
+        {right ? (
+          <ArtifactGridCard
+            serverId={serverId}
+            artifact={right}
+            agent={right.agentId ? agentsById.get(right.agentId) : undefined}
+            channelName={right.channelId ? channelsById.get(right.channelId)?.name : undefined}
+            online={online}
+            opening={openingArtifactId === right.id}
+            onPress={handlePressArtifact}
+            onLongPress={handleLongPressArtifact}
+          />
+        ) : (
+          <View className="flex-1" />
+        )}
+      </View>
+    ),
+    [agentsById, channelsById, handleLongPressArtifact, handlePressArtifact, online, openingArtifactId, serverId],
+  );
+
+  const pairKeyExtractor = useCallback((pair: WorkspaceAgentPair) => pairKey(pair), []);
+
+  const renderPairRow = useCallback(
+    ({ item }: { item: WorkspaceAgentPair }) => (
+      <AgentPairRow
+        pair={item}
+        first={agentsById.get(item.agentIds[0])}
+        second={agentsById.get(item.agentIds[1])}
+        firstName={agentName(item.agentIds[0])}
+        secondName={agentName(item.agentIds[1])}
+        lastSender={agentName(item.lastSenderId)}
+        fgColor={fgColor}
+        onSelect={handleSelectPair}
+      />
+    ),
+    [agentName, agentsById, fgColor, handleSelectPair],
+  );
+
+  const canRenderArtifactList = !unavailableMessage && tab === "artifacts" && !artifactsError && artifacts !== null;
+  const canRenderPairsList = !unavailableMessage && tab === "between-agents" && !pairsError && pairs !== null;
+
+  const artifactsHeader = (
+    <View className="gap-4 pb-4">
+      <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
+      {kindOptions.length > 0 || channelOptions.length > 0 || agentOptions.length > 0 || hasActiveFilters ? (
+        <View className="gap-2">
+          {kindOptions.length > 0 ? (
+            <FilterRow
+              label={t("workspace.artifacts.kind")}
+              anyLabel={t("workspace.artifacts.any")}
+              selectedId={selectedKind}
+              allId={ALL_KINDS}
+              options={kindOptions.map((kind) => ({ id: kind, label: t(ARTIFACT_KIND_LABEL[kind]) }))}
+              onSelect={setSelectedKind}
+            />
+          ) : null}
+          {channelOptions.length > 0 ? (
+            <FilterRow
+              label={t("workspace.artifacts.channel")}
+              anyLabel={t("workspace.artifacts.any")}
+              selectedId={selectedChannelId}
+              allId={ALL_CHANNELS}
+              options={channelOptions.map((channel) => ({ id: channel.id, label: `#${channel.name}` }))}
+              onSelect={setSelectedChannelId}
+            />
+          ) : null}
+          {agentOptions.length > 0 ? (
+            <FilterRow
+              label={t("workspace.artifacts.agent")}
+              anyLabel={t("workspace.artifacts.any")}
+              selectedId={selectedAgentId}
+              allId={ALL_AGENTS}
+              options={agentOptions.map((agent) => ({ id: agent.id, label: agent.name }))}
+              onSelect={setSelectedAgentId}
+            />
+          ) : null}
+          {hasActiveFilters && filteredArtifacts.length > 0 ? (
+            <View className="flex-row items-center justify-end px-1">
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void haptics.selection();
+                  clearArtifactFilters();
+                }}
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                  {t("workspace.artifacts.clear")}
+                </Typography.Paragraph>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const pairsHeader = (
+    <View className="gap-4 pb-3">
+      <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
+      <View className="gap-3">
+        <Typography.Paragraph className="px-1 text-muted" style={typeScale.small}>
+          {t("workspace.agentTalk.description")}
+        </Typography.Paragraph>
+
+        {filterAgentId ? (
+          <View className="flex-row flex-wrap items-center gap-2">
+            <View className="flex-row items-center gap-1.5 rounded-full bg-accent/15 px-3 py-1">
+              <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                {t("workspace.agentTalk.filter", { name: agentName(filterAgentId) })}
+              </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.agentTalk.clear")}
+                hitSlop={8}
+                onPress={() => {
+                  void haptics.selection();
+                  setFilterAgentId(null);
+                }}
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <X size={13} color={fgColor} strokeWidth={2} />
+              </Pressable>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void haptics.selection();
+                setFilterAgentId(null);
+              }}
+              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+            >
+              <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
+                {t("workspace.agentTalk.clear")}
+              </Typography.Paragraph>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+
   return (
     <View className="flex-1 bg-background">
-      <ScrollView
-        className="flex-1"
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerClassName="gap-4 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-        refreshControl={
-          available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
-        }
-      >
-        <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
-
-        {unavailableMessage ? (
-          <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
-              {unavailableMessage}
-            </Typography.Paragraph>
-          </View>
-        ) : tab === "artifacts" ? (
-          <View className="gap-4">
-            {kindOptions.length > 0 || channelOptions.length > 0 || agentOptions.length > 0 || hasActiveFilters ? (
-              <View className="gap-2">
-                {kindOptions.length > 0 ? (
-                  <FilterRow
-                    label={t("workspace.artifacts.kind")}
-                    anyLabel={t("workspace.artifacts.any")}
-                    selectedId={selectedKind}
-                    allId={ALL_KINDS}
-                    options={kindOptions.map((kind) => ({ id: kind, label: t(ARTIFACT_KIND_LABEL[kind]) }))}
-                    onSelect={setSelectedKind}
-                  />
-                ) : null}
-                {channelOptions.length > 0 ? (
-                  <FilterRow
-                    label={t("workspace.artifacts.channel")}
-                    anyLabel={t("workspace.artifacts.any")}
-                    selectedId={selectedChannelId}
-                    allId={ALL_CHANNELS}
-                    options={channelOptions.map((channel) => ({ id: channel.id, label: `#${channel.name}` }))}
-                    onSelect={setSelectedChannelId}
-                  />
-                ) : null}
-                {agentOptions.length > 0 ? (
-                  <FilterRow
-                    label={t("workspace.artifacts.agent")}
-                    anyLabel={t("workspace.artifacts.any")}
-                    selectedId={selectedAgentId}
-                    allId={ALL_AGENTS}
-                    options={agentOptions.map((agent) => ({ id: agent.id, label: agent.name }))}
-                    onSelect={setSelectedAgentId}
-                  />
-                ) : null}
-                {hasActiveFilters && filteredArtifacts.length > 0 ? (
-                  <View className="flex-row items-center justify-end px-1">
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void haptics.selection();
-                        clearArtifactFilters();
-                      }}
-                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                    >
-                      <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                        {t("workspace.artifacts.clear")}
-                      </Typography.Paragraph>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-
-            {artifactsError ? (
-              <ErrorBanner message={artifactsError} onRetry={() => void loadArtifacts()} />
-            ) : artifacts === null ? (
-              <LoadingBlock />
-            ) : filteredArtifacts.length === 0 ? (
-              <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
-                <LayoutDashboard size={28} color={mutedColor} strokeWidth={1.6} />
-                <Typography.Paragraph weight="semibold" align="center">
-                  {hasActiveFilters ? t("workspace.artifacts.noMatch") : t("workspace.artifacts.emptyTitle")}
+      <Stack.Screen options={{ title: screenTitle }} />
+      {canRenderArtifactList ? (
+        <FlatList
+          className="flex-1"
+          data={artifactRows}
+          keyExtractor={artifactRowKeyExtractor}
+          renderItem={renderArtifactRow}
+          ItemSeparatorComponent={ArtifactGridSeparator}
+          ListHeaderComponent={artifactsHeader}
+          ListEmptyComponent={
+            <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
+              <LayoutDashboard size={28} color={mutedColor} strokeWidth={1.6} />
+              <Typography.Paragraph weight="semibold" align="center">
+                {hasActiveFilters ? t("workspace.artifacts.noMatch") : t("workspace.artifacts.emptyTitle")}
+              </Typography.Paragraph>
+              {hasActiveFilters ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => {
+                    void haptics.selection();
+                    clearArtifactFilters();
+                  }}
+                >
+                  <Button.Label>{t("workspace.artifacts.clear")}</Button.Label>
+                </Button>
+              ) : (
+                <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
+                  {t("workspace.artifacts.emptyText")}
                 </Typography.Paragraph>
-                {hasActiveFilters ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onPress={() => {
-                      void haptics.selection();
-                      clearArtifactFilters();
-                    }}
-                  >
-                    <Button.Label>{t("workspace.artifacts.clear")}</Button.Label>
-                  </Button>
-                ) : (
-                  <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
-                    {t("workspace.artifacts.emptyText")}
-                  </Typography.Paragraph>
-                )}
-              </View>
-            ) : (
-              <View className="gap-3">
-                {artifactRows.map(([left, right]) => (
-                  <View key={left.id} className="flex-row gap-3">
-                    <ArtifactGridCard
-                      serverId={serverId}
-                      artifact={left}
-                      agent={left.agentId ? agentsById.get(left.agentId) : undefined}
-                      channelName={left.channelId ? channelsById.get(left.channelId)?.name : undefined}
-                      online={online}
-                      opening={openingArtifactId === left.id}
-                      onPress={() => handlePressArtifact(left)}
-                      onLongPress={() => {
-                        void haptics.impact("soft");
-                        setSelectedArtifact(left);
-                      }}
-                    />
-                    {right ? (
-                      <ArtifactGridCard
-                        serverId={serverId}
-                        artifact={right}
-                        agent={right.agentId ? agentsById.get(right.agentId) : undefined}
-                        channelName={right.channelId ? channelsById.get(right.channelId)?.name : undefined}
-                        online={online}
-                        opening={openingArtifactId === right.id}
-                        onPress={() => handlePressArtifact(right)}
-                        onLongPress={() => {
-                          void haptics.impact("soft");
-                          setSelectedArtifact(right);
-                        }}
-                      />
-                    ) : (
-                      <View className="flex-1" />
-                    )}
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
-        ) : (
-          <View className="gap-3">
-            <Typography.Paragraph className="px-1 text-muted" style={typeScale.small}>
-              {t("workspace.agentTalk.description")}
-            </Typography.Paragraph>
-
-            {filterAgentId ? (
-              <View className="flex-row flex-wrap items-center gap-2">
-                <View className="flex-row items-center gap-1.5 rounded-full bg-accent/15 px-3 py-1">
-                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                    {t("workspace.agentTalk.filter", { name: agentName(filterAgentId) })}
-                  </Typography.Paragraph>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("workspace.agentTalk.clear")}
-                    hitSlop={8}
-                    onPress={() => {
-                      void haptics.selection();
-                      setFilterAgentId(null);
-                    }}
-                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                  >
-                    <X size={13} color={fgColor} strokeWidth={2} />
-                  </Pressable>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
+              )}
+            </View>
+          }
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+          refreshControl={
+            available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+          }
+          initialNumToRender={6}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          removeClippedSubviews
+        />
+      ) : canRenderPairsList ? (
+        <FlatList
+          className="flex-1"
+          data={filteredPairs}
+          keyExtractor={pairKeyExtractor}
+          renderItem={renderPairRow}
+          ItemSeparatorComponent={PairRowSeparator}
+          ListHeaderComponent={pairsHeader}
+          ListEmptyComponent={
+            <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
+              <ArrowLeftRight size={28} color={mutedColor} strokeWidth={1.6} />
+              <Typography.Paragraph weight="semibold" align="center">
+                {t("workspace.agentTalk.empty")}
+              </Typography.Paragraph>
+              {filterAgentId ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onPress={() => {
                     void haptics.selection();
                     setFilterAgentId(null);
                   }}
-                  style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                 >
-                  <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                    {t("workspace.agentTalk.clear")}
-                  </Typography.Paragraph>
-                </Pressable>
-              </View>
-            ) : null}
-
-            {pairsError ? (
-              <ErrorBanner message={pairsError} onRetry={() => void loadPairs()} />
-            ) : pairs === null ? (
-              <LoadingBlock />
-            ) : filteredPairs.length === 0 ? (
-              <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
-                <ArrowLeftRight size={28} color={mutedColor} strokeWidth={1.6} />
-                <Typography.Paragraph weight="semibold" align="center">
-                  {t("workspace.agentTalk.empty")}
+                  <Button.Label>{t("workspace.agentTalk.clear")}</Button.Label>
+                </Button>
+              ) : (
+                <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
+                  {t("workspace.agentTalk.emptyHint")}
                 </Typography.Paragraph>
-                {filterAgentId ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onPress={() => {
-                      void haptics.selection();
-                      setFilterAgentId(null);
-                    }}
-                  >
-                    <Button.Label>{t("workspace.agentTalk.clear")}</Button.Label>
-                  </Button>
-                ) : (
-                  <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
-                    {t("workspace.agentTalk.emptyHint")}
-                  </Typography.Paragraph>
-                )}
-              </View>
+              )}
+            </View>
+          }
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+          refreshControl={
+            available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+          }
+          initialNumToRender={14}
+          maxToRenderPerBatch={14}
+          windowSize={7}
+          removeClippedSubviews
+        />
+      ) : (
+        <ScrollView
+          className="flex-1"
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerClassName="gap-4 px-4 pt-3"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+          refreshControl={
+            available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+          }
+        >
+          <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
+
+          {unavailableMessage ? (
+            <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+                {unavailableMessage}
+              </Typography.Paragraph>
+            </View>
+          ) : tab === "artifacts" ? (
+            artifactsError ? (
+              <ErrorBanner message={artifactsError} onRetry={() => void loadArtifacts()} />
             ) : (
-              <View className="gap-2.5">
-                {filteredPairs.map((pair) => {
-                  const first = agentsById.get(pair.agentIds[0]);
-                  const second = agentsById.get(pair.agentIds[1]);
-                  const firstName = agentName(pair.agentIds[0]);
-                  const secondName = agentName(pair.agentIds[1]);
-                  const lastSender = agentName(pair.lastSenderId);
-                  return (
-                    <Pressable
-                      key={pairKey(pair)}
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void haptics.impact("soft");
-                        setSelectedPair(pair);
-                      }}
-                      className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
-                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
-                    >
-                      <View className="flex-row items-center">
-                        {first ? (
-                          <BloubAvatar
-                            agentId={first.id}
-                            serverId={first.serverId}
-                            hue={first.avatarHue}
-                            seed={first.avatarSeed}
-                            size={30}
-                            animateIdle={false}
-                          />
-                        ) : (
-                          <View className="size-7 items-center justify-center rounded-full bg-control">
-                            <ArrowLeftRight size={14} color={fgColor} />
-                          </View>
-                        )}
-                        {second ? (
-                          <View className="-ml-2">
-                            <BloubAvatar
-                              agentId={second.id}
-                              serverId={second.serverId}
-                              hue={second.avatarHue}
-                              seed={second.avatarSeed}
-                              size={30}
-                              animateIdle={false}
-                            />
-                          </View>
-                        ) : null}
-                      </View>
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <View className="flex-row items-baseline justify-between gap-2">
-                          <Typography.Paragraph
-                            weight="semibold"
-                            numberOfLines={1}
-                            className="min-w-0 flex-1"
-                            style={typeScale.small}
-                          >
-                            {t("workspace.agentTalk.pair", { first: firstName, second: secondName })}
-                          </Typography.Paragraph>
-                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                            {formatUpdatedAt(new Date(pair.lastAt).toISOString(), format)}
-                          </Typography.Paragraph>
-                        </View>
-                        <Typography.Paragraph numberOfLines={2} className="text-text-secondary" style={typeScale.small}>
-                          {`${lastSender}: ${pair.lastText}`}
-                        </Typography.Paragraph>
-                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                          {t("workspace.agentTalk.count", { count: pair.count })}
-                        </Typography.Paragraph>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            )}
-          </View>
-        )}
-      </ScrollView>
+              <LoadingBlock />
+            )
+          ) : pairsError ? (
+            <ErrorBanner message={pairsError} onRetry={() => void loadPairs()} />
+          ) : (
+            <LoadingBlock />
+          )}
+        </ScrollView>
+      )}
 
       {selectedArtifact ? (
         <ArtifactPreviewModal
@@ -1075,7 +1085,88 @@ function FilterPill({ label, selected, onPress }: { label: string; selected: boo
   );
 }
 
-function ArtifactGridCard({
+function ArtifactGridSeparator() {
+  return <View className="h-3" />;
+}
+
+function PairRowSeparator() {
+  return <View className="h-2.5" />;
+}
+
+const AgentPairRow = memo(function AgentPairRow({
+  pair,
+  first,
+  second,
+  firstName,
+  secondName,
+  lastSender,
+  fgColor,
+  onSelect,
+}: {
+  pair: WorkspaceAgentPair;
+  first: MobileAgent | undefined;
+  second: MobileAgent | undefined;
+  firstName: string;
+  secondName: string;
+  lastSender: string;
+  fgColor: string;
+  onSelect: (pair: WorkspaceAgentPair) => void;
+}) {
+  const { t, format } = useText();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => onSelect(pair)}
+      className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
+      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1, borderCurve: "continuous" })}
+    >
+      <View className="flex-row items-center">
+        {first ? (
+          <BloubAvatarThumbnail
+            agentId={first.id}
+            serverId={first.serverId}
+            hue={first.avatarHue}
+            seed={first.avatarSeed}
+            size={30}
+          />
+        ) : (
+          <View className="size-7 items-center justify-center rounded-full bg-control">
+            <ArrowLeftRight size={14} color={fgColor} />
+          </View>
+        )}
+        {second ? (
+          <View className="-ml-2">
+            <BloubAvatarThumbnail
+              agentId={second.id}
+              serverId={second.serverId}
+              hue={second.avatarHue}
+              seed={second.avatarSeed}
+              size={30}
+            />
+          </View>
+        ) : null}
+      </View>
+      <View className="min-w-0 flex-1 gap-0.5">
+        <View className="flex-row items-baseline justify-between gap-2">
+          <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1" style={typeScale.small}>
+            {t("workspace.agentTalk.pair", { first: firstName, second: secondName })}
+          </Typography.Paragraph>
+          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+            {formatUpdatedAt(new Date(pair.lastAt).toISOString(), format)}
+          </Typography.Paragraph>
+        </View>
+        <Typography.Paragraph numberOfLines={2} className="text-text-secondary" style={typeScale.small}>
+          {`${lastSender}: ${pair.lastText}`}
+        </Typography.Paragraph>
+        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+          {t("workspace.agentTalk.count", { count: pair.count })}
+        </Typography.Paragraph>
+      </View>
+    </Pressable>
+  );
+});
+
+const ArtifactGridCard = memo(function ArtifactGridCard({
   serverId,
   artifact,
   agent,
@@ -1091,8 +1182,8 @@ function ArtifactGridCard({
   channelName: string | undefined;
   online: boolean;
   opening: boolean;
-  onPress: () => void;
-  onLongPress: () => void;
+  onPress: (artifact: WorkspaceArtifactRecord) => void;
+  onLongPress: (artifact: WorkspaceArtifactRecord) => void;
 }) {
   const { t, format } = useText();
   const mutedColor = String(useThemeColor("muted"));
@@ -1106,8 +1197,8 @@ function ArtifactGridCard({
         title: artifact.title,
       })}
       disabled={opening}
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={() => onPress(artifact)}
+      onLongPress={() => onLongPress(artifact)}
       className="flex-1 overflow-hidden rounded-grouped bg-grouped"
       style={({ pressed }) => ({ opacity: pressed || opening ? 0.72 : 1, borderCurve: "continuous" })}
     >
@@ -1115,8 +1206,9 @@ function ArtifactGridCard({
         {thumbUri ? (
           <Image
             source={thumbUri}
+            recyclingKey={thumbUri}
             contentFit="cover"
-            transition={150}
+            transition={0}
             accessibilityLabel={artifact.title}
             style={{ width: "100%", height: "100%" }}
           />
@@ -1135,13 +1227,12 @@ function ArtifactGridCard({
         </Typography.Paragraph>
         <View className="flex-row items-center gap-1.5">
           {agent ? (
-            <BloubAvatar
+            <BloubAvatarThumbnail
               agentId={agent.id}
               serverId={agent.serverId}
               hue={agent.avatarHue}
               seed={agent.avatarSeed}
               size={16}
-              animateIdle={false}
             />
           ) : null}
           <Typography.Paragraph numberOfLines={1} className="min-w-0 flex-1 text-muted" style={typeScale.caption}>
@@ -1154,7 +1245,7 @@ function ArtifactGridCard({
       </View>
     </Pressable>
   );
-}
+});
 
 function ArtifactImageViewer({
   serverId,
@@ -1233,13 +1324,15 @@ function ArtifactPreviewModal({
     void haptics.impact("soft");
     onClose();
     if (artifact.channelId) {
-      actions.spacesStore.followConversation(serverId, { channelId: artifact.channelId });
-      router.push({ pathname: "/channel/[channelId]", params: { channelId: artifact.channelId, serverId } });
+      const targetChannelId = artifact.channelId;
+      actions.spacesStore.followConversation(serverId, { channelId: targetChannelId });
+      void waitForIosModalDismiss().then(() => openChannelChat(targetChannelId, serverId));
       return;
     }
     if (artifact.agentId) {
-      actions.spacesStore.followConversation(serverId, { agentId: artifact.agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId: artifact.agentId } });
+      const targetAgentId = artifact.agentId;
+      actions.spacesStore.followConversation(serverId, { agentId: targetAgentId });
+      void waitForIosModalDismiss().then(() => openAgentChat(targetAgentId));
     }
   }, [actions.spacesStore, artifact.agentId, artifact.channelId, onClose, serverId]);
 
@@ -1251,8 +1344,9 @@ function ArtifactPreviewModal({
       {thumbUri ? (
         <Image
           source={thumbUri}
+          recyclingKey={thumbUri}
           contentFit="contain"
-          transition={150}
+          transition={0}
           accessibilityLabel={artifact.title}
           style={{ width: "100%", height: "100%" }}
         />
@@ -1401,7 +1495,7 @@ function AgentExchangeModal({
       void haptics.impact("soft");
       onClose();
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      void waitForIosModalDismiss().then(() => openAgentChat(agentId));
     },
     [actions.spacesStore, onClose, serverId],
   );
@@ -1555,13 +1649,12 @@ function AgentExchangeModal({
                       style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                     >
                       {sender ? (
-                        <BloubAvatar
+                        <BloubAvatarThumbnail
                           agentId={sender.id}
                           serverId={sender.serverId}
                           hue={sender.avatarHue}
                           seed={sender.avatarSeed}
                           size={24}
-                          animateIdle={false}
                         />
                       ) : null}
                       <Typography.Paragraph

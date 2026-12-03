@@ -14,7 +14,7 @@ import {
 
 const CACHE_FILE = "support-log-v1.json";
 // Periodic and background writes run asynchronously off the JS thread. Only fatal crashes write synchronously.
-const PERSIST_DELAY_MS = 10_000;
+const PERSIST_DELAY_MS = 60_000;
 let installed = false;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 // The file holds the earlier launch until its entries are in the log, so no write may replace it first.

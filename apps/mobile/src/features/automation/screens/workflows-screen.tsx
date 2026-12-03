@@ -25,7 +25,7 @@ import { teamRoutineFlowsApi } from "@openbot/team-client/team-api-requests";
 import { hostWorkflowsCalls } from "@openbot/team-client/workflow-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Crypto from "expo-crypto";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
@@ -57,8 +57,8 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { UsageSegments } from "@/features/agents/components/usage-segments";
+import { AgentPickerModal, AgentPickerTrigger } from "@/features/business/components/agent-picker-modal";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -70,6 +70,7 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { openAgentChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
@@ -1078,11 +1079,13 @@ export function WorkflowsScreen() {
   );
 
   // --- Routine flow actions (run, jump to chat/routine editor, handoff link CRUD) ---
-  const openAgentChat = useCallback(
+  const [routineAgentPickerOpen, setRoutineAgentPickerOpen] = useState(false);
+
+  const handleOpenAgentChat = useCallback(
     (agentId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      openAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
   );
@@ -1090,7 +1093,7 @@ export function WorkflowsScreen() {
   const openRoutineEditor = useCallback(
     (agentId: string, routineId: string) => {
       void haptics.selection();
-      router.push({
+      pushGuarded({
         pathname: "/agent-info/[agentId]/routine",
         params: { agentId, serverId, recordId: routineId },
       });
@@ -1437,48 +1440,23 @@ export function WorkflowsScreen() {
           </View>
         ) : (
           <>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="flex-row items-center gap-2"
-            >
-              {pickerAgents.map((agent) => {
-                const selected = agent.id === effectiveAgentId;
-                return (
-                  <Pressable
-                    key={agent.id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    onPress={() => {
-                      if (selected) return;
-                      void haptics.selection();
-                      setSelectedAgentId(agent.id);
-                    }}
-                    className={
-                      selected
-                        ? "flex-row items-center gap-2 rounded-full bg-accent/15 px-3 py-1.5"
-                        : "flex-row items-center gap-2 rounded-full bg-grouped px-3 py-1.5"
-                    }
-                  >
-                    <BloubAvatar
-                      agentId={agent.id}
-                      serverId={serverId}
-                      hue={agent.avatarHue}
-                      seed={agent.avatarSeed}
-                      size={22}
-                      animateIdle={false}
-                    />
-                    <Typography.Paragraph
-                      weight={selected ? "semibold" : undefined}
-                      className={selected ? "text-accent" : "text-foreground"}
-                      style={typeScale.small}
-                    >
-                      {agent.name}
-                    </Typography.Paragraph>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+            <AgentPickerTrigger
+              selectedAgent={pickerAgents.find((agent) => agent.id === effectiveAgentId)}
+              serverId={serverId}
+              fallbackLabel={t("workflow.agent.choose")}
+              onPress={() => setRoutineAgentPickerOpen(true)}
+            />
+            <AgentPickerModal
+              visible={routineAgentPickerOpen}
+              agents={pickerAgents}
+              serverId={serverId}
+              selectedId={effectiveAgentId || null}
+              onSelect={(agentId) => {
+                if (!agentId || agentId === effectiveAgentId) return;
+                setSelectedAgentId(agentId);
+              }}
+              onClose={() => setRoutineAgentPickerOpen(false)}
+            />
 
             {canvasQuery.isLoading && !canvas ? (
               <View className="items-center py-10">
@@ -1517,7 +1495,7 @@ export function WorkflowsScreen() {
                     linkBusyId={linkBusyId}
                     onRunRoutine={() => void runRoutineNow(entry)}
                     onOpenRoutine={() => openRoutineEditor(entry.routine.agentId, entry.routine.id)}
-                    onOpenAgentChat={openAgentChat}
+                    onOpenAgentChat={handleOpenAgentChat}
                     onAddLink={() => openCreateLinkModal(entry)}
                     onEditLink={(link) => openEditLinkModal(entry, link)}
                     onRemoveLink={confirmDisconnectLink}
@@ -2453,53 +2431,31 @@ function AgentChipPicker({
   selectedId: string;
   onSelect: (agentId: string) => void;
 }) {
+  const { t } = useText();
+  const [open, setOpen] = useState(false);
+  const selectedAgent = useMemo(() => agents.find((agent) => agent.id === selectedId), [agents, selectedId]);
+
   return (
-    <View className="gap-2">
-      <Typography.Paragraph className="px-2 text-grouped-secondary" style={typeScale.caption}>
-        {label}
-      </Typography.Paragraph>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerClassName="flex-row items-center gap-2"
-      >
-        {agents.map((agent) => {
-          const selected = agent.id === selectedId;
-          return (
-            <Pressable
-              key={agent.id}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              onPress={() => {
-                void haptics.selection();
-                onSelect(agent.id);
-              }}
-              className={
-                selected
-                  ? "flex-row items-center gap-2 rounded-full bg-accent px-3 py-1.5"
-                  : "flex-row items-center gap-2 rounded-full bg-grouped px-3 py-1.5"
-              }
-            >
-              <BloubAvatar
-                agentId={agent.id}
-                serverId={serverId}
-                hue={agent.avatarHue}
-                seed={agent.avatarSeed}
-                size={20}
-                animateIdle={false}
-              />
-              <Typography.Paragraph
-                weight={selected ? "semibold" : undefined}
-                className={selected ? "text-accent-foreground" : "text-foreground"}
-                style={typeScale.small}
-              >
-                {agent.name}
-              </Typography.Paragraph>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-    </View>
+    <>
+      <AgentPickerTrigger
+        label={label}
+        selectedAgent={selectedAgent}
+        serverId={serverId}
+        fallbackLabel={t("workflow.agent.choose")}
+        onPress={() => setOpen(true)}
+      />
+      <AgentPickerModal
+        visible={open}
+        agents={agents}
+        serverId={serverId}
+        selectedId={selectedId || null}
+        title={label}
+        onSelect={(agentId) => {
+          if (agentId) onSelect(agentId);
+        }}
+        onClose={() => setOpen(false)}
+      />
+    </>
   );
 }
 

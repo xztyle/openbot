@@ -42,6 +42,8 @@ export const ChatLinkIcon = memo(function ChatLinkIcon({
       {shown ? (
         <Image
           source={{ uri: favicon }}
+          recyclingKey={favicon}
+          transition={0}
           contentFit="contain"
           style={{ position: "absolute", width: size, height: size, borderRadius: 2 }}
           onLoad={() => setLoaded(favicon)}

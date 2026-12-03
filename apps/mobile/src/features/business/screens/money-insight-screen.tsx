@@ -21,7 +21,7 @@ import {
 } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { goalGap, zoneDay } from "@openbot/team-client/today-helpers";
-import { router, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bell from "lucide-react-native/icons/bell";
@@ -35,8 +35,17 @@ import Target from "lucide-react-native/icons/target";
 import Trash2 from "lucide-react-native/icons/trash";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -54,6 +63,7 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { openAgentChat, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -827,11 +837,11 @@ export function MoneyInsightScreen() {
     [alertCount, format, t],
   );
 
-  const openAgentChat = useCallback(
+  const handleOpenAgentChat = useCallback(
     (agentId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      openAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
   );
@@ -840,180 +850,135 @@ export function MoneyInsightScreen() {
     (channelId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { channelId });
-      router.push({ pathname: "/channel/[channelId]", params: { channelId, serverId } });
+      openChannelChat(channelId, serverId);
     },
     [actions.spacesStore, serverId],
   );
 
   const screenTitle = t("workspace.view.money");
 
+  const handleChangeCostSort = useCallback((next: InsightCostSort) => {
+    void haptics.selection();
+    setCostSort(next);
+  }, []);
+
+  const handleChangeCostSpace = useCallback((next: string) => {
+    void haptics.selection();
+    setCostSpace(next);
+  }, []);
+
+  const topChrome = (
+    <View className="gap-5">
+      <UsageSegments
+        options={tabOptions}
+        value={tab}
+        onChange={(next) => {
+          setTab(next);
+          setActionError(null);
+          setBriefingNotice(null);
+        }}
+      />
+
+      {tab !== "briefing" && available && !unsupported ? (
+        <View className="flex-row items-center gap-2">
+          {PERIOD_OPTIONS.map((option) => {
+            const selected = days === option;
+            return (
+              <Pressable
+                key={option}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected }}
+                onPress={() => changeDays(option)}
+                className={selected ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-grouped px-3.5 py-1.5"}
+                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+              >
+                <Typography.Paragraph
+                  weight={selected ? "semibold" : "medium"}
+                  className={selected ? "text-accent-foreground" : "text-foreground"}
+                  style={typeScale.caption}
+                >
+                  {t("insight.lastDays", { days: option })}
+                </Typography.Paragraph>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {actionError ? (
+        <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
+          {actionError}
+        </Typography.Paragraph>
+      ) : null}
+
+      {loadError && report && available && !unsupported ? (
+        <View
+          className="flex-row items-center justify-between gap-2 rounded-grouped bg-grouped px-4 py-3"
+          style={{ borderCurve: "continuous" }}
+        >
+          <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+            {loadError}
+          </Typography.Paragraph>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              setServerData((current) => ({ ...current, loadError: null }));
+              void loadAll(days);
+            }}
+          >
+            <Button.Label>{t("common.retry")}</Button.Label>
+          </Button>
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const canRenderVirtualizedCosts = Boolean(
+    server && online && forkHost && !unsupported && isAdmin && report && tab === "costs",
+  );
+
+  const costKeyExtractor = useCallback((row: InsightAgentCost) => row.agentId, []);
+
+  const renderCostItem = useCallback(
+    ({ item }: { item: InsightAgentCost }) => (
+      <CostAgentRow
+        row={item}
+        agent={agentsById.get(item.agentId)}
+        todayUsd={fleetTodayByAgent.get(item.agentId)}
+        onOpenAgent={handleOpenAgentChat}
+      />
+    ),
+    [agentsById, fleetTodayByAgent, handleOpenAgentChat],
+  );
+
   return (
     <View className="flex-1 bg-sheet">
       <Stack.Screen options={{ title: screenTitle }} />
-      <ScrollView
-        className="flex-1"
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerClassName="gap-5 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
-      >
-        <UsageSegments
-          options={tabOptions}
-          value={tab}
-          onChange={(next) => {
-            setTab(next);
-            setActionError(null);
-            setBriefingNotice(null);
+      {canRenderVirtualizedCosts && report ? (
+        <FlatList
+          className="flex-1"
+          data={costRows}
+          keyExtractor={costKeyExtractor}
+          renderItem={renderCostItem}
+          ItemSeparatorComponent={CostRowSeparator}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 12,
+            paddingBottom: insets.bottom + 32,
           }}
-        />
-
-        {tab !== "briefing" && available && !unsupported ? (
-          <View className="flex-row items-center gap-2">
-            {PERIOD_OPTIONS.map((option) => {
-              const selected = days === option;
-              return (
-                <Pressable
-                  key={option}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected }}
-                  onPress={() => changeDays(option)}
-                  className={
-                    selected ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-grouped px-3.5 py-1.5"
-                  }
-                  style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                >
-                  <Typography.Paragraph
-                    weight={selected ? "semibold" : "medium"}
-                    className={selected ? "text-accent-foreground" : "text-foreground"}
-                    style={typeScale.caption}
-                  >
-                    {t("insight.lastDays", { days: option })}
-                  </Typography.Paragraph>
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {actionError ? (
-          <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
-            {actionError}
-          </Typography.Paragraph>
-        ) : null}
-
-        {loadError && report && available && !unsupported ? (
-          <View
-            className="flex-row items-center justify-between gap-2 rounded-grouped bg-grouped px-4 py-3"
-            style={{ borderCurve: "continuous" }}
-          >
-            <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
-              {loadError}
-            </Typography.Paragraph>
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => {
-                setServerData((current) => ({ ...current, loadError: null }));
-                void loadAll(days);
-              }}
-            >
-              <Button.Label>{t("common.retry")}</Button.Label>
-            </Button>
-          </View>
-        ) : null}
-
-        {!server ? (
-          <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
-        ) : !online ? (
-          <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-              {t("mobile.browser.status.offline")}
-            </Typography.Paragraph>
-          </View>
-        ) : !forkHost || unsupported ? (
-          <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-              {t("error.team.workspaceUnsupported")}
-            </Typography.Paragraph>
-          </View>
-        ) : !isAdmin ? (
-          <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-              {t("error.team.adminRequired")}
-            </Typography.Paragraph>
-          </View>
-        ) : loading && !report ? (
-          <SettingsNote>{t("common.loading")}</SettingsNote>
-        ) : loadError && !report ? (
-          <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6">
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
-              {loadError}
-            </Typography.Paragraph>
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => {
-                setServerData({
-                  serverId,
-                  report: null,
-                  fleet: null,
-                  loading: true,
-                  loadError: null,
-                  unsupported: false,
-                });
-                void poller.trigger();
-              }}
-            >
-              <Button.Label>{t("common.retry")}</Button.Label>
-            </Button>
-          </View>
-        ) : report ? (
-          <>
-            {tab === "money" ? (
-              <MoneyTabContent
-                report={report}
-                fleetTodayTotalUsd={fleetTodayTotalUsd}
-                weekChangePercent={weekChangePercent}
-                overallMoney={overallMoney}
-                moneyBySpace={moneyBySpace}
-                syncing={syncing}
-                serverId={serverId}
-                formatAmounts={formatAmounts}
-                formatNet={formatNet}
-                formatCalendarDay={formatCalendarDay}
-                onSync={(spaceId) => void syncSources(spaceId)}
-                onAddMoney={openAddMoney}
-                onRemoveMoney={confirmRemoveMoney}
-              />
-            ) : null}
-
-            {tab === "goals" ? (
-              <GoalsTabContent
-                report={report}
-                days={days}
-                goalsBySpace={goalsBySpace}
-                progressEdit={progressEdit}
-                progressSaving={progressSaving}
-                formatCalendarDay={formatCalendarDay}
-                onAddGoal={openNewGoal}
-                onEditGoal={openEditGoal}
-                onRemoveGoal={confirmRemoveGoal}
-                onStartProgress={(goal) => {
-                  void haptics.selection();
-                  setProgressEdit({ id: goal.id, valueText: String(goal.current) });
-                }}
-                onChangeProgress={(valueText) =>
-                  setProgressEdit((current) => (current ? { ...current, valueText } : current))
-                }
-                onCancelProgress={() => setProgressEdit(null)}
-                onSaveProgress={() => void saveGoalProgress()}
-              />
-            ) : null}
-
-            {tab === "costs" ? (
-              <CostsTabContent
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+          initialNumToRender={16}
+          maxToRenderPerBatch={16}
+          windowSize={7}
+          removeClippedSubviews
+          ListHeaderComponent={
+            <View className="gap-5 pb-4">
+              {topChrome}
+              <CostsHeaderContent
                 report={report}
                 days={days}
                 weekChangePercent={weekChangePercent}
@@ -1021,45 +986,148 @@ export function MoneyInsightScreen() {
                 spaceCostTotals={spaceCostTotals}
                 costSort={costSort}
                 costSpace={costSpace}
-                costRows={costRows}
-                agentsById={agentsById}
-                fleetTodayByAgent={fleetTodayByAgent}
-                onChangeSort={(next) => {
-                  void haptics.selection();
-                  setCostSort(next);
-                }}
-                onChangeSpace={(next) => {
-                  void haptics.selection();
-                  setCostSpace(next);
-                }}
-                onOpenAgent={openAgentChat}
+                onChangeSort={handleChangeCostSort}
+                onChangeSpace={handleChangeCostSpace}
               />
-            ) : null}
+            </View>
+          }
+          ListEmptyComponent={
+            <View className="items-center gap-2 rounded-grouped bg-grouped px-5 py-7">
+              <Coins size={26} color={muted} strokeWidth={1.8} />
+              <Typography.Paragraph weight="semibold" style={typeScale.body}>
+                {t("insight.costs.emptyTitle")}
+              </Typography.Paragraph>
+              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
+                {t("insight.costs.empty")}
+              </Typography.Paragraph>
+            </View>
+          }
+        />
+      ) : (
+        <ScrollView
+          className="flex-1"
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerClassName="gap-5 px-4 pt-3"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+        >
+          {topChrome}
 
-            {tab === "briefing" ? (
-              <BriefingAlertsTabContent
-                report={report}
-                draft={briefingDraft}
-                spaceList={spaceList}
-                agentsById={agentsById}
-                dark={isDarkTheme(theme)}
-                saving={briefingSaving}
-                sending={briefingSending}
-                notice={briefingNotice}
-                warningColor={warning}
-                mutedColor={muted}
-                successTextColor={successTextColor}
-                spaceName={spaceName}
-                onDismissAlert={(alertId) => void dismissAlert(alertId)}
-                onUpdateDraft={updateBriefingDraft}
-                onSave={() => void saveBriefing()}
-                onSendNow={() => void sendBriefingNow()}
-                onOpenChannel={openBriefingChannel}
-              />
-            ) : null}
-          </>
-        ) : null}
-      </ScrollView>
+          {!server ? (
+            <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
+          ) : !online ? (
+            <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+                {t("mobile.browser.status.offline")}
+              </Typography.Paragraph>
+            </View>
+          ) : !forkHost || unsupported ? (
+            <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+                {t("error.team.workspaceUnsupported")}
+              </Typography.Paragraph>
+            </View>
+          ) : !isAdmin ? (
+            <View className="gap-2 rounded-grouped bg-grouped px-4 py-6">
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+                {t("error.team.adminRequired")}
+              </Typography.Paragraph>
+            </View>
+          ) : loading && !report ? (
+            <SettingsNote>{t("common.loading")}</SettingsNote>
+          ) : loadError && !report ? (
+            <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6">
+              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+                {loadError}
+              </Typography.Paragraph>
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={() => {
+                  setServerData({
+                    serverId,
+                    report: null,
+                    fleet: null,
+                    loading: true,
+                    loadError: null,
+                    unsupported: false,
+                  });
+                  void poller.trigger();
+                }}
+              >
+                <Button.Label>{t("common.retry")}</Button.Label>
+              </Button>
+            </View>
+          ) : report ? (
+            <>
+              {tab === "money" ? (
+                <MoneyTabContent
+                  report={report}
+                  fleetTodayTotalUsd={fleetTodayTotalUsd}
+                  weekChangePercent={weekChangePercent}
+                  overallMoney={overallMoney}
+                  moneyBySpace={moneyBySpace}
+                  syncing={syncing}
+                  serverId={serverId}
+                  formatAmounts={formatAmounts}
+                  formatNet={formatNet}
+                  formatCalendarDay={formatCalendarDay}
+                  onSync={(spaceId) => void syncSources(spaceId)}
+                  onAddMoney={openAddMoney}
+                  onRemoveMoney={confirmRemoveMoney}
+                />
+              ) : null}
+
+              {tab === "goals" ? (
+                <GoalsTabContent
+                  report={report}
+                  days={days}
+                  goalsBySpace={goalsBySpace}
+                  progressEdit={progressEdit}
+                  progressSaving={progressSaving}
+                  formatCalendarDay={formatCalendarDay}
+                  onAddGoal={openNewGoal}
+                  onEditGoal={openEditGoal}
+                  onRemoveGoal={confirmRemoveGoal}
+                  onStartProgress={(goal) => {
+                    void haptics.selection();
+                    setProgressEdit({ id: goal.id, valueText: String(goal.current) });
+                  }}
+                  onChangeProgress={(valueText) =>
+                    setProgressEdit((current) => (current ? { ...current, valueText } : current))
+                  }
+                  onCancelProgress={() => setProgressEdit(null)}
+                  onSaveProgress={() => void saveGoalProgress()}
+                />
+              ) : null}
+
+              {tab === "briefing" ? (
+                <BriefingAlertsTabContent
+                  report={report}
+                  draft={briefingDraft}
+                  spaceList={spaceList}
+                  agentsById={agentsById}
+                  dark={isDarkTheme(theme)}
+                  saving={briefingSaving}
+                  sending={briefingSending}
+                  notice={briefingNotice}
+                  warningColor={warning}
+                  mutedColor={muted}
+                  successTextColor={successTextColor}
+                  spaceName={spaceName}
+                  onDismissAlert={(alertId) => void dismissAlert(alertId)}
+                  onUpdateDraft={updateBriefingDraft}
+                  onSave={() => void saveBriefing()}
+                  onSendNow={() => void sendBriefingNow()}
+                  onOpenChannel={openBriefingChannel}
+                />
+              ) : null}
+            </>
+          ) : null}
+        </ScrollView>
+      )}
 
       {/* Add Manual Money Entry Modal */}
       <Modal
@@ -1626,7 +1694,7 @@ function MoneyTabContent({
 
       {/* Link to plan limits / server usage */}
       <SettingsSection title={t("workspace.money.plan")} footer={t("workspace.money.planHint")}>
-        <SettingsRow onPress={() => router.push({ pathname: "/server-usage", params: { serverId } })}>
+        <SettingsRow onPress={() => pushGuarded({ pathname: "/server-usage", params: { serverId } })}>
           <Typography.Paragraph>{t("workspace.money.openPlan")}</Typography.Paragraph>
         </SettingsRow>
       </SettingsSection>
@@ -1828,7 +1896,81 @@ function GoalsTabContent({
   );
 }
 
-function CostsTabContent({
+function CostRowSeparator() {
+  return <View className="h-2" />;
+}
+
+const CostAgentRow = memo(function CostAgentRow({
+  row,
+  agent,
+  todayUsd,
+  onOpenAgent,
+}: {
+  row: InsightAgentCost;
+  agent: MobileAgent | undefined;
+  todayUsd: number | undefined;
+  onOpenAgent: (agentId: string) => void;
+}) {
+  const { t, format } = useText();
+  const name = agent?.name ?? t("mobile.workspace.needsYou.unknownAgent");
+  const idleShare = row.costUsd > 0 ? row.idleCostUsd / row.costUsd : 0;
+  const summaryLine = t("insight.costs.line", {
+    turns: format.number(row.turns),
+    tokens: format.compact(row.tokens),
+    side: format.currencyUsd(row.sideCostUsd),
+  });
+
+  return (
+    <View className="overflow-hidden rounded-grouped bg-grouped" style={{ borderCurve: "continuous" }}>
+      <SettingsRow
+        leading={
+          agent ? (
+            <BloubAvatarThumbnail
+              agentId={agent.id}
+              serverId={agent.serverId}
+              hue={agent.avatarHue}
+              seed={agent.avatarSeed}
+              size={36}
+            />
+          ) : null
+        }
+        trailing={
+          <View className="items-end">
+            <Typography.Paragraph weight="semibold" style={typeScale.body}>
+              {format.currencyUsd(row.costUsd)}
+            </Typography.Paragraph>
+            {todayUsd !== undefined && todayUsd > 0 ? (
+              <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                {t("workspace.today.costToday", { cost: format.currencyUsd(todayUsd) })}
+              </Typography.Paragraph>
+            ) : null}
+          </View>
+        }
+        onPress={() => onOpenAgent(row.agentId)}
+      >
+        <Typography.Paragraph weight="medium" numberOfLines={1}>
+          {name}
+        </Typography.Paragraph>
+        <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+          {summaryLine}
+        </Typography.Paragraph>
+        {row.idleTurns > 0 ? (
+          <Typography.Paragraph
+            className={idleShare >= 0.3 ? "text-warning-text" : "text-muted"}
+            style={typeScale.small}
+          >
+            {t("insight.costs.idleLine", {
+              count: row.idleTurns,
+              cost: format.currencyUsd(row.idleCostUsd),
+            })}
+          </Typography.Paragraph>
+        ) : null}
+      </SettingsRow>
+    </View>
+  );
+});
+
+function CostsHeaderContent({
   report,
   days,
   weekChangePercent,
@@ -1836,12 +1978,8 @@ function CostsTabContent({
   spaceCostTotals,
   costSort,
   costSpace,
-  costRows,
-  agentsById,
-  fleetTodayByAgent,
   onChangeSort,
   onChangeSpace,
-  onOpenAgent,
 }: {
   report: WorkspaceInsight;
   days: number;
@@ -1850,15 +1988,10 @@ function CostsTabContent({
   spaceCostTotals: readonly { id: string; name: string; cost: number }[];
   costSort: InsightCostSort;
   costSpace: string;
-  costRows: readonly InsightAgentCost[];
-  agentsById: ReadonlyMap<string, MobileAgent>;
-  fleetTodayByAgent: ReadonlyMap<string, number>;
   onChangeSort: (sort: InsightCostSort) => void;
   onChangeSpace: (spaceId: string) => void;
-  onOpenAgent: (agentId: string) => void;
 }) {
   const { t, format } = useText();
-  const muted = String(useThemeColor("muted"));
 
   return (
     <View className="gap-4">
@@ -1976,79 +2109,6 @@ function CostsTabContent({
           })}
         </ScrollView>
       ) : null}
-
-      {costRows.length === 0 ? (
-        <View className="items-center gap-2 rounded-grouped bg-grouped px-5 py-7">
-          <Coins size={26} color={muted} strokeWidth={1.8} />
-          <Typography.Paragraph weight="semibold" style={typeScale.body}>
-            {t("insight.costs.emptyTitle")}
-          </Typography.Paragraph>
-          <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
-            {t("insight.costs.empty")}
-          </Typography.Paragraph>
-        </View>
-      ) : (
-        <SettingsSection>
-          {costRows.map((row) => {
-            const agent = agentsById.get(row.agentId);
-            const name = agent?.name ?? t("mobile.workspace.needsYou.unknownAgent");
-            const todayUsd = fleetTodayByAgent.get(row.agentId);
-            const idleShare = row.costUsd > 0 ? row.idleCostUsd / row.costUsd : 0;
-            const summaryLine = t("insight.costs.line", {
-              turns: format.number(row.turns),
-              tokens: format.compact(row.tokens),
-              side: format.currencyUsd(row.sideCostUsd),
-            });
-            return (
-              <SettingsRow
-                key={row.agentId}
-                leading={
-                  agent ? (
-                    <BloubAvatarThumbnail
-                      agentId={agent.id}
-                      serverId={agent.serverId}
-                      hue={agent.avatarHue}
-                      seed={agent.avatarSeed}
-                      size={36}
-                    />
-                  ) : null
-                }
-                trailing={
-                  <View className="items-end">
-                    <Typography.Paragraph weight="semibold" style={typeScale.body}>
-                      {format.currencyUsd(row.costUsd)}
-                    </Typography.Paragraph>
-                    {todayUsd !== undefined && todayUsd > 0 ? (
-                      <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                        {t("workspace.today.costToday", { cost: format.currencyUsd(todayUsd) })}
-                      </Typography.Paragraph>
-                    ) : null}
-                  </View>
-                }
-                onPress={() => onOpenAgent(row.agentId)}
-              >
-                <Typography.Paragraph weight="medium" numberOfLines={1}>
-                  {name}
-                </Typography.Paragraph>
-                <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
-                  {summaryLine}
-                </Typography.Paragraph>
-                {row.idleTurns > 0 ? (
-                  <Typography.Paragraph
-                    className={idleShare >= 0.3 ? "text-warning-text" : "text-muted"}
-                    style={typeScale.small}
-                  >
-                    {t("insight.costs.idleLine", {
-                      count: row.idleTurns,
-                      cost: format.currencyUsd(row.idleCostUsd),
-                    })}
-                  </Typography.Paragraph>
-                ) : null}
-              </SettingsRow>
-            );
-          })}
-        </SettingsSection>
-      )}
     </View>
   );
 }

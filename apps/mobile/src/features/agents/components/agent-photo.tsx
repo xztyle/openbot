@@ -6,6 +6,7 @@ import Svg, { Defs, FeColorMatrix, Filter, Image as SvgImage } from "react-nativ
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { DISCONNECTED_APPEARANCE } from "@/features/workspace/components/use-connection-appearance";
 import {
+  type MobileAgent,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -18,6 +19,25 @@ import {
 } from "@/features/workspace/model/agent-avatar-cache";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
+
+const agentByServerAndIdCache = new WeakMap<readonly MobileAgent[], Map<string, MobileAgent>>();
+
+function findAgentByServerAndId(
+  agents: readonly MobileAgent[],
+  agentId: string | undefined,
+  serverId: string | undefined,
+): MobileAgent | undefined {
+  if (!agentId || !serverId) return undefined;
+  let index = agentByServerAndIdCache.get(agents);
+  if (!index) {
+    index = new Map<string, MobileAgent>();
+    for (const candidate of agents) {
+      index.set(`${candidate.serverId}\0${candidate.id}`, candidate);
+    }
+    agentByServerAndIdCache.set(agents, index);
+  }
+  return index.get(`${serverId}\0${agentId}`);
+}
 
 export interface AgentPhotoProps {
   agentId?: string;
@@ -37,9 +57,7 @@ export function AgentPhoto({
   const workspace = useMobileWorkspaceReader();
   const queryScope = useQueryScope();
   const avatarUrl = useMobileWorkspaceSelector((current) =>
-    imageUrl === undefined
-      ? current.agents.find((candidate) => candidate.id === agentId && candidate.serverId === serverId)?.avatarUrl
-      : undefined,
+    imageUrl === undefined ? findAgentByServerAndId(current.agents, agentId, serverId)?.avatarUrl : undefined,
   );
   const online = useMobileWorkspaceSelector((current) =>
     current.servers.some((server) => server.id === serverId && showsOnline(server)),

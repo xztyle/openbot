@@ -92,6 +92,38 @@ function computeServerWaitReasons(
   return waits.size === 0 ? EMPTY_WAIT_REASONS : waits;
 }
 
+function sameActivityWaits(left: MobileAgentActivities | undefined, right: MobileAgentActivities | undefined): boolean {
+  if (left === right) return true;
+  let leftCount = 0;
+  if (left) {
+    for (const [agentId, activity] of Object.entries(left)) {
+      if (activity?.phase !== "waiting" || !activity.reason) continue;
+      leftCount += 1;
+      const other = right?.[agentId];
+      if (other?.phase !== "waiting" || other.reason !== activity.reason) return false;
+    }
+  }
+  let rightCount = 0;
+  if (right) {
+    for (const activity of Object.values(right)) {
+      if (activity?.phase === "waiting" && activity.reason) rightCount += 1;
+    }
+  }
+  return leftCount === rightCount;
+}
+
+function sameWaitReasons(
+  left: ReadonlyMap<string, MobileAgentWaitReason>,
+  right: ReadonlyMap<string, MobileAgentWaitReason>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [agentId, reason] of left) {
+    if (right.get(agentId) !== reason) return false;
+  }
+  return true;
+}
+
 interface WaitReasonsCacheEntry {
   activities: MobileAgentActivities | undefined;
   attention: readonly AgentAttentionItem[] | undefined;
@@ -199,12 +231,25 @@ export class LiveWorkspaceStore {
     const cached = this.#waitReasonsCache.get(serverId);
     if (
       cached &&
-      cached.activities === activities &&
       cached.attention === attention &&
       cached.escalations === escalations &&
       cached.approvals === approvals &&
       cached.takeovers === takeovers
     ) {
+      if (cached.activities === activities) return cached;
+      if (sameActivityWaits(cached.activities, activities)) {
+        cached.activities = activities;
+        return cached;
+      }
+    }
+
+    const reasons = computeServerWaitReasons(activities, attention, escalations, approvals, takeovers);
+    if (cached && sameWaitReasons(cached.reasons, reasons)) {
+      cached.activities = activities;
+      cached.attention = attention;
+      cached.escalations = escalations;
+      cached.approvals = approvals;
+      cached.takeovers = takeovers;
       return cached;
     }
 
@@ -214,7 +259,7 @@ export class LiveWorkspaceStore {
       escalations,
       approvals,
       takeovers,
-      reasons: computeServerWaitReasons(activities, attention, escalations, approvals, takeovers),
+      reasons,
       sortedKey: null,
     };
     this.#waitReasonsCache.set(serverId, entry);

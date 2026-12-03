@@ -33,6 +33,7 @@ import { useMermaidDiagram } from "@/features/chat/model/mermaid-diagrams";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
+import { backGuarded } from "@/shared/lib/app-navigation";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
@@ -91,6 +92,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
   const switchable = entry.kind === "html" || entry.kind === "mermaid" || entry.kind === "markdown";
   const documentFile = entry.kind === "pdf" || entry.kind === "spreadsheet";
   const [view, setView] = useState<PreviewView>(entry.kind === "text" ? "code" : "preview");
+  const [codeMounted, setCodeMounted] = useState(entry.kind === "text");
   const [wrap, setWrap] = useState(false);
   const headerBottom = insets.top + HEADER_OFFSET + HEADER_HEIGHT + HEADER_OFFSET;
   const title =
@@ -132,6 +134,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
   const select = (next: PreviewView) => {
     if (next === view) return;
     void haptics.selection();
+    if (next === "code") setCodeMounted(true);
     setView(next);
   };
   const copy = async () => {
@@ -225,7 +228,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
           />
         ) : null}
       </SwitchLayer>
-      {documentFile ? null : (
+      {documentFile || !codeMounted ? null : (
         <SwitchLayer shown={view === "code"} reducedMotion={reducedMotion}>
           <CodeDocument
             text={codeText}
@@ -250,7 +253,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
           liquidGlassAvailable={liquidGlass}
           onPress={() => {
             void haptics.impact("soft");
-            router.back();
+            backGuarded();
           }}
         >
           <ArrowLeft color={String(foreground)} size={24} strokeWidth={2} />
@@ -270,6 +273,7 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
         </GlassCapsule>
         <View className="flex-1" />
         <MenuView
+          colorScheme={isDarkTheme(theme) ? "dark" : "light"}
           actions={actions}
           onPressAction={({ nativeEvent }) => {
             if (nativeEvent.event === "copy") void copy();

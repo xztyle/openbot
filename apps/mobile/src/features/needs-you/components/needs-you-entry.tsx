@@ -7,6 +7,7 @@ import { useCSSVariable } from "uniwind";
 import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { useAttentionItems } from "@/features/workspace/components/use-live-workspace";
 import { useIsForkHost } from "@/features/workspace/context/mobile-workspace-context";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
@@ -32,7 +33,7 @@ export function NeedsYouEntry({ serverId }: { serverId: string }) {
       onPress={() => {
         void haptics.impact("soft");
         if (forkHost) router.navigate("/(app)/(tabs)/today");
-        else router.push("/needs-you");
+        else pushGuarded("/needs-you", "sheet:needs-you");
       }}
       className="mx-4 mt-2 mb-1 flex-row items-center gap-3 rounded-2xl px-4 py-3"
       style={({ pressed }) => ({ backgroundColor: String(warningSoft), opacity: pressed ? 0.7 : 1 })}

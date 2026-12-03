@@ -7,9 +7,10 @@ import { useEffect, useRef, useState } from "react";
  * gap keeps one avatar on screen for the whole turn instead of a blink.
  */
 const ACTIVITY_HOLD_MS = 260;
+const EMPTY_ACTIVITY_ROWS: readonly never[] = [];
 
 export function useActivityPresence<T>(rows: readonly T[], holdMs: number = ACTIVITY_HOLD_MS): readonly T[] {
-  const held = useRef(rows);
+  const held = useRef<readonly T[]>(rows.length > 0 ? rows : EMPTY_ACTIVITY_ROWS);
   const live = rows.length > 0;
   const [released, setReleased] = useState(!live);
   useEffect(() => {
@@ -23,5 +24,6 @@ export function useActivityPresence<T>(rows: readonly T[], holdMs: number = ACTI
     const timer = setTimeout(() => setReleased(true), holdMs);
     return () => clearTimeout(timer);
   }, [live, holdMs]);
-  return live || released ? rows : held.current;
+  if (live) return rows;
+  return released ? EMPTY_ACTIVITY_ROWS : held.current;
 }

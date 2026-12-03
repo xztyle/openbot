@@ -8,7 +8,7 @@ import type { AgentActivitySource } from "@openbot/contracts/owner-conversation"
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { createWorkspaceLinkUrl } from "@openbot/team-client/workspace-location";
 import * as Clipboard from "expo-clipboard";
-import { router, useIsFocused } from "expo-router";
+import { useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import type { LucideIcon } from "lucide-react-native";
 import Activity from "lucide-react-native/icons/activity";
@@ -48,6 +48,7 @@ import {
   AccessibilityInfo,
   type GestureResponderEvent,
   Pressable,
+  type StyleProp,
   StyleSheet,
   useWindowDimensions,
   View,
@@ -104,6 +105,7 @@ import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-
 import { agentActivityMood, type MobileAgentActivity } from "@/features/workspace/model/agent-activity";
 import type { PendingApproval } from "@/features/workspace/model/pending-approvals";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { openAgentChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useMotionPreference, useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid } from "@/shared/lib/platform";
@@ -158,11 +160,12 @@ const HANDLE_MARGIN = 24;
 /** A row of the list. Thinking steps show in the activity row instead. */
 type VisibleMessage = Exclude<ChatMessage, { kind: "thinking" }> | ExchangeGroup;
 const NO_ROWS: VisibleMessage[] = [];
+const NO_AGENTS: readonly MobileAgent[] = [];
 /**
- * While the chat opens on Android, the list renders only the latest rows, which the reader sees
+ * While the chat opens, the list renders only the latest rows, which the reader sees
  * first. The older rows come when the chat is in place, above the rows on screen.
  */
-const OPENING_ROWS = 6;
+const OPENING_ROWS = 8;
 /** The opening rows reach back to the latest user message when it is this near the end. */
 const OPENING_ROWS_TO_USER = 12;
 const ROW_STYLE = { paddingBottom: CHAT_ROW_GAP };
@@ -174,6 +177,8 @@ const USER_BUBBLE_WIDTH = 0.88;
 /** Completed agent replies beyond either threshold start collapsed with Show more / Show less. */
 const LONG_MESSAGE_CHAR_THRESHOLD = 1_800;
 const LONG_MESSAGE_LINE_THRESHOLD = 28;
+const LONG_MESSAGE_PREVIEW_CHARS = 1_400;
+const LONG_MESSAGE_PREVIEW_LINES = 24;
 const LONG_MESSAGE_COLLAPSED_MAX_HEIGHT = 360;
 /** Persists reader expand/collapse choices across scroll and revisits during the session. */
 const expandedLongMessageIds = new Set<string>();
@@ -191,6 +196,31 @@ function isLongMessageBody(text: string): boolean {
   return false;
 }
 
+/** Slices a collapsed long reply before markdown parsing so offscreen content is not parsed until expanded. */
+function previewLongBody(text: string): string {
+  const limit = Math.min(text.length, LONG_MESSAGE_PREVIEW_CHARS);
+  let lines = 1;
+  let cut = limit;
+  for (let index = 0; index < limit; index += 1) {
+    if (text.charCodeAt(index) === 10) {
+      lines += 1;
+      if (lines > LONG_MESSAGE_PREVIEW_LINES) {
+        cut = index;
+        break;
+      }
+    }
+  }
+  if (cut === LONG_MESSAGE_PREVIEW_CHARS && cut < text.length) {
+    const lastSpace = text.lastIndexOf(" ", cut);
+    const lastNewline = text.lastIndexOf("\n", cut);
+    const boundary = Math.max(lastSpace, lastNewline);
+    if (boundary > 1_000) cut = boundary;
+  }
+  const slice = text.slice(0, cut);
+  const fences = slice.match(/^```/gmu);
+  return fences && fences.length % 2 === 1 ? `${slice}\n\`\`\`` : slice;
+}
+
 /** The list keeps the sizes it measured by message, so rows that stay keep their place when the data changes. */
 function rowKey(message: VisibleMessage): string {
   return message.id;
@@ -202,10 +232,10 @@ function rowType(message: VisibleMessage): string {
 // A typical row of a mixed chat: a short reply with its action row. It decides how many rows the
 // list prepares before it has measured any.
 const ESTIMATED_ROW_SIZE = 150;
-// The list renders one screen of rows above and below the visible rows, so a row has mounted and
-// has its size before it comes into view. Chat rows are tall: the default of 250 pixels often
-// prepares less than one row, and a quick scroll showed empty space and rows that grew in place.
-const DRAW_SCREENS = 1;
+// Start with a smaller draw window on initial mount so LegendList does not mount offscreen markdown
+// trees synchronously during the open transition, then widen slightly for smooth scrolling.
+const INITIAL_DRAW_SCREENS = 0.5;
+const DRAW_SCREENS = 0.6;
 // A scroll faster than about a screen per half second marks the list "light". A row that mounts then
 // keeps the space of its previews and media, and draws them when the list slows down. The
 // default threshold is three times faster, so an ordinary quick scroll rendered every row in full.
@@ -230,17 +260,14 @@ const REPLY_SIZE = { duration: 180, easing: Easing.bezier(0.23, 1, 0.32, 1), red
 // measurement is already the size of the first revealed word.
 const REPLY_APPEAR = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1), reduceMotion: ReduceMotion.Never };
 
-function ChatBubble({
+function AnimatedAgentBubble({
   children,
-  agent,
-  collapsed = false,
+  collapsed,
   animateSize,
   className,
   style,
 }: PropsWithChildren<{
-  agent: boolean;
-  collapsed?: boolean;
-  /** Off when Settings turns reply animation off: the background takes each new size at once. */
+  collapsed: boolean;
   animateSize: boolean;
   className: string;
   style: ComponentProps<typeof Animated.View>["style"];
@@ -248,7 +275,7 @@ function ChatBubble({
   // An animated size needs a layout event in JS for each new size. Android sends them late enough
   // that the background trails the text, so there, as with the animation off, the background fills
   // the bubble in the same layout pass as the text.
-  const sized = agent && animateSize && !isAndroid;
+  const sized = animateSize && !isAndroid;
   const size = useSharedValue({ width: 0, height: 0, measured: false });
   const shown = useSharedValue(collapsed ? 0 : 1);
   useEffect(() => {
@@ -283,19 +310,63 @@ function ChatBubble({
     >
       {/* Only the childless background resizes. The list measures the actual
           content once, without a layout animation moving its native anchor. */}
-      {agent ? (
-        <Animated.View
-          // A new view when the setting changes, so a filled background keeps no animated size.
-          key={sized ? "sized" : "filled"}
-          pointerEvents="none"
-          className="absolute left-0 top-0 rounded-[30px] bg-control/60"
-          style={[{ borderCurve: "circular" }, sized ? null : StyleSheet.absoluteFill, background]}
-        />
-      ) : null}
+      <Animated.View
+        // A new view when the setting changes, so a filled background keeps no animated size.
+        key={sized ? "sized" : "filled"}
+        pointerEvents="none"
+        className="absolute left-0 top-0 rounded-[30px] bg-control/60"
+        style={[{ borderCurve: "circular" }, sized ? null : StyleSheet.absoluteFill, background]}
+      />
       {children}
     </Animated.View>
   );
 }
+
+const ChatBubble = memo(function ChatBubble({
+  children,
+  agent,
+  collapsed = false,
+  animateSize,
+  animatedBackgroundStyle,
+  className,
+  style,
+}: PropsWithChildren<{
+  agent: boolean;
+  collapsed?: boolean;
+  /** True only while an agent reply actively streams or reveals; completed historical bubbles use a plain View. */
+  animateSize: boolean;
+  /** Reanimated style for agent-colored user bubbles when active. */
+  animatedBackgroundStyle?: ComponentProps<typeof Animated.View>["style"];
+  className: string;
+  style: StyleProp<ViewStyle>;
+}>) {
+  if (agent) {
+    if (animateSize || collapsed) {
+      return (
+        <AnimatedAgentBubble collapsed={collapsed} animateSize={animateSize} className={className} style={style}>
+          {children}
+        </AnimatedAgentBubble>
+      );
+    }
+    return (
+      <View className={`${className} bg-control/60`} style={style}>
+        {children}
+      </View>
+    );
+  }
+  if (animatedBackgroundStyle) {
+    return (
+      <Animated.View className={className} style={[style, animatedBackgroundStyle]}>
+        {children}
+      </Animated.View>
+    );
+  }
+  return (
+    <View className={className} style={style}>
+      {children}
+    </View>
+  );
+});
 
 interface ChatMessageListProps {
   target: ChatTarget;
@@ -520,7 +591,7 @@ function RoutineMarkerRow({
         hitSlop={6}
         onPress={() => {
           void haptics.selection();
-          router.push({ pathname: "/agent-info/[agentId]/routines", params: { agentId, serverId } });
+          pushGuarded({ pathname: "/agent-info/[agentId]/routines", params: { agentId, serverId } });
         }}
         className="flex-row flex-wrap items-center justify-center gap-1.5 py-2"
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -537,7 +608,7 @@ function RoutineMarkerRow({
         hitSlop={6}
         onPress={() => {
           void haptics.selection();
-          router.push({ pathname: "/channel-info/[channelId]/routines", params: { channelId, serverId } });
+          pushGuarded({ pathname: "/channel-info/[channelId]/routines", params: { channelId, serverId } });
         }}
         className="flex-row flex-wrap items-center justify-center gap-1.5 py-2"
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -991,12 +1062,13 @@ const MessageRow = memo(function MessageRow({
   const bubble =
     message.kind === "message" && !outbox && !message.streaming && !waiting && !message.deletedAt ? message : null;
   const nativeSelect = shared.actions.nativeSelection;
+  // Mount native UITextView selection only when this bubble is actively being selected.
   const nativeSelection = useMemo(
     () =>
-      bubble && nativeTextSelection && shared.canSelectText
+      selecting && bubble && nativeTextSelection && shared.canSelectText
         ? { generation: selectionGeneration, onSelect: (selected: string) => nativeSelect(bubble, selected) }
         : undefined,
-    [bubble, nativeSelect, selectionGeneration, shared.canSelectText],
+    [selecting, bubble, nativeSelect, selectionGeneration, shared.canSelectText],
   );
   const {
     agents,
@@ -1019,7 +1091,7 @@ const MessageRow = memo(function MessageRow({
   const complete = message.kind === "message" && message.status === "completed";
   const playback = useMemo(
     () =>
-      eligible
+      eligible && enabled
         ? {
             id: message.id,
             complete,
@@ -1066,23 +1138,36 @@ const MessageRow = memo(function MessageRow({
         ? message.condensedOriginal
         : message.body
       : "";
+  const getCopyText = useCallback(
+    () => (message.kind === "message" ? messageCopyText(message, shownBody) : ""),
+    [message, shownBody],
+  );
   const cleanBody = message.kind === "message" ? withoutAttachmentReferences(shownBody) : "";
+  const streamingReply = message.kind === "message" && isStreamingReply(message);
   const collapsibleLong =
     message.kind === "message" &&
     message.author === "agent" &&
     !message.streaming &&
-    !isStreamingReply(message) &&
+    !streamingReply &&
     !message.deletedAt &&
     !showOriginal &&
     !waiting &&
     isLongMessageBody(cleanBody);
   const collapsedLong = collapsibleLong && !longExpanded && !selecting;
+  const markdownBody = collapsedLong ? previewLongBody(cleanBody) : cleanBody;
+  const markdownAgents = markdownBody.includes("@") ? agents : NO_AGENTS;
+  const animateBubbleSize =
+    shared.textReveal &&
+    (streamingReply || enabled || (message.kind === "message" && message.author === "agent" && arriving));
+  const useAnimatedUserBubbleStyle =
+    message.kind === "message" && message.author === "user" && !memberColor && Boolean(userBubbleStyle);
   const renderedBodyBubble =
     message.kind === "message" && cleanBody.trim() ? (
       <ChatBubble
         agent={message.author === "agent"}
         collapsed={waiting}
-        animateSize={shared.textReveal}
+        animateSize={animateBubbleSize}
+        animatedBackgroundStyle={useAnimatedUserBubbleStyle ? userBubbleStyle : undefined}
         className={
           message.author === "user"
             ? `self-end rounded-[30px] px-4 py-3 ${userBubbleStyle || memberColor ? "" : "bg-control/60"} ${message.attachments?.length ? "max-w-[88%]" : "max-w-full"}`
@@ -1090,11 +1175,7 @@ const MessageRow = memo(function MessageRow({
         }
         style={[
           { borderCurve: "circular", overflow: "hidden" },
-          message.author === "user"
-            ? memberColor
-              ? { backgroundColor: `${memberColor}38` }
-              : userBubbleStyle
-            : undefined,
+          message.author === "user" && memberColor ? { backgroundColor: `${memberColor}38` } : undefined,
         ]}
       >
         {/* The message text stays mounted while the reader selects, so it does not change size or
@@ -1110,7 +1191,7 @@ const MessageRow = memo(function MessageRow({
             importantForAccessibility={overlaySelecting ? "no-hide-descendants" : "auto"}
           >
             <ChatMarkdown
-              agents={agents}
+              agents={markdownAgents}
               serverId={serverId}
               agentId={
                 message.author === "agent"
@@ -1119,9 +1200,9 @@ const MessageRow = memo(function MessageRow({
                     : (shared.agentId ?? null)
                   : null
               }
-              body={cleanBody}
-              streaming={isStreamingReply(message)}
-              finished={!isStreamingReply(message)}
+              body={markdownBody}
+              streaming={streamingReply}
+              finished={!streamingReply}
               selectable={message.author === "user"}
               color={textColor}
               playback={playback}
@@ -1309,7 +1390,7 @@ const MessageRow = memo(function MessageRow({
               onPress={() => {
                 void haptics.selection();
                 const speakerAgentId = speaker?.id ?? message.speaker?.id;
-                if (speakerAgentId) router.push({ pathname: "/chat/[agentId]", params: { agentId: speakerAgentId } });
+                if (speakerAgentId) openAgentChat(speakerAgentId);
               }}
               className="flex-row items-center gap-1.5 px-1"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -1447,9 +1528,9 @@ const MessageRow = memo(function MessageRow({
       </Animated.View>
     );
   if (message.kind !== "message") return rendered;
-  // The fallback selection starts from Select text or a touch and hold. Native text views select
-  // the word under the finger on their own, so they need neither.
-  const selectable = shared.canSelectText && !nativeTextSelection && Boolean(shownBody.trim()) && !message.deletedAt;
+  // Selection starts from Select text or a touch and hold; on iOS that upgrades this bubble to
+  // native UITextView selection on demand, and elsewhere it mounts the read-only text overlay.
+  const selectable = shared.canSelectText && Boolean(shownBody.trim()) && !message.deletedAt;
   const replyPreview =
     source?.kind === "message"
       ? parseMentionDraft(source.body).text || t("mobile.chat.reply.attachment")
@@ -1574,7 +1655,8 @@ const MessageRow = memo(function MessageRow({
         >
           <ChatMessageActions
             align={message.author === "user" ? "end" : "start"}
-            copyText={messageCopyText(message, shownBody)}
+            hasCopyText={Boolean(shownBody.trim())}
+            getCopyText={getCopyText}
             createdAt={message.createdAt}
             reactions={message.reactions}
             agentsById={agentsById}
@@ -1742,19 +1824,22 @@ function TurnFailure({ reason }: { reason: string | undefined }) {
 
 /** The motion state that only the screen reads. It changes while the reader scrolls. */
 const SCREEN_MOTION = new Set(["atLatest", "userScrolled"]);
+const LIST_IGNORED_PROPS = new Set(["motion"]);
 
 /** Whether the props or the motion state hold the same values, apart from the keys in `ignored`. */
-function sameValues<T extends Omit<ChatMessageListProps, "motion"> | ChatMotion>(
-  a: T,
-  b: T,
-  ignored?: ReadonlySet<string>,
-): boolean {
-  const before = new Map<string, unknown>(Object.entries(a));
-  const after = Object.entries(b);
-  return (
-    after.length === before.size &&
-    after.every(([key, value]) => ignored?.has(key) || (before.has(key) && Object.is(before.get(key), value)))
-  );
+function sameValues<T extends object>(a: T, b: T, ignored?: ReadonlySet<string>): boolean {
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    countA += 1;
+    if (ignored?.has(key)) continue;
+    if (!Object.hasOwn(b, key) || !Object.is(a[key], b[key])) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key)) countB += 1;
+  }
+  return countA === countB;
 }
 
 /**
@@ -1762,9 +1847,7 @@ function sameValues<T extends Omit<ChatMessageListProps, "motion"> | ChatMotion>
  * reads changes. Remove a key from `SCREEN_MOTION` before the list reads it.
  */
 function sameListProps(previous: ChatMessageListProps, next: ChatMessageListProps): boolean {
-  const { motion: previousMotion, ...previousRest } = previous;
-  const { motion: nextMotion, ...nextRest } = next;
-  return sameValues(previousRest, nextRest) && sameValues(previousMotion, nextMotion, SCREEN_MOTION);
+  return sameValues(previous, next, LIST_IGNORED_PROPS) && sameValues(previous.motion, next.motion, SCREEN_MOTION);
 }
 
 const NO_APPROVALS: readonly PendingApproval[] = [];
@@ -1958,10 +2041,10 @@ export const ChatMessageList = memo(function ChatMessageList({
   }, [messages, expandedBackgroundFolds, firstUnreadMessageId, unreadCount]);
   // Every image of the loaded messages, in chat order, for the viewer's carousel.
   const images = useMemo(() => conversationImages(visibleMessages), [visibleMessages]);
-  // On Android the first commit of the chat has no rows, so the open animation starts at once. The
-  // latest rows render after it, while the chat slides in, so the list can take its place before
-  // the chat is in place. A chat that opens at a message from search waits for all of its rows.
-  const [openingShown, setOpeningShown] = useState(false);
+  // On Android the first commit of the chat has no rows, so the open animation starts at once, then
+  // the latest opening rows render on the next frame. On iOS the latest opening rows render on frame 1
+  // so the chat looks full immediately, then expand to all rows after the open transition finishes.
+  const [openingShown, setOpeningShown] = useState(!isAndroid);
   useEffect(() => {
     if (rowsShown || openingShown) return;
     const frame = requestAnimationFrame(() => setOpeningShown(true));
@@ -2584,7 +2667,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               recycleItems={false}
               estimatedItemSize={ESTIMATED_ROW_SIZE}
               estimatedListSize={estimatedListSize}
-              drawDistance={Math.round(screen.height * DRAW_SCREENS)}
+              drawDistance={Math.round(screen.height * (rowsShown ? DRAW_SCREENS : INITIAL_DRAW_SCREENS))}
               experimental_adaptiveRender={ADAPTIVE_RENDER}
               // A reply can be many times taller than the estimate. Until the list has its size, the row
               // is laid out but not drawn, so the reader never sees it cut by the next row.

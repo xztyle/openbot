@@ -1,5 +1,4 @@
 import { canAdministerServer } from "@openbot/contracts/ipc";
-import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Activity from "lucide-react-native/icons/activity";
@@ -13,7 +12,6 @@ import FileStack from "lucide-react-native/icons/file-stack";
 import FolderKanban from "lucide-react-native/icons/folder-kanban";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import KeyRound from "lucide-react-native/icons/key-round";
-import Layers3 from "lucide-react-native/icons/layers";
 import MessagesSquare from "lucide-react-native/icons/messages-square";
 import Network from "lucide-react-native/icons/network";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
@@ -24,7 +22,7 @@ import ShieldCheck from "lucide-react-native/icons/shield-check";
 import ShoppingBag from "lucide-react-native/icons/shopping-bag";
 import SquareCheck from "lucide-react-native/icons/square-check";
 import UsersRound from "lucide-react-native/icons/users-round";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppDrawer } from "@/features/servers/components/app-drawer-shell";
@@ -34,11 +32,9 @@ import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
-import type { MobileAgentActivities } from "@/features/workspace/model/agent-activity";
 import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
+import { openBusinessScreen, pushGuarded } from "@/shared/lib/app-navigation";
 import { useText } from "@/shared/lib/text";
-
-const NO_ACTIVITIES: MobileAgentActivities = {};
 
 /**
  * More tab: native grouped list linking to Server Drawer/Switcher, Spaces, Business views
@@ -64,21 +60,18 @@ export function MoreTabScreen() {
   const statusText = serverStatusLabel(activeServer, t);
   const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];
 
-  const selectActivities = useCallback(
-    () => (online ? (liveState.get().activityByServer[serverId] ?? NO_ACTIVITIES) : NO_ACTIVITIES),
-    [liveState, online, serverId],
-  );
-  const serverActivities = useSyncExternalStore(liveState.subscribe, selectActivities);
-
-  const workingCount = useMemo(() => {
+  const selectWorkingCount = useCallback(() => {
     if (!online) return 0;
+    const activities = liveState.get().activityByServer[serverId];
+    if (!activities) return 0;
     let count = 0;
     for (const agent of activeAgents) {
-      const phase = serverActivities[agent.id]?.phase;
+      const phase = activities[agent.id]?.phase;
       if (phase === "working" || phase === "responding") count += 1;
     }
     return count;
-  }, [activeAgents, online, serverActivities]);
+  }, [activeAgents, liveState, online, serverId]);
+  const workingCount = useSyncExternalStore(liveState.subscribe, selectWorkingCount);
 
   return (
     <View className="flex-1 bg-background">
@@ -91,21 +84,19 @@ export function MoreTabScreen() {
         <SettingsSection title={t("workspace.phone.server")}>
           <SettingsRow
             leading={<ServerAvatar server={activeServer} size={36} />}
-            supportingText={statusText}
+            supportingText={`${statusText} · ${t("mobile.server.drawer.title")}`}
+            accessibilityLabel={`${activeServer.name}, ${t("mobile.server.drawer.title")}`}
             onPress={openDrawer}
           >
             <Typography.Paragraph weight="semibold" numberOfLines={1}>
               {activeServer.name}
             </Typography.Paragraph>
           </SettingsRow>
-          <SettingsRow leading={<Layers3 size={19} color={muted} strokeWidth={1.8} />} onPress={openDrawer}>
-            <Typography.Paragraph>{t("mobile.server.drawer.title")}</Typography.Paragraph>
-          </SettingsRow>
           {forkHost ? (
             <SettingsRow
               leading={<FolderKanban size={19} color={muted} strokeWidth={1.8} />}
               supportingText={currentSpace?.name}
-              onPress={() => router.push("/space-switcher")}
+              onPress={() => pushGuarded("/space-switcher")}
             >
               <Typography.Paragraph>{t("workspace.spaces.label")}</Typography.Paragraph>
             </SettingsRow>
@@ -117,14 +108,14 @@ export function MoreTabScreen() {
             {isAdmin ? (
               <SettingsRow
                 leading={<CircleDollarSign size={19} color={muted} strokeWidth={1.8} />}
-                onPress={() => router.push({ pathname: "/business/money", params: { serverId } })}
+                onPress={() => openBusinessScreen({ pathname: "/business/money", params: { serverId } })}
               >
                 <Typography.Paragraph>{t("workspace.view.money")}</Typography.Paragraph>
               </SettingsRow>
             ) : null}
             <SettingsRow
               leading={<RefreshCw size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/loops", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/loops", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.loops")}</Typography.Paragraph>
             </SettingsRow>
@@ -133,13 +124,13 @@ export function MoreTabScreen() {
               supportingText={
                 workingCount > 0 ? t("workspace.sidebar.workingCount", { count: workingCount }) : undefined
               }
-              onPress={() => router.push({ pathname: "/business/fleet", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/fleet", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.fleet")}</Typography.Paragraph>
             </SettingsRow>
             <SettingsRow
               leading={<Network size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/org", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/org", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.org")}</Typography.Paragraph>
             </SettingsRow>
@@ -147,13 +138,13 @@ export function MoreTabScreen() {
               <>
                 <SettingsRow
                   leading={<ClipboardCheck size={19} color={muted} strokeWidth={1.8} />}
-                  onPress={() => router.push({ pathname: "/business/reviews", params: { serverId } })}
+                  onPress={() => openBusinessScreen({ pathname: "/business/reviews", params: { serverId } })}
                 >
                   <Typography.Paragraph>{t("efficiency.view.weekly")}</Typography.Paragraph>
                 </SettingsRow>
                 <SettingsRow
                   leading={<BookOpen size={19} color={muted} strokeWidth={1.8} />}
-                  onPress={() => router.push({ pathname: "/business/knowledge", params: { serverId } })}
+                  onPress={() => openBusinessScreen({ pathname: "/business/knowledge", params: { serverId } })}
                 >
                   <Typography.Paragraph>{t("workspace.knowledge.title")}</Typography.Paragraph>
                 </SettingsRow>
@@ -161,13 +152,13 @@ export function MoreTabScreen() {
             ) : null}
             <SettingsRow
               leading={<FileStack size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/artifacts", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/artifacts", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.artifacts")}</Typography.Paragraph>
             </SettingsRow>
             <SettingsRow
               leading={<MessagesSquare size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/between-agents", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/between-agents", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.agents")}</Typography.Paragraph>
             </SettingsRow>
@@ -175,13 +166,13 @@ export function MoreTabScreen() {
               <>
                 <SettingsRow
                   leading={<Briefcase size={19} color={muted} strokeWidth={1.8} />}
-                  onPress={() => router.push({ pathname: "/business/portfolio", params: { serverId } })}
+                  onPress={() => openBusinessScreen({ pathname: "/business/portfolio", params: { serverId } })}
                 >
                   <Typography.Paragraph>{t("portfolio.title")}</Typography.Paragraph>
                 </SettingsRow>
                 <SettingsRow
                   leading={<ShieldCheck size={19} color={muted} strokeWidth={1.8} />}
-                  onPress={() => router.push({ pathname: "/business/trust", params: { serverId } })}
+                  onPress={() => openBusinessScreen({ pathname: "/business/trust", params: { serverId } })}
                 >
                   <Typography.Paragraph>{t("trust.title")}</Typography.Paragraph>
                 </SettingsRow>
@@ -189,19 +180,19 @@ export function MoreTabScreen() {
             ) : null}
             <SettingsRow
               leading={<ShieldAlert size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/untrusted", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/untrusted", params: { serverId } })}
             >
               <Typography.Paragraph>{t("agentSettings.trust.restricted")}</Typography.Paragraph>
             </SettingsRow>
             <SettingsRow
               leading={<GitBranch size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/workflows", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/workflows", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workflow.canvas.switcher.label")}</Typography.Paragraph>
             </SettingsRow>
             <SettingsRow
               leading={<KeyRound size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/business/secrets", params: { serverId } })}
+              onPress={() => openBusinessScreen({ pathname: "/business/secrets", params: { serverId } })}
             >
               <Typography.Paragraph>{t("workspace.view.secrets")}</Typography.Paragraph>
             </SettingsRow>
@@ -212,32 +203,32 @@ export function MoreTabScreen() {
           {tasksSupported ? (
             <SettingsRow
               leading={<SquareCheck size={19} color={muted} strokeWidth={1.8} />}
-              onPress={() => router.push({ pathname: "/server-tasks", params: { serverId } })}
+              onPress={() => pushGuarded({ pathname: "/server-tasks", params: { serverId } })}
             >
               <Typography.Paragraph>{t("mobile.app.route.tasks")}</Typography.Paragraph>
             </SettingsRow>
           ) : null}
           <SettingsRow
             leading={<Calendar size={19} color={muted} strokeWidth={1.8} />}
-            onPress={() => router.push({ pathname: "/server-routines", params: { serverId } })}
+            onPress={() => pushGuarded({ pathname: "/server-routines", params: { serverId } })}
           >
             <Typography.Paragraph>{t("mobile.app.route.routines")}</Typography.Paragraph>
           </SettingsRow>
           <SettingsRow
             leading={<ChartColumn size={19} color={muted} strokeWidth={1.8} />}
-            onPress={() => router.push({ pathname: "/server-usage", params: { serverId } })}
+            onPress={() => pushGuarded({ pathname: "/server-usage", params: { serverId } })}
           >
             <Typography.Paragraph>{t("mobile.app.route.usage")}</Typography.Paragraph>
           </SettingsRow>
           <SettingsRow
             leading={<ShoppingBag size={19} color={muted} strokeWidth={1.8} />}
-            onPress={() => router.push({ pathname: "/server-marketplace", params: { serverId } })}
+            onPress={() => pushGuarded({ pathname: "/server-marketplace", params: { serverId } })}
           >
             <Typography.Paragraph>{t("mobile.app.route.marketplace")}</Typography.Paragraph>
           </SettingsRow>
           <SettingsRow
             leading={<UsersRound size={19} color={muted} strokeWidth={1.8} />}
-            onPress={() => router.push({ pathname: "/server-settings/members", params: { serverId } })}
+            onPress={() => pushGuarded({ pathname: "/server-settings/members", params: { serverId } })}
           >
             <Typography.Paragraph>{t("mobile.app.route.members")}</Typography.Paragraph>
           </SettingsRow>
@@ -246,13 +237,13 @@ export function MoreTabScreen() {
         <SettingsSection>
           <SettingsRow
             leading={<Settings2 size={19} color={muted} strokeWidth={1.8} />}
-            onPress={() => router.push({ pathname: "/server-settings", params: { serverId } })}
+            onPress={() => pushGuarded({ pathname: "/server-settings", params: { serverId } })}
           >
             <Typography.Paragraph>{t("mobile.server.drawer.serverSettings")}</Typography.Paragraph>
           </SettingsRow>
           <SettingsRow
             leading={<Settings size={19} color={muted} strokeWidth={1.8} />}
-            onPress={() => router.push("/settings")}
+            onPress={() => pushGuarded("/settings")}
           >
             <Typography.Paragraph>{t("mobile.app.route.settings")}</Typography.Paragraph>
           </SettingsRow>

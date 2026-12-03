@@ -14,7 +14,7 @@ import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { goalGap, greetingKey } from "@openbot/team-client/today-helpers";
 import * as Crypto from "expo-crypto";
 import { File } from "expo-file-system";
-import { router, useIsFocused } from "expo-router";
+import { useIsFocused } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import Animated, {
+  cancelAnimation,
   Easing,
   useAnimatedStyle,
   useReducedMotion,
@@ -40,7 +41,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, withUniwind } from "uniwind";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -72,6 +73,7 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { openAgentChat, openBusinessScreen, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
 import { currentText, useText } from "@/shared/lib/text";
@@ -341,16 +343,13 @@ export function TodayTabScreen() {
     }
   }, [actions, serverId]);
 
-  // Read the host's fleet as soon as the host answers (even before Today is focused on first load)
-  // so Working now and today's spend populate promptly without waiting for a tab switch.
-  const needsInitialFleet = live && forkHost && !fleetUnsupported && fleet === null;
   const fleetPoller = useForegroundPoll({
     enabled: live && forkHost && !fleetUnsupported,
     intervalMs: POLL_INTERVALS_MS.loops,
     run: pollFleet,
     tag: "today-fleet",
     key: serverId,
-    requireFocus: !needsInitialFleet,
+    requireFocus: true,
   });
   useForegroundPoll({
     enabled: live && forkHost && isAdmin && !insightUnsupported,
@@ -528,7 +527,7 @@ export function TodayTabScreen() {
             }
             if (!mountedRef.current || activeServerIdRef.current !== serverId) return;
             const previewId = storeCodePreview(entry);
-            router.push({ pathname: "/code-preview/[previewId]", params: { previewId } });
+            pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
           } catch (error) {
             if (!mountedRef.current || activeServerIdRef.current !== serverId) return;
             void haptics.notification("error");
@@ -546,7 +545,7 @@ export function TodayTabScreen() {
           }
           return;
         }
-        router.push({ pathname: "/business/artifacts", params: { serverId, artifactId: artifact.id } });
+        openBusinessScreen({ pathname: "/business/artifacts", params: { serverId, artifactId: artifact.id } });
         return;
       }
       if (artifact.url) {
@@ -558,12 +557,12 @@ export function TodayTabScreen() {
       }
       if (artifact.channelId) {
         actions.spacesStore.followConversation(serverId, { channelId: artifact.channelId });
-        router.push({ pathname: "/channel/[channelId]", params: { channelId: artifact.channelId, serverId } });
+        openChannelChat(artifact.channelId, serverId);
         return;
       }
       if (artifact.agentId) {
         actions.spacesStore.followConversation(serverId, { agentId: artifact.agentId });
-        router.push({ pathname: "/chat/[agentId]", params: { agentId: artifact.agentId } });
+        openAgentChat(artifact.agentId);
       }
     },
     [actions, serverId, sourceText, t],
@@ -595,7 +594,7 @@ export function TodayTabScreen() {
 
   const openBriefingSettings = () => {
     void haptics.impact("soft");
-    router.push({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
+    openBusinessScreen({ pathname: "/business/money", params: { serverId, tab: "briefing" } });
   };
 
   return (
@@ -692,7 +691,7 @@ export function TodayTabScreen() {
                 accessibilityRole="button"
                 onPress={() => {
                   void haptics.impact("soft");
-                  router.push("/space-switcher");
+                  pushGuarded("/space-switcher");
                 }}
                 className="items-center rounded-grouped bg-grouped px-4 py-3"
                 style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -721,7 +720,7 @@ export function TodayTabScreen() {
                     accessibilityRole="button"
                     onPress={() => {
                       void haptics.impact("soft");
-                      router.push({ pathname: "/business/fleet", params: { serverId } });
+                      openBusinessScreen({ pathname: "/business/fleet", params: { serverId } });
                     }}
                     className="flex-row items-center gap-0.5 py-0.5"
                     style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -779,13 +778,10 @@ export function TodayTabScreen() {
                           void haptics.impact("soft");
                           if (status.channelId) {
                             actions.spacesStore.followConversation(serverId, { channelId: status.channelId });
-                            router.push({
-                              pathname: "/channel/[channelId]",
-                              params: { channelId: status.channelId, serverId },
-                            });
+                            openChannelChat(status.channelId, serverId);
                           } else {
                             actions.spacesStore.followConversation(serverId, { agentId: entry.agentId });
-                            router.push({ pathname: "/chat/[agentId]", params: { agentId: entry.agentId } });
+                            openAgentChat(entry.agentId);
                           }
                         }}
                       />
@@ -826,7 +822,7 @@ export function TodayTabScreen() {
                   accessibilityLabel={t("workspace.today.openMoney")}
                   onPress={() => {
                     void haptics.impact("soft");
-                    router.push({ pathname: "/business/money", params: { serverId, tab: "money" } });
+                    openBusinessScreen({ pathname: "/business/money", params: { serverId, tab: "money" } });
                   }}
                   className="gap-2.5 rounded-grouped bg-grouped p-3.5"
                   style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
@@ -883,7 +879,7 @@ export function TodayTabScreen() {
                   accessibilityLabel={t("workspace.today.openGoals")}
                   onPress={() => {
                     void haptics.impact("soft");
-                    router.push({ pathname: "/business/money", params: { serverId, tab: "goals" } });
+                    openBusinessScreen({ pathname: "/business/money", params: { serverId, tab: "goals" } });
                   }}
                   className="gap-3 rounded-grouped bg-grouped p-3.5"
                   style={({ pressed }) => ({ opacity: pressed ? 0.72 : 1, borderCurve: "continuous" })}
@@ -1018,7 +1014,7 @@ export function TodayTabScreen() {
                   accessibilityLabel={t("workspace.today.openShipped")}
                   onPress={() => {
                     void haptics.impact("soft");
-                    router.push({ pathname: "/business/artifacts", params: { serverId } });
+                    openBusinessScreen({ pathname: "/business/artifacts", params: { serverId } });
                   }}
                   className="flex-row items-center gap-0.5 py-0.5"
                   style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -1046,13 +1042,12 @@ export function TodayTabScreen() {
                       })}
                     >
                       {agent ? (
-                        <BloubAvatar
+                        <BloubAvatarThumbnail
                           agentId={agent.id}
                           serverId={agent.serverId}
                           hue={agent.avatarHue}
                           seed={agent.avatarSeed}
                           size={28}
-                          animateIdle={false}
                         />
                       ) : (
                         <View className="size-7 items-center justify-center rounded-lg bg-control">
@@ -1152,13 +1147,12 @@ function TodayWorkerRow({
           style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
         >
           {agent ? (
-            <BloubAvatar
+            <BloubAvatarThumbnail
               agentId={agent.id}
               serverId={agent.serverId}
               hue={agent.avatarHue}
               seed={agent.avatarSeed}
               size={36}
-              animateIdle={false}
             />
           ) : null}
           <View className="min-w-0 flex-1 gap-0.5">
@@ -1209,15 +1203,21 @@ function TodayWorkerRow({
 
 function useSkeletonPulseStyle() {
   const reducedMotion = useReducedMotion();
+  const isFocused = useIsFocused();
+  const appForeground = useAppForeground();
+  const shouldAnimate = !reducedMotion && isFocused && appForeground;
   const opacity = useSharedValue(reducedMotion ? 0.65 : 0.45);
   useEffect(() => {
-    if (reducedMotion) {
-      opacity.value = 0.65;
+    if (!shouldAnimate) {
+      cancelAnimation(opacity);
+      opacity.set(0.65);
       return;
     }
-    opacity.value = withRepeat(withTiming(0.85, { duration: 900, easing: Easing.inOut(Easing.ease) }), -1, true);
-  }, [opacity, reducedMotion]);
-  return useAnimatedStyle(() => ({ opacity: opacity.value }));
+    opacity.set(0.45);
+    opacity.set(withRepeat(withTiming(0.85, { duration: 900, easing: Easing.inOut(Easing.ease) }), -1, true));
+    return () => cancelAnimation(opacity);
+  }, [opacity, shouldAnimate]);
+  return useAnimatedStyle(() => ({ opacity: opacity.get() }));
 }
 
 /** A quiet skeleton in place of a Today list while waiting for the host's first answer. */

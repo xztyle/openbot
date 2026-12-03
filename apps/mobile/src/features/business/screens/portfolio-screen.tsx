@@ -39,10 +39,11 @@ import Sparkles from "lucide-react-native/icons/sparkles";
 import Square from "lucide-react-native/icons/square";
 import Star from "lucide-react-native/icons/star";
 import Trash from "lucide-react-native/icons/trash";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   KeyboardAvoidingView,
   Modal,
   Pressable,
@@ -55,11 +56,14 @@ import {
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { type EdgeInsets, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind, withUniwind } from "uniwind";
+import { UsageSegments } from "@/features/agents/components/usage-segments";
+import { AgentPickerModal, AgentPickerTrigger } from "@/features/business/components/agent-picker-modal";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
+  type MobileAgent,
   useIsForkHost,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
@@ -1406,6 +1410,141 @@ function RealityReportModal({
   );
 }
 
+type PortfolioTab = "value" | "reality" | "quality" | "templates";
+
+function PortfolioRowSeparator() {
+  return <View className="h-2.5" />;
+}
+
+const ValueAgentCard = memo(function ValueAgentCard({
+  row,
+  name,
+  formatUsdNumber,
+  formatTenths,
+}: {
+  row: ValueReport["agents"][number];
+  name: string;
+  formatUsdNumber: (value: number) => string;
+  formatTenths: (value: number) => string;
+}) {
+  const { t } = useText();
+  return (
+    <View className="gap-1 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+      <View className="flex-row items-baseline justify-between gap-2">
+        <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
+          {name}
+        </Typography.Paragraph>
+        <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.small}>
+          {row.valuePerDollar === null
+            ? t("portfolio.value.noCost")
+            : t("portfolio.value.perDollar", { ratio: formatTenths(row.valuePerDollar) })}
+        </Typography.Paragraph>
+      </View>
+      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+        {`${t("portfolio.value.agentLine", {
+          value: formatUsdNumber(row.valueUsd),
+          cost: formatUsdNumber(row.costUsd),
+          cards: row.cardsDone,
+        })}${row.rating !== null ? ` · ${t("portfolio.value.rating", { rating: formatTenths(row.rating) })}` : ""}`}
+      </Typography.Paragraph>
+    </View>
+  );
+});
+
+const QualityAgentCard = memo(function QualityAgentCard({
+  agent,
+  entry,
+  runResult,
+  fgColor,
+  mutedColor,
+  formatTenths,
+  onOpenSuite,
+}: {
+  agent: MobileAgent;
+  entry: AgentQuality | undefined;
+  runResult: SuiteRun | undefined;
+  fgColor: string;
+  mutedColor: string;
+  formatTenths: (value: number) => string;
+  onOpenSuite: (agentId: string) => void;
+}) {
+  const { t } = useText();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => {
+        void haptics.selection();
+        onOpenSuite(agent.id);
+      }}
+      className="gap-2 rounded-grouped bg-grouped p-3.5"
+      style={({ pressed }) => ({
+        borderCurve: "continuous",
+        opacity: pressed ? 0.78 : 1,
+      })}
+    >
+      <View className="flex-row items-center justify-between gap-2">
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.small}>
+            {agent.name}
+          </Typography.Paragraph>
+          <Typography.Paragraph
+            className={entry?.dropped ? "text-warning-text" : "text-muted"}
+            style={typeScale.caption}
+          >
+            {entry?.average7 !== null && entry?.average7 !== undefined
+              ? t("portfolio.quality.score", { score: formatTenths(entry.average7) })
+              : t("portfolio.quality.noScore")}
+          </Typography.Paragraph>
+        </View>
+        <View className="flex-row items-center gap-1.5 rounded-full bg-control px-2.5 py-1.5">
+          <FlaskConical size={12} color={fgColor} strokeWidth={2} />
+          <Typography.Paragraph weight="medium" className="text-foreground" style={typeScale.caption}>
+            {t("portfolio.suite.open")}
+          </Typography.Paragraph>
+          <ChevronRight size={13} color={mutedColor} strokeWidth={2} />
+        </View>
+      </View>
+
+      {entry?.dropped && entry.previous7 !== null ? (
+        <Typography.Paragraph className="text-warning-text" style={typeScale.caption}>
+          {t("portfolio.quality.dropped", { before: formatTenths(entry.previous7) })}
+        </Typography.Paragraph>
+      ) : null}
+
+      {entry && entry.trend.length > 1 ? (
+        <QualityTrendBars trend={entry.trend} dropped={entry.dropped} label={t("portfolio.quality.trend")} />
+      ) : null}
+
+      {entry?.recent[0] ? (
+        <Typography.Paragraph className="text-muted" style={typeScale.caption} numberOfLines={2}>
+          {t("portfolio.quality.last", { note: entry.recent[0].note })}
+        </Typography.Paragraph>
+      ) : null}
+
+      {runResult ? (
+        <View className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2">
+          <Typography.Paragraph
+            weight="semibold"
+            className={runResult.passed ? "text-success-text" : "text-danger-text"}
+            style={typeScale.caption}
+          >
+            {runResult.status === "failed"
+              ? t("portfolio.suite.runFailed")
+              : t("portfolio.suite.passRate", {
+                  percent: Math.round(runResult.passRate * 100),
+                })}
+          </Typography.Paragraph>
+          {runResult.regression ? (
+            <Typography.Paragraph className="text-danger-text" style={typeScale.caption}>
+              {t("portfolio.suite.regression")}
+            </Typography.Paragraph>
+          ) : null}
+        </View>
+      ) : null}
+    </Pressable>
+  );
+});
+
 /**
  * Portfolio screen for mobile:
  * - Value & rate summary with quick outcome rating
@@ -1447,14 +1586,15 @@ export function PortfolioScreen() {
     () => serverAgents.filter((agent) => membership.agentInCurrent(agent.id)),
     [membership, serverAgents],
   );
-  const agentName = useCallback(
-    (id: string) => serverAgents.find((agent) => agent.id === id)?.name ?? id,
-    [serverAgents],
-  );
+  const agentNameById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent.name])), [serverAgents]);
+  const agentName = useCallback((id: string) => agentNameById.get(id) ?? id, [agentNameById]);
   const spaceName = useCallback(
     (id: string) => spaces.data.spaces.find((space) => space.id === id)?.name ?? id,
     [spaces.data.spaces],
   );
+
+  const [tab, setTab] = useState<PortfolioTab>("value");
+  const [rateAgentPickerOpen, setRateAgentPickerOpen] = useState(false);
 
   const formatUsdNumber = useCallback(
     (value: number) => {
@@ -1903,6 +2043,55 @@ export function PortfolioScreen() {
     return map;
   }, [qualityPage?.agents]);
 
+  const tabOptions = useMemo(
+    () => [
+      { value: "value" as const, label: t("portfolio.tab.value") },
+      { value: "reality" as const, label: t("portfolio.tab.reality") },
+      { value: "quality" as const, label: t("portfolio.tab.quality") },
+      { value: "templates" as const, label: t("portfolio.tab.templates") },
+    ],
+    [t],
+  );
+
+  const selectedOutcomeAgent = useMemo(
+    () => (outcomeAgentId ? spaceAgents.find((agent) => agent.id === outcomeAgentId) : undefined),
+    [outcomeAgentId, spaceAgents],
+  );
+
+  const valueKeyExtractor = useCallback((row: ValueReport["agents"][number]) => row.agentId, []);
+  const qualityKeyExtractor = useCallback((agent: MobileAgent) => agent.id, []);
+
+  const renderValueAgent = useCallback(
+    ({ item }: { item: ValueReport["agents"][number] }) => (
+      <ValueAgentCard
+        row={item}
+        name={agentName(item.agentId)}
+        formatUsdNumber={formatUsdNumber}
+        formatTenths={formatTenths}
+      />
+    ),
+    [agentName, formatTenths, formatUsdNumber],
+  );
+
+  const handleOpenSuite = useCallback((agentId: string) => {
+    setSuiteModalAgentId(agentId);
+  }, []);
+
+  const renderQualityAgent = useCallback(
+    ({ item }: { item: MobileAgent }) => (
+      <QualityAgentCard
+        agent={item}
+        entry={qualityByAgent.get(item.id)}
+        runResult={latestSuiteRuns[item.id]}
+        fgColor={fgColor}
+        mutedColor={mutedColor}
+        formatTenths={formatTenths}
+        onOpenSuite={handleOpenSuite}
+      />
+    ),
+    [fgColor, formatTenths, handleOpenSuite, latestSuiteRuns, mutedColor, qualityByAgent],
+  );
+
   const unavailableMessage = !server
     ? t("mobile.server.unavailable")
     : !online
@@ -1913,904 +2102,828 @@ export function PortfolioScreen() {
           ? t("error.team.adminRequired")
           : null;
 
-  return (
-    <View className="flex-1 bg-background">
-      <StyledKeyboardAwareScrollView
-        className="flex-1"
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerClassName="gap-5 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        bottomOffset={24}
-        refreshControl={
-          canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
-        }
-      >
-        {unavailableMessage ? (
-          <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
-              {unavailableMessage}
+  const ready = !unavailableMessage && !loading && !loadError;
+
+  const segmentBar = <UsageSegments options={tabOptions} value={tab} onChange={setTab} />;
+
+  const valueHeader = (
+    <View className="gap-4 pb-3">
+      {segmentBar}
+      <View className="gap-3">
+        <View className="flex-row items-center justify-between gap-2 px-1">
+          <View className="flex-row items-center gap-2">
+            <Briefcase size={16} color={mutedColor} strokeWidth={2} />
+            <Typography.Heading type="h4">{t("portfolio.tab.value")}</Typography.Heading>
+          </View>
+          <View className="flex-row items-center gap-1.5">
+            {PERIOD_DAYS.map((count) => (
+              <Pressable
+                key={count}
+                accessibilityRole="button"
+                accessibilityState={{ selected: days === count }}
+                onPress={() => void changeDays(count)}
+                className={
+                  days === count ? "rounded-full bg-accent px-2.5 py-1" : "rounded-full bg-grouped px-2.5 py-1"
+                }
+                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+              >
+                <Typography.Paragraph
+                  weight={days === count ? "semibold" : "medium"}
+                  className={days === count ? "text-accent-foreground" : "text-foreground"}
+                  style={typeScale.caption}
+                >
+                  {t("portfolio.value.daysOption", { count })}
+                </Typography.Paragraph>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        <Typography.Paragraph className="px-1 text-muted" style={typeScale.caption}>
+          {t("portfolio.value.hint")}
+        </Typography.Paragraph>
+
+        {valueError ? (
+          <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
+            {valueError}
+          </Typography.Paragraph>
+        ) : null}
+
+        {valueReport && valueReport.spaces.length > 0 ? (
+          <View className="gap-2">
+            <Typography.Paragraph weight="medium" className="px-1 text-muted" style={typeScale.caption}>
+              {t("portfolio.value.spaces")}
+            </Typography.Paragraph>
+            {valueReport.spaces.map((row) => (
+              <View
+                key={row.spaceId}
+                className="gap-1.5 rounded-grouped bg-grouped p-3.5"
+                style={{ borderCurve: "continuous" }}
+              >
+                <View className="flex-row items-baseline justify-between gap-2">
+                  <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
+                    {spaceName(row.spaceId)}
+                  </Typography.Paragraph>
+                  <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.small}>
+                    {row.valuePerDollar === null
+                      ? t("portfolio.value.noCost")
+                      : t("portfolio.value.perDollar", { ratio: formatTenths(row.valuePerDollar) })}
+                  </Typography.Paragraph>
+                </View>
+                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                  {t("portfolio.value.spaceLine", {
+                    value: formatUsdNumber(row.valueUsd),
+                    cost: formatUsdNumber(row.costUsd),
+                    revenue: formatUsdNumber(row.revenueUsd),
+                    ads: formatUsdNumber(row.adSpendUsd),
+                    cards: row.cardsDone,
+                  })}
+                </Typography.Paragraph>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <Typography.Paragraph weight="medium" className="px-1 text-muted" style={typeScale.caption}>
+          {t("portfolio.value.agents")}
+        </Typography.Paragraph>
+      </View>
+    </View>
+  );
+
+  const valueFooter = (
+    <View className="gap-3 pt-4">
+      {valueReport && valueReport.converted.length > 0 ? (
+        <Typography.Paragraph className="px-1 text-muted" style={typeScale.caption}>
+          {t("portfolio.value.converted", { currencies: valueReport.converted.join(", ") })}
+        </Typography.Paragraph>
+      ) : null}
+
+      {/* Rate an outcome card */}
+      <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            void haptics.selection();
+            setRateOpen((open) => !open);
+          }}
+          className="flex-row items-center justify-between gap-2"
+        >
+          <View className="flex-row items-center gap-2">
+            <Star size={16} color={mutedColor} strokeWidth={2} />
+            <Typography.Paragraph weight="semibold" style={typeScale.small}>
+              {t("portfolio.value.rateTitle")}
             </Typography.Paragraph>
           </View>
-        ) : loading ? (
-          <View className="items-center justify-center py-12">
-            <ActivityIndicator />
-          </View>
-        ) : loadError ? (
-          <View
-            className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6"
-            style={{ borderCurve: "continuous" }}
-          >
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
-              {loadError}
+          <Typography.Paragraph className="text-accent-text" style={typeScale.caption}>
+            {rateOpen ? t("common.close") : t("portfolio.value.rate")}
+          </Typography.Paragraph>
+        </Pressable>
+        {rateOpen ? (
+          <View className="gap-3 pt-1">
+            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+              {t("portfolio.value.rateHint")}
             </Typography.Paragraph>
-            <Button variant="secondary" size="sm" onPress={() => void loadAll(days)}>
-              <Button.Label>{t("common.retry")}</Button.Label>
+            <View className="gap-1">
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("portfolio.value.outcome")}
+              </Typography.Paragraph>
+              <TextInput
+                value={outcomeTitle}
+                onChangeText={setOutcomeTitle}
+                placeholder={t("portfolio.value.outcomePlaceholder")}
+                placeholderTextColor={mutedColor}
+                className="rounded-xl bg-control px-3 py-2.5 text-foreground"
+              />
+            </View>
+            <View className="gap-1.5">
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("portfolio.value.stars")}
+              </Typography.Paragraph>
+              <View className="flex-row flex-wrap gap-1.5">
+                {[1, 2, 3, 4, 5].map((stars) => (
+                  <Pressable
+                    key={stars}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: outcomeRating === stars }}
+                    onPress={() => {
+                      void haptics.selection();
+                      setOutcomeRating(stars);
+                    }}
+                    className={
+                      outcomeRating === stars
+                        ? "rounded-full bg-accent px-3 py-1.5"
+                        : "rounded-full bg-control px-3 py-1.5"
+                    }
+                  >
+                    <Typography.Paragraph
+                      weight={outcomeRating === stars ? "semibold" : "medium"}
+                      className={outcomeRating === stars ? "text-accent-foreground" : "text-foreground"}
+                      style={typeScale.caption}
+                    >
+                      {t("portfolio.value.starsOption", { count: stars })}
+                    </Typography.Paragraph>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+            <View className="gap-1">
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("portfolio.value.worth")}
+              </Typography.Paragraph>
+              <TextInput
+                value={outcomeWorth}
+                onChangeText={setOutcomeWorth}
+                keyboardType="decimal-pad"
+                placeholder="0"
+                placeholderTextColor={mutedColor}
+                className="rounded-xl bg-control px-3 py-2.5 text-foreground"
+              />
+            </View>
+            <AgentPickerTrigger
+              label={t("portfolio.value.who")}
+              selectedAgent={selectedOutcomeAgent}
+              serverId={serverId}
+              fallbackLabel={t("portfolio.value.wholeSpace")}
+              onPress={() => setRateAgentPickerOpen(true)}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              isDisabled={savingRating || !outcomeTitle.trim() || !online}
+              onPress={() => void submitRating()}
+            >
+              <Button.Label>{savingRating ? t("common.saving") : t("portfolio.value.rate")}</Button.Label>
             </Button>
           </View>
-        ) : (
-          <>
-            {/* 1. Value & Rate Summary */}
-            <View className="gap-3">
-              <View className="flex-row items-center justify-between gap-2 px-1">
-                <View className="flex-row items-center gap-2">
-                  <Briefcase size={16} color={mutedColor} strokeWidth={2} />
-                  <Typography.Heading type="h4">{t("portfolio.tab.value")}</Typography.Heading>
-                </View>
-                <View className="flex-row items-center gap-1.5">
-                  {PERIOD_DAYS.map((count) => (
-                    <Pressable
-                      key={count}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: days === count }}
-                      onPress={() => void changeDays(count)}
-                      className={
-                        days === count ? "rounded-full bg-accent px-2.5 py-1" : "rounded-full bg-grouped px-2.5 py-1"
-                      }
-                      style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                    >
-                      <Typography.Paragraph
-                        weight={days === count ? "semibold" : "medium"}
-                        className={days === count ? "text-accent-foreground" : "text-foreground"}
-                        style={typeScale.caption}
-                      >
-                        {t("portfolio.value.daysOption", { count })}
-                      </Typography.Paragraph>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
+        ) : null}
+      </View>
+    </View>
+  );
 
-              <Typography.Paragraph className="px-1 text-muted" style={typeScale.caption}>
-                {t("portfolio.value.hint")}
+  const qualityHeader = (
+    <View className="gap-4 pb-3">
+      {segmentBar}
+      <View className="gap-3">
+        <View className="flex-row items-center gap-2 px-1">
+          <CheckCircle2 size={16} color={mutedColor} strokeWidth={2} />
+          <Typography.Heading type="h4">{t("portfolio.tab.quality")}</Typography.Heading>
+        </View>
+
+        <View className="gap-3 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
+          <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+            {t("portfolio.quality.hint")}
+          </Typography.Paragraph>
+
+          {qualityError ? (
+            <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.small}>
+              {qualityError}
+            </Typography.Paragraph>
+          ) : null}
+
+          {qualityPage?.settings ? (
+            <View className="gap-1">
+              <SettingsSwitch
+                label={t("portfolio.quality.live")}
+                value={qualityPage.settings.enabled}
+                disabled={togglingQuality || !online}
+                dark={dark}
+                onValueChange={(enabled) => void toggleLiveQuality(enabled)}
+              />
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("portfolio.quality.liveHint", {
+                  percent: Math.round(qualityPage.settings.sampleRate * 100),
+                })}
               </Typography.Paragraph>
-
-              {valueError ? (
-                <Typography.Paragraph
-                  accessibilityRole="alert"
-                  className="px-1 text-danger-text"
-                  style={typeScale.small}
-                >
-                  {valueError}
-                </Typography.Paragraph>
-              ) : null}
-
-              {valueReport && valueReport.spaces.length > 0 ? (
-                <View className="gap-2">
-                  <Typography.Paragraph weight="medium" className="px-1 text-muted" style={typeScale.caption}>
-                    {t("portfolio.value.spaces")}
-                  </Typography.Paragraph>
-                  {valueReport.spaces.map((row) => (
-                    <View
-                      key={row.spaceId}
-                      className="gap-1.5 rounded-grouped bg-grouped p-3.5"
-                      style={{ borderCurve: "continuous" }}
-                    >
-                      <View className="flex-row items-baseline justify-between gap-2">
-                        <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
-                          {spaceName(row.spaceId)}
-                        </Typography.Paragraph>
-                        <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.small}>
-                          {row.valuePerDollar === null
-                            ? t("portfolio.value.noCost")
-                            : t("portfolio.value.perDollar", { ratio: formatTenths(row.valuePerDollar) })}
-                        </Typography.Paragraph>
-                      </View>
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("portfolio.value.spaceLine", {
-                          value: formatUsdNumber(row.valueUsd),
-                          cost: formatUsdNumber(row.costUsd),
-                          revenue: formatUsdNumber(row.revenueUsd),
-                          ads: formatUsdNumber(row.adSpendUsd),
-                          cards: row.cardsDone,
-                        })}
-                      </Typography.Paragraph>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-
-              <View className="gap-2">
-                <Typography.Paragraph weight="medium" className="px-1 text-muted" style={typeScale.caption}>
-                  {t("portfolio.value.agents")}
-                </Typography.Paragraph>
-                {spaceValueAgents.length === 0 ? (
-                  <View className="rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
-                    <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                      {t("portfolio.value.noAgents")}
-                    </Typography.Paragraph>
-                  </View>
-                ) : (
-                  spaceValueAgents.map((row) => (
-                    <View
-                      key={row.agentId}
-                      className="gap-1 rounded-grouped bg-grouped p-3.5"
-                      style={{ borderCurve: "continuous" }}
-                    >
-                      <View className="flex-row items-baseline justify-between gap-2">
-                        <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
-                          {agentName(row.agentId)}
-                        </Typography.Paragraph>
-                        <Typography.Paragraph weight="semibold" className="text-accent-text" style={typeScale.small}>
-                          {row.valuePerDollar === null
-                            ? t("portfolio.value.noCost")
-                            : t("portfolio.value.perDollar", { ratio: formatTenths(row.valuePerDollar) })}
-                        </Typography.Paragraph>
-                      </View>
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {`${t("portfolio.value.agentLine", {
-                          value: formatUsdNumber(row.valueUsd),
-                          cost: formatUsdNumber(row.costUsd),
-                          cards: row.cardsDone,
-                        })}${
-                          row.rating !== null
-                            ? ` · ${t("portfolio.value.rating", { rating: formatTenths(row.rating) })}`
-                            : ""
-                        }`}
-                      </Typography.Paragraph>
-                    </View>
-                  ))
-                )}
-              </View>
-
-              {valueReport && valueReport.converted.length > 0 ? (
-                <Typography.Paragraph className="px-1 text-muted" style={typeScale.caption}>
-                  {t("portfolio.value.converted", { currencies: valueReport.converted.join(", ") })}
-                </Typography.Paragraph>
-              ) : null}
-
-              {/* Rate an outcome card */}
-              <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void haptics.selection();
-                    setRateOpen((open) => !open);
-                  }}
-                  className="flex-row items-center justify-between gap-2"
-                >
-                  <View className="flex-row items-center gap-2">
-                    <Star size={16} color={mutedColor} strokeWidth={2} />
-                    <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                      {t("portfolio.value.rateTitle")}
-                    </Typography.Paragraph>
-                  </View>
-                  <Typography.Paragraph className="text-accent-text" style={typeScale.caption}>
-                    {rateOpen ? t("common.close") : t("portfolio.value.rate")}
-                  </Typography.Paragraph>
-                </Pressable>
-                {rateOpen ? (
-                  <View className="gap-3 pt-1">
-                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                      {t("portfolio.value.rateHint")}
-                    </Typography.Paragraph>
-                    <View className="gap-1">
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("portfolio.value.outcome")}
-                      </Typography.Paragraph>
-                      <TextInput
-                        value={outcomeTitle}
-                        onChangeText={setOutcomeTitle}
-                        placeholder={t("portfolio.value.outcomePlaceholder")}
-                        placeholderTextColor={mutedColor}
-                        className="rounded-xl bg-control px-3 py-2.5 text-foreground"
-                      />
-                    </View>
-                    <View className="gap-1.5">
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("portfolio.value.stars")}
-                      </Typography.Paragraph>
-                      <View className="flex-row flex-wrap gap-1.5">
-                        {[1, 2, 3, 4, 5].map((stars) => (
-                          <Pressable
-                            key={stars}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: outcomeRating === stars }}
-                            onPress={() => {
-                              void haptics.selection();
-                              setOutcomeRating(stars);
-                            }}
-                            className={
-                              outcomeRating === stars
-                                ? "rounded-full bg-accent px-3 py-1.5"
-                                : "rounded-full bg-control px-3 py-1.5"
-                            }
-                          >
-                            <Typography.Paragraph
-                              weight={outcomeRating === stars ? "semibold" : "medium"}
-                              className={outcomeRating === stars ? "text-accent-foreground" : "text-foreground"}
-                              style={typeScale.caption}
-                            >
-                              {t("portfolio.value.starsOption", { count: stars })}
-                            </Typography.Paragraph>
-                          </Pressable>
-                        ))}
-                      </View>
-                    </View>
-                    <View className="gap-1">
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("portfolio.value.worth")}
-                      </Typography.Paragraph>
-                      <TextInput
-                        value={outcomeWorth}
-                        onChangeText={setOutcomeWorth}
-                        keyboardType="decimal-pad"
-                        placeholder="0"
-                        placeholderTextColor={mutedColor}
-                        className="rounded-xl bg-control px-3 py-2.5 text-foreground"
-                      />
-                    </View>
-                    <View className="gap-1.5">
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("portfolio.value.who")}
-                      </Typography.Paragraph>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerClassName="flex-row gap-1.5"
-                      >
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: outcomeAgentId === null }}
-                          onPress={() => {
-                            void haptics.selection();
-                            setOutcomeAgentId(null);
-                          }}
-                          className={
-                            outcomeAgentId === null
-                              ? "rounded-full bg-accent px-3 py-1.5"
-                              : "rounded-full bg-control px-3 py-1.5"
-                          }
-                        >
-                          <Typography.Paragraph
-                            weight={outcomeAgentId === null ? "semibold" : "medium"}
-                            className={outcomeAgentId === null ? "text-accent-foreground" : "text-foreground"}
-                            style={typeScale.caption}
-                          >
-                            {t("portfolio.value.wholeSpace")}
-                          </Typography.Paragraph>
-                        </Pressable>
-                        {spaceAgents.map((agent) => (
-                          <Pressable
-                            key={agent.id}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: outcomeAgentId === agent.id }}
-                            onPress={() => {
-                              void haptics.selection();
-                              setOutcomeAgentId(agent.id);
-                            }}
-                            className={
-                              outcomeAgentId === agent.id
-                                ? "rounded-full bg-accent px-3 py-1.5"
-                                : "rounded-full bg-control px-3 py-1.5"
-                            }
-                          >
-                            <Typography.Paragraph
-                              weight={outcomeAgentId === agent.id ? "semibold" : "medium"}
-                              className={outcomeAgentId === agent.id ? "text-accent-foreground" : "text-foreground"}
-                              style={typeScale.caption}
-                            >
-                              {agent.name}
-                            </Typography.Paragraph>
-                          </Pressable>
-                        ))}
-                      </ScrollView>
-                    </View>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      isDisabled={savingRating || !outcomeTitle.trim() || !online}
-                      onPress={() => void submitRating()}
-                    >
-                      <Button.Label>{savingRating ? t("common.saving") : t("portfolio.value.rate")}</Button.Label>
-                    </Button>
-                  </View>
-                ) : null}
-              </View>
             </View>
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
 
-            {/* 2. Reality Check Card */}
-            <View className="gap-3">
-              <View className="flex-row items-center gap-2 px-1">
-                <ShieldCheck size={16} color={mutedColor} strokeWidth={2} />
-                <Typography.Heading type="h4">{t("portfolio.tab.reality")}</Typography.Heading>
-              </View>
+  return (
+    <View className="flex-1 bg-background">
+      {ready && tab === "value" ? (
+        <FlatList
+          className="flex-1"
+          data={spaceValueAgents}
+          keyExtractor={valueKeyExtractor}
+          renderItem={renderValueAgent}
+          ItemSeparatorComponent={PortfolioRowSeparator}
+          ListHeaderComponent={valueHeader}
+          ListFooterComponent={valueFooter}
+          ListEmptyComponent={
+            <View className="rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
+              <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                {t("portfolio.value.noAgents")}
+              </Typography.Paragraph>
+            </View>
+          }
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+          }
+          initialNumToRender={16}
+          maxToRenderPerBatch={16}
+          windowSize={7}
+          removeClippedSubviews
+        />
+      ) : ready && tab === "quality" ? (
+        <FlatList
+          className="flex-1"
+          data={spaceAgents}
+          keyExtractor={qualityKeyExtractor}
+          renderItem={renderQualityAgent}
+          ItemSeparatorComponent={PortfolioRowSeparator}
+          ListHeaderComponent={qualityHeader}
+          ListEmptyComponent={
+            <View className="rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
+              <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                {t("portfolio.value.noAgents")}
+              </Typography.Paragraph>
+            </View>
+          }
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+          }
+          initialNumToRender={16}
+          maxToRenderPerBatch={16}
+          windowSize={7}
+          removeClippedSubviews
+        />
+      ) : (
+        <StyledKeyboardAwareScrollView
+          className="flex-1"
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerClassName="gap-5 px-4 pt-3"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          bottomOffset={24}
+          refreshControl={
+            canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+          }
+        >
+          {unavailableMessage ? (
+            <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+                {unavailableMessage}
+              </Typography.Paragraph>
+            </View>
+          ) : loading ? (
+            <View className="items-center justify-center py-12">
+              <ActivityIndicator />
+            </View>
+          ) : loadError ? (
+            <View
+              className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6"
+              style={{ borderCurve: "continuous" }}
+            >
+              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
+                {loadError}
+              </Typography.Paragraph>
+              <Button variant="secondary" size="sm" onPress={() => void loadAll(days)}>
+                <Button.Label>{t("common.retry")}</Button.Label>
+              </Button>
+            </View>
+          ) : (
+            <>
+              {segmentBar}
 
-              <View className="gap-3 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-                <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                  {t("portfolio.reality.hint")}
-                </Typography.Paragraph>
-
-                {realityError ? (
-                  <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.small}>
-                    {realityError}
-                  </Typography.Paragraph>
-                ) : null}
-
-                {realityPage?.settings ? (
-                  <View className="gap-2.5">
-                    <View className="gap-1">
-                      <SettingsSwitch
-                        label={t("portfolio.reality.weekly")}
-                        value={realityPage.settings.enabled}
-                        disabled={updatingRealitySettings || !online}
-                        dark={dark}
-                        onValueChange={(enabled) => void updateRealitySettings({ enabled })}
-                      />
-                      <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                        {t("portfolio.reality.weeklyHint", {
-                          day: t(WEEKDAYS[realityPage.settings.weekday] ?? WEEKDAYS[1]),
-                          hour: String(realityPage.settings.hour).padStart(2, "0"),
-                        })}
-                      </Typography.Paragraph>
-                    </View>
-
-                    <View className="gap-1.5">
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                          {t("portfolio.reality.dayLabel")}
-                        </Typography.Paragraph>
-                        <View className="flex-row items-center gap-1.5">
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t("portfolio.reality.weeklyHint", {
-                              day: t(WEEKDAYS[realityPage.settings.weekday] ?? WEEKDAYS[1]),
-                              hour: String((realityPage.settings.hour + 23) % 24).padStart(2, "0"),
-                            })}
-                            disabled={updatingRealitySettings || !online}
-                            onPress={() =>
-                              void updateRealitySettings({
-                                hour: (realityPage.settings.hour + 23) % 24,
-                              })
-                            }
-                            className="h-7 w-7 items-center justify-center rounded-full bg-control"
-                            style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                          >
-                            <Minus size={13} color={fgColor} strokeWidth={2} />
-                          </Pressable>
-                          <Typography.Paragraph weight="medium" className="text-foreground" style={typeScale.caption}>
-                            {`${String(realityPage.settings.hour).padStart(2, "0")}:00`}
-                          </Typography.Paragraph>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t("portfolio.reality.weeklyHint", {
-                              day: t(WEEKDAYS[realityPage.settings.weekday] ?? WEEKDAYS[1]),
-                              hour: String((realityPage.settings.hour + 1) % 24).padStart(2, "0"),
-                            })}
-                            disabled={updatingRealitySettings || !online}
-                            onPress={() =>
-                              void updateRealitySettings({
-                                hour: (realityPage.settings.hour + 1) % 24,
-                              })
-                            }
-                            className="h-7 w-7 items-center justify-center rounded-full bg-control"
-                            style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                          >
-                            <Plus size={13} color={fgColor} strokeWidth={2} />
-                          </Pressable>
-                        </View>
-                      </View>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerClassName="flex-row gap-1.5"
-                      >
-                        {WEEKDAYS.map((dayKey, index) => {
-                          const selected = realityPage.settings.weekday === index;
-                          return (
-                            <Pressable
-                              key={dayKey}
-                              accessibilityRole="button"
-                              accessibilityState={{ selected }}
-                              disabled={updatingRealitySettings || !online}
-                              onPress={() => void updateRealitySettings({ weekday: index })}
-                              className={
-                                selected ? "rounded-full bg-accent px-3 py-1.5" : "rounded-full bg-control px-3 py-1.5"
-                              }
-                              style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                            >
-                              <Typography.Paragraph
-                                weight={selected ? "semibold" : "medium"}
-                                className={selected ? "text-accent-foreground" : "text-foreground"}
-                                style={typeScale.caption}
-                              >
-                                {t(dayKey)}
-                              </Typography.Paragraph>
-                            </Pressable>
-                          );
-                        })}
-                      </ScrollView>
-                    </View>
+              {/* 2. Reality Check Card */}
+              {tab === "reality" ? (
+                <View className="gap-3">
+                  <View className="flex-row items-center gap-2 px-1">
+                    <ShieldCheck size={16} color={mutedColor} strokeWidth={2} />
+                    <Typography.Heading type="h4">{t("portfolio.tab.reality")}</Typography.Heading>
                   </View>
-                ) : null}
 
-                <Button
-                  variant="primary"
-                  size="sm"
-                  isDisabled={runningReality || !online}
-                  onPress={() => void runRealityNow()}
-                >
-                  <Play size={14} color={accentFgColor} strokeWidth={2} />
-                  <Button.Label>
-                    {runningReality ? t("portfolio.reality.running") : t("portfolio.reality.run")}
-                  </Button.Label>
-                </Button>
+                  <View className="gap-3 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
+                    <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                      {t("portfolio.reality.hint")}
+                    </Typography.Paragraph>
 
-                {spaceRealityReports.length === 0 ? (
-                  <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                    {t("portfolio.reality.empty")}
-                  </Typography.Paragraph>
-                ) : (
-                  <View className="gap-3 pt-1">
-                    {spaceRealityReports.map((report) => {
-                      const timestamp = Date.parse(report.at);
-                      const previewClaims = [
-                        ...report.claims.filter((claim) => claim.evidence === "missing"),
-                        ...report.claims.filter((claim) => claim.evidence !== "missing"),
-                      ].slice(0, 2);
-                      return (
-                        <Pressable
-                          key={report.id}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            void haptics.selection();
-                            setSelectedRealityReportId(report.id);
-                          }}
-                          className="gap-2 rounded-xl bg-control/60 p-3"
-                          style={({ pressed }) => ({
-                            borderCurve: "continuous",
-                            opacity: pressed ? 0.78 : 1,
-                          })}
-                        >
+                    {realityError ? (
+                      <Typography.Paragraph
+                        accessibilityRole="alert"
+                        className="text-danger-text"
+                        style={typeScale.small}
+                      >
+                        {realityError}
+                      </Typography.Paragraph>
+                    ) : null}
+
+                    {realityPage?.settings ? (
+                      <View className="gap-2.5">
+                        <View className="gap-1">
+                          <SettingsSwitch
+                            label={t("portfolio.reality.weekly")}
+                            value={realityPage.settings.enabled}
+                            disabled={updatingRealitySettings || !online}
+                            dark={dark}
+                            onValueChange={(enabled) => void updateRealitySettings({ enabled })}
+                          />
+                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                            {t("portfolio.reality.weeklyHint", {
+                              day: t(WEEKDAYS[realityPage.settings.weekday] ?? WEEKDAYS[1]),
+                              hour: String(realityPage.settings.hour).padStart(2, "0"),
+                            })}
+                          </Typography.Paragraph>
+                        </View>
+
+                        <View className="gap-1.5">
                           <View className="flex-row items-center justify-between gap-2">
-                            <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                              {Number.isFinite(timestamp) ? format.date(timestamp, { dateStyle: "medium" }) : report.at}
+                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                              {t("portfolio.reality.dayLabel")}
                             </Typography.Paragraph>
                             <View className="flex-row items-center gap-1.5">
-                              <Typography.Paragraph
-                                weight="semibold"
-                                className={report.flagged > 0 ? "text-warning-text" : "text-muted"}
-                                style={typeScale.caption}
-                              >
-                                {t("portfolio.reality.flagged", { count: report.flagged })}
-                              </Typography.Paragraph>
-                              <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
-                            </View>
-                          </View>
-                          <Typography.Paragraph
-                            className="text-text-secondary"
-                            numberOfLines={3}
-                            style={typeScale.small}
-                          >
-                            {report.summary}
-                          </Typography.Paragraph>
-                          {keyedEntries(
-                            previewClaims,
-                            (claim) => `${report.id}-${claim.kind}-${claim.evidence}-${claim.text}`,
-                          ).map(({ item: claim, key }) => (
-                            <View key={key} className="gap-0.5 border-t border-grouped-border pt-2">
-                              <Typography.Paragraph
-                                weight="semibold"
-                                className={
-                                  claim.evidence === "missing"
-                                    ? "text-danger-text"
-                                    : claim.evidence === "found"
-                                      ? "text-success-text"
-                                      : "text-muted"
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t("portfolio.reality.weeklyHint", {
+                                  day: t(WEEKDAYS[realityPage.settings.weekday] ?? WEEKDAYS[1]),
+                                  hour: String((realityPage.settings.hour + 23) % 24).padStart(2, "0"),
+                                })}
+                                disabled={updatingRealitySettings || !online}
+                                onPress={() =>
+                                  void updateRealitySettings({
+                                    hour: (realityPage.settings.hour + 23) % 24,
+                                  })
                                 }
-                                style={typeScale.caption}
+                                className="h-7 w-7 items-center justify-center rounded-full bg-control"
+                                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
                               >
-                                {t(EVIDENCE_LABEL[claim.evidence])}
-                              </Typography.Paragraph>
-                              <Typography.Paragraph numberOfLines={2} style={typeScale.small}>
-                                {claim.text}
-                              </Typography.Paragraph>
-                            </View>
-                          ))}
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
-            </View>
-
-            {/* 3. Quality Score Card */}
-            <View className="gap-3">
-              <View className="flex-row items-center gap-2 px-1">
-                <CheckCircle2 size={16} color={mutedColor} strokeWidth={2} />
-                <Typography.Heading type="h4">{t("portfolio.tab.quality")}</Typography.Heading>
-              </View>
-
-              <View className="gap-3 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-                <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                  {t("portfolio.quality.hint")}
-                </Typography.Paragraph>
-
-                {qualityError ? (
-                  <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.small}>
-                    {qualityError}
-                  </Typography.Paragraph>
-                ) : null}
-
-                {qualityPage?.settings ? (
-                  <View className="gap-1">
-                    <SettingsSwitch
-                      label={t("portfolio.quality.live")}
-                      value={qualityPage.settings.enabled}
-                      disabled={togglingQuality || !online}
-                      dark={dark}
-                      onValueChange={(enabled) => void toggleLiveQuality(enabled)}
-                    />
-                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                      {t("portfolio.quality.liveHint", {
-                        percent: Math.round(qualityPage.settings.sampleRate * 100),
-                      })}
-                    </Typography.Paragraph>
-                  </View>
-                ) : null}
-
-                {spaceAgents.length === 0 ? (
-                  <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                    {t("portfolio.value.noAgents")}
-                  </Typography.Paragraph>
-                ) : (
-                  <View className="gap-2.5 pt-1">
-                    {spaceAgents.map((agent) => {
-                      const entry = qualityByAgent.get(agent.id);
-                      const runResult = latestSuiteRuns[agent.id];
-                      return (
-                        <Pressable
-                          key={agent.id}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            void haptics.selection();
-                            setSuiteModalAgentId(agent.id);
-                          }}
-                          className="gap-2 rounded-xl bg-control/60 p-3"
-                          style={({ pressed }) => ({
-                            borderCurve: "continuous",
-                            opacity: pressed ? 0.78 : 1,
-                          })}
-                        >
-                          <View className="flex-row items-center justify-between gap-2">
-                            <View className="min-w-0 flex-1 gap-0.5">
-                              <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.small}>
-                                {agent.name}
-                              </Typography.Paragraph>
-                              <Typography.Paragraph
-                                className={entry?.dropped ? "text-warning-text" : "text-muted"}
-                                style={typeScale.caption}
-                              >
-                                {entry?.average7 !== null && entry?.average7 !== undefined
-                                  ? t("portfolio.quality.score", { score: formatTenths(entry.average7) })
-                                  : t("portfolio.quality.noScore")}
-                              </Typography.Paragraph>
-                            </View>
-                            <View className="flex-row items-center gap-1.5 rounded-full bg-grouped px-2.5 py-1.5">
-                              <FlaskConical size={12} color={fgColor} strokeWidth={2} />
+                                <Minus size={13} color={fgColor} strokeWidth={2} />
+                              </Pressable>
                               <Typography.Paragraph
                                 weight="medium"
                                 className="text-foreground"
                                 style={typeScale.caption}
                               >
-                                {t("portfolio.suite.open")}
+                                {`${String(realityPage.settings.hour).padStart(2, "0")}:00`}
                               </Typography.Paragraph>
-                              <ChevronRight size={13} color={mutedColor} strokeWidth={2} />
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t("portfolio.reality.weeklyHint", {
+                                  day: t(WEEKDAYS[realityPage.settings.weekday] ?? WEEKDAYS[1]),
+                                  hour: String((realityPage.settings.hour + 1) % 24).padStart(2, "0"),
+                                })}
+                                disabled={updatingRealitySettings || !online}
+                                onPress={() =>
+                                  void updateRealitySettings({
+                                    hour: (realityPage.settings.hour + 1) % 24,
+                                  })
+                                }
+                                className="h-7 w-7 items-center justify-center rounded-full bg-control"
+                                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                              >
+                                <Plus size={13} color={fgColor} strokeWidth={2} />
+                              </Pressable>
                             </View>
                           </View>
+                          <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerClassName="flex-row gap-1.5"
+                          >
+                            {WEEKDAYS.map((dayKey, index) => {
+                              const selected = realityPage.settings.weekday === index;
+                              return (
+                                <Pressable
+                                  key={dayKey}
+                                  accessibilityRole="button"
+                                  accessibilityState={{ selected }}
+                                  disabled={updatingRealitySettings || !online}
+                                  onPress={() => void updateRealitySettings({ weekday: index })}
+                                  className={
+                                    selected
+                                      ? "rounded-full bg-accent px-3 py-1.5"
+                                      : "rounded-full bg-control px-3 py-1.5"
+                                  }
+                                  style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                                >
+                                  <Typography.Paragraph
+                                    weight={selected ? "semibold" : "medium"}
+                                    className={selected ? "text-accent-foreground" : "text-foreground"}
+                                    style={typeScale.caption}
+                                  >
+                                    {t(dayKey)}
+                                  </Typography.Paragraph>
+                                </Pressable>
+                              );
+                            })}
+                          </ScrollView>
+                        </View>
+                      </View>
+                    ) : null}
 
-                          {entry?.dropped && entry.previous7 !== null ? (
-                            <Typography.Paragraph className="text-warning-text" style={typeScale.caption}>
-                              {t("portfolio.quality.dropped", { before: formatTenths(entry.previous7) })}
-                            </Typography.Paragraph>
-                          ) : null}
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      isDisabled={runningReality || !online}
+                      onPress={() => void runRealityNow()}
+                    >
+                      <Play size={14} color={accentFgColor} strokeWidth={2} />
+                      <Button.Label>
+                        {runningReality ? t("portfolio.reality.running") : t("portfolio.reality.run")}
+                      </Button.Label>
+                    </Button>
 
-                          {entry && entry.trend.length > 1 ? (
-                            <QualityTrendBars
-                              trend={entry.trend}
-                              dropped={entry.dropped}
-                              label={t("portfolio.quality.trend")}
-                            />
-                          ) : null}
-
-                          {entry?.recent[0] ? (
-                            <Typography.Paragraph className="text-muted" style={typeScale.caption} numberOfLines={2}>
-                              {t("portfolio.quality.last", { note: entry.recent[0].note })}
-                            </Typography.Paragraph>
-                          ) : null}
-
-                          {runResult ? (
-                            <View className="flex-row items-center justify-between gap-2 border-t border-grouped-border pt-2">
+                    {spaceRealityReports.length === 0 ? (
+                      <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                        {t("portfolio.reality.empty")}
+                      </Typography.Paragraph>
+                    ) : (
+                      <View className="gap-3 pt-1">
+                        {spaceRealityReports.map((report) => {
+                          const timestamp = Date.parse(report.at);
+                          const previewClaims = [
+                            ...report.claims.filter((claim) => claim.evidence === "missing"),
+                            ...report.claims.filter((claim) => claim.evidence !== "missing"),
+                          ].slice(0, 2);
+                          return (
+                            <Pressable
+                              key={report.id}
+                              accessibilityRole="button"
+                              onPress={() => {
+                                void haptics.selection();
+                                setSelectedRealityReportId(report.id);
+                              }}
+                              className="gap-2 rounded-xl bg-control/60 p-3"
+                              style={({ pressed }) => ({
+                                borderCurve: "continuous",
+                                opacity: pressed ? 0.78 : 1,
+                              })}
+                            >
+                              <View className="flex-row items-center justify-between gap-2">
+                                <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                                  {Number.isFinite(timestamp)
+                                    ? format.date(timestamp, { dateStyle: "medium" })
+                                    : report.at}
+                                </Typography.Paragraph>
+                                <View className="flex-row items-center gap-1.5">
+                                  <Typography.Paragraph
+                                    weight="semibold"
+                                    className={report.flagged > 0 ? "text-warning-text" : "text-muted"}
+                                    style={typeScale.caption}
+                                  >
+                                    {t("portfolio.reality.flagged", { count: report.flagged })}
+                                  </Typography.Paragraph>
+                                  <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
+                                </View>
+                              </View>
                               <Typography.Paragraph
-                                weight="semibold"
-                                className={runResult.passed ? "text-success-text" : "text-danger-text"}
+                                className="text-text-secondary"
+                                numberOfLines={3}
+                                style={typeScale.small}
+                              >
+                                {report.summary}
+                              </Typography.Paragraph>
+                              {keyedEntries(
+                                previewClaims,
+                                (claim) => `${report.id}-${claim.kind}-${claim.evidence}-${claim.text}`,
+                              ).map(({ item: claim, key }) => (
+                                <View key={key} className="gap-0.5 border-t border-grouped-border pt-2">
+                                  <Typography.Paragraph
+                                    weight="semibold"
+                                    className={
+                                      claim.evidence === "missing"
+                                        ? "text-danger-text"
+                                        : claim.evidence === "found"
+                                          ? "text-success-text"
+                                          : "text-muted"
+                                    }
+                                    style={typeScale.caption}
+                                  >
+                                    {t(EVIDENCE_LABEL[claim.evidence])}
+                                  </Typography.Paragraph>
+                                  <Typography.Paragraph numberOfLines={2} style={typeScale.small}>
+                                    {claim.text}
+                                  </Typography.Paragraph>
+                                </View>
+                              ))}
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                </View>
+              ) : null}
+
+              {/* 4. Templates List */}
+              {tab === "templates" ? (
+                <View className="gap-3">
+                  <View className="flex-row items-center gap-2 px-1">
+                    <Sparkles size={16} color={mutedColor} strokeWidth={2} />
+                    <Typography.Heading type="h4">{t("portfolio.tab.templates")}</Typography.Heading>
+                  </View>
+
+                  <Typography.Paragraph className="px-1 text-muted" style={typeScale.caption}>
+                    {t("portfolio.templates.hint")}
+                  </Typography.Paragraph>
+
+                  {templateError ? (
+                    <Typography.Paragraph
+                      accessibilityRole="alert"
+                      className="px-1 text-danger-text"
+                      style={typeScale.small}
+                    >
+                      {templateError}
+                    </Typography.Paragraph>
+                  ) : null}
+
+                  {templateNotice ? (
+                    <Typography.Paragraph className="px-1 text-success-text" style={typeScale.small}>
+                      {templateNotice}
+                    </Typography.Paragraph>
+                  ) : null}
+
+                  {/* Optional custom space name for template creation / export */}
+                  <View className="gap-1.5 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+                    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                      {t("portfolio.templates.name")}
+                    </Typography.Paragraph>
+                    <TextInput
+                      value={templateSpaceName}
+                      onChangeText={setTemplateSpaceName}
+                      maxLength={60}
+                      placeholder={t("portfolio.templates.namePlaceholder")}
+                      placeholderTextColor={mutedColor}
+                      className="rounded-xl bg-control px-3 py-2.5 text-foreground"
+                    />
+                  </View>
+
+                  {imports.length > 0 ? (
+                    <View className="gap-2.5">
+                      <Typography.Paragraph weight="medium" className="px-1 text-muted" style={typeScale.caption}>
+                        {t("portfolio.templates.imports")}
+                      </Typography.Paragraph>
+                      {imports.map((record) => {
+                        const busy = templateBusyId === record.id;
+                        const actionable = record.state === "ready" || record.state === "validating";
+                        return (
+                          <View
+                            key={record.id}
+                            className="gap-2 rounded-grouped bg-grouped p-3.5"
+                            style={{ borderCurve: "continuous" }}
+                          >
+                            <View className="flex-row items-baseline justify-between gap-2">
+                              <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
+                                {spaceName(record.spaceId)}
+                              </Typography.Paragraph>
+                              <Typography.Paragraph
+                                weight="medium"
+                                className="text-accent-text"
                                 style={typeScale.caption}
                               >
-                                {runResult.status === "failed"
-                                  ? t("portfolio.suite.runFailed")
-                                  : t("portfolio.suite.passRate", {
-                                      percent: Math.round(runResult.passRate * 100),
-                                    })}
+                                {t(IMPORT_STATE_LABEL[record.state])}
                               </Typography.Paragraph>
-                              {runResult.regression ? (
-                                <Typography.Paragraph className="text-danger-text" style={typeScale.caption}>
-                                  {t("portfolio.suite.regression")}
-                                </Typography.Paragraph>
-                              ) : null}
                             </View>
-                          ) : null}
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
-            </View>
-
-            {/* 4. Templates List */}
-            <View className="gap-3">
-              <View className="flex-row items-center gap-2 px-1">
-                <Sparkles size={16} color={mutedColor} strokeWidth={2} />
-                <Typography.Heading type="h4">{t("portfolio.tab.templates")}</Typography.Heading>
-              </View>
-
-              <Typography.Paragraph className="px-1 text-muted" style={typeScale.caption}>
-                {t("portfolio.templates.hint")}
-              </Typography.Paragraph>
-
-              {templateError ? (
-                <Typography.Paragraph
-                  accessibilityRole="alert"
-                  className="px-1 text-danger-text"
-                  style={typeScale.small}
-                >
-                  {templateError}
-                </Typography.Paragraph>
-              ) : null}
-
-              {templateNotice ? (
-                <Typography.Paragraph className="px-1 text-success-text" style={typeScale.small}>
-                  {templateNotice}
-                </Typography.Paragraph>
-              ) : null}
-
-              {/* Optional custom space name for template creation / export */}
-              <View className="gap-1.5 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                  {t("portfolio.templates.name")}
-                </Typography.Paragraph>
-                <TextInput
-                  value={templateSpaceName}
-                  onChangeText={setTemplateSpaceName}
-                  maxLength={60}
-                  placeholder={t("portfolio.templates.namePlaceholder")}
-                  placeholderTextColor={mutedColor}
-                  className="rounded-xl bg-control px-3 py-2.5 text-foreground"
-                />
-              </View>
-
-              {imports.length > 0 ? (
-                <View className="gap-2.5">
-                  <Typography.Paragraph weight="medium" className="px-1 text-muted" style={typeScale.caption}>
-                    {t("portfolio.templates.imports")}
-                  </Typography.Paragraph>
-                  {imports.map((record) => {
-                    const busy = templateBusyId === record.id;
-                    const actionable = record.state === "ready" || record.state === "validating";
-                    return (
-                      <View
-                        key={record.id}
-                        className="gap-2 rounded-grouped bg-grouped p-3.5"
-                        style={{ borderCurve: "continuous" }}
-                      >
-                        <View className="flex-row items-baseline justify-between gap-2">
-                          <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
-                            {spaceName(record.spaceId)}
-                          </Typography.Paragraph>
-                          <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.caption}>
-                            {t(IMPORT_STATE_LABEL[record.state])}
-                          </Typography.Paragraph>
-                        </View>
-                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                          {t("portfolio.templates.from", { template: record.templateName })}
-                        </Typography.Paragraph>
-
-                        {record.validation ? (
-                          <View className="gap-1 rounded-xl bg-control/60 p-3" style={{ borderCurve: "continuous" }}>
-                            <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                              {`${t("portfolio.templates.score", { score: record.validation.score })} · ${t(
-                                VERDICT_LABEL[record.validation.verdict],
-                              )}`}
+                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                              {t("portfolio.templates.from", { template: record.templateName })}
                             </Typography.Paragraph>
-                            <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                              {record.validation.summary}
-                            </Typography.Paragraph>
-                            {record.validation.demand ? (
+
+                            {record.validation ? (
+                              <View
+                                className="gap-1 rounded-xl bg-control/60 p-3"
+                                style={{ borderCurve: "continuous" }}
+                              >
+                                <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                                  {`${t("portfolio.templates.score", { score: record.validation.score })} · ${t(
+                                    VERDICT_LABEL[record.validation.verdict],
+                                  )}`}
+                                </Typography.Paragraph>
+                                <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                                  {record.validation.summary}
+                                </Typography.Paragraph>
+                                {record.validation.demand ? (
+                                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                                    {t("portfolio.templates.demand", { text: record.validation.demand })}
+                                  </Typography.Paragraph>
+                                ) : null}
+                                {record.validation.competition ? (
+                                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                                    {t("portfolio.templates.competition", { text: record.validation.competition })}
+                                  </Typography.Paragraph>
+                                ) : null}
+                                {record.validation.risks ? (
+                                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                                    {t("portfolio.templates.risks", { text: record.validation.risks })}
+                                  </Typography.Paragraph>
+                                ) : null}
+                              </View>
+                            ) : record.state === "validating" ? (
                               <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                                {t("portfolio.templates.demand", { text: record.validation.demand })}
+                                {t("portfolio.templates.validating")}
                               </Typography.Paragraph>
                             ) : null}
-                            {record.validation.competition ? (
-                              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                                {t("portfolio.templates.competition", { text: record.validation.competition })}
+
+                            {record.notes.map((note) => (
+                              <Typography.Paragraph
+                                key={`${record.id}-${note}`}
+                                className="text-warning-text"
+                                style={typeScale.caption}
+                              >
+                                {note}
                               </Typography.Paragraph>
-                            ) : null}
-                            {record.validation.risks ? (
-                              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                                {t("portfolio.templates.risks", { text: record.validation.risks })}
-                              </Typography.Paragraph>
+                            ))}
+
+                            {actionable ? (
+                              <View className="flex-row gap-2 pt-1">
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  className="flex-1"
+                                  isDisabled={templateBusyId !== null || !online}
+                                  onPress={() => decideTemplateImport(record, "build")}
+                                >
+                                  <Play size={12} color={accentFgColor} strokeWidth={2} />
+                                  <Button.Label>
+                                    {busy ? t("common.loading") : t("portfolio.templates.build")}
+                                  </Button.Label>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  isDisabled={templateBusyId !== null || !online}
+                                  onPress={() => decideTemplateImport(record, "stop")}
+                                >
+                                  <Square size={12} color={fgColor} strokeWidth={2} />
+                                  <Button.Label>{t("portfolio.templates.stop")}</Button.Label>
+                                </Button>
+                              </View>
                             ) : null}
                           </View>
-                        ) : record.state === "validating" ? (
-                          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                            {t("portfolio.templates.validating")}
-                          </Typography.Paragraph>
-                        ) : null}
+                        );
+                      })}
+                    </View>
+                  ) : null}
 
-                        {record.notes.map((note) => (
-                          <Typography.Paragraph
-                            key={`${record.id}-${note}`}
-                            className="text-warning-text"
-                            style={typeScale.caption}
-                          >
-                            {note}
-                          </Typography.Paragraph>
-                        ))}
-
-                        {actionable ? (
-                          <View className="flex-row gap-2 pt-1">
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              className="flex-1"
-                              isDisabled={templateBusyId !== null || !online}
-                              onPress={() => decideTemplateImport(record, "build")}
-                            >
-                              <Play size={12} color={accentFgColor} strokeWidth={2} />
-                              <Button.Label>{busy ? t("common.loading") : t("portfolio.templates.build")}</Button.Label>
-                            </Button>
+                  {starters.length > 0 ? (
+                    <View className="gap-2.5">
+                      {starters.map((starter) => (
+                        <View
+                          key={starter.id}
+                          className="gap-2 rounded-grouped bg-grouped p-3.5"
+                          style={{ borderCurve: "continuous" }}
+                        >
+                          <View className="flex-row items-baseline justify-between gap-2">
+                            <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
+                              {`${starter.icon ? `${starter.icon} ` : ""}${starter.name}`}
+                            </Typography.Paragraph>
+                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                              {t("portfolio.templates.agents", { count: starter.agents })}
+                            </Typography.Paragraph>
+                          </View>
+                          {starter.description ? (
+                            <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+                              {starter.description}
+                            </Typography.Paragraph>
+                          ) : null}
+                          <View className="flex-row pt-1">
                             <Button
                               variant="secondary"
                               size="sm"
                               isDisabled={templateBusyId !== null || !online}
-                              onPress={() => decideTemplateImport(record, "stop")}
+                              onPress={() => void createFromStarter(starter)}
                             >
-                              <Square size={12} color={fgColor} strokeWidth={2} />
-                              <Button.Label>{t("portfolio.templates.stop")}</Button.Label>
+                              <Button.Label>
+                                {templateBusyId === starter.id ? t("common.loading") : t("portfolio.templates.create")}
+                              </Button.Label>
                             </Button>
                           </View>
-                        ) : null}
-                      </View>
-                    );
-                  })}
-                </View>
-              ) : null}
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
 
-              {starters.length > 0 ? (
-                <View className="gap-2.5">
-                  {starters.map((starter) => (
-                    <View
-                      key={starter.id}
-                      className="gap-2 rounded-grouped bg-grouped p-3.5"
-                      style={{ borderCurve: "continuous" }}
+                  {/* Template JSON import & current space export */}
+                  <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: templateFileOpen }}
+                      onPress={() => {
+                        void haptics.selection();
+                        setTemplateFileOpen((open) => !open);
+                      }}
+                      className="flex-row items-center justify-between gap-2"
                     >
-                      <View className="flex-row items-baseline justify-between gap-2">
-                        <Typography.Paragraph weight="semibold" numberOfLines={1} className="min-w-0 flex-1">
-                          {`${starter.icon ? `${starter.icon} ` : ""}${starter.name}`}
-                        </Typography.Paragraph>
-                        <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                          {t("portfolio.templates.agents", { count: starter.agents })}
-                        </Typography.Paragraph>
+                      <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                        {t("portfolio.templates.fileTitle")}
+                      </Typography.Paragraph>
+                      {templateFileOpen ? (
+                        <ChevronDown size={15} color={mutedColor} strokeWidth={2} />
+                      ) : (
+                        <ChevronRight size={15} color={mutedColor} strokeWidth={2} />
+                      )}
+                    </Pressable>
+
+                    {templateFileOpen ? (
+                      <View className="gap-3 pt-0.5">
+                        <TextInput
+                          value={templateFileJson}
+                          onChangeText={setTemplateFileJson}
+                          multiline
+                          textAlignVertical="top"
+                          placeholder={t("portfolio.templates.filePlaceholder")}
+                          placeholderTextColor={mutedColor}
+                          className="min-h-24 rounded-xl bg-control px-3 py-2.5 text-foreground"
+                        />
+                        <View className="flex-row flex-wrap gap-2">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            className="flex-1"
+                            isDisabled={templateBusyId !== null || !online || !templateFileJson.trim()}
+                            onPress={() => void importFromTemplateFile()}
+                          >
+                            <Button.Label>
+                              {templateBusyId === "file-import" ? t("common.loading") : t("portfolio.templates.import")}
+                            </Button.Label>
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            isDisabled={templateBusyId !== null || !online}
+                            onPress={() => void exportCurrentSpace()}
+                          >
+                            <ShareIcon size={13} color={fgColor} strokeWidth={2} />
+                            <Button.Label>
+                              {templateBusyId === "export-space"
+                                ? t("common.loading")
+                                : t("portfolio.templates.export", { space: spaceName(currentSpaceId) })}
+                            </Button.Label>
+                          </Button>
+                        </View>
                       </View>
-                      {starter.description ? (
-                        <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                          {starter.description}
-                        </Typography.Paragraph>
-                      ) : null}
-                      <View className="flex-row pt-1">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          isDisabled={templateBusyId !== null || !online}
-                          onPress={() => void createFromStarter(starter)}
-                        >
-                          <Button.Label>
-                            {templateBusyId === starter.id ? t("common.loading") : t("portfolio.templates.create")}
-                          </Button.Label>
-                        </Button>
-                      </View>
-                    </View>
-                  ))}
+                    ) : null}
+                  </View>
                 </View>
               ) : null}
+            </>
+          )}
+        </StyledKeyboardAwareScrollView>
+      )}
 
-              {/* Template JSON import & current space export */}
-              <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: templateFileOpen }}
-                  onPress={() => {
-                    void haptics.selection();
-                    setTemplateFileOpen((open) => !open);
-                  }}
-                  className="flex-row items-center justify-between gap-2"
-                >
-                  <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                    {t("portfolio.templates.fileTitle")}
-                  </Typography.Paragraph>
-                  {templateFileOpen ? (
-                    <ChevronDown size={15} color={mutedColor} strokeWidth={2} />
-                  ) : (
-                    <ChevronRight size={15} color={mutedColor} strokeWidth={2} />
-                  )}
-                </Pressable>
-
-                {templateFileOpen ? (
-                  <View className="gap-3 pt-0.5">
-                    <TextInput
-                      value={templateFileJson}
-                      onChangeText={setTemplateFileJson}
-                      multiline
-                      textAlignVertical="top"
-                      placeholder={t("portfolio.templates.filePlaceholder")}
-                      placeholderTextColor={mutedColor}
-                      className="min-h-24 rounded-xl bg-control px-3 py-2.5 text-foreground"
-                    />
-                    <View className="flex-row flex-wrap gap-2">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className="flex-1"
-                        isDisabled={templateBusyId !== null || !online || !templateFileJson.trim()}
-                        onPress={() => void importFromTemplateFile()}
-                      >
-                        <Button.Label>
-                          {templateBusyId === "file-import" ? t("common.loading") : t("portfolio.templates.import")}
-                        </Button.Label>
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        isDisabled={templateBusyId !== null || !online}
-                        onPress={() => void exportCurrentSpace()}
-                      >
-                        <ShareIcon size={13} color={fgColor} strokeWidth={2} />
-                        <Button.Label>
-                          {templateBusyId === "export-space"
-                            ? t("common.loading")
-                            : t("portfolio.templates.export", { space: spaceName(currentSpaceId) })}
-                        </Button.Label>
-                      </Button>
-                    </View>
-                  </View>
-                ) : null}
-              </View>
-            </View>
-          </>
-        )}
-      </StyledKeyboardAwareScrollView>
+      <AgentPickerModal
+        visible={rateAgentPickerOpen}
+        agents={spaceAgents}
+        serverId={serverId}
+        selectedId={outcomeAgentId}
+        title={t("portfolio.value.who")}
+        allowAll
+        allOptionLabel={t("portfolio.value.wholeSpace")}
+        onSelect={setOutcomeAgentId}
+        onClose={() => setRateAgentPickerOpen(false)}
+      />
 
       <SuiteModal
         agentId={suiteModalAgentId}

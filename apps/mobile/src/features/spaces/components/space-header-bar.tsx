@@ -20,6 +20,7 @@ import { useServerSpaces, useSpaceUnreadSummary } from "@/features/workspace/com
 import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
@@ -100,23 +101,23 @@ export function SpaceHeaderBar({
 
   const handleCreateAction = (eventId: string) => {
     void haptics.impact("soft");
-    if (eventId === "add-agent") router.push("/add-agent");
+    if (eventId === "add-agent") pushGuarded("/add-agent");
     else if (eventId === "add-channel")
-      router.push({ pathname: "/add-channel", params: { serverId: activeServer.id } });
+      pushGuarded({ pathname: "/add-channel", params: { serverId: activeServer.id } });
     else if (eventId === "add-teammates")
-      router.push({ pathname: "/server-settings/invite", params: { serverId: activeServer.id } });
+      pushGuarded({ pathname: "/server-settings/invite", params: { serverId: activeServer.id } });
     else if (eventId === "add-space")
-      router.push({ pathname: "/space-switcher/edit", params: { serverId: activeServer.id } });
+      pushGuarded({ pathname: "/space-switcher/edit", params: { serverId: activeServer.id } });
   };
 
   const handleSearchPress = () => {
     void haptics.impact("soft");
-    if (onSearch) {
-      onSearch();
+    if (forkHost) {
+      pushGuarded({ pathname: "/workspace-search", params: { serverId: activeServer.id } });
       return;
     }
-    if (forkHost) {
-      router.push({ pathname: "/workspace-search", params: { serverId: activeServer.id } });
+    if (onSearch) {
+      onSearch();
       return;
     }
     router.navigate("/(app)/(tabs)/chat");
@@ -126,7 +127,7 @@ export function SpaceHeaderBar({
   const handleSpacePress = () => {
     void haptics.impact("soft");
     if (switcherEnabled) {
-      router.push("/space-switcher");
+      pushGuarded("/space-switcher");
     } else {
       openDrawer();
     }

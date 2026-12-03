@@ -1,12 +1,13 @@
-import { router } from "expo-router";
 import { Stack } from "expo-router/stack";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import { Pressable, View } from "react-native";
+import { useUniwind } from "uniwind";
 import { androidBackOptions } from "@/shared/components/android-header-button";
 import { ChromeGlassSheen } from "@/shared/components/chrome-glass-sheen";
-import { headerFontOptions } from "@/shared/lib/app-font";
+import { themeHeaderFontOptions } from "@/shared/lib/app-font";
+import { backGuarded, HOME_TAB_ROUTE } from "@/shared/lib/app-navigation";
 import { useChromeGlass } from "@/shared/lib/chrome-glass";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
@@ -21,11 +22,7 @@ function BusinessRootBackButton() {
 
   const handlePress = () => {
     void haptics.impact("soft");
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace("/(app)/(tabs)/chat");
-    }
+    backGuarded(HOME_TAB_ROUTE);
   };
 
   if (isAndroid) {
@@ -61,6 +58,7 @@ function BusinessRootBackButton() {
 
 export default function BusinessStackLayout() {
   const { t } = useText();
+  const { theme } = useUniwind();
   const background = useThemeColor("background");
 
   return (
@@ -71,26 +69,39 @@ export default function BusinessStackLayout() {
           ...androidBackOptions(props, { glass: true }),
           ...(isRoot ? { headerLeft: () => <BusinessRootBackButton /> } : {}),
           headerBackButtonDisplayMode: "minimal",
-          ...headerFontOptions,
+          ...themeHeaderFontOptions(theme),
           headerShadowVisible: false,
           headerTransparent: isIOS,
+          fullScreenGestureEnabled: true,
           contentStyle: { backgroundColor: background },
         };
       }}
     >
-      <Stack.Screen name="money" options={{ title: t("workspace.view.money") }} />
-      <Stack.Screen name="loops" options={{ title: t("workspace.view.loops") }} />
-      <Stack.Screen name="fleet" options={{ title: t("workspace.view.fleet") }} />
-      <Stack.Screen name="org" options={{ title: t("workspace.view.org") }} />
-      <Stack.Screen name="reviews" options={{ title: t("efficiency.view.weekly") }} />
-      <Stack.Screen name="knowledge" options={{ title: t("workspace.knowledge.title") }} />
-      <Stack.Screen name="artifacts" options={{ title: t("workspace.view.artifacts") }} />
-      <Stack.Screen name="between-agents" options={{ title: t("workspace.view.agents") }} />
-      <Stack.Screen name="portfolio" options={{ title: t("portfolio.title") }} />
-      <Stack.Screen name="trust" options={{ title: t("trust.title") }} />
-      <Stack.Screen name="untrusted" options={{ title: t("agentSettings.trust.restricted") }} />
-      <Stack.Screen name="workflows" options={{ title: t("workflow.canvas.switcher.label") }} />
-      <Stack.Screen name="secrets" options={{ title: t("workspace.view.secrets") }} />
+      <Stack.Screen name="money" getId={() => "money"} options={{ title: t("workspace.view.money") }} />
+      <Stack.Screen name="loops" getId={() => "loops"} options={{ title: t("workspace.view.loops") }} />
+      <Stack.Screen name="fleet" getId={() => "fleet"} options={{ title: t("workspace.view.fleet") }} />
+      <Stack.Screen name="org" getId={() => "org"} options={{ title: t("workspace.view.org") }} />
+      <Stack.Screen name="reviews" getId={() => "reviews"} options={{ title: t("efficiency.view.weekly") }} />
+      <Stack.Screen name="knowledge" getId={() => "knowledge"} options={{ title: t("workspace.knowledge.title") }} />
+      <Stack.Screen name="artifacts" getId={() => "artifacts"} options={{ title: t("workspace.view.artifacts") }} />
+      <Stack.Screen
+        name="between-agents"
+        getId={() => "between-agents"}
+        options={{ title: t("workspace.view.agents") }}
+      />
+      <Stack.Screen name="portfolio" getId={() => "portfolio"} options={{ title: t("portfolio.title") }} />
+      <Stack.Screen name="trust" getId={() => "trust"} options={{ title: t("trust.title") }} />
+      <Stack.Screen
+        name="untrusted"
+        getId={() => "untrusted"}
+        options={{ title: t("agentSettings.trust.restricted") }}
+      />
+      <Stack.Screen
+        name="workflows"
+        getId={() => "workflows"}
+        options={{ title: t("workflow.canvas.switcher.label") }}
+      />
+      <Stack.Screen name="secrets" getId={() => "secrets"} options={{ title: t("workspace.view.secrets") }} />
     </Stack>
   );
 }

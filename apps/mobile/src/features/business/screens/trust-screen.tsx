@@ -48,7 +48,7 @@ import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostTrustCalls } from "@openbot/team-client/trust-port";
 import * as Crypto from "expo-crypto";
 import { File, Paths } from "expo-file-system";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { HeaderHeightContext } from "expo-router/react-navigation";
 import * as Sharing from "expo-sharing";
 import { Button, Typography } from "heroui-native";
@@ -77,7 +77,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { AgentPickerModal, AgentPickerTrigger } from "@/features/business/components/agent-picker-modal";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
@@ -92,6 +92,7 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { openAgentChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
@@ -754,13 +755,12 @@ export function TrustScreen() {
     [t],
   );
 
-  const agentFilterActions = useMemo<MenuAction[]>(() => {
-    const items: MenuAction[] = [{ id: "__all__", title: t("trust.audit.allAgents") }];
-    for (const agent of serverAgents) {
-      items.push({ id: agent.id, title: agent.name });
-    }
-    return items;
-  }, [serverAgents, t]);
+  const [auditAgentPickerOpen, setAuditAgentPickerOpen] = useState(false);
+
+  const selectedAuditAgent = useMemo(
+    () => (auditAgentId ? serverAgents.find((agent) => agent.id === auditAgentId) : undefined),
+    [auditAgentId, serverAgents],
+  );
 
   const categoryFilterActions = useMemo<MenuAction[]>(() => {
     const items: MenuAction[] = [{ id: "__all__", title: t("trust.audit.allCategories") }];
@@ -796,11 +796,11 @@ export function TrustScreen() {
     [t],
   );
 
-  const openAgentChat = useCallback(
+  const handleOpenAgentChat = useCallback(
     (agentId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      openAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
   );
@@ -943,20 +943,14 @@ export function TrustScreen() {
                   showsHorizontalScrollIndicator={false}
                   contentContainerClassName="flex-row items-center gap-2"
                 >
-                  <MenuView
-                    colorScheme={colorScheme}
-                    actions={agentFilterActions}
-                    onPressAction={({ nativeEvent }) => {
-                      void haptics.selection();
-                      setAuditAgentId(nativeEvent.event === "__all__" ? "" : nativeEvent.event);
-                    }}
-                  >
-                    <FilterChip
-                      label={auditAgentId ? agentName(auditAgentId) : t("trust.audit.allAgents")}
-                      active={Boolean(auditAgentId)}
-                      iconColor={auditAgentId ? accentFgColor : mutedColor}
-                    />
-                  </MenuView>
+                  <AgentPickerTrigger
+                    compact
+                    selectedAgent={selectedAuditAgent}
+                    serverId={serverId}
+                    fallbackLabel={t("trust.audit.allAgents")}
+                    active={Boolean(auditAgentId)}
+                    onPress={() => setAuditAgentPickerOpen(true)}
+                  />
 
                   <MenuView
                     colorScheme={colorScheme}
@@ -1075,7 +1069,7 @@ export function TrustScreen() {
                                 variant="ghost"
                                 size="sm"
                                 onPress={() => {
-                                  if (entry.agentId) openAgentChat(entry.agentId);
+                                  if (entry.agentId) handleOpenAgentChat(entry.agentId);
                                 }}
                               >
                                 <Button.Label>{t("trust.audit.openChat")}</Button.Label>
@@ -1141,13 +1135,25 @@ export function TrustScreen() {
                 agentName={agentName}
                 formatClock={formatClock}
                 onChange={updateGuardrailsDraft}
-                onOpenAgent={openAgentChat}
+                onOpenAgent={handleOpenAgentChat}
                 onRetry={() => void loadGuardrails(true)}
               />
             ) : null}
           </>
         )}
       </ScrollView>
+
+      <AgentPickerModal
+        visible={auditAgentPickerOpen}
+        agents={serverAgents}
+        serverId={serverId}
+        selectedId={auditAgentId || null}
+        title={t("trust.audit.allAgents")}
+        allowAll
+        allOptionLabel={t("trust.audit.allAgents")}
+        onSelect={(agentId) => setAuditAgentId(agentId ?? "")}
+        onClose={() => setAuditAgentPickerOpen(false)}
+      />
 
       {showPolicySaveBar ? (
         <DirtySaveBar
@@ -1314,6 +1320,7 @@ function PermissionsSection({
   const { t, format } = useText();
   const [overrideLevel, setOverrideLevel] = useState<TrustOverrideLevel>("agents");
   const [overrideTargetId, setOverrideTargetId] = useState<string>("");
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
   const ruleOptions = useMemo(() => TRUST_RULES.map((rule) => ({ value: rule, label: t(RULE_LABEL[rule]) })), [t]);
   const approverOptions = useMemo(
@@ -1423,45 +1430,20 @@ function PermissionsSection({
       {/* Selected agent effective rules + direct agent override editing */}
       {agents.length > 0 ? (
         <View className="gap-3">
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerClassName="flex-row items-center gap-2"
-          >
-            {agents.map((agent) => {
-              const selected = agent.id === selectedAgentId;
-              return (
-                <Pressable
-                  key={agent.id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  onPress={() => onSelectAgent(agent.id)}
-                  className={
-                    selected
-                      ? "flex-row items-center gap-2 rounded-full bg-accent px-3 py-1.5"
-                      : "flex-row items-center gap-2 rounded-full bg-grouped px-3 py-1.5"
-                  }
-                  style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                >
-                  <BloubAvatar
-                    agentId={agent.id}
-                    serverId={agent.serverId}
-                    hue={agent.avatarHue}
-                    seed={agent.avatarSeed}
-                    size={20}
-                    animateIdle={false}
-                  />
-                  <Typography.Paragraph
-                    weight={selected ? "semibold" : "medium"}
-                    className={selected ? "text-accent-foreground" : "text-foreground"}
-                    style={typeScale.caption}
-                  >
-                    {agent.name}
-                  </Typography.Paragraph>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+          <AgentPickerTrigger
+            selectedAgent={selectedAgent}
+            fallbackLabel={t("workflow.agent.choose")}
+            onPress={() => setAgentPickerOpen(true)}
+          />
+          <AgentPickerModal
+            visible={agentPickerOpen}
+            agents={agents}
+            selectedId={selectedAgentId || null}
+            onSelect={(agentId) => {
+              if (agentId) onSelectAgent(agentId);
+            }}
+            onClose={() => setAgentPickerOpen(false)}
+          />
 
           {selectedAgent && placement ? (
             <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>

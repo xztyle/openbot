@@ -4,7 +4,7 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Ticket from "lucide-react-native/icons/ticket";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Linking, Pressable, TextInput, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { useTicketAnswerPort } from "@/features/needs-you/model/use-ticket-answer-port";
@@ -23,7 +23,7 @@ const ASKED_LOCAL_MS = 60_000;
  * ticket, and the card leaves when the host's list drops it. On a ticket waiting for a decision, Reply
  * asks the agent a question only and keeps the card open with its decision buttons.
  */
-export function PinnedCard({
+export const PinnedCard = memo(function PinnedCard({
   item,
   serverId,
   agentName,
@@ -383,4 +383,4 @@ export function PinnedCard({
       ) : null}
     </View>
   );
-}
+});

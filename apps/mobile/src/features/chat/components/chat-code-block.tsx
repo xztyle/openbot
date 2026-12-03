@@ -1,11 +1,19 @@
 import type { ShjToken } from "@speed-highlight/core";
 import * as Clipboard from "expo-clipboard";
-import { Button, Typography } from "heroui-native";
+import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import Copy from "lucide-react-native/icons/copy";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type ColorValue, type LayoutChangeEvent, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import {
+  type ColorValue,
+  type LayoutChangeEvent,
+  Pressable,
+  ScrollView,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { ScrollView as GestureScrollView } from "react-native-gesture-handler";
 import { useCSSVariable } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -181,15 +189,16 @@ const CodeBlockBody = memo(function CodeBlockBody({
         <Typography.Paragraph type="body-xs" className="shrink text-muted" numberOfLines={1}>
           {codeLanguageLabel(language, t)}
         </Typography.Paragraph>
-        <Button
-          isIconOnly
-          variant="ghost"
-          size="sm"
+        <Pressable
+          accessibilityRole="button"
           accessibilityLabel={copied ? t("mobile.chat.code.copied") : t("mobile.chat.code.copy")}
-          onPress={copy}
+          hitSlop={6}
+          onPress={() => void copy()}
+          className="size-8 items-center justify-center rounded-full active:bg-default-hover/30"
+          style={({ pressed }) => (pressed ? { opacity: 0.6 } : undefined)}
         >
           {copied ? <Check size={14} color={String(muted)} /> : <Copy size={14} color={String(muted)} />}
-        </Button>
+        </Pressable>
       </View>
       {swipeGesture ? (
         <GestureScrollView

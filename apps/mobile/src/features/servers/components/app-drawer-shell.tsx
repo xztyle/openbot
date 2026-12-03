@@ -1,7 +1,16 @@
 import { BlurView } from "expo-blur";
-import { type Href, router, usePathname } from "expo-router";
+import { type Href, usePathname } from "expo-router";
 import { useThemeColor } from "heroui-native/hooks";
-import { createContext, type PropsWithChildren, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  type PropsWithChildren,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import {
   Gesture,
@@ -29,6 +38,7 @@ import {
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -261,10 +271,22 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
     pointerEvents: drawerOpenOnUI.get() || drawerProgress.get() > 0 ? "none" : "auto",
   }));
 
+  const pendingNavTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (pendingNavTimer.current !== null) clearTimeout(pendingNavTimer.current);
+    },
+    [],
+  );
+
   const navigateAfterClosing = useCallback(
     (href: Href) => {
       closeDrawer();
-      setTimeout(() => router.push(href), 300);
+      if (pendingNavTimer.current !== null) clearTimeout(pendingNavTimer.current);
+      pendingNavTimer.current = setTimeout(() => {
+        pendingNavTimer.current = null;
+        pushGuarded(href);
+      }, 300);
     },
     [closeDrawer],
   );

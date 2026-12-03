@@ -72,9 +72,17 @@ const EMPTY: ChannelState = {
   error: null,
   pageErrors: new Map(),
 };
+export interface WorkChannelRef {
+  readonly id: string;
+  readonly name: string;
+}
+
 interface Entry {
   state: ChannelState;
   listeners: Set<() => void>;
+  listListeners: Set<() => void>;
+  threadChannelCache: Map<string, WorkChannelRef>;
+  threadChannelSource: readonly ChannelSummary[] | null;
   observed: Map<string, number>;
   /** The threads that a screen shows, by `threadKey`, with how many screens show each. */
   observedThreads: Map<string, number>;
@@ -98,6 +106,7 @@ export class ChannelHistoryRefreshError extends Error {}
 export class MobileChannelStore {
   private entries = new Map<string, Entry>();
   private listeners = new Map<string, Set<() => void>>();
+  private listListeners = new Map<string, Set<() => void>>();
   private active = true;
   setActive(active: boolean) {
     this.active = active;
@@ -116,9 +125,14 @@ export class MobileChannelStore {
     if (!entry) {
       const listeners = this.listeners.get(serverId) ?? new Set<() => void>();
       this.listeners.set(serverId, listeners);
+      const listListeners = this.listListeners.get(serverId) ?? new Set<() => void>();
+      this.listListeners.set(serverId, listListeners);
       entry = {
         state: EMPTY,
         listeners,
+        listListeners,
+        threadChannelCache: new Map(),
+        threadChannelSource: null,
         observed: new Map(),
         observedThreads: new Map(),
         pending: null,
@@ -138,6 +152,44 @@ export class MobileChannelStore {
   }
   get(serverId: string) {
     return this.entry(serverId).state;
+  }
+  /** Returns only the channel summary list for `serverId`. */
+  getChannels(serverId: string): readonly ChannelSummary[] {
+    return this.entry(serverId).state.channels;
+  }
+  /** Subscribes only to channel summary list changes for `serverId`, ignoring page/thread updates. */
+  subscribeChannels(serverId: string, listener: () => void) {
+    const entry = this.entry(serverId);
+    entry.listListeners.add(listener);
+    return () => {
+      entry.listListeners.delete(listener);
+    };
+  }
+  /**
+   * Returns a referentially stable `{ id, name }` for the active channel owning `threadId`, or `undefined`.
+   * Rebuilds the per-server index lazily only when the channel summary list changes.
+   */
+  workChannelForThread(serverId: string, threadId: string | null | undefined): WorkChannelRef | undefined {
+    if (!threadId) return undefined;
+    const entry = this.entry(serverId);
+    const channels = entry.state.channels;
+    if (entry.threadChannelSource !== channels) {
+      const next = new Map<string, WorkChannelRef>();
+      for (const channel of channels) {
+        if (channel.archived || !channel.threads?.length) continue;
+        for (const thread of channel.threads) {
+          const previous = entry.threadChannelCache.get(thread.threadId);
+          if (previous && previous.id === channel.id && previous.name === channel.name) {
+            next.set(thread.threadId, previous);
+          } else {
+            next.set(thread.threadId, { id: channel.id, name: channel.name });
+          }
+        }
+      }
+      entry.threadChannelCache = next;
+      entry.threadChannelSource = channels;
+    }
+    return entry.threadChannelCache.get(threadId);
   }
   /**
    * The state once the host list has loaded or failed, or after `timeoutMs` with what the phone has.
@@ -182,8 +234,12 @@ export class MobileChannelStore {
       next.pageErrors === entry.state.pageErrors
     )
       return;
+    const channelsChanged = next.channels !== entry.state.channels;
     entry.state = next;
     for (const listener of entry.listeners) listener();
+    if (channelsChanged) {
+      for (const listener of entry.listListeners) listener();
+    }
   }
   configure(serverId: string, capabilities: string[]) {
     const entry = this.entry(serverId);

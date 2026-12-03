@@ -225,5 +225,7 @@ export function useMobileSession(): MobileSessionContextValue {
 /** The account part of the query keys (`queryKeys`). */
 export function useQueryScope(): QueryScope {
   const { session, sessionScope } = useMobileSession();
-  return [session?.apiUrl, session?.user.id, sessionScope];
+  const apiUrl = session?.apiUrl;
+  const userId = session?.user.id;
+  return useMemo<QueryScope>(() => [apiUrl, userId, sessionScope], [apiUrl, userId, sessionScope]);
 }

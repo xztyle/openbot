@@ -1,5 +1,6 @@
+import { LegendList } from "@legendapp/list/react-native";
+import { canAdministerServer } from "@openbot/contracts/ipc";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
-import { router } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Activity from "lucide-react-native/icons/activity";
@@ -14,7 +15,7 @@ import Search from "lucide-react-native/icons/search";
 import Users from "lucide-react-native/icons/users";
 import X from "lucide-react-native/icons/x";
 import { type ComponentRef, memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { FlatList, Pressable, ScrollView, TextInput, View } from "react-native";
+import { Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { AgentWaitBadge, AgentWaitChip } from "@/features/agents/components/agent-wait-badge";
@@ -38,6 +39,7 @@ import {
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
+import { openAgentChat, openBusinessScreen, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
@@ -81,12 +83,15 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({
   const handleMenuAction = (eventId: string) => {
     if (eventId === "info" || eventId === "settings") {
       void haptics.impact("soft");
-      router.push({ pathname: "/agent-info/[agentId]", params: { agentId: agent.id, serverId: agent.serverId } });
+      pushGuarded({ pathname: "/agent-info/[agentId]", params: { agentId: agent.id, serverId: agent.serverId } });
       return;
     }
     if (eventId === "between-agents") {
       void haptics.impact("soft");
-      router.push({ pathname: "/business/between-agents", params: { serverId: agent.serverId, agentId: agent.id } });
+      openBusinessScreen({
+        pathname: "/business/between-agents",
+        params: { serverId: agent.serverId, agentId: agent.id },
+      });
       return;
     }
     if (eventId === "hide") {
@@ -104,7 +109,7 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({
           void haptics.impact("soft");
           workspace().sidebarStore.reopenDm(agent.serverId, agentDmConversationId(agent.id));
           markAgentDmOpened(agent.serverId, agent.id);
-          router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+          openAgentChat(agent.id);
         }}
         className="min-w-0 flex-1 flex-row items-center gap-3"
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -210,6 +215,7 @@ export function AgentsTabScreen() {
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
   const forkHost = useIsForkHost(serverId);
+  const isAdmin = canAdministerServer(activeServer.role);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
@@ -276,7 +282,7 @@ export function AgentsTabScreen() {
   }, [searchQuery, spaceAgents, statusFilter, waitingAgentIds, workingAgentIds]);
 
   const openAddAgent = useCallback(() => {
-    router.push("/add-agent");
+    pushGuarded("/add-agent");
   }, []);
 
   const focusSearch = useCallback(() => {
@@ -317,7 +323,7 @@ export function AgentsTabScreen() {
               accessibilityRole="button"
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/business/fleet", params: { serverId } });
+                openBusinessScreen({ pathname: "/business/fleet", params: { serverId } });
               }}
               className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -331,7 +337,7 @@ export function AgentsTabScreen() {
               accessibilityRole="button"
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/business/loops", params: { serverId } });
+                openBusinessScreen({ pathname: "/business/loops", params: { serverId } });
               }}
               className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -341,25 +347,27 @@ export function AgentsTabScreen() {
                 {t("workspace.view.loops")}
               </Typography.Paragraph>
             </Pressable>
+            {isAdmin ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void haptics.impact("soft");
+                  openBusinessScreen({ pathname: "/business/money", params: { serverId } });
+                }}
+                className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <CircleDollarSign size={14} color={mutedColor} strokeWidth={2} />
+                <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                  {t("workspace.view.money")}
+                </Typography.Paragraph>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/business/money", params: { serverId } });
-              }}
-              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
-              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-            >
-              <CircleDollarSign size={14} color={mutedColor} strokeWidth={2} />
-              <Typography.Paragraph weight="medium" style={typeScale.caption}>
-                {t("workspace.view.money")}
-              </Typography.Paragraph>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                void haptics.impact("soft");
-                router.push({ pathname: "/business/org", params: { serverId } });
+                openBusinessScreen({ pathname: "/business/org", params: { serverId } });
               }}
               className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -369,25 +377,27 @@ export function AgentsTabScreen() {
                 {t("workspace.view.org")}
               </Typography.Paragraph>
             </Pressable>
+            {isAdmin ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void haptics.impact("soft");
+                  openBusinessScreen({ pathname: "/business/knowledge", params: { serverId } });
+                }}
+                className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <BookOpen size={14} color={mutedColor} strokeWidth={2} />
+                <Typography.Paragraph weight="medium" style={typeScale.caption}>
+                  {t("workspace.knowledge.title")}
+                </Typography.Paragraph>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/business/knowledge", params: { serverId } });
-              }}
-              className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
-              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-            >
-              <BookOpen size={14} color={mutedColor} strokeWidth={2} />
-              <Typography.Paragraph weight="medium" style={typeScale.caption}>
-                {t("workspace.knowledge.title")}
-              </Typography.Paragraph>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                void haptics.impact("soft");
-                router.push({ pathname: "/business/artifacts", params: { serverId } });
+                openBusinessScreen({ pathname: "/business/artifacts", params: { serverId } });
               }}
               className="flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -459,11 +469,13 @@ export function AgentsTabScreen() {
         </View>
       ) : null}
 
-      <FlatList
+      <LegendList
         data={filteredAgents}
         keyExtractor={(agent) => agent.id}
         renderItem={renderItem}
-        windowSize={7}
+        estimatedItemSize={72}
+        recycleItems
+        style={{ flex: 1 }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{

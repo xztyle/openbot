@@ -28,7 +28,7 @@ import {
   type WorkspaceLoops,
 } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
-import { router, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
@@ -69,6 +69,7 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { openAgentChat as navigateToAgentChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -600,9 +601,30 @@ export function LoopsScreen() {
     (agentId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      navigateToAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
+  );
+
+  const modalNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (modalNavTimerRef.current !== null) {
+        clearTimeout(modalNavTimerRef.current);
+        modalNavTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const openAgentChatAfterModal = useCallback(
+    (agentId: string) => {
+      if (modalNavTimerRef.current !== null) clearTimeout(modalNavTimerRef.current);
+      modalNavTimerRef.current = setTimeout(() => {
+        modalNavTimerRef.current = null;
+        openAgentChat(agentId);
+      }, 320);
+    },
+    [openAgentChat],
   );
 
   const createFromTemplate = useCallback(
@@ -733,7 +755,7 @@ export function LoopsScreen() {
               accessibilityLabel={t("workspace.spaces.label")}
               onPress={() => {
                 void haptics.impact("soft");
-                router.push("/space-switcher");
+                pushGuarded("/space-switcher");
               }}
               className="min-w-0 shrink flex-row items-center gap-1.5 rounded-full bg-grouped px-3 py-1.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
@@ -1235,7 +1257,7 @@ export function LoopsScreen() {
             onAction={runAction}
             onOpenAgent={(agentId) => {
               closeItemDetail();
-              openAgentChat(agentId);
+              openAgentChatAfterModal(agentId);
             }}
             onClose={closeItemDetail}
           />
@@ -1363,7 +1385,7 @@ export function LoopsScreen() {
                   size="sm"
                   onPress={() => {
                     setTemplateModalOpen(false);
-                    openAgentChat(leadAgent.id);
+                    openAgentChatAfterModal(leadAgent.id);
                   }}
                 >
                   <MessageSquare size={15} color={fgColor} strokeWidth={2} />

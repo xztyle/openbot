@@ -46,6 +46,7 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { openAgentChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { currentText } from "@/shared/lib/text";
 import { useAppForeground } from "@/shared/lib/use-app-foreground";
 
@@ -294,12 +295,14 @@ function useNeedsYouActions(activeServerId: string) {
     if (!data) return;
     // A reminder of another server opens that server, then answers there.
     if (data.serverId !== activeServerId) actions.selectServer(data.serverId);
-    const openChat = () =>
-      whenUnlocked(() => router.navigate({ pathname: "/chat/[agentId]", params: { agentId: data.agentId } }));
+    const openChat = () => whenUnlocked(() => openAgentChat(data.agentId));
     if (action === NEEDS_YOU_ACTIONS.sendBack) {
       // A send-back needs a note: Today (fork hosts) or the legacy Needs you list asks for it.
-      const route = readRef.current().isForkHost(data.serverId) ? "/(app)/(tabs)/today" : "/needs-you";
-      whenUnlocked(() => router.navigate(route));
+      if (readRef.current().isForkHost(data.serverId)) {
+        whenUnlocked(() => router.navigate("/(app)/(tabs)/today"));
+      } else {
+        whenUnlocked(() => pushGuarded("/needs-you", "sheet:needs-you"));
+      }
       return;
     }
     void (async () => {

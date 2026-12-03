@@ -1,4 +1,6 @@
 import {
+  type AvatarHue,
+  type ChannelSummary,
   channelKind,
   channelVisibility,
   type WorkspaceSearchHighlight,
@@ -20,7 +22,8 @@ import {
 } from "@openbot/team-client/workspace-search-query";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
+import { HeaderHeightContext, HeaderShownContext } from "expo-router/react-navigation";
 import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Hash from "lucide-react-native/icons/hash";
@@ -28,14 +31,15 @@ import Lock from "lucide-react-native/icons/lock";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import User from "lucide-react-native/icons/user";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
-import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { SettingsNote, SettingsRow } from "@/features/settings/components/settings-content";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { createSpaceMembership } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
@@ -44,12 +48,15 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
-import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
+import { openAgentChat, openChannelChat, openChannelThread } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
 import { haptics } from "@/shared/lib/haptics";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
@@ -63,6 +70,51 @@ const DATE_PRESETS = [
   { id: "month", labelKey: "workspace.search.thisMonth" },
   { id: "year", labelKey: "workspace.search.thisYear" },
 ] as const;
+
+type MatchedPersonEntry =
+  | { kind: "person"; id: string; name: string; role?: "owner" | "admin" | "member" }
+  | {
+      kind: "agent";
+      id: string;
+      name: string;
+      serverId: string;
+      avatarSeed: string;
+      avatarHue: AvatarHue | null;
+    };
+
+type SearchListItem =
+  | {
+      kind: "hit";
+      key: string;
+      hit: WorkspaceSearchHit;
+      supportingText: string;
+      segments: { offset: number; text: string; matched: boolean }[];
+    }
+  | {
+      kind: "channel";
+      key: string;
+      channel: ChannelSummary;
+      isPrivate: boolean;
+      supportingText?: string;
+    }
+  | {
+      kind: "agent";
+      key: string;
+      entry: Extract<MatchedPersonEntry, { kind: "agent" }>;
+    }
+  | {
+      kind: "person";
+      key: string;
+      entry: Extract<MatchedPersonEntry, { kind: "person" }>;
+      isReader: boolean;
+    };
+
+function groupedRowClass(isFirst: boolean, isLast: boolean) {
+  if (isFirst && isLast) return "overflow-hidden rounded-grouped bg-grouped";
+  if (isFirst) return "overflow-hidden rounded-t-grouped bg-grouped";
+  if (isLast) return "overflow-hidden rounded-b-grouped bg-grouped";
+  return "bg-grouped";
+}
 
 function highlightSegments(
   snippet: string,
@@ -83,9 +135,177 @@ function highlightSegments(
   return parts;
 }
 
+const SearchHitRow = memo(function SearchHitRow({
+  hit,
+  supportingText,
+  segments,
+  mutedColor,
+  isFirst,
+  isLast,
+  onPress,
+}: {
+  hit: WorkspaceSearchHit;
+  supportingText: string;
+  segments: { offset: number; text: string; matched: boolean }[];
+  mutedColor: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onPress: (hit: WorkspaceSearchHit) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        leading={<MessageSquare size={16} color={mutedColor} strokeWidth={2} />}
+        supportingText={supportingText}
+        onPress={() => onPress(hit)}
+      >
+        <Typography.Paragraph weight="semibold" numberOfLines={1}>
+          {hit.author.name}
+        </Typography.Paragraph>
+        <Typography.Paragraph type="body-xs" className="text-text-secondary" numberOfLines={3}>
+          {segments.map((segment) => (
+            <Typography.Paragraph
+              key={`${segment.offset}:${segment.matched ? "m" : "p"}`}
+              type="body-xs"
+              weight={segment.matched ? "semibold" : undefined}
+              className={segment.matched ? "text-foreground" : "text-text-secondary"}
+            >
+              {segment.text}
+            </Typography.Paragraph>
+          ))}
+        </Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
+const SearchChannelRow = memo(function SearchChannelRow({
+  channel,
+  isPrivate,
+  supportingText,
+  iconColor,
+  mutedColor,
+  isFirst,
+  isLast,
+  onPress,
+}: {
+  channel: ChannelSummary;
+  isPrivate: boolean;
+  supportingText?: string;
+  iconColor: string;
+  mutedColor: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onPress: (channel: ChannelSummary) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        leading={
+          <View className="size-9 items-center justify-center rounded-xl bg-control">
+            {isPrivate ? (
+              <Lock size={16} color={mutedColor} strokeWidth={2} />
+            ) : (
+              <Hash size={17} color={iconColor} strokeWidth={2} />
+            )}
+          </View>
+        }
+        supportingText={supportingText}
+        onPress={() => onPress(channel)}
+      >
+        <Typography.Paragraph weight="medium" numberOfLines={1}>
+          {channel.name}
+        </Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
+const SearchAgentRow = memo(function SearchAgentRow({
+  entry,
+  supportingText,
+  isFirst,
+  isLast,
+  onPress,
+}: {
+  entry: Extract<MatchedPersonEntry, { kind: "agent" }>;
+  supportingText: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onPress: (agentId: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        leading={
+          <BloubAvatarThumbnail
+            agentId={entry.id}
+            serverId={entry.serverId}
+            seed={entry.avatarSeed}
+            hue={entry.avatarHue}
+            size={32}
+          />
+        }
+        supportingText={supportingText}
+        onPress={() => onPress(entry.id)}
+      >
+        <Typography.Paragraph weight="medium" numberOfLines={1}>
+          {entry.name}
+        </Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
+const SearchPersonRow = memo(function SearchPersonRow({
+  entry,
+  isReader,
+  disabled,
+  supportingText,
+  mutedColor,
+  isFirst,
+  isLast,
+  onPress,
+}: {
+  entry: Extract<MatchedPersonEntry, { kind: "person" }>;
+  isReader: boolean;
+  disabled: boolean;
+  supportingText: string;
+  mutedColor: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onPress: (personId: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        disabled={disabled}
+        leading={
+          <View className="size-8 items-center justify-center rounded-full bg-control">
+            <User size={16} color={mutedColor} strokeWidth={2} />
+          </View>
+        }
+        supportingText={supportingText}
+        onPress={isReader ? undefined : () => onPress(entry.id)}
+      >
+        <Typography.Paragraph weight="medium" numberOfLines={1}>
+          {entry.name}
+        </Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
 export function WorkspaceSearchScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
+  const insets = useSafeAreaInsets();
+  const headerHeight = useContext(HeaderHeightContext) ?? 0;
+  const headerShown = useContext(HeaderShownContext);
   const params = useLocalSearchParams<{ serverId?: string; query?: string; q?: string }>();
   const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
   const iconColor = String(foreground);
@@ -100,7 +320,7 @@ export function WorkspaceSearchScreen() {
 
   const serverId = params.serverId ?? activeServer.id;
   const server = servers.find((item) => item.id === serverId);
-  const online = server?.state === "online";
+  const online = showsOnline(server);
   const forkHost = useIsForkHost(serverId);
   const spaces = useServerSpaces(serverId);
   const channelsState = useChannels(serverId);
@@ -258,19 +478,9 @@ export function WorkspaceSearchScreen() {
   }, [directory, everywhere, membership, openChannels, parsed.text, query, spaces.available]);
 
   // Local people & agents matches for People tab.
-  const matchedPeople = useMemo(() => {
+  const matchedPeople = useMemo<MatchedPersonEntry[]>(() => {
     const term = parsed.text.trim().toLocaleLowerCase();
-    const list: (
-      | { kind: "person"; id: string; name: string; role?: "owner" | "admin" | "member" }
-      | {
-          kind: "agent";
-          id: string;
-          name: string;
-          serverId: string;
-          avatarSeed: string;
-          avatarHue: (typeof serverAgents)[number]["avatarHue"];
-        }
-    )[] = [];
+    const list: MatchedPersonEntry[] = [];
     for (const person of directory.people) {
       if (!term && !query.trim()) continue;
       if (!term || person.name.toLocaleLowerCase().includes(term)) {
@@ -362,6 +572,41 @@ export function WorkspaceSearchScreen() {
     return actions;
   }, [parsed.after, parsed.before, parsed.during, parsed.on, t]);
 
+  const handleOpenHit = useCallback(
+    (hit: WorkspaceSearchHit) => {
+      mobileWorkspaceFrecencyStore.record(hit.channelId);
+      if (hit.spaceId) workspace().spacesStore.selectSpace(serverId, hit.spaceId);
+      else workspace().spacesStore.followConversation(serverId, { channelId: hit.channelId });
+      if (hit.threadRootId) {
+        openChannelThread(hit.channelId, hit.threadRootId, serverId, { messageId: hit.messageId });
+      } else {
+        openChannelChat(hit.channelId, serverId, { messageId: hit.messageId });
+      }
+    },
+    [serverId, workspace],
+  );
+
+  const handleOpenChannel = useCallback(
+    (channel: ChannelSummary) => {
+      mobileWorkspaceFrecencyStore.record(channel.id);
+      workspace().spacesStore.followConversation(serverId, { channelId: channel.id });
+      openChannelChat(channel.id, serverId);
+    },
+    [serverId, workspace],
+  );
+
+  const handleOpenAgent = useCallback(
+    (agentId: string) => {
+      const convId = agentDmConversationId(agentId);
+      mobileWorkspaceFrecencyStore.record(convId);
+      workspace().spacesStore.followConversation(serverId, { agentId });
+      workspace().sidebarStore.reopenDm(serverId, convId);
+      markAgentDmOpened(serverId, agentId);
+      openAgentChat(agentId);
+    },
+    [serverId, workspace],
+  );
+
   const handleOpenPerson = useCallback(
     async (personId: string) => {
       if (openingPersonId || !online || !forkHost) return;
@@ -380,7 +625,7 @@ export function WorkspaceSearchScreen() {
         mobileWorkspaceFrecencyStore.record(opened.id);
         ws.spacesStore.followConversation(serverId, { channelId: opened.id });
         ws.sidebarStore.reopenDm(serverId, opened.id);
-        router.replace({ pathname: "/channel/[channelId]", params: { channelId: opened.id, serverId } });
+        openChannelChat(opened.id, serverId);
       } catch (cause) {
         setSearchError(errorMessage(cause, t("workspace.app.error.openDm")));
       } finally {
@@ -398,13 +643,136 @@ export function WorkspaceSearchScreen() {
       ? `${t("workspace.search.date")}: ${parsed.during ?? parsed.on ?? parsed.after ?? parsed.before ?? ""}`
       : t("workspace.search.date");
 
-  return (
-    <SheetScrollView
-      className="bg-sheet"
-      contentContainerClassName="gap-4 px-4 pt-3 pb-safe-offset-5"
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
+  const listItems = useMemo<SearchListItem[]>(() => {
+    if (!hasQuery) return [];
+    if (tab === "messages") {
+      if (resolved.unknown.length > 0 || resolved.invalid.length > 0 || resolved.noTerms || loading) return [];
+      return hits.map((hit) => {
+        const channel = allChannelsById.get(hit.channelId);
+        const channelTitle = channel
+          ? channelKind(channel) === "channel"
+            ? `#${channel.name}`
+            : conversationName(directory, channel)
+          : "";
+        const whereLabel = hit.threadRootId
+          ? channelTitle
+            ? t("workspace.search.inThread", { where: channelTitle })
+            : ""
+          : channelTitle;
+        return {
+          kind: "hit",
+          key: `hit:${hit.channelId}:${hit.messageId}`,
+          hit,
+          supportingText: [whereLabel, formatUpdatedAt(hit.at, format)].filter(Boolean).join(" · "),
+          segments: highlightSegments(hit.snippet, hit.highlights),
+        };
+      });
+    }
+    if (tab === "channels") {
+      return matchedChannels.map((channel) => ({
+        kind: "channel",
+        key: `ch:${channel.id}`,
+        channel,
+        isPrivate: channelVisibility(channel) === "private",
+        supportingText: channel.topic || channel.description || undefined,
+      }));
+    }
+    return matchedPeople.map((entry) =>
+      entry.kind === "agent"
+        ? { kind: "agent", key: `agent:${entry.id}`, entry }
+        : { kind: "person", key: `person:${entry.id}`, entry, isReader: directory.isReader(entry.id) },
+    );
+  }, [
+    allChannelsById,
+    directory,
+    format,
+    hasQuery,
+    hits,
+    loading,
+    matchedChannels,
+    matchedPeople,
+    resolved.invalid.length,
+    resolved.noTerms,
+    resolved.unknown.length,
+    t,
+    tab,
+  ]);
+
+  const lastItemIndex = listItems.length - 1;
+  const renderSearchItem = useCallback(
+    ({ item, index }: { item: SearchListItem; index: number }) => {
+      const isFirst = index === 0;
+      const isLast = index === lastItemIndex;
+      if (item.kind === "hit") {
+        return (
+          <SearchHitRow
+            hit={item.hit}
+            supportingText={item.supportingText}
+            segments={item.segments}
+            mutedColor={mutedColor}
+            isFirst={isFirst}
+            isLast={isLast}
+            onPress={handleOpenHit}
+          />
+        );
+      }
+      if (item.kind === "channel") {
+        return (
+          <SearchChannelRow
+            channel={item.channel}
+            isPrivate={item.isPrivate}
+            supportingText={item.supportingText}
+            iconColor={iconColor}
+            mutedColor={mutedColor}
+            isFirst={isFirst}
+            isLast={isLast}
+            onPress={handleOpenChannel}
+          />
+        );
+      }
+      if (item.kind === "agent") {
+        return (
+          <SearchAgentRow
+            entry={item.entry}
+            supportingText={t("workspace.search.agent")}
+            isFirst={isFirst}
+            isLast={isLast}
+            onPress={handleOpenAgent}
+          />
+        );
+      }
+      return (
+        <SearchPersonRow
+          entry={item.entry}
+          isReader={item.isReader}
+          disabled={openingPersonId === item.entry.id || item.isReader}
+          supportingText={
+            item.entry.role === "owner" || item.entry.role === "admin"
+              ? t("workspace.search.admin")
+              : t("workspace.search.person")
+          }
+          mutedColor={mutedColor}
+          isFirst={isFirst}
+          isLast={isLast}
+          onPress={(personId) => void handleOpenPerson(personId)}
+        />
+      );
+    },
+    [
+      handleOpenAgent,
+      handleOpenChannel,
+      handleOpenHit,
+      handleOpenPerson,
+      iconColor,
+      lastItemIndex,
+      mutedColor,
+      openingPersonId,
+      t,
+    ],
+  );
+
+  const listHeader = (
+    <View className="gap-4 pt-3 pb-4">
       <SheetFormField
         label={t("workspace.search.placeholder")}
         hideLabel
@@ -611,202 +979,89 @@ export function WorkspaceSearchScreen() {
           {searchError}
         </Typography.Paragraph>
       ) : null}
+    </View>
+  );
 
-      {!hasQuery ? (
-        <View className="gap-1.5 px-2 pt-2">
-          <Typography.Paragraph weight="semibold">{t("workspace.search.startTitle")}</Typography.Paragraph>
-          <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-            {t("workspace.search.startHint")}
-          </Typography.Paragraph>
-          <Typography.Paragraph type="body-xs" className="text-muted">
-            {t("workspace.search.tips")}
-          </Typography.Paragraph>
-        </View>
-      ) : tab === "messages" ? (
-        resolved.unknown.length > 0 || resolved.invalid.length > 0 ? (
-          <View className="gap-1 px-2">
-            <Typography.Paragraph weight="semibold">{t("workspace.search.unknownTitle")}</Typography.Paragraph>
-            <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-              {t("workspace.search.unknown", { names: [...resolved.unknown, ...resolved.invalid].join(", ") })}
-            </Typography.Paragraph>
-          </View>
-        ) : resolved.noTerms ? (
-          <View className="gap-1 px-2">
-            <Typography.Paragraph weight="semibold">{t("workspace.search.noTermsTitle")}</Typography.Paragraph>
-            <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-              {t("workspace.search.noTerms")}
-            </Typography.Paragraph>
-          </View>
-        ) : loading ? (
-          <View className="flex-row items-center gap-2 px-4 py-4">
-            <Spinner size="sm" />
-            <Typography.Paragraph className="text-grouped-secondary">{t("mobile.search.loading")}</Typography.Paragraph>
-          </View>
-        ) : hits.length === 0 ? (
-          <View className="gap-1 px-2">
-            <Typography.Paragraph weight="semibold">{t("workspace.search.noResultsTitle")}</Typography.Paragraph>
-            <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-              {t("workspace.search.noResults", { query })}
-            </Typography.Paragraph>
-          </View>
-        ) : (
-          <View className="gap-3">
-            <SettingsSection>
-              {hits.map((hit) => {
-                const channel = allChannelsById.get(hit.channelId);
-                const channelTitle = channel
-                  ? channelKind(channel) === "channel"
-                    ? `#${channel.name}`
-                    : conversationName(directory, channel)
-                  : "";
-                const whereLabel = hit.threadRootId
-                  ? channelTitle
-                    ? t("workspace.search.inThread", { where: channelTitle })
-                    : ""
-                  : channelTitle;
-                const segments = highlightSegments(hit.snippet, hit.highlights);
-                return (
-                  <SettingsRow
-                    key={`${hit.channelId}:${hit.messageId}`}
-                    leading={<MessageSquare size={16} color={mutedColor} strokeWidth={2} />}
-                    supportingText={[whereLabel, formatUpdatedAt(hit.at, format)].filter(Boolean).join(" · ")}
-                    onPress={() => {
-                      mobileWorkspaceFrecencyStore.record(hit.channelId);
-                      if (hit.spaceId) workspace().spacesStore.selectSpace(serverId, hit.spaceId);
-                      else workspace().spacesStore.followConversation(serverId, { channelId: hit.channelId });
-                      if (hit.threadRootId) {
-                        router.replace({
-                          pathname: "/channel-thread/[channelId]",
-                          params: {
-                            channelId: hit.channelId,
-                            rootId: hit.threadRootId,
-                            serverId,
-                            messageId: hit.messageId,
-                          },
-                        });
-                      } else {
-                        router.replace({
-                          pathname: "/channel/[channelId]",
-                          params: { channelId: hit.channelId, serverId, messageId: hit.messageId },
-                        });
-                      }
-                    }}
-                  >
-                    <Typography.Paragraph weight="semibold" numberOfLines={1}>
-                      {hit.author.name}
-                    </Typography.Paragraph>
-                    <Typography.Paragraph type="body-xs" className="text-text-secondary" numberOfLines={3}>
-                      {segments.map((segment) => (
-                        <Typography.Paragraph
-                          key={`${segment.offset}:${segment.matched ? "m" : "p"}`}
-                          type="body-xs"
-                          weight={segment.matched ? "semibold" : undefined}
-                          className={segment.matched ? "text-foreground" : "text-text-secondary"}
-                        >
-                          {segment.text}
-                        </Typography.Paragraph>
-                      ))}
-                    </Typography.Paragraph>
-                  </SettingsRow>
-                );
-              })}
-            </SettingsSection>
-            {nextCursor ? (
-              <Button variant="secondary" isDisabled={loadingMore} onPress={() => void handleLoadMore()}>
-                <Button.Label>{t(loadingMore ? "mobile.search.loading" : "workspace.view.showMore")}</Button.Label>
-              </Button>
-            ) : null}
-          </View>
-        )
-      ) : tab === "channels" ? (
-        matchedChannels.length === 0 ? (
-          <SettingsNote>{t("workspace.search.noChannels")}</SettingsNote>
-        ) : (
-          <SettingsSection>
-            {matchedChannels.map((channel) => {
-              const isPrivate = channelVisibility(channel) === "private";
-              return (
-                <SettingsRow
-                  key={channel.id}
-                  leading={
-                    <View className="size-9 items-center justify-center rounded-xl bg-control">
-                      {isPrivate ? (
-                        <Lock size={16} color={mutedColor} strokeWidth={2} />
-                      ) : (
-                        <Hash size={17} color={iconColor} strokeWidth={2} />
-                      )}
-                    </View>
-                  }
-                  supportingText={channel.topic || channel.description || undefined}
-                  onPress={() => {
-                    mobileWorkspaceFrecencyStore.record(channel.id);
-                    workspace().spacesStore.followConversation(serverId, { channelId: channel.id });
-                    router.replace({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
-                  }}
-                >
-                  <Typography.Paragraph weight="medium" numberOfLines={1}>
-                    {channel.name}
-                  </Typography.Paragraph>
-                </SettingsRow>
-              );
-            })}
-          </SettingsSection>
-        )
-      ) : matchedPeople.length === 0 ? (
-        <SettingsNote>{t("workspace.search.noPeople")}</SettingsNote>
-      ) : (
-        <SettingsSection>
-          {matchedPeople.map((entry) =>
-            entry.kind === "agent" ? (
-              <SettingsRow
-                key={`agent:${entry.id}`}
-                leading={
-                  <BloubAvatarThumbnail
-                    agentId={entry.id}
-                    serverId={entry.serverId}
-                    seed={entry.avatarSeed}
-                    hue={entry.avatarHue}
-                    size={32}
-                  />
-                }
-                supportingText={t("workspace.search.agent")}
-                onPress={() => {
-                  const convId = agentDmConversationId(entry.id);
-                  mobileWorkspaceFrecencyStore.record(convId);
-                  workspace().spacesStore.followConversation(serverId, { agentId: entry.id });
-                  workspace().sidebarStore.reopenDm(serverId, convId);
-                  markAgentDmOpened(serverId, entry.id);
-                  router.replace({ pathname: "/chat/[agentId]", params: { agentId: entry.id } });
-                }}
-              >
-                <Typography.Paragraph weight="medium" numberOfLines={1}>
-                  {entry.name}
-                </Typography.Paragraph>
-              </SettingsRow>
-            ) : (
-              <SettingsRow
-                key={`person:${entry.id}`}
-                disabled={openingPersonId === entry.id || directory.isReader(entry.id)}
-                leading={
-                  <View className="size-8 items-center justify-center rounded-full bg-control">
-                    <User size={16} color={mutedColor} strokeWidth={2} />
-                  </View>
-                }
-                supportingText={
-                  entry.role === "owner" || entry.role === "admin"
-                    ? t("workspace.search.admin")
-                    : t("workspace.search.person")
-                }
-                onPress={directory.isReader(entry.id) ? undefined : () => void handleOpenPerson(entry.id)}
-              >
-                <Typography.Paragraph weight="medium" numberOfLines={1}>
-                  {entry.name}
-                </Typography.Paragraph>
-              </SettingsRow>
-            ),
-          )}
-        </SettingsSection>
-      )}
-    </SheetScrollView>
+  const listEmpty = !hasQuery ? (
+    <View className="gap-1.5 px-2 pt-2">
+      <Typography.Paragraph weight="semibold">{t("workspace.search.startTitle")}</Typography.Paragraph>
+      <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+        {t("workspace.search.startHint")}
+      </Typography.Paragraph>
+      <Typography.Paragraph type="body-xs" className="text-muted">
+        {t("workspace.search.tips")}
+      </Typography.Paragraph>
+    </View>
+  ) : tab === "messages" ? (
+    resolved.unknown.length > 0 || resolved.invalid.length > 0 ? (
+      <View className="gap-1 px-2">
+        <Typography.Paragraph weight="semibold">{t("workspace.search.unknownTitle")}</Typography.Paragraph>
+        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+          {t("workspace.search.unknown", { names: [...resolved.unknown, ...resolved.invalid].join(", ") })}
+        </Typography.Paragraph>
+      </View>
+    ) : resolved.noTerms ? (
+      <View className="gap-1 px-2">
+        <Typography.Paragraph weight="semibold">{t("workspace.search.noTermsTitle")}</Typography.Paragraph>
+        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+          {t("workspace.search.noTerms")}
+        </Typography.Paragraph>
+      </View>
+    ) : loading ? (
+      <View className="flex-row items-center gap-2 px-4 py-4">
+        <Spinner size="sm" />
+        <Typography.Paragraph className="text-grouped-secondary">{t("mobile.search.loading")}</Typography.Paragraph>
+      </View>
+    ) : (
+      <View className="gap-1 px-2">
+        <Typography.Paragraph weight="semibold">{t("workspace.search.noResultsTitle")}</Typography.Paragraph>
+        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+          {t("workspace.search.noResults", { query })}
+        </Typography.Paragraph>
+      </View>
+    )
+  ) : tab === "channels" ? (
+    <SettingsNote>{t("workspace.search.noChannels")}</SettingsNote>
+  ) : (
+    <SettingsNote>{t("workspace.search.noPeople")}</SettingsNote>
+  );
+
+  const listFooter =
+    hasQuery && tab === "messages" && nextCursor && listItems.length > 0 ? (
+      <View className="pt-3">
+        <Button variant="secondary" isDisabled={loadingMore} onPress={() => void handleLoadMore()}>
+          <Button.Label>{t(loadingMore ? "mobile.search.loading" : "workspace.view.showMore")}</Button.Label>
+        </Button>
+      </View>
+    ) : null;
+
+  return (
+    <View className="flex-1 bg-sheet">
+      <FlatList
+        data={listItems}
+        keyExtractor={(item) => item.key}
+        renderItem={renderSearchItem}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
+        contentInsetAdjustmentBehavior="automatic"
+        alwaysBounceVertical={false}
+        overScrollMode="auto"
+        nestedScrollEnabled={isAndroid}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        windowSize={7}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty ?? undefined}
+        ListFooterComponent={listFooter ?? undefined}
+      />
+
+      {isIOS && headerShown ? (
+        <SheetScrollEdgeEffect
+          surface="sheet"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerHeight + 48 }}
+        />
+      ) : null}
+    </View>
   );
 }

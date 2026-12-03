@@ -10,7 +10,7 @@ import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { shortModelName } from "@openbot/team-client/efficiency-port";
 import { hostTrustCalls } from "@openbot/team-client/trust-port";
 import * as Crypto from "expo-crypto";
-import { router, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Activity from "lucide-react-native/icons/activity";
@@ -27,11 +27,16 @@ import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import Settings from "lucide-react-native/icons/settings";
 import Square from "lucide-react-native/icons/square";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Alert, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
+import {
+  type AgentPickerItem,
+  AgentPickerModal,
+  AgentPickerTrigger,
+} from "@/features/business/components/agent-picker-modal";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { agentSpaceFromSnapshot, createSpaceMembership } from "@/features/spaces/model/space-filter";
@@ -45,15 +50,17 @@ import {
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
-import type { MobileAgentActivities } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { openAgentChat, openBusinessScreen, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 
-const NO_ACTIVITIES: MobileAgentActivities = {};
+const EMPTY_ROWS: readonly FleetRowModel[] = [];
+const MODAL_DISMISS_DELAY_MS = 320;
 
 type FleetCategory = "working" | "waiting" | "idle" | "sleeping";
 type FleetFilter = "all" | FleetCategory;
@@ -119,6 +126,284 @@ function formatDurationMs(ms: number, t: ReturnType<typeof useText>["t"]): strin
   return t("workspace.duration.hours", { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
 }
 
+function FleetRowSeparator() {
+  return <View className="h-3" />;
+}
+
+const SlowTimelineSection = memo(function SlowTimelineSection({
+  timeline,
+  modalOpen,
+}: {
+  timeline: WorkspaceWhySlow;
+  modalOpen: boolean;
+}) {
+  const { t } = useText();
+  const focused = useIsFocused();
+  const foreground = useAppForeground();
+  const [now, setNow] = useState(() => Date.now());
+  const needsTick =
+    modalOpen &&
+    focused &&
+    foreground &&
+    (timeline.endedAt === null || timeline.segments.some((segment) => segment.endAt === null));
+
+  useEffect(() => {
+    if (!needsTick) return;
+    setNow(Date.now());
+    const handle = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(handle);
+  }, [needsTick]);
+
+  if (timeline.segments.length === 0) {
+    return (
+      <View className="rounded-grouped bg-grouped px-4 py-5">
+        <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
+          {t("insight.slow.none")}
+        </Typography.Paragraph>
+      </View>
+    );
+  }
+
+  return (
+    <View className="gap-3">
+      <Typography.Paragraph weight="semibold" className="px-1" style={typeScale.body}>
+        {timeline.endedAt === null
+          ? t("insight.slow.total", {
+              duration: formatDurationMs(now - (timeline.startedAt ?? now), t),
+            })
+          : t("insight.slow.totalDone", {
+              duration: formatDurationMs((timeline.endedAt ?? 0) - (timeline.startedAt ?? 0), t),
+            })}
+      </Typography.Paragraph>
+
+      {timeline.queueAhead > 0 ? (
+        <View className="rounded-grouped bg-grouped px-4 py-3">
+          <Typography.Paragraph weight="medium" className="text-warning-text" style={typeScale.small}>
+            {t("insight.slow.ahead", { count: timeline.queueAhead })}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
+
+      <SettingsSection>
+        {timeline.segments.map((segment) => {
+          const durationLabel =
+            segment.kind === "failed"
+              ? ""
+              : segment.endAt === null
+                ? `${formatDurationMs(now - segment.startAt, t)} · ${t("insight.slow.open")}`
+                : formatDurationMs(segment.endAt - segment.startAt, t);
+          const kindColorClass =
+            segment.kind === "failed"
+              ? "text-danger-text"
+              : segment.kind === "blocked" || segment.kind === "owner" || segment.kind === "queued"
+                ? "text-warning-text"
+                : undefined;
+          return (
+            <SettingsRow
+              key={`${segment.kind}:${segment.startAt}`}
+              disclosure={false}
+              supportingText={segment.detail ?? undefined}
+              trailing={
+                durationLabel ? (
+                  <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                    {durationLabel}
+                  </Typography.Paragraph>
+                ) : null
+              }
+            >
+              <Typography.Paragraph weight="medium" className={kindColorClass}>
+                {t(SLOW_KIND_KEY[segment.kind])}
+              </Typography.Paragraph>
+            </SettingsRow>
+          );
+        })}
+      </SettingsSection>
+    </View>
+  );
+});
+
+const FleetAgentCard = memo(function FleetAgentCard({
+  row,
+  serverId,
+  online,
+  stopping,
+  statusLine,
+  costLabel,
+  fgColor,
+  muted,
+  warning,
+  successTextColor,
+  onOpenAgent,
+  onOpenDirectChat,
+  onOpenSettings,
+  onOpenWhySlow,
+  onStopWorker,
+}: {
+  row: FleetRowModel;
+  serverId: string;
+  online: boolean;
+  stopping: boolean;
+  statusLine: string;
+  costLabel: string;
+  fgColor: string;
+  muted: string;
+  warning: string;
+  successTextColor: string;
+  onOpenAgent: (row: Pick<FleetRowModel, "agentId" | "channelId">) => void;
+  onOpenDirectChat: (agentId: string) => void;
+  onOpenSettings: (agentId: string) => void;
+  onOpenWhySlow: (agentId: string) => void;
+  onStopWorker: (row: FleetRowModel, liveTurnId: string | null) => void;
+}) {
+  const { t } = useText();
+  const liveState = useMobileWorkspaceSelector(selectLiveState);
+  const selectTurnId = useCallback(
+    () => (online ? (liveState.get().activityByServer[serverId]?.[row.agentId]?.turnId ?? null) : null),
+    [liveState, online, row.agentId, serverId],
+  );
+  const liveTurnId = useSyncExternalStore(liveState.subscribe, selectTurnId);
+
+  const isWorking = row.category === "working";
+  const canStop = online && isWorking && Boolean((row.channelId && row.taskId) || liveTurnId);
+  const badgeColor = row.category === "working" ? successTextColor : row.category === "waiting" ? warning : muted;
+  const badgeLabel =
+    row.category === "working"
+      ? t("workspace.org.state.working")
+      : row.category === "waiting"
+        ? t("workspace.org.state.waiting")
+        : row.category === "sleeping"
+          ? t("efficiency.sleep.label")
+          : t("workspace.org.state.idle");
+
+  return (
+    <View className="gap-2.5 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
+      {/* Identity + Status Badge */}
+      <View className="flex-row items-center gap-3">
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onOpenAgent(row)}
+          className="min-w-0 flex-1 flex-row items-center gap-3"
+          style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+        >
+          {row.agent ? (
+            <BloubAvatarThumbnail
+              agentId={row.agent.id}
+              serverId={row.agent.serverId}
+              hue={row.agent.avatarHue}
+              seed={row.agent.avatarSeed}
+              size={40}
+              disconnected={row.category === "sleeping" || !online}
+            />
+          ) : (
+            <View className="size-10 items-center justify-center rounded-full bg-control">
+              <Bot size={18} color={muted} strokeWidth={1.8} />
+            </View>
+          )}
+          <View className="min-w-0 flex-1 gap-0.5">
+            <View className="flex-row items-center gap-2">
+              <Typography.Paragraph
+                weight="semibold"
+                numberOfLines={1}
+                className="min-w-0 shrink"
+                style={typeScale.body}
+              >
+                {row.name}
+              </Typography.Paragraph>
+              <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
+                {row.category === "sleeping" ? (
+                  <Moon size={10} color={badgeColor} strokeWidth={2} />
+                ) : (
+                  <View className="size-1.5 rounded-full" style={{ backgroundColor: badgeColor }} />
+                )}
+                <Typography.Paragraph weight="medium" style={{ ...typeScale.small, color: badgeColor }}>
+                  {badgeLabel}
+                </Typography.Paragraph>
+              </View>
+            </View>
+            {row.title ? (
+              <Typography.Paragraph numberOfLines={1} className="text-muted" style={typeScale.small}>
+                {row.title}
+              </Typography.Paragraph>
+            ) : null}
+          </View>
+        </Pressable>
+
+        {canStop ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            isDisabled={stopping}
+            accessibilityLabel={t("workspace.typing.stopLabel", { name: row.name })}
+            onPress={() => onStopWorker(row, liveTurnId)}
+          >
+            <Square size={11} color={fgColor} fill={fgColor} />
+            <Button.Label>{stopping ? t("workspace.typing.stopping") : t("workspace.typing.stop")}</Button.Label>
+          </Button>
+        ) : null}
+      </View>
+
+      {/* Live status detail & current step */}
+      <Typography.Paragraph numberOfLines={2} className="text-text-secondary" style={typeScale.small}>
+        {statusLine}
+      </Typography.Paragraph>
+
+      {row.entry?.currentStep ? (
+        <Typography.Paragraph numberOfLines={2} className="text-muted" style={typeScale.small}>
+          {row.entry.currentStep}
+        </Typography.Paragraph>
+      ) : null}
+
+      {/* Motion TicketChip */}
+      {row.entry?.currentTicket ? <TicketChip ticket={row.entry.currentTicket} /> : null}
+
+      {/* Metrics row: cost today, time today, queue depth, active model */}
+      <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
+        <Typography.Paragraph className="text-muted" style={typeScale.small}>
+          {`${t("workspace.fleet.costToday")}: ${costLabel}`}
+        </Typography.Paragraph>
+        {row.todayDurationMs > 0 ? (
+          <Typography.Paragraph className="text-muted" style={typeScale.small}>
+            {`${t("workspace.fleet.timeToday")}: ${formatDurationMs(row.todayDurationMs, t)}`}
+          </Typography.Paragraph>
+        ) : null}
+        {row.queueDepth > 0 ? (
+          <Typography.Paragraph weight="medium" className="text-warning-text" style={typeScale.small}>
+            {t("workspace.org.queued", { count: row.queueDepth })}
+          </Typography.Paragraph>
+        ) : null}
+        {row.activeModel ? (
+          <Typography.Paragraph className="text-muted" style={typeScale.small}>
+            {t("efficiency.model.working", { model: shortModelName(row.activeModel) })}
+          </Typography.Paragraph>
+        ) : null}
+      </View>
+
+      {/* Card actions */}
+      <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+        <Button size="sm" variant="secondary" onPress={() => onOpenDirectChat(row.agentId)}>
+          <MessageSquare size={13} color={fgColor} strokeWidth={2} />
+          <Button.Label>{t("workspace.fleet.message")}</Button.Label>
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          accessibilityLabel={t("workspace.fleet.settings", { name: row.name })}
+          onPress={() => onOpenSettings(row.agentId)}
+        >
+          <Settings size={13} color={muted} strokeWidth={2} />
+          <Button.Label>{t("workspace.fleet.settingsShort")}</Button.Label>
+        </Button>
+        {row.category === "working" || row.category === "waiting" || row.queueDepth > 0 ? (
+          <Button size="sm" variant="ghost" onPress={() => onOpenWhySlow(row.agentId)}>
+            <Clock size={13} color={muted} strokeWidth={2} />
+            <Button.Label>{t("insight.slow.button")}</Button.Label>
+          </Button>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
 /**
  * Fleet & "Why is this slow" screen (`/business/fleet`): foreground-polled live fleet with
  * All/Working/Waiting/Idle/Sleeping filters, per-agent avatar, status, current step, today's cost,
@@ -133,7 +418,6 @@ export function FleetScreen() {
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
   const agents = useMobileWorkspaceSelector((current) => current.agents);
-  const liveState = useMobileWorkspaceSelector(selectLiveState);
 
   const serverId = params.serverId ?? activeServer.id;
   const server = servers.find((candidate) => candidate.id === serverId);
@@ -147,12 +431,6 @@ export function FleetScreen() {
   const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const available = online && forkHost;
-
-  const selectActivities = useCallback(
-    () => (online ? (liveState.get().activityByServer[serverId] ?? NO_ACTIVITIES) : NO_ACTIVITIES),
-    [liveState, online, serverId],
-  );
-  const serverActivities = useSyncExternalStore(liveState.subscribe, selectActivities);
 
   const [fleetState, setFleetState] = useState<{
     serverId: string;
@@ -171,12 +449,22 @@ export function FleetScreen() {
 
   // "Why is this slow?" modal state
   const [slowModalOpen, setSlowModalOpen] = useState(false);
+  const [slowPickerOpen, setSlowPickerOpen] = useState(false);
   const [slowAgentId, setSlowAgentId] = useState<string | null>(null);
   const [slowTimeline, setSlowTimeline] = useState<WorkspaceWhySlow | null>(null);
   const [slowGuardrails, setSlowGuardrails] = useState<GuardrailsView | null>(null);
   const [slowLoading, setSlowLoading] = useState(false);
   const [slowError, setSlowError] = useState<string | null>(null);
-  const [slowNow, setSlowNow] = useState(() => Date.now());
+  const pendingNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingNavTimerRef.current !== null) {
+        clearTimeout(pendingNavTimerRef.current);
+        pendingNavTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [foregroundColor, mutedColor, warningColor, accentForegroundColor] = useThemeColor([
     "foreground",
@@ -319,11 +607,11 @@ export function FleetScreen() {
       void haptics.impact("soft");
       if (row.channelId) {
         actions.spacesStore.followConversation(serverId, { channelId: row.channelId });
-        router.push({ pathname: "/channel/[channelId]", params: { channelId: row.channelId, serverId } });
+        openChannelChat(row.channelId, serverId);
         return;
       }
       actions.spacesStore.followConversation(serverId, { agentId: row.agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId: row.agentId } });
+      openAgentChat(row.agentId);
     },
     [actions.spacesStore, serverId],
   );
@@ -332,7 +620,7 @@ export function FleetScreen() {
     (agentId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      openAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
   );
@@ -340,19 +628,18 @@ export function FleetScreen() {
   const openAgentSettings = useCallback(
     (agentId: string) => {
       void haptics.impact("soft");
-      router.push({ pathname: "/agent-info/[agentId]", params: { agentId, serverId } });
+      pushGuarded({ pathname: "/agent-info/[agentId]", params: { agentId, serverId } });
     },
     [serverId],
   );
 
   const openAddAgent = useCallback(() => {
     void haptics.impact("soft");
-    router.push("/add-agent");
+    pushGuarded("/add-agent");
   }, []);
 
   const stopWorker = useCallback(
-    async (row: FleetRowModel) => {
-      const liveTurnId = serverActivities[row.agentId]?.turnId ?? null;
+    async (row: FleetRowModel, liveTurnId: string | null) => {
       const canChannelStop = Boolean(row.channelId && row.taskId);
       if (!canChannelStop && !liveTurnId) return;
 
@@ -384,7 +671,7 @@ export function FleetScreen() {
         });
       }
     },
-    [actions, poller, serverActivities, serverId],
+    [actions, poller, serverId],
   );
 
   const loadWhySlow = useCallback(
@@ -393,7 +680,6 @@ export function FleetScreen() {
       setSlowLoading(true);
       setSlowError(null);
       setSlowTimeline(null);
-      setSlowNow(Date.now());
       try {
         const timelinePromise = actions.channelsApi(serverId).workspaceWhySlow({
           agentId,
@@ -431,13 +717,6 @@ export function FleetScreen() {
     [loadWhySlow, rows],
   );
 
-  // Live 1-second timer while the Why-is-this-slow modal is open on an ongoing request.
-  useEffect(() => {
-    if (!slowModalOpen) return;
-    const handle = setInterval(() => setSlowNow(Date.now()), 1_000);
-    return () => clearInterval(handle);
-  }, [slowModalOpen]);
-
   const statusLineForRow = useCallback(
     (row: FleetRowModel): string => {
       if (row.category === "sleeping") return t("efficiency.sleep.label");
@@ -471,6 +750,24 @@ export function FleetScreen() {
     [rows, slowAgentId],
   );
 
+  const slowPickerItems = useMemo<AgentPickerItem[]>(
+    () =>
+      rows.map((row) => ({
+        id: row.agentId,
+        name: row.name,
+        title: row.title,
+        serverId: row.agent?.serverId ?? serverId,
+        avatarHue: row.agent?.avatarHue ?? null,
+        avatarSeed: row.agent?.avatarSeed ?? row.agentId,
+      })),
+    [rows, serverId],
+  );
+
+  const selectedSlowPickerItem = useMemo(
+    () => (slowAgentId ? slowPickerItems.find((item) => item.id === slowAgentId) : undefined),
+    [slowAgentId, slowPickerItems],
+  );
+
   const selectedSlowSpaceId = useMemo(
     () => (slowAgentId ? agentSpaceFromSnapshot(spaces, slowAgentId) : null),
     [slowAgentId, spaces],
@@ -501,18 +798,73 @@ export function FleetScreen() {
     [counts.all, counts.idle, counts.sleeping, counts.waiting, counts.working, format, t],
   );
 
-  const costText = (usd: number) => format.currencyUsd(usd, { maximumFractionDigits: usd > 0 && usd < 0.01 ? 3 : 2 });
+  const costText = useCallback(
+    (usd: number) => format.currencyUsd(usd, { maximumFractionDigits: usd > 0 && usd < 0.01 ? 3 : 2 }),
+    [format],
+  );
 
-  return (
-    <View className="flex-1 bg-sheet">
-      <Stack.Screen options={{ title: t("workspace.view.fleet") }} />
-      <ScrollView
-        className="flex-1"
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerClassName="gap-4 px-4 pt-3"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
-      >
+  const canRenderRows =
+    Boolean(server) &&
+    online &&
+    forkHost &&
+    !unsupported &&
+    !(loading && !fleet && rows.length === 0) &&
+    !(loadError && !fleet && rows.length === 0) &&
+    rows.length > 0 &&
+    visibleRows.length > 0;
+
+  const listData = canRenderRows ? visibleRows : EMPTY_ROWS;
+
+  const handleStopWorker = useCallback(
+    (row: FleetRowModel, liveTurnId: string | null) => {
+      void stopWorker(row, liveTurnId);
+    },
+    [stopWorker],
+  );
+
+  const keyExtractor = useCallback((row: FleetRowModel) => row.agentId, []);
+
+  const renderFleetRow = useCallback(
+    ({ item }: { item: FleetRowModel }) => (
+      <FleetAgentCard
+        row={item}
+        serverId={serverId}
+        online={online}
+        stopping={stoppingIds.has(item.agentId)}
+        statusLine={statusLineForRow(item)}
+        costLabel={costText(item.todayCostUsd)}
+        fgColor={fgColor}
+        muted={muted}
+        warning={warning}
+        successTextColor={successTextColor}
+        onOpenAgent={openAgent}
+        onOpenDirectChat={openAgentDirectChat}
+        onOpenSettings={openAgentSettings}
+        onOpenWhySlow={openWhySlow}
+        onStopWorker={handleStopWorker}
+      />
+    ),
+    [
+      costText,
+      fgColor,
+      handleStopWorker,
+      muted,
+      online,
+      openAgent,
+      openAgentDirectChat,
+      openAgentSettings,
+      openWhySlow,
+      serverId,
+      statusLineForRow,
+      stoppingIds,
+      successTextColor,
+      warning,
+    ],
+  );
+
+  const listHeader = useMemo(
+    () => (
+      <View className="gap-4 pb-4">
         {/* Top bar: Space pill + Today's total + "Why is this slow?" button */}
         <View className="gap-3 rounded-grouped bg-grouped p-3.5" style={{ borderCurve: "continuous" }}>
           <View className="flex-row flex-wrap items-center justify-between gap-2">
@@ -522,7 +874,7 @@ export function FleetScreen() {
                 accessibilityLabel={t("workspace.spaces.label")}
                 onPress={() => {
                   void haptics.impact("soft");
-                  router.push("/space-switcher");
+                  pushGuarded("/space-switcher");
                 }}
                 className="min-w-0 shrink flex-row items-center gap-1.5 rounded-full bg-control px-3 py-1"
                 style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
@@ -566,7 +918,7 @@ export function FleetScreen() {
               accessibilityLabel={t("workspace.today.openMoney")}
               onPress={() => {
                 void haptics.impact("soft");
-                router.push({ pathname: "/business/money", params: { serverId, tab: "costs" } });
+                openBusinessScreen({ pathname: "/business/money", params: { serverId, tab: "costs" } });
               }}
               className="flex-row items-center justify-between gap-2 py-0.5"
               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
@@ -637,240 +989,173 @@ export function FleetScreen() {
             </Button>
           </View>
         ) : null}
+      </View>
+    ),
+    [
+      accentFgColor,
+      available,
+      costText,
+      currentSpaceName,
+      fgColor,
+      filter,
+      filterPills,
+      isAdmin,
+      loadError,
+      muted,
+      openAddAgent,
+      openWhySlow,
+      poller,
+      rows.length,
+      serverId,
+      spaces.available,
+      t,
+      totals.cost,
+      totals.duration,
+      unsupported,
+    ],
+  );
 
-        {!server ? (
-          <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
-        ) : !online ? (
-          <View className="rounded-grouped bg-grouped px-4 py-6">
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-              {t("mobile.browser.status.offline")}
-            </Typography.Paragraph>
-          </View>
-        ) : !forkHost || unsupported ? (
-          <View className="rounded-grouped bg-grouped px-4 py-6">
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-              {t("error.team.workspaceUnsupported")}
-            </Typography.Paragraph>
-          </View>
-        ) : loading && !fleet && rows.length === 0 ? (
-          <SettingsNote>{t("common.loading")}</SettingsNote>
-        ) : loadError && !fleet && rows.length === 0 ? (
-          <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6">
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
-              {loadError}
-            </Typography.Paragraph>
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => {
-                setFleetState({ serverId, data: null, loading: true, loadError: null, unsupported: false });
-                void poller.trigger();
-              }}
-            >
-              <Button.Label>{t("common.retry")}</Button.Label>
+  const listEmpty = useMemo(() => {
+    if (!server) {
+      return <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>;
+    }
+    if (!online) {
+      return (
+        <View className="rounded-grouped bg-grouped px-4 py-6">
+          <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+            {t("mobile.browser.status.offline")}
+          </Typography.Paragraph>
+        </View>
+      );
+    }
+    if (!forkHost || unsupported) {
+      return (
+        <View className="rounded-grouped bg-grouped px-4 py-6">
+          <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+            {t("error.team.workspaceUnsupported")}
+          </Typography.Paragraph>
+        </View>
+      );
+    }
+    if (loading && !fleet && rows.length === 0) {
+      return <SettingsNote>{t("common.loading")}</SettingsNote>;
+    }
+    if (loadError && !fleet && rows.length === 0) {
+      return (
+        <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-6">
+          <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+            {loadError}
+          </Typography.Paragraph>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => {
+              setFleetState({ serverId, data: null, loading: true, loadError: null, unsupported: false });
+              void poller.trigger();
+            }}
+          >
+            <Button.Label>{t("common.retry")}</Button.Label>
+          </Button>
+        </View>
+      );
+    }
+    if (rows.length === 0) {
+      return (
+        <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-8">
+          <Bot size={28} color={muted} strokeWidth={1.8} />
+          <Typography.Paragraph weight="semibold" style={typeScale.body}>
+            {t("workspace.fleet.noAgents")}
+          </Typography.Paragraph>
+          <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
+            {t("workspace.fleet.noAgentsHint")}
+          </Typography.Paragraph>
+          {isAdmin ? (
+            <Button size="sm" variant="primary" onPress={openAddAgent}>
+              <Plus size={14} color={accentFgColor} strokeWidth={2} />
+              <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
             </Button>
-          </View>
-        ) : rows.length === 0 ? (
-          <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-8">
-            <Bot size={28} color={muted} strokeWidth={1.8} />
-            <Typography.Paragraph weight="semibold" style={typeScale.body}>
-              {t("workspace.fleet.noAgents")}
-            </Typography.Paragraph>
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
-              {t("workspace.fleet.noAgentsHint")}
-            </Typography.Paragraph>
-            {isAdmin ? (
-              <Button size="sm" variant="primary" onPress={openAddAgent}>
-                <Plus size={14} color={accentFgColor} strokeWidth={2} />
-                <Button.Label>{t("workspace.fleet.addAgent")}</Button.Label>
-              </Button>
-            ) : null}
-          </View>
-        ) : visibleRows.length === 0 ? (
-          <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-7">
-            <Typography.Paragraph weight="semibold" style={typeScale.body}>
-              {t("workspace.view.noMatch")}
-            </Typography.Paragraph>
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
-              {t("workspace.view.noMatchHint")}
-            </Typography.Paragraph>
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => {
-                void haptics.selection();
-                setFilter("all");
-              }}
-            >
-              <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
-            </Button>
-          </View>
-        ) : (
-          <View className="gap-3">
-            {visibleRows.map((row) => {
-              const liveTurnId = serverActivities[row.agentId]?.turnId ?? null;
-              const isWorking = row.category === "working";
-              const canStop = online && isWorking && Boolean((row.channelId && row.taskId) || liveTurnId);
-              const stopping = stoppingIds.has(row.agentId);
-              const badgeColor =
-                row.category === "working" ? successTextColor : row.category === "waiting" ? warning : muted;
-              const badgeLabel =
-                row.category === "working"
-                  ? t("workspace.org.state.working")
-                  : row.category === "waiting"
-                    ? t("workspace.org.state.waiting")
-                    : row.category === "sleeping"
-                      ? t("efficiency.sleep.label")
-                      : t("workspace.org.state.idle");
+          ) : null}
+        </View>
+      );
+    }
+    return (
+      <View className="items-center gap-3 rounded-grouped bg-grouped px-5 py-7">
+        <Typography.Paragraph weight="semibold" style={typeScale.body}>
+          {t("workspace.view.noMatch")}
+        </Typography.Paragraph>
+        <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
+          {t("workspace.view.noMatchHint")}
+        </Typography.Paragraph>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => {
+            void haptics.selection();
+            setFilter("all");
+          }}
+        >
+          <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
+        </Button>
+      </View>
+    );
+  }, [
+    accentFgColor,
+    fleet,
+    forkHost,
+    isAdmin,
+    loadError,
+    loading,
+    muted,
+    online,
+    openAddAgent,
+    poller,
+    rows.length,
+    server,
+    serverId,
+    t,
+    unsupported,
+  ]);
 
-              return (
-                <View
-                  key={row.agentId}
-                  className="gap-2.5 rounded-grouped bg-grouped p-3.5"
-                  style={{ borderCurve: "continuous" }}
-                >
-                  {/* Identity + Status Badge */}
-                  <View className="flex-row items-center gap-3">
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => openAgent(row)}
-                      className="min-w-0 flex-1 flex-row items-center gap-3"
-                      style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-                    >
-                      {row.agent ? (
-                        <BloubAvatarThumbnail
-                          agentId={row.agent.id}
-                          serverId={row.agent.serverId}
-                          hue={row.agent.avatarHue}
-                          seed={row.agent.avatarSeed}
-                          size={40}
-                          disconnected={row.category === "sleeping" || !online}
-                        />
-                      ) : (
-                        <View className="size-10 items-center justify-center rounded-full bg-control">
-                          <Bot size={18} color={muted} strokeWidth={1.8} />
-                        </View>
-                      )}
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <View className="flex-row items-center gap-2">
-                          <Typography.Paragraph
-                            weight="semibold"
-                            numberOfLines={1}
-                            className="min-w-0 shrink"
-                            style={typeScale.body}
-                          >
-                            {row.name}
-                          </Typography.Paragraph>
-                          <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
-                            {row.category === "sleeping" ? (
-                              <Moon size={10} color={badgeColor} strokeWidth={2} />
-                            ) : (
-                              <View className="size-1.5 rounded-full" style={{ backgroundColor: badgeColor }} />
-                            )}
-                            <Typography.Paragraph weight="medium" style={{ ...typeScale.small, color: badgeColor }}>
-                              {badgeLabel}
-                            </Typography.Paragraph>
-                          </View>
-                        </View>
-                        {row.title ? (
-                          <Typography.Paragraph numberOfLines={1} className="text-muted" style={typeScale.small}>
-                            {row.title}
-                          </Typography.Paragraph>
-                        ) : null}
-                      </View>
-                    </Pressable>
-
-                    {canStop ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        isDisabled={stopping}
-                        accessibilityLabel={t("workspace.typing.stopLabel", { name: row.name })}
-                        onPress={() => void stopWorker(row)}
-                      >
-                        <Square size={11} color={fgColor} fill={fgColor} />
-                        <Button.Label>
-                          {stopping ? t("workspace.typing.stopping") : t("workspace.typing.stop")}
-                        </Button.Label>
-                      </Button>
-                    ) : null}
-                  </View>
-
-                  {/* Live status detail & current step */}
-                  <Typography.Paragraph numberOfLines={2} className="text-text-secondary" style={typeScale.small}>
-                    {statusLineForRow(row)}
-                  </Typography.Paragraph>
-
-                  {row.entry?.currentStep ? (
-                    <Typography.Paragraph numberOfLines={2} className="text-muted" style={typeScale.small}>
-                      {row.entry.currentStep}
-                    </Typography.Paragraph>
-                  ) : null}
-
-                  {/* Motion TicketChip */}
-                  {row.entry?.currentTicket ? <TicketChip ticket={row.entry.currentTicket} /> : null}
-
-                  {/* Metrics row: cost today, time today, queue depth, active model */}
-                  <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
-                    <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                      {`${t("workspace.fleet.costToday")}: ${costText(row.todayCostUsd)}`}
-                    </Typography.Paragraph>
-                    {row.todayDurationMs > 0 ? (
-                      <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                        {`${t("workspace.fleet.timeToday")}: ${formatDurationMs(row.todayDurationMs, t)}`}
-                      </Typography.Paragraph>
-                    ) : null}
-                    {row.queueDepth > 0 ? (
-                      <Typography.Paragraph weight="medium" className="text-warning-text" style={typeScale.small}>
-                        {t("workspace.org.queued", { count: row.queueDepth })}
-                      </Typography.Paragraph>
-                    ) : null}
-                    {row.activeModel ? (
-                      <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                        {t("efficiency.model.working", { model: shortModelName(row.activeModel) })}
-                      </Typography.Paragraph>
-                    ) : null}
-                  </View>
-
-                  {/* Card actions */}
-                  <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
-                    <Button size="sm" variant="secondary" onPress={() => openAgentDirectChat(row.agentId)}>
-                      <MessageSquare size={13} color={fgColor} strokeWidth={2} />
-                      <Button.Label>{t("workspace.fleet.message")}</Button.Label>
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      accessibilityLabel={t("workspace.fleet.settings", { name: row.name })}
-                      onPress={() => openAgentSettings(row.agentId)}
-                    >
-                      <Settings size={13} color={muted} strokeWidth={2} />
-                      <Button.Label>{t("workspace.fleet.settingsShort")}</Button.Label>
-                    </Button>
-                    {row.category === "working" || row.category === "waiting" || row.queueDepth > 0 ? (
-                      <Button size="sm" variant="ghost" onPress={() => openWhySlow(row.agentId)}>
-                        <Clock size={13} color={muted} strokeWidth={2} />
-                        <Button.Label>{t("insight.slow.button")}</Button.Label>
-                      </Button>
-                    ) : null}
-                  </View>
-                </View>
-              );
-            })}
-          </View>
-        )}
-      </ScrollView>
+  return (
+    <View className="flex-1 bg-sheet">
+      <Stack.Screen options={{ title: t("workspace.view.fleet") }} />
+      <FlatList
+        className="flex-1"
+        data={listData}
+        keyExtractor={keyExtractor}
+        renderItem={renderFleetRow}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ItemSeparatorComponent={FleetRowSeparator}
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={7}
+        removeClippedSubviews
+      />
 
       {/* "Why is this slow?" Modal */}
       <Modal
         visible={slowModalOpen}
         animationType="slide"
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
-        onRequestClose={() => setSlowModalOpen(false)}
+        onRequestClose={() => {
+          setSlowPickerOpen(false);
+          setSlowModalOpen(false);
+        }}
       >
         <View className="flex-1 bg-sheet" style={{ paddingTop: isIOS ? 0 : insets.top }}>
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <Button variant="ghost" size="sm" onPress={() => setSlowModalOpen(false)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={() => {
+                setSlowPickerOpen(false);
+                setSlowModalOpen(false);
+              }}
+            >
               <Button.Label>{t("common.close")}</Button.Label>
             </Button>
             <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
@@ -895,36 +1180,14 @@ export function FleetScreen() {
             contentContainerClassName="gap-4 px-4 py-4"
             contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
           >
-            {/* Agent picker pills */}
+            {/* Compact selected-agent trigger opening searchable AgentPickerModal */}
             {rows.length > 1 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="flex-row gap-2">
-                {rows.map((row) => {
-                  const selected = row.agentId === slowAgentId;
-                  return (
-                    <Pressable
-                      key={row.agentId}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected }}
-                      onPress={() => {
-                        void haptics.selection();
-                        setSlowAgentId(row.agentId);
-                        void loadWhySlow(row.agentId);
-                      }}
-                      className={
-                        selected ? "rounded-full bg-accent px-3.5 py-1.5" : "rounded-full bg-grouped px-3.5 py-1.5"
-                      }
-                    >
-                      <Typography.Paragraph
-                        weight={selected ? "semibold" : "medium"}
-                        className={selected ? "text-accent-foreground" : "text-foreground"}
-                        style={typeScale.caption}
-                      >
-                        {row.name}
-                      </Typography.Paragraph>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+              <AgentPickerTrigger
+                selectedAgent={selectedSlowPickerItem}
+                serverId={serverId}
+                fallbackLabel={t("workflow.agent.choose")}
+                onPress={() => setSlowPickerOpen(true)}
+              />
             ) : null}
 
             {/* Plain-language rate limit / guardrail pause / model fallback banners */}
@@ -1010,68 +1273,7 @@ export function FleetScreen() {
                 </Button>
               </View>
             ) : slowTimeline ? (
-              slowTimeline.segments.length === 0 ? (
-                <View className="rounded-grouped bg-grouped px-4 py-5">
-                  <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
-                    {t("insight.slow.none")}
-                  </Typography.Paragraph>
-                </View>
-              ) : (
-                <View className="gap-3">
-                  <Typography.Paragraph weight="semibold" className="px-1" style={typeScale.body}>
-                    {slowTimeline.endedAt === null
-                      ? t("insight.slow.total", {
-                          duration: formatDurationMs(slowNow - (slowTimeline.startedAt ?? slowNow), t),
-                        })
-                      : t("insight.slow.totalDone", {
-                          duration: formatDurationMs((slowTimeline.endedAt ?? 0) - (slowTimeline.startedAt ?? 0), t),
-                        })}
-                  </Typography.Paragraph>
-
-                  {slowTimeline.queueAhead > 0 ? (
-                    <View className="rounded-grouped bg-grouped px-4 py-3">
-                      <Typography.Paragraph weight="medium" className="text-warning-text" style={typeScale.small}>
-                        {t("insight.slow.ahead", { count: slowTimeline.queueAhead })}
-                      </Typography.Paragraph>
-                    </View>
-                  ) : null}
-
-                  <SettingsSection>
-                    {slowTimeline.segments.map((segment) => {
-                      const durationLabel =
-                        segment.kind === "failed"
-                          ? ""
-                          : segment.endAt === null
-                            ? `${formatDurationMs(slowNow - segment.startAt, t)} · ${t("insight.slow.open")}`
-                            : formatDurationMs(segment.endAt - segment.startAt, t);
-                      const kindColorClass =
-                        segment.kind === "failed"
-                          ? "text-danger-text"
-                          : segment.kind === "blocked" || segment.kind === "owner" || segment.kind === "queued"
-                            ? "text-warning-text"
-                            : undefined;
-                      return (
-                        <SettingsRow
-                          key={`${segment.kind}:${segment.startAt}`}
-                          disclosure={false}
-                          supportingText={segment.detail ?? undefined}
-                          trailing={
-                            durationLabel ? (
-                              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                                {durationLabel}
-                              </Typography.Paragraph>
-                            ) : null
-                          }
-                        >
-                          <Typography.Paragraph weight="medium" className={kindColorClass}>
-                            {t(SLOW_KIND_KEY[segment.kind])}
-                          </Typography.Paragraph>
-                        </SettingsRow>
-                      );
-                    })}
-                  </SettingsSection>
-                </View>
-              )
+              <SlowTimelineSection timeline={slowTimeline} modalOpen={slowModalOpen} />
             ) : null}
 
             {/* Direct link to the slow agent */}
@@ -1080,8 +1282,14 @@ export function FleetScreen() {
                 variant="primary"
                 size="sm"
                 onPress={() => {
+                  const target = selectedSlowRow;
+                  setSlowPickerOpen(false);
                   setSlowModalOpen(false);
-                  openAgent(selectedSlowRow);
+                  if (pendingNavTimerRef.current !== null) clearTimeout(pendingNavTimerRef.current);
+                  pendingNavTimerRef.current = setTimeout(() => {
+                    pendingNavTimerRef.current = null;
+                    openAgent(target);
+                  }, MODAL_DISMISS_DELAY_MS);
                 }}
               >
                 <MessageSquare size={15} color={accentFgColor} strokeWidth={2} />
@@ -1089,6 +1297,19 @@ export function FleetScreen() {
               </Button>
             ) : null}
           </ScrollView>
+
+          <AgentPickerModal
+            visible={slowPickerOpen}
+            agents={slowPickerItems}
+            serverId={serverId}
+            selectedId={slowAgentId}
+            onSelect={(agentId) => {
+              if (!agentId) return;
+              setSlowAgentId(agentId);
+              void loadWhySlow(agentId);
+            }}
+            onClose={() => setSlowPickerOpen(false)}
+          />
         </View>
       </Modal>
     </View>

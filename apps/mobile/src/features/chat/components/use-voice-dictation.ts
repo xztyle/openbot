@@ -1,5 +1,5 @@
 import { referenceFrom } from "@openbot/user-errors";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Linking } from "react-native";
 import { type SharedValue, useSharedValue, withTiming } from "react-native-reanimated";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -403,5 +403,8 @@ export function useVoiceDictation({
     [id],
   );
 
-  return { available, phase, level, start, finish, cancel };
+  return useMemo(
+    () => ({ available, phase, level, start, finish, cancel }),
+    [available, phase, level, start, finish, cancel],
+  );
 }

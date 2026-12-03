@@ -27,7 +27,7 @@ import {
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostEfficiencyCalls, type RemoveSpaceKnowledgeInput } from "@openbot/team-client/efficiency-port";
-import { router, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { HeaderHeightContext } from "expo-router/react-navigation";
 import { Button, Input, Spinner, TextArea, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -40,8 +40,17 @@ import Plus from "lucide-react-native/icons/plus";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Modal, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
@@ -57,6 +66,7 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
+import { openAgentChat as navigateToAgentChat } from "@/shared/lib/app-navigation";
 import { mobileDeviceSeenStore, useDeviceSeenIds } from "@/shared/lib/device-seen-storage";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
@@ -220,7 +230,11 @@ function gradeBadgeClasses(grade: PerformanceGrade): { container: string; text: 
   }
 }
 
-function MobileReviewCard({
+function ReviewRowSeparator() {
+  return <View className="h-3" />;
+}
+
+const MobileReviewCard = memo(function MobileReviewCard({
   review,
   agentName,
   busy,
@@ -230,7 +244,7 @@ function MobileReviewCard({
   review: PerformanceReview;
   agentName: string;
   busy: boolean;
-  onOpenAgent: () => void;
+  onOpenAgent: (agentId: string) => void;
   onDecide: (reviewId: string, decision: "approve" | "dismiss", editedText?: string) => Promise<void>;
 }) {
   const { t, format } = useText();
@@ -247,7 +261,7 @@ function MobileReviewCard({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName })}
-            onPress={onOpenAgent}
+            onPress={() => onOpenAgent(review.agentId)}
             className="min-w-0 shrink"
             style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
           >
@@ -342,7 +356,9 @@ function MobileReviewCard({
       ) : null}
     </View>
   );
-}
+});
+
+const EMPTY_REVIEWS: readonly PerformanceReview[] = [];
 
 /**
  * Combined mobile Reviews, Playbooks, What agents learned, Learning, and Knowledge screen.
@@ -461,10 +477,19 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     (agentId: string) => {
       void haptics.impact("soft");
       actions.spacesStore.followConversation(serverId, { agentId });
-      router.push({ pathname: "/chat/[agentId]", params: { agentId } });
+      navigateToAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
   );
+  const modalNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (modalNavTimerRef.current !== null) {
+        clearTimeout(modalNavTimerRef.current);
+        modalNavTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadEfficiency = useCallback(async () => {
     if (!canAccess) return;
@@ -887,8 +912,35 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     [executeRemoveKnowledge, t],
   );
 
-  const renderReviewsTab = () => (
-    <View className="gap-5">
+  const renderReviewsHeader = () => (
+    <View className="gap-5 pb-4">
+      {statusMessage ? (
+        <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
+          <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
+            {statusMessage}
+          </Typography.Paragraph>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("common.close")}
+            hitSlop={8}
+            onPress={() => setStatusMessage(null)}
+          >
+            <X size={14} color={muted} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {efficiencyError ? (
+        <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+          <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+            {efficiencyError}
+          </Typography.Paragraph>
+          <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
+            <Button.Label>{t("common.retry")}</Button.Label>
+          </Button>
+        </View>
+      ) : null}
+
       {savings ? (
         <View className="gap-1.5 rounded-2xl bg-grouped p-4">
           <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
@@ -932,33 +984,22 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           {t("efficiency.view.pending", { count: pendingReviewCount })}
         </Typography.Paragraph>
       ) : null}
-
-      {loadingEfficiency && reviews === null ? (
-        <View className="items-center py-10">
-          <Spinner />
-        </View>
-      ) : reviews === null ? null : scopedReviews.length === 0 ? (
-        <View className="items-center gap-3 rounded-2xl bg-grouped px-6 py-10">
-          <ClipboardCheck size={26} color={muted} strokeWidth={1.6} />
-          <Typography.Paragraph align="center" className="text-text-secondary">
-            {t("efficiency.view.empty")}
-          </Typography.Paragraph>
-        </View>
-      ) : (
-        <View className="gap-3">
-          {scopedReviews.map((review) => (
-            <MobileReviewCard
-              key={review.id}
-              review={review}
-              agentName={agentName(review.agentId)}
-              busy={busyId === review.id}
-              onOpenAgent={() => openAgentChat(review.agentId)}
-              onDecide={handleDecideReview}
-            />
-          ))}
-        </View>
-      )}
     </View>
+  );
+
+  const reviewKeyExtractor = useCallback((review: PerformanceReview) => review.id, []);
+
+  const renderReviewItem = useCallback(
+    ({ item }: { item: PerformanceReview }) => (
+      <MobileReviewCard
+        review={item}
+        agentName={agentName(item.agentId)}
+        busy={busyId === item.id}
+        onOpenAgent={openAgentChat}
+        onDecide={handleDecideReview}
+      />
+    ),
+    [agentName, busyId, handleDecideReview, openAgentChat],
   );
 
   const renderPlaybooksTab = () => {
@@ -1862,8 +1903,11 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           ? t("error.team.adminRequired")
           : null;
 
+  const screenTitle = t(TAB_LABEL[tab]);
+
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: isIOS ? headerHeight : 0 }}>
+      <Stack.Screen options={{ title: screenTitle }} />
       {canAccess ? (
         <View className="border-b border-grouped-border/40 py-2.5">
           <ScrollView
@@ -1898,59 +1942,93 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         </View>
       ) : null}
 
-      <ScrollView
-        className="flex-1"
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} /> : undefined
-        }
-        contentContainerClassName="gap-4 px-4 pt-4"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-      >
-        {unavailableMessage ? (
-          <View className="rounded-2xl bg-grouped px-5 py-8">
-            <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
-              {unavailableMessage}
-            </Typography.Paragraph>
-          </View>
-        ) : (
-          <>
-            {statusMessage ? (
-              <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
-                <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
-                  {statusMessage}
-                </Typography.Paragraph>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("common.close")}
-                  hitSlop={8}
-                  onPress={() => setStatusMessage(null)}
-                >
-                  <X size={14} color={muted} />
-                </Pressable>
+      {!unavailableMessage && tab === "reviews" ? (
+        <FlatList
+          className="flex-1"
+          data={reviews === null ? EMPTY_REVIEWS : scopedReviews}
+          keyExtractor={reviewKeyExtractor}
+          renderItem={renderReviewItem}
+          ItemSeparatorComponent={ReviewRowSeparator}
+          ListHeaderComponent={renderReviewsHeader()}
+          ListEmptyComponent={
+            loadingEfficiency && reviews === null ? (
+              <View className="items-center py-10">
+                <Spinner />
               </View>
-            ) : null}
-
-            {efficiencyError && tab !== "knowledge" ? (
-              <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
-                <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
-                  {efficiencyError}
+            ) : reviews === null ? undefined : (
+              <View className="items-center gap-3 rounded-2xl bg-grouped px-6 py-10">
+                <ClipboardCheck size={26} color={muted} strokeWidth={1.6} />
+                <Typography.Paragraph align="center" className="text-text-secondary">
+                  {t("efficiency.view.empty")}
                 </Typography.Paragraph>
-                <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
-                  <Button.Label>{t("common.retry")}</Button.Label>
-                </Button>
               </View>
-            ) : null}
+            )
+          }
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} /> : undefined
+          }
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: insets.bottom + 32 }}
+          initialNumToRender={8}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          removeClippedSubviews
+        />
+      ) : (
+        <ScrollView
+          className="flex-1"
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} /> : undefined
+          }
+          contentContainerClassName="gap-4 px-4 pt-4"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+        >
+          {unavailableMessage ? (
+            <View className="rounded-2xl bg-grouped px-5 py-8">
+              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+                {unavailableMessage}
+              </Typography.Paragraph>
+            </View>
+          ) : (
+            <>
+              {statusMessage ? (
+                <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
+                  <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
+                    {statusMessage}
+                  </Typography.Paragraph>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("common.close")}
+                    hitSlop={8}
+                    onPress={() => setStatusMessage(null)}
+                  >
+                    <X size={14} color={muted} />
+                  </Pressable>
+                </View>
+              ) : null}
 
-            {tab === "reviews" ? renderReviewsTab() : null}
-            {tab === "playbooks" ? renderPlaybooksTab() : null}
-            {tab === "learned" ? renderLearnedTab() : null}
-            {tab === "learning" ? renderLearningTab() : null}
-            {tab === "knowledge" ? renderKnowledgeTab() : null}
-          </>
-        )}
-      </ScrollView>
+              {efficiencyError && tab !== "knowledge" ? (
+                <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+                  <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+                    {efficiencyError}
+                  </Typography.Paragraph>
+                  <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
+                    <Button.Label>{t("common.retry")}</Button.Label>
+                  </Button>
+                </View>
+              ) : null}
+
+              {tab === "playbooks" ? renderPlaybooksTab() : null}
+              {tab === "learned" ? renderLearnedTab() : null}
+              {tab === "learning" ? renderLearningTab() : null}
+              {tab === "knowledge" ? renderKnowledgeTab() : null}
+            </>
+          )}
+        </ScrollView>
+      )}
 
       {/* Playbook View / Edit / Create Modal */}
       {(() => {
@@ -2048,7 +2126,11 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                               accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(id) })}
                               onPress={() => {
                                 closePlaybookModal();
-                                openAgentChat(id);
+                                if (modalNavTimerRef.current !== null) clearTimeout(modalNavTimerRef.current);
+                                modalNavTimerRef.current = setTimeout(() => {
+                                  modalNavTimerRef.current = null;
+                                  openAgentChat(id);
+                                }, 320);
                               }}
                               className="rounded-full bg-control px-2.5 py-0.5"
                               style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}

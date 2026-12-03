@@ -1,5 +1,7 @@
 import {
   CHANNEL_TYPING_INTERVAL_MS,
+  type ChannelMessage,
+  type ChannelTask,
   canAdministerServer,
   channelKind,
   channelMembersAnswer,
@@ -15,7 +17,7 @@ import { createWorkspaceLinkUrl } from "@openbot/team-client/workspace-location"
 import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
-import { router, useLocalSearchParams } from "expo-router";
+import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bell from "lucide-react-native/icons/bell";
@@ -44,12 +46,14 @@ import {
   useWorkspaceSavedRevision,
 } from "@/features/workspace/components/use-live-workspace";
 import {
+  type MobileAgent,
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileAgentActivity, MobileAgentWaitReason } from "@/features/workspace/model/agent-activity";
 import { showsOnline } from "@/features/workspace/model/server-status";
+import { openChannelThread } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { selectionColorProps } from "@/shared/lib/selection-color";
 import { useText } from "@/shared/lib/text";
@@ -66,6 +70,23 @@ import { channelTaskActivities, channelTasksNeedingAction } from "../model/chann
 
 const MAX_FOCUS_SEARCH_PAGES = 25;
 const FOCUS_NOT_FOUND_NOTICE_MS = 4_000;
+const EMPTY_CHANNEL_MESSAGES: ChannelMessage[] = [];
+const EMPTY_CHANNEL_TASKS: ChannelTask[] = [];
+
+function sameAgentIdentity(left: MobileAgent, right: MobileAgent): boolean {
+  return (
+    left.id === right.id &&
+    left.serverId === right.serverId &&
+    left.name === right.name &&
+    left.avatarUrl === right.avatarUrl &&
+    left.avatarSeed === right.avatarSeed &&
+    left.avatarHue === right.avatarHue &&
+    left.sleepingSince === right.sleepingSince &&
+    left.faceStyle === right.faceStyle &&
+    left.faceSeed === right.faceSeed &&
+    left.faceSkin === right.faceSkin
+  );
+}
 
 interface InlineMessageEditorProps {
   messageId: string;
@@ -164,11 +185,27 @@ function ChannelChat({
   focusMessageId: string | null;
 }) {
   const { t } = useText();
+  const isFocused = useIsFocused();
   const { session } = useMobileSession();
   const leaveChat = useLeaveChat();
   const readWorkspace = useMobileWorkspaceReader();
   const { channelsApi } = useMobileWorkspaceActions();
-  const agents = useMobileWorkspaceSelector((current) => current.agents);
+  const serverAgentsRef = useRef<MobileAgent[]>([]);
+  const serverAgents = useMobileWorkspaceSelector((current) => {
+    const next = current.agents.filter((agent) => agent.serverId === serverId);
+    const prev = serverAgentsRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every((item, index) => {
+        const candidate = next[index];
+        return candidate !== undefined && sameAgentIdentity(item, candidate);
+      })
+    ) {
+      return prev;
+    }
+    serverAgentsRef.current = next;
+    return next;
+  });
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === serverId));
   const { activeMembers } = useServerMembers(serverId);
   const [foreground, muted, fieldBackground, accent, accentForeground] = useThemeColor([
@@ -219,7 +256,6 @@ function ChannelChat({
   const archived = Boolean(channel?.archived);
   const forkHost = readWorkspace().isForkHost(serverId);
 
-  const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
   const members = useMemo(
     () => serverAgents.filter((agent) => channel?.members.some((member) => member.agentId === agent.id)),
@@ -390,12 +426,12 @@ function ChannelChat({
     showFocusNotFound,
   ]);
 
-  // Saved items state for this channel (refreshes when `workspace-saved-changed` arrives).
+  // Saved items state for this channel (refreshes when `workspace-saved-changed` arrives while focused).
   const savedRevision = useWorkspaceSavedRevision(serverId);
   const [savedIds, setSavedIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     void savedRevision;
-    if (!online || !forkHost) return;
+    if (!isFocused || !online || !forkHost) return;
     let active = true;
     void channelsApi(serverId)
       .workspaceSaved({ channelId, state: "saved" })
@@ -407,7 +443,7 @@ function ChannelChat({
     return () => {
       active = false;
     };
-  }, [online, forkHost, serverId, channelId, savedRevision, channelsApi]);
+  }, [isFocused, online, forkHost, serverId, channelId, savedRevision, channelsApi]);
 
   // Thread follow state (when viewing a thread, or for root messages with replies in the channel).
   const readRevision = useWorkspaceReadRevision(serverId);
@@ -423,7 +459,7 @@ function ChannelChat({
   }, [messages, rootId]);
   useEffect(() => {
     void readRevision;
-    if (!online || !forkHost) return;
+    if (!isFocused || !online || !forkHost) return;
     if (rootId) {
       let active = true;
       void channelsApi(serverId)
@@ -454,7 +490,7 @@ function ChannelChat({
     return () => {
       active = false;
     };
-  }, [rootId, channelThreadRootKey, online, forkHost, serverId, channelId, readRevision, channelsApi]);
+  }, [isFocused, rootId, channelThreadRootKey, online, forkHost, serverId, channelId, readRevision, channelsApi]);
 
   const toggleFollowThread = useCallback(() => {
     if (!rootId || !online || !forkHost || followPending) return;
@@ -718,8 +754,7 @@ function ChannelChat({
       .finally(() => setOlderLoading(false));
   }, [store, serverId, channelId, rootId, olderLoading]);
   const openThread = useCallback(
-    (messageId: string) =>
-      router.push({ pathname: "/channel-thread/[channelId]", params: { channelId, serverId, rootId: messageId } }),
+    (messageId: string) => openChannelThread(channelId, messageId, serverId),
     [channelId, serverId],
   );
 
@@ -941,9 +976,18 @@ function ChannelChat({
   // The phone keeps a message while the server is offline and sends it when it is back.
   const canSend = Boolean(channel) && !archived && joined;
   const [selectedPromptId, selectPrompt] = useState<string | null>(null);
-  const pendingPrompts = messages.filter((message) => message.kind === "question" && !message.prompt.resolution);
-  const activePrompt = pendingPrompts.find((message) => message.id === selectedPromptId) ?? pendingPrompts[0];
-  const promptAuthor = page?.messages.find((message) => message.id === activePrompt?.id)?.author;
+  const pendingPrompts = useMemo(
+    () => messages.filter((message) => message.kind === "question" && !message.prompt.resolution),
+    [messages],
+  );
+  const activePrompt = useMemo(
+    () => pendingPrompts.find((message) => message.id === selectedPromptId) ?? pendingPrompts[0],
+    [pendingPrompts, selectedPromptId],
+  );
+  const promptAuthor = useMemo(
+    () => (activePrompt ? page?.messages.find((message) => message.id === activePrompt.id)?.author : undefined),
+    [activePrompt, page?.messages],
+  );
   const respondToPrompt = useCallback(
     (agentId: string, input: RespondToPromptInput) => store.respondToPrompt(serverId, channelId, agentId, input),
     [store, serverId, channelId],
@@ -998,6 +1042,13 @@ function ChannelChat({
     muted,
   ]);
 
+  const pageMessages = page?.messages ?? EMPTY_CHANNEL_MESSAGES;
+  const pageTasks = page?.tasks ?? EMPTY_CHANNEL_TASKS;
+  const allMessages = useMemo(
+    () => (rootId ? [channelPage?.messages, page?.messages] : [page?.messages]),
+    [rootId, channelPage?.messages, page?.messages],
+  );
+
   const composerAccessory = useMemo(() => {
     const showTyping = forkHost && online && !archived && joined;
     const showAlsoSend = Boolean(rootId) && forkHost && !archived && joined;
@@ -1008,9 +1059,9 @@ function ChannelChat({
           <ChannelTypingBar
             typingEntries={typingEntries}
             threadRootId={rootId}
-            messages={page?.messages ?? []}
-            allMessages={rootId ? [channelPage?.messages, page?.messages] : [page?.messages]}
-            tasks={page?.tasks ?? []}
+            messages={pageMessages}
+            allMessages={allMessages}
+            tasks={pageTasks}
             leadAgentId={channel?.leadAgentId ?? null}
             directory={directory}
             agentsById={agentsById}
@@ -1064,9 +1115,9 @@ function ChannelChat({
     rootId,
     editingMessage,
     typingEntries,
-    page?.messages,
-    page?.tasks,
-    channelPage?.messages,
+    pageMessages,
+    pageTasks,
+    allMessages,
     channel?.leadAgentId,
     directory,
     agentsById,

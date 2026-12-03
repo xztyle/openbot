@@ -1,5 +1,6 @@
 import { type ConversationReaction, MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
-import { Button, Typography } from "heroui-native";
+import * as Clipboard from "expo-clipboard";
+import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import Copy from "lucide-react-native/icons/copy";
@@ -7,21 +8,42 @@ import SmilePlus from "lucide-react-native/icons/face-slightly-smiling-plus";
 import Plus from "lucide-react-native/icons/plus";
 import Reply from "lucide-react-native/icons/reply";
 import TextSelect from "lucide-react-native/icons/square-dashed-text";
-import { type PropsWithChildren, useMemo, useState } from "react";
+import { memo, type PropsWithChildren, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AccessibilityState, Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
-import { useText } from "@/shared/lib/text";
+import { type MobileText, useText } from "@/shared/lib/text";
 import { EmojiPickerModal } from "./emoji-picker-modal";
-import { useCopyMessage } from "./use-copy-message";
 import { useHistoryShown } from "./use-history-shown";
 
 const PICKER_IN = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 const PICKER_OUT = FadeOut.duration(120).reduceMotion(ReduceMotion.System);
 const ICON_SIZE = 18;
 const PRESSED = { transform: [{ scale: 0.94 }] };
+const COPIED_MS = 1_400;
+
+/** Minute-bucket formatted time cache keyed by shared locale formatter so rows skip `Intl.DateTimeFormat`. */
+const formattedTimesByFormatter = new WeakMap<MobileText["format"], Map<number, string>>();
+const MAX_TIME_CACHE_PER_LOCALE = 512;
+
+function formatShortTime(createdAt: string, format: MobileText["format"]): string | null {
+  const ms = Date.parse(createdAt);
+  if (!Number.isFinite(ms)) return null;
+  const minuteBucket = Math.floor(ms / 60_000);
+  let cache = formattedTimesByFormatter.get(format);
+  if (!cache) {
+    cache = new Map();
+    formattedTimesByFormatter.set(format, cache);
+  }
+  const cached = cache.get(minuteBucket);
+  if (cached !== undefined) return cached;
+  const formatted = format.date(new Date(ms), { timeStyle: "short" });
+  if (cache.size >= MAX_TIME_CACHE_PER_LOCALE) cache.clear();
+  cache.set(minuteBucket, formatted);
+  return formatted;
+}
 
 /**
  * A button of the row under a message, with the size and look of a small ghost HeroUI `Button`. It
@@ -66,9 +88,11 @@ function ActionButton({
  * The row under a message: its reactions, Copy, React, Reply, Select text and the time. A phone has
  * no hover, so the row always shows, and each action takes one tap.
  */
-export function ChatMessageActions({
+export const ChatMessageActions = memo(function ChatMessageActions({
   align,
   copyText,
+  hasCopyText,
+  getCopyText,
   createdAt,
   reactions,
   agentsById,
@@ -79,7 +103,11 @@ export function ChatMessageActions({
 }: {
   align: "start" | "end";
   /** The text that Copy puts on the clipboard. Empty for a message of files only. */
-  copyText: string;
+  copyText?: string;
+  /** Whether Copy should be shown when using lazy `getCopyText`. */
+  hasCopyText?: boolean;
+  /** Lazy copy-text resolver so rows skip expansion work until Copy is tapped. */
+  getCopyText?: () => string;
   createdAt?: string;
   reactions?: readonly ConversationReaction[];
   agentsById: ReadonlyMap<string, MobileAgent>;
@@ -93,7 +121,24 @@ export function ChatMessageActions({
   const { t, format } = useText();
   const [mutedColor, foregroundColor] = useThemeColor(["muted", "foreground"]);
   const muted = String(mutedColor);
-  const { copy, copied } = useCopyMessage(copyText);
+  const [copied, setCopied] = useState(false);
+  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyResetTimer.current), []);
+  const copy = useCallback(async () => {
+    const resolved = getCopyText ? getCopyText() : (copyText ?? "");
+    if (!resolved) return;
+    try {
+      await Clipboard.setStringAsync(resolved);
+      setCopied(true);
+      clearTimeout(copyResetTimer.current);
+      copyResetTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
+      void haptics.notification("success");
+    } catch (error) {
+      void haptics.notification("error");
+      showFailureAlert(error, "turn", t("mobile.chat.message.copyFailed"), t("mobile.chat.copyFailedMessage"));
+    }
+  }, [copyText, getCopyText, t]);
+  const showCopy = hasCopyText ?? Boolean(copyText);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [fullPickerOpen, setFullPickerOpen] = useState(false);
   // The reader's reaction shows at once. The host sends the saved list after it, and that list wins.
@@ -123,10 +168,7 @@ export function ChatMessageActions({
       showFailureAlert(error, "turn", t("mobile.chat.message.reactionFailed"), t("mobile.chat.copyFailedMessage"));
     });
   };
-  const time = useMemo(
-    () => (createdAt ? format.date(new Date(createdAt), { timeStyle: "short" }) : null),
-    [createdAt, format],
-  );
+  const time = useMemo(() => (createdAt ? formatShortTime(createdAt, format) : null), [createdAt, format]);
 
   return (
     // The space under the row sets each message apart from the next one. Markers and activity rows
@@ -166,7 +208,7 @@ export function ChatMessageActions({
             </View>
           ),
         )}
-        {copyText ? (
+        {showCopy ? (
           <ActionButton
             accessibilityLabel={copied ? t("mobile.chat.message.copied") : t("mobile.chat.message.copy")}
             onPress={() => void copy()}
@@ -222,33 +264,38 @@ export function ChatMessageActions({
           entering={PICKER_IN}
           exiting={PICKER_OUT}
           accessibilityLabel={t("mobile.chat.message.addReaction")}
-          className="flex-row flex-wrap items-center rounded-3xl bg-control/60 px-1"
+          className="flex-row flex-wrap items-center rounded-3xl bg-control/60 px-1 py-0.5"
           style={{ borderCurve: "continuous" }}
         >
-          {MESSAGE_REACTIONS.map((emoji) => (
-            <Button
-              key={emoji}
-              isIconOnly
-              variant={emoji === own ? "secondary" : "ghost"}
-              accessibilityLabel={t("mobile.chat.message.react", { emoji })}
-              accessibilityState={{ selected: emoji === own }}
-              onPress={() => react(emoji === own ? null : emoji)}
-            >
-              <Typography className="text-xl">{emoji}</Typography>
-            </Button>
-          ))}
-          <Button
-            isIconOnly
-            variant="ghost"
+          {MESSAGE_REACTIONS.map((emoji) => {
+            const selected = emoji === own;
+            return (
+              <Pressable
+                key={emoji}
+                accessibilityRole="button"
+                accessibilityLabel={t("mobile.chat.message.react", { emoji })}
+                accessibilityState={{ selected }}
+                onPress={() => react(selected ? null : emoji)}
+                className={`size-10 items-center justify-center rounded-full active:bg-default-hover/30 ${selected ? "bg-default" : ""}`}
+                style={({ pressed }) => (pressed ? PRESSED : undefined)}
+              >
+                <Typography className="text-xl">{emoji}</Typography>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel={t("mobile.chat.message.moreEmoji")}
             onPress={() => {
               void haptics.selection();
               setPickerOpen(false);
               setFullPickerOpen(true);
             }}
+            className="size-10 items-center justify-center rounded-full active:bg-default-hover/30"
+            style={({ pressed }) => (pressed ? PRESSED : undefined)}
           >
             <Plus size={ICON_SIZE} color={muted} />
-          </Button>
+          </Pressable>
         </Animated.View>
       ) : null}
       {fullPickerOpen && onReact ? (
@@ -261,4 +308,4 @@ export function ChatMessageActions({
       ) : null}
     </View>
   );
-}
+});

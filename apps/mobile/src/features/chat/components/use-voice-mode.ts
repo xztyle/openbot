@@ -1,5 +1,5 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { BackHandler } from "react-native";
 import { Easing, ReduceMotion, type SharedValue, useSharedValue, withDelay, withTiming } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
@@ -247,23 +247,47 @@ export function useVoiceMode({
     return () => subscription.remove();
   }, [stage, focused, back]);
 
-  return {
-    available: dictation.available && sendable,
-    stage,
-    exit,
-    phase,
-    transcript,
-    level: dictation.level,
-    presence,
-    split,
-    canSend: sendable && Boolean(transcript.trim()) && exit === null,
-    canResume: enabled && exit === null,
-    open,
-    stop,
-    resume,
-    send,
-    queueSend,
-    cancel,
-    back,
-  };
+  const available = dictation.available && sendable;
+  const canSend = sendable && Boolean(transcript.trim()) && exit === null;
+  const canResume = enabled && exit === null;
+  return useMemo(
+    () => ({
+      available,
+      stage,
+      exit,
+      phase,
+      transcript,
+      level: dictation.level,
+      presence,
+      split,
+      canSend,
+      canResume,
+      open,
+      stop,
+      resume,
+      send,
+      queueSend,
+      cancel,
+      back,
+    }),
+    [
+      available,
+      stage,
+      exit,
+      phase,
+      transcript,
+      dictation.level,
+      presence,
+      split,
+      canSend,
+      canResume,
+      open,
+      stop,
+      resume,
+      send,
+      queueSend,
+      cancel,
+      back,
+    ],
+  );
 }

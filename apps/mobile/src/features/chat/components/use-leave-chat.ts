@@ -3,10 +3,9 @@ import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyboardController } from "react-native-keyboard-controller";
+import { HOME_TAB_ROUTE } from "@/shared/lib/app-navigation";
 
-/** The swipe back of a zoomed chat starts only at the left edge. */
-const EDGE_DISMISSAL = { minX: 0, maxX: 24 };
-/** No touch is right of -1, so no swipe can start. */
+/** No touch is right of -1, so no swipe can start while the Back button is closing the chat. */
 const NO_DISMISSAL = { maxX: -1 };
 
 /**
@@ -14,13 +13,13 @@ const NO_DISMISSAL = { maxX: -1 };
  * one swipe can press it too, and a swipe can catch the zoom back that the button started. Two
  * closes put the native stack out of step with JS, and iOS then starts the zoom back from a removed
  * view and stops the app. So Back does nothing while the chat closes, and it turns off the swipe
- * before the chat closes.
+ * before the chat closes. Otherwise full-screen swipe-back stays active across the screen.
  */
 export function useLeaveChat(): () => void {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
   const closing = useRef(false);
   const [leaving, setLeaving] = useState(false);
-  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: leaving ? NO_DISMISSAL : EDGE_DISMISSAL });
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: leaving ? NO_DISMISSAL : undefined });
   useEffect(() => {
     const unsubscribes = [
       navigation.addListener("transitionStart", (event) => {
@@ -43,7 +42,7 @@ export function useLeaveChat(): () => void {
     // chat, so the zoom back starts with the swipe off.
     const frame = requestAnimationFrame(() => {
       if (router.canGoBack()) router.back();
-      else router.replace("/connected");
+      else router.replace(HOME_TAB_ROUTE);
     });
     return () => cancelAnimationFrame(frame);
   }, [leaving]);

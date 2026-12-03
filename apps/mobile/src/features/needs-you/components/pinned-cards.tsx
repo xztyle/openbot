@@ -1,7 +1,7 @@
 import { ticketTitle } from "@openbot/team-client/ticket-answers";
 import { Typography } from "heroui-native";
 import Ticket from "lucide-react-native/icons/ticket";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { PinnedCard } from "@/features/needs-you/components/pinned-card";
@@ -16,7 +16,7 @@ import { useText } from "@/shared/lib/text";
  * they stay in view where the newest messages are. The newest ticket shows in full, and older ones
  * stack behind a compact toggle where each expands on tap.
  */
-export function PinnedCards({
+export const PinnedCards = memo(function PinnedCards({
   serverId,
   agentId,
   canAnswer,
@@ -99,4 +99,4 @@ export function PinnedCards({
       ) : null}
     </View>
   );
-}
+});

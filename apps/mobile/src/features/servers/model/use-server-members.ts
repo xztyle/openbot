@@ -3,9 +3,12 @@ import { canAdministerServer } from "@openbot/contracts/ipc";
 import type { RemoteTeamInvite } from "@openbot/team-client";
 import { runTeamEffect } from "@openbot/team-client";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
-import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useMobileWorkspaceActions,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { haptics } from "@/shared/lib/haptics";
 
@@ -19,9 +22,11 @@ function isPendingInvite(invite: RemoteTeamInvite, now: number): boolean {
  * sheet show them. The pages use the same queries, so a change on one page shows on the others.
  */
 export function useServerMembers(serverId: string) {
-  const { servers, teamDirectory } = useMobileWorkspace();
+  const server = useMobileWorkspaceSelector((workspace) =>
+    workspace.servers.find((candidate) => candidate.id === serverId),
+  );
+  const { teamDirectory } = useMobileWorkspaceActions();
   const queryScope = useQueryScope();
-  const server = servers.find((candidate) => candidate.id === serverId);
   const canManage = canAdministerServer(server?.role);
   const locked = useRef(false);
   const serverOnline = server?.state === "online";
@@ -56,9 +61,12 @@ export function useServerMembers(serverId: string) {
       locked.current = false;
     },
   });
-  const now = Date.now();
-  const activeMembers = members.data?.filter((member) => member.status === "active");
-  const pendingInvites = invites.data?.filter((invite) => isPendingInvite(invite, now));
+  const activeMembers = useMemo(() => members.data?.filter((member) => member.status === "active"), [members.data]);
+  const pendingInvites = useMemo(() => {
+    if (!invites.data) return undefined;
+    const now = Date.now();
+    return invites.data.filter((invite) => isPendingInvite(invite, now));
+  }, [invites.data]);
   const memberLimit = server?.memberLimit ?? DEFAULT_TEAM_MEMBER_LIMIT;
   return {
     server,

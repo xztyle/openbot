@@ -1,9 +1,8 @@
-import type { ChannelSummary } from "@openbot/contracts/ipc";
-import { router } from "expo-router";
 import { Spinner, Typography } from "heroui-native";
 import { Pressable, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import type { MobileAgentActivity } from "@/features/workspace/model/agent-activity";
+import { openChannelChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -17,7 +16,7 @@ export function ChatChannelWorkRow({
   activity,
   serverId,
 }: {
-  channel: ChannelSummary;
+  channel: { id: string; name: string };
   activity: MobileAgentActivity;
   serverId: string;
 }) {
@@ -38,7 +37,7 @@ export function ChatChannelWorkRow({
         style={({ pressed }) => ({ borderCurve: "continuous", opacity: pressed ? 0.6 : 1 })}
         onPress={() => {
           void haptics.selection();
-          router.push({ pathname: "/channel/[channelId]", params: { channelId: channel.id, serverId } });
+          openChannelChat(channel.id, serverId);
         }}
       >
         {activity.phase === "waiting" ? null : <Spinner size="sm" color={String(accent)} />}

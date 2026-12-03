@@ -1,4 +1,5 @@
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
+import { DIRECT_TRANSPORT_PROTOCOL } from "@openbot/contracts/team-protocol/direct-transport-v1";
 import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { NativeModules } from "react-native";
@@ -120,6 +121,46 @@ function ensureCryptoGetRandomValues(): void {
   });
 }
 
+let directWebSocketOrigin: string | null = null;
+let directWebSocketPatched = false;
+
+/** Sets the account origin sent as the `Origin` header on direct WebSockets (iOS SocketRocket). */
+export function setNativeDirectWebSocketOrigin(origin: string | null): void {
+  directWebSocketOrigin = origin;
+}
+
+function hasOriginHeader(options: unknown): boolean {
+  if (!isDynamicRecord(options) || !isDynamicRecord(options.headers)) return false;
+  return Object.keys(options.headers).some((key) => key.toLowerCase() === "origin");
+}
+
+function ensureDirectWebSocketOrigin(): void {
+  if (directWebSocketPatched) return;
+  const BaseWebSocket = globalThis.WebSocket;
+  if (typeof BaseWebSocket !== "function") return;
+
+  const PatchedWebSocket = new Proxy(BaseWebSocket, {
+    construct(target, args, newTarget) {
+      const origin = directWebSocketOrigin;
+      const protocols = args[1];
+      const options = args[2];
+      const isDirect =
+        protocols === DIRECT_TRANSPORT_PROTOCOL ||
+        (Array.isArray(protocols) && protocols.includes(DIRECT_TRANSPORT_PROTOCOL));
+      if (origin && isDirect && !hasOriginHeader(options)) {
+        const nextOptions = isDynamicRecord(options)
+          ? { ...options, headers: { ...(isDynamicRecord(options.headers) ? options.headers : {}), Origin: origin } }
+          : { headers: { Origin: origin } };
+        return Reflect.construct(target, [args[0], protocols, nextOptions], newTarget);
+      }
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+
+  Reflect.set(globalThis, "WebSocket", PatchedWebSocket);
+  directWebSocketPatched = true;
+}
+
 type RtcConfigLike = {
   iceServers?: Array<{
     credential?: string;
@@ -178,6 +219,7 @@ export function ensureNativeWebRtc(): NativeWebRtcStatus {
   try {
     ensureCryptoGetRandomValues();
     ensureFatalUtf8TextDecoder();
+    ensureDirectWebSocketOrigin();
     const webrtc: typeof import("react-native-webrtc") = require("react-native-webrtc");
     const BaseRTCPeerConnection = webrtc.RTCPeerConnection;
 

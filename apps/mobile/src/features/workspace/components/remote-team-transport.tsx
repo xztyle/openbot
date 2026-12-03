@@ -38,6 +38,7 @@ import {
   createNativeSignalUrlStore,
   ensureNativeWebRtc,
   readCachedDirectUrls,
+  setNativeDirectWebSocketOrigin,
 } from "@/features/workspace/model/native-webrtc";
 import { InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { referencedError } from "@/features/workspace/model/referenced-error";
@@ -135,9 +136,9 @@ const BRIDGE_DOM: DOMProps = {
 export const RemoteTeamTransport = memo(
   forwardRef<RemoteTeamTransportRef, RemoteTeamTransportProps>(function RemoteTeamTransport(props, ref) {
     const { refreshProfile, session } = useMobileSession();
-    const accountScope = session
-      ? remoteHostFingerprint(JSON.stringify([new URL(session.apiUrl).origin, session.user.id]))
-      : "signed-out";
+    const apiOrigin = session ? new URL(session.apiUrl).origin : null;
+    setNativeDirectWebSocketOrigin(apiOrigin);
+    const accountScope = session ? remoteHostFingerprint(JSON.stringify([apiOrigin, session.user.id])) : "signed-out";
     const [initialSignalUrl] = useState(() => createNativeSignalUrlStore(accountScope).read());
     const [initialDirectUrls] = useState(() => readCachedDirectUrls(accountScope));
     const latest = useRef({ props, refreshProfile, accountScope });

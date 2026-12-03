@@ -60,6 +60,7 @@ import { useServerSpaces } from "@/features/workspace/components/use-workspace-s
 import {
   type MobileAgent,
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -175,6 +176,7 @@ export function TodayTabScreen() {
 
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
   const isFocused = useIsFocused();
@@ -333,7 +335,7 @@ export function TodayTabScreen() {
   }, [actions, serverId]);
 
   const fleetPoller = useForegroundPoll({
-    enabled: online && forkHost && !fleetUnsupported,
+    enabled: live && forkHost && !fleetUnsupported,
     intervalMs: POLL_INTERVALS_MS.loops,
     run: pollFleet,
     tag: "today-fleet",
@@ -341,7 +343,7 @@ export function TodayTabScreen() {
     requireFocus: true,
   });
   useForegroundPoll({
-    enabled: online && forkHost && isAdmin && !insightUnsupported,
+    enabled: live && forkHost && isAdmin && !insightUnsupported,
     intervalMs: POLL_INTERVALS_MS.insight,
     run: pollBriefing,
     tag: "today-insight",
@@ -349,7 +351,7 @@ export function TodayTabScreen() {
     requireFocus: true,
   });
   const artifactsPoller = useForegroundPoll({
-    enabled: online && forkHost && !artifactsUnsupported,
+    enabled: live && forkHost && !artifactsUnsupported,
     intervalMs: POLL_INTERVALS_MS.insight,
     run: pollArtifacts,
     tag: "today-artifacts",

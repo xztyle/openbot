@@ -52,6 +52,7 @@ import {
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
@@ -167,6 +168,7 @@ export function ServerBackupsScreen() {
   const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : activeServer.id;
   const server = servers.find((item) => item.id === serverId) ?? activeServer;
   const online = showsOnline(server);
+  const live = useIsServerLive(serverId);
   const forkHost = read().isForkHost(serverId);
   const isAdmin = canAdministerServer(server.role);
   const isOwner = server.role === "owner";
@@ -270,7 +272,7 @@ export function ServerBackupsScreen() {
     (cloudOverview?.available === true && cloudOverview.running !== null);
 
   useForegroundPoll({
-    enabled: available && anyRunning,
+    enabled: live && available && anyRunning,
     intervalMs: BACKUP_POLL_MS,
     tag: "backups",
     run: () => loadAll(true),

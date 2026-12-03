@@ -16,6 +16,7 @@ import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file
 import { supportLog } from "@/features/support/model/support-log";
 import {
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -159,6 +160,7 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
     workspace.servers.find((candidate) => candidate.id === serverId),
   );
   const forkHost = useIsForkHost(serverId);
+  const live = useIsServerLive(serverId);
 
   const online = Boolean(server && showsOnline(server));
   const isAdmin = Boolean(server && canAdministerServer(server.role));
@@ -201,14 +203,14 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
     syncQuietHoursFile(snapshot.state);
   }, [activeServerId, serverId, snapshot.state]);
 
-  // Run one ref-counted 60-second foreground timer per server across all hook callers.
+  // Run one ref-counted 60-second foreground timer per server across all hook callers once live.
   useEffect(() => {
-    if (!poll || !enabled || !foreground || snapshot.unsupported) return;
+    if (!poll || !enabled || !live || !foreground || snapshot.unsupported) return;
     startPolling(entry, token);
     return () => {
       stopPolling(entry, token);
     };
-  }, [enabled, entry, foreground, poll, snapshot.unsupported, token]);
+  }, [enabled, entry, foreground, live, poll, snapshot.unsupported, token]);
 
   const dismissWelcome = useCallback(() => {
     if (entry.welcome === null) return;

@@ -31,6 +31,7 @@ import {
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -341,6 +342,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
   const isLeader = useSyncExternalStore(subscribePollerLeaders, selectIsLeader);
 
   const online = Boolean(server && showsOnline(server));
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const isOwner = server?.role === "owner";
@@ -451,7 +453,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     }
   }, [actions, serverId]);
 
-  const canPollFork = poll && isLeader && online && forkHost;
+  const canPollFork = poll && isLeader && live && forkHost;
   const canPollAdmin = canPollFork && isAdmin;
 
   const loopsPoller = useForegroundPoll({

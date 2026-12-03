@@ -15,7 +15,11 @@ import { useIsFocused } from "expo-router";
 import { useEffect, useRef } from "react";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { connectionKind, googleFlowStatusKind, type ServerConnectorId } from "@/features/servers/model/connectors";
-import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useIsServerLive,
+  useMobileWorkspace,
+  useMobileWorkspaceActions,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { runTeamRequest } from "@/features/workspace/model/team-request";
@@ -67,6 +71,7 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
   const queryScope = useQueryScope();
   const focused = useIsFocused();
   const foreground = useAppForeground();
+  const live = useIsServerLive(serverId);
   const server = servers.find((candidate) => candidate.id === serverId);
   const canAdmin = Boolean(server && showsOnline(server) && canAdministerServer(server.role));
   const connectors = canManageConnectors(serverId);
@@ -74,11 +79,13 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
   const bitwardenAvailable = canAdmin && hasServerCapability(serverId, BITWARDEN_CONNECTOR_CAPABILITY);
   const googleFlowAvailable = canAdmin && hasServerCapability(serverId, GOOGLE_FLOW_CONNECTOR_CAPABILITY);
   const forkAdminAvailable = canAdmin && isForkHost(serverId);
-  /** Only poll at 3s when focused, foregrounded, and the connector is actively transitioning. */
+  /** Only poll at 3s when focused, foregrounded, live, and the connector is actively transitioning. */
   const pollWhile =
     <T>(id: ServerConnectorId, isTransitional: (data: T | undefined) => boolean) =>
     (query: { state: { data: T | undefined } }): number | false =>
-      focused && foreground && (poll === "all" || poll === id) && isTransitional(query.state.data) ? POLL_MS : false;
+      focused && foreground && live && (poll === "all" || poll === id) && isTransitional(query.state.data)
+        ? POLL_MS
+        : false;
   const messaging = (platform: MessagingPlatform) => ({
     queryKey: queryKeys.serverConnector(queryScope, serverId, platform),
     enabled: connectors,
@@ -117,7 +124,7 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
     refetchInterval: pollWhile<GoogleFlowConnectorStatus>("google-flow", isGoogleFlowTransitional),
     queryFn: () => runTeamRequest(googleFlowConnectorRequest(teamApi(serverId), "status")),
   });
-  const wasForeground = useRef(foreground);
+  const pendingReturnRefetch = useRef(false);
   const refetchOnReturn = useRef(() => {});
   refetchOnReturn.current = () => {
     if (!focused || poll === null) return;
@@ -130,10 +137,15 @@ export function useServerConnectors(serverId: string, poll: ServerConnectorId | 
     if ((poll === "all" || poll === "google-flow") && googleFlowAvailable) void googleFlow.refetch();
   };
   useEffect(() => {
-    const resumed = foreground && !wasForeground.current;
-    wasForeground.current = foreground;
-    if (resumed) refetchOnReturn.current();
-  }, [foreground]);
+    if (!foreground) {
+      pendingReturnRefetch.current = true;
+      return;
+    }
+    if (pendingReturnRefetch.current && live) {
+      pendingReturnRefetch.current = false;
+      refetchOnReturn.current();
+    }
+  }, [foreground, live]);
   return {
     server,
     /** The agents of this server, to find each orchestrator. */

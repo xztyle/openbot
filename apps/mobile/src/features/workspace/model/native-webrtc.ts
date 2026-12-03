@@ -1,0 +1,253 @@
+import * as Crypto from "expo-crypto";
+import { Directory, File, Paths } from "expo-file-system";
+import { NativeModules } from "react-native";
+import { supportLog, supportLogValue } from "@/features/support/model/support-log";
+
+export type NativeWebRtcStatus = { available: true } | { available: false; reason: string };
+
+let cachedStatus: NativeWebRtcStatus | null = null;
+
+/**
+ * Validates that `bytes` is well-formed UTF-8 per RFC 3629 (rejecting overlong encodings,
+ * surrogate code points, truncated sequences, and code points above U+10FFFF).
+ */
+function assertValidUtf8(bytes: Uint8Array): void {
+  let index = 0;
+  while (index < bytes.length) {
+    const b0 = bytes[index] ?? 0;
+    if (b0 <= 0x7f) {
+      index += 1;
+      continue;
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      const b1 = bytes[index + 1];
+      if (b1 === undefined || (b1 & 0xc0) !== 0x80) throw new TypeError("Invalid UTF-8 byte sequence.");
+      index += 2;
+      continue;
+    }
+    if (b0 >= 0xe0 && b0 <= 0xef) {
+      const b1 = bytes[index + 1];
+      const b2 = bytes[index + 2];
+      if (b1 === undefined || b2 === undefined || (b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) {
+        throw new TypeError("Invalid UTF-8 byte sequence.");
+      }
+      if (b0 === 0xe0 && b1 < 0xa0) throw new TypeError("Invalid UTF-8 byte sequence.");
+      if (b0 === 0xed && b1 >= 0xa0) throw new TypeError("Invalid UTF-8 byte sequence.");
+      index += 3;
+      continue;
+    }
+    if (b0 >= 0xf0 && b0 <= 0xf4) {
+      const b1 = bytes[index + 1];
+      const b2 = bytes[index + 2];
+      const b3 = bytes[index + 3];
+      if (
+        b1 === undefined ||
+        b2 === undefined ||
+        b3 === undefined ||
+        (b1 & 0xc0) !== 0x80 ||
+        (b2 & 0xc0) !== 0x80 ||
+        (b3 & 0xc0) !== 0x80
+      ) {
+        throw new TypeError("Invalid UTF-8 byte sequence.");
+      }
+      if (b0 === 0xf0 && b1 < 0x90) throw new TypeError("Invalid UTF-8 byte sequence.");
+      if (b0 === 0xf4 && b1 >= 0x90) throw new TypeError("Invalid UTF-8 byte sequence.");
+      index += 4;
+      continue;
+    }
+    throw new TypeError("Invalid UTF-8 byte sequence.");
+  }
+}
+
+function toUint8Array(input?: ArrayBufferView | ArrayBuffer): Uint8Array {
+  if (!input) return new Uint8Array(0);
+  if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  return new Uint8Array(input);
+}
+
+/**
+ * `@openbot/team-client/webrtc-framing` decodes framed UTF-8 text with
+ * `new TextDecoder("utf-8", { fatal: true })`. Some Hermes/RN builds reject the `fatal` option.
+ * When that happens, wrap `TextDecoder` so `{ fatal: true }` validates UTF-8 strictly before decoding.
+ */
+function ensureFatalUtf8TextDecoder(): void {
+  const OriginalTextDecoder = globalThis.TextDecoder;
+  if (typeof OriginalTextDecoder !== "function") {
+    throw new Error("TextDecoder is not available.");
+  }
+  try {
+    new OriginalTextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(0));
+    return;
+  } catch {
+    // Fall through to install the fatal-capable wrapper.
+  }
+
+  class FatalSafeTextDecoder {
+    readonly encoding: string;
+    readonly fatal: boolean;
+    readonly ignoreBOM: boolean;
+    readonly #inner: TextDecoder;
+
+    constructor(label = "utf-8", options?: TextDecoderOptions) {
+      const normalized = label.toLowerCase();
+      if (normalized !== "utf-8" && normalized !== "utf8") {
+        throw new RangeError(`Unsupported TextDecoder encoding: ${label}`);
+      }
+      this.encoding = "utf-8";
+      this.fatal = Boolean(options?.fatal);
+      this.ignoreBOM = Boolean(options?.ignoreBOM);
+      this.#inner = new OriginalTextDecoder("utf-8", { ignoreBOM: this.ignoreBOM });
+    }
+
+    decode(input?: ArrayBufferView | ArrayBuffer, options?: TextDecodeOptions): string {
+      if (this.fatal) {
+        assertValidUtf8(toUint8Array(input));
+      }
+      return this.#inner.decode(input, options);
+    }
+  }
+
+  Reflect.set(globalThis, "TextDecoder", FatalSafeTextDecoder);
+}
+
+function ensureCryptoGetRandomValues(): void {
+  if (typeof globalThis.crypto?.getRandomValues === "function") return;
+  const existing = typeof globalThis.crypto === "object" && globalThis.crypto !== null ? globalThis.crypto : {};
+  Reflect.set(globalThis, "crypto", {
+    ...existing,
+    getRandomValues: Crypto.getRandomValues.bind(Crypto),
+  });
+}
+
+type RtcConfigLike = {
+  iceServers?: Array<{
+    credential?: string;
+    url?: string;
+    urls?: string | string[];
+    username?: string;
+  }>;
+  bundlePolicy?: "balanced" | "max-compat" | "max-bundle";
+  iceCandidatePoolSize?: number;
+  iceTransportPolicy?: "all" | "relay";
+  rtcpMuxPolicy?: "negotiate" | "require";
+};
+
+/**
+ * `react-native-webrtc`'s `RTCPeerConnection` constructor mutates `configuration.iceServers` items
+ * in place and `setConfiguration()` does not normalize `urls` to lowercase `string[]`.
+ * Clone and normalize `iceServers` in both paths so caller state stays intact and TURN refreshes work.
+ */
+function cloneRtcConfiguration(configuration?: RtcConfigLike): RtcConfigLike | undefined {
+  if (!configuration) return undefined;
+  if (!configuration.iceServers) return { ...configuration };
+  const iceServers = configuration.iceServers.flatMap((server) => {
+    const raw = server.urls ?? server.url;
+    if (!raw) return [];
+    const urls = (Array.isArray(raw) ? raw : [raw]).map((url) => url.toLowerCase());
+    if (urls.length === 0) return [];
+    return [
+      {
+        urls,
+        ...(server.username === undefined ? {} : { username: server.username }),
+        ...(server.credential === undefined ? {} : { credential: server.credential }),
+      },
+    ];
+  });
+  return { ...configuration, iceServers };
+}
+
+/**
+ * Ensures native WebRTC (`react-native-webrtc`) and the small standard globals required by
+ * `@openbot/team-client/remote-peer` are registered on `globalThis`.
+ *
+ * Returns `{ available: false, reason }` when disabled via `EXPO_PUBLIC_WEBRTC_TRANSPORT=webview`,
+ * when the native module is absent (e.g. Expo Go), or when initialization fails, so the caller can
+ * fall back automatically to the hidden WebView bridge.
+ */
+export function ensureNativeWebRtc(): NativeWebRtcStatus {
+  if (cachedStatus) return cachedStatus;
+  if (process.env.EXPO_PUBLIC_WEBRTC_TRANSPORT === "webview") {
+    cachedStatus = { available: false, reason: "disabled-by-flag" };
+    return cachedStatus;
+  }
+  if (!NativeModules.WebRTCModule) {
+    cachedStatus = { available: false, reason: "native-module-missing" };
+    return cachedStatus;
+  }
+  try {
+    ensureCryptoGetRandomValues();
+    ensureFatalUtf8TextDecoder();
+    const webrtc: typeof import("react-native-webrtc") = require("react-native-webrtc");
+    const BaseRTCPeerConnection = webrtc.RTCPeerConnection;
+
+    class SafeRTCPeerConnection extends BaseRTCPeerConnection {
+      constructor(configuration?: ConstructorParameters<typeof BaseRTCPeerConnection>[0]) {
+        super(cloneRtcConfiguration(configuration));
+      }
+
+      override setConfiguration(configuration: Parameters<typeof BaseRTCPeerConnection.prototype.setConfiguration>[0]) {
+        super.setConfiguration(cloneRtcConfiguration(configuration));
+      }
+    }
+
+    Reflect.set(globalThis, "RTCPeerConnection", SafeRTCPeerConnection);
+    Reflect.set(globalThis, "RTCSessionDescription", webrtc.RTCSessionDescription);
+    Reflect.set(globalThis, "RTCIceCandidate", webrtc.RTCIceCandidate);
+    cachedStatus = { available: true };
+  } catch (error) {
+    cachedStatus = { available: false, reason: supportLogValue(error) };
+  }
+  return cachedStatus;
+}
+
+const SIGNAL_URL_FOLDER = "openbot-signal-url";
+const signalUrlMemory = new Map<string, string>();
+let signalUrlWrites: Promise<void> = Promise.resolve();
+
+function signalUrlDirectory(): Directory {
+  return new Directory(Paths.cache, SIGNAL_URL_FOLDER);
+}
+
+function signalUrlFile(accountScope: string): File {
+  return new File(signalUrlDirectory(), encodeURIComponent(accountScope));
+}
+
+/**
+ * Persistent per-account Signal URL cache for native WebRTC mode, matching the WebView bridge's
+ * `localStorage` cache so cold starts open the Signal socket in parallel with ticket creation.
+ */
+export function createNativeSignalUrlStore(accountScope: string) {
+  return {
+    read(): string | null {
+      const cached = signalUrlMemory.get(accountScope);
+      if (cached !== undefined) return cached;
+      try {
+        const file = signalUrlFile(accountScope);
+        if (!file.exists) return null;
+        const url = file.textSync().trim();
+        if (!url) return null;
+        signalUrlMemory.set(accountScope, url);
+        return url;
+      } catch {
+        return null;
+      }
+    },
+    write(url: string): void {
+      const trimmed = url.trim();
+      if (!trimmed || signalUrlMemory.get(accountScope) === trimmed) return;
+      signalUrlMemory.set(accountScope, trimmed);
+      signalUrlWrites = signalUrlWrites.then(async () => {
+        try {
+          const directory = signalUrlDirectory();
+          if (!directory.exists) directory.create({ intermediates: true, idempotent: true });
+          const target = signalUrlFile(accountScope);
+          const temporary = new File(directory, `${encodeURIComponent(accountScope)}.tmp`);
+          await temporary.write(trimmed);
+          await temporary.move(target, { overwrite: true });
+        } catch (error) {
+          supportLog.add("warn", "connection", `Signal URL cache write failed: ${supportLogValue(error)}`);
+        }
+      });
+    },
+  };
+}

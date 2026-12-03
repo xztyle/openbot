@@ -92,6 +92,7 @@ import { useServerSidebar, useServerSpaces } from "@/features/workspace/componen
 import {
   type MobileAgent,
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -877,6 +878,7 @@ export function WorkspaceChatTabScreen() {
 
   const hasSelectedServer = servers.some((server) => server.id === serverId);
   const online = showsOnline(activeServer);
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
   const mutedColor = String(useThemeColor("muted"));
@@ -981,7 +983,7 @@ export function WorkspaceChatTabScreen() {
 
   // Fetch unread mentions/replies per channel from workspaceActivity (matches desktop `mentionCounts`).
   useEffect(() => {
-    if (!forkHost || !online || !isFocused || !hasSelectedServer || !channelsState.supported) return;
+    if (!forkHost || !live || !isFocused || !hasSelectedServer || !channelsState.supported) return;
     void readRevision;
     void channelUnreadKey;
     const run = ++activityRunRef.current;
@@ -1013,7 +1015,7 @@ export function WorkspaceChatTabScreen() {
     forkHost,
     hasSelectedServer,
     isFocused,
-    online,
+    live,
     readRevision,
     serverId,
     workspace,
@@ -1021,7 +1023,7 @@ export function WorkspaceChatTabScreen() {
 
   // Fetch DM eligibility and recents per server (matches Web `workspace-controller.ts` refreshDmAgents).
   useEffect(() => {
-    if (!forkHost || !online || !isFocused || !hasSelectedServer) return;
+    if (!forkHost || !live || !isFocused || !hasSelectedServer) return;
     void activeAgentIdsKey;
     const run = ++dmAgentsRunRef.current;
     void workspace()
@@ -1041,7 +1043,7 @@ export function WorkspaceChatTabScreen() {
       .catch(() => {
         // Older hosts without the route let the reader message every agent the list shows.
       });
-  }, [activeAgentIdsKey, forkHost, hasSelectedServer, isFocused, online, serverId, workspace]);
+  }, [activeAgentIdsKey, forkHost, hasSelectedServer, isFocused, live, serverId, workspace]);
 
   // Notify spaces controller of newly discovered agent/channel ids so it refreshes assignments once.
   useEffect(() => {

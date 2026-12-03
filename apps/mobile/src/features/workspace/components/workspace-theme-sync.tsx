@@ -12,6 +12,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { type AtelierThemeId, setWorkspaceTheme } from "@/features/settings/model/appearance";
 import {
   useIsForkHost,
+  useIsServerLive,
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -167,6 +168,7 @@ export function WorkspaceThemeSync() {
   const activeServer = useMobileWorkspaceSelector((workspace) => workspace.activeServer);
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
+  const live = useIsServerLive(serverId);
   const forkHost = useIsForkHost(serverId);
 
   useEffect(() => {
@@ -190,7 +192,7 @@ export function WorkspaceThemeSync() {
       setWorkspaceTheme(cached?.theme ?? null);
     }
 
-    if (!online) return;
+    if (!live) return;
 
     let cancelled = false;
     void hostWorkspaceSettingsCalls(() => actions.teamApi(serverId))
@@ -209,7 +211,7 @@ export function WorkspaceThemeSync() {
     return () => {
       cancelled = true;
     };
-  }, [actions, forkHost, online, serverId]);
+  }, [actions, forkHost, live, online, serverId]);
 
   useEffect(() => {
     return () => {

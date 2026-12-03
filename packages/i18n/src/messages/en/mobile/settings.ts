@@ -137,6 +137,8 @@ export const messages = defineMessages("mobile.settings", {
     "The events of this server that notify this phone. The desktop app has its own settings.",
   "mobile.settings.notifications.serverUnsupported":
     "This server cannot send notifications. Update Atelier on the computer that runs it.",
+  "mobile.settings.notifications.pushwardActive":
+    "This server sends mobile notifications, follow-up reminders and Live Activities through PushWard. Change this in Server settings.",
   "mobile.settings.notifications.channel": "Agent notifications ({sound})",
   "mobile.settings.notifications.channelSilent": "Agent notifications (no sound)",
   "mobile.settings.privacy.title": "Privacy",

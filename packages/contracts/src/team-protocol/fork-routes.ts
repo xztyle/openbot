@@ -5,6 +5,7 @@ import { AGENT_MAILBOXES_ROUTES } from "./agent-mailboxes-v1";
 import { CONNECTOR_ACCESS_ROUTES } from "./connector-access-v1";
 import { GUARDRAILS_ROUTES } from "./guardrails-v1";
 import { MEDIA_ALLOWANCE_ROUTES } from "./media-allowance-v1";
+import { NOTIFICATION_MODES_ROUTES } from "./notification-modes-v1";
 import { OWNER_AWAY_ROUTES } from "./owner-away-v1";
 import { PORTFOLIO_ROUTES } from "./portfolio-v1";
 import { TRUST_CONTROL_ROUTES } from "./trust-control-v1";
@@ -28,6 +29,7 @@ export const FORK_OWNER_ROUTES: ReadonlySet<string> = new Set<string>([
   ...Object.values(AGENT_MAILBOXES_ROUTES),
   ...Object.values(UNTRUSTED_AGENTS_ROUTES),
   ...Object.values(MEDIA_ALLOWANCE_ROUTES),
+  ...Object.values(NOTIFICATION_MODES_ROUTES),
 ]);
 
 /**

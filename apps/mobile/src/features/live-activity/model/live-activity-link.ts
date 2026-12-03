@@ -10,8 +10,14 @@ export interface LiveActivityRequest {
   command: string | null;
 }
 
+export type LiveActivityNavigationTarget =
+  | { type: "list" }
+  | { type: "needs-you"; serverId?: string }
+  | { type: "channel"; serverId?: string; channelId: string }
+  | { type: "agent"; serverId?: string; agentId: string };
+
 let listener: ((request: LiveActivityRequest) => void) | null = null;
-let navigate: ((agentId: string | null) => void) | null = null;
+let navigate: ((target: LiveActivityNavigationTarget) => void) | null = null;
 let pending: LiveActivityRequest | null = null;
 /** The action key of each host. `null` before the phone secret loads. */
 let keyFor: ((serverId: string) => Uint8Array) | null = null;
@@ -34,7 +40,7 @@ export function setLiveActivityLinkKeys(actionKey: (serverId: string) => Uint8Ar
   const link = readLiveActivityLink(path, actionKey);
   if (link.type !== "action") return;
   receive(link);
-  navigate?.(link.action.agentId);
+  navigate?.({ type: "agent", serverId: link.action.serverId, agentId: link.action.agentId });
 }
 
 /** Receives the actions that need the host. A listener that starts later receives the last one. */
@@ -48,8 +54,8 @@ export function onLiveActivityAction(receive: (request: LiveActivityRequest) => 
   };
 }
 
-/** Opens a chat, or the chat list for `null`, while the app runs. */
-export function setLiveActivityNavigator(open: (agentId: string | null) => void): () => void {
+/** Opens a chat, channel, Needs you, or the chat list while the app runs. */
+export function setLiveActivityNavigator(open: (target: LiveActivityNavigationTarget) => void): () => void {
   navigate = open;
   return () => {
     if (navigate === open) navigate = null;
@@ -67,8 +73,8 @@ export function isLiveActivityLink(path: string): boolean {
 
 /**
  * Starts the action of a Live Activity link and returns the route to open. Any app can open an
- * `openbot://` link, so only a link with a valid signature starts an action, and an other link opens
- * a chat or the chat list only.
+ * `atelier://` or `openbot://` link, so only a link with a valid signature starts an action, and
+ * any other link opens a chat, channel, Needs you, or the chat list only.
  *
  * While the app runs, a returned route pushes a new screen, so a chat that is open already mounts
  * again and loads again. So the running app opens the route itself and this returns `null`.
@@ -77,11 +83,11 @@ export function liveActivityRoute(path: string, initial = true): string | null {
   if (!keyFor && new URL(path).searchParams.has("sig")) {
     // At launch the link can come before the keys load. It is checked when they do.
     unchecked = path;
-    return open(null, initial);
+    return open({ type: "list" }, initial);
   }
   const link = readLiveActivityLink(path, keyFor ?? (() => null));
   if (link.type === "action") receive(link);
-  return open(targetAgent(link), initial);
+  return open(navigationTarget(link), initial);
 }
 
 function receive(link: Extract<LiveActivityLink, { type: "action" }>): void {
@@ -93,19 +99,38 @@ function receive(link: Extract<LiveActivityLink, { type: "action" }>): void {
   else pending = request;
 }
 
-function open(agentId: string | null, initial: boolean): string | null {
-  if (initial || !navigate) return agentId === null ? "/" : `/chat/${encodeURIComponent(agentId)}`;
-  navigate(agentId);
+function routeForTarget(target: LiveActivityNavigationTarget): string {
+  switch (target.type) {
+    case "list":
+      return "/";
+    case "needs-you":
+      return "/needs-you";
+    case "channel":
+      return `/channel/${encodeURIComponent(target.channelId)}`;
+    case "agent":
+      return `/chat/${encodeURIComponent(target.agentId)}`;
+  }
+}
+
+function open(target: LiveActivityNavigationTarget, initial: boolean): string | null {
+  if (initial || !navigate) return routeForTarget(target);
+  navigate(target);
   return null;
 }
 
-function targetAgent(link: LiveActivityLink): string | null {
+function navigationTarget(link: LiveActivityLink): LiveActivityNavigationTarget {
   switch (link.type) {
     case "list":
-      return null;
+      return { type: "list" };
+    case "needs-you":
+      return link.serverId ? { type: "needs-you", serverId: link.serverId } : { type: "needs-you" };
+    case "channel":
+      return link.serverId
+        ? { type: "channel", serverId: link.serverId, channelId: link.channelId }
+        : { type: "channel", channelId: link.channelId };
     case "open":
-      return link.agentId;
+      return { type: "agent", serverId: link.serverId, agentId: link.agentId };
     case "action":
-      return link.action.agentId;
+      return { type: "agent", serverId: link.action.serverId, agentId: link.action.agentId };
   }
 }

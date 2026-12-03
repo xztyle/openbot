@@ -56,7 +56,7 @@ const CREDENTIAL_ASSIGNMENT = new RegExp(
 // OAuth client secret. A Telegram bot token is the bot ID, a colon and 35 characters, also after
 // `bot` in an API URL path.
 const KNOWN_SECRET_PREFIXES =
-  /(?<![A-Za-z0-9_-])(?:(?:sk-ant|sk-|sk_|xai-|ghp_|gho_|ghu_|ghr_|ghs_|github_pat_|AKIA|xox[abeoprs]-|xapp-|glpat-|rk_live_|rk_test_)[A-Za-z0-9._-]{8,}|whsec_[A-Za-z0-9+/=._-]{8,}|AIza[A-Za-z0-9_-]{30,}|(?:npm|hf|gsk)_[A-Za-z0-9]{30,}|ASIA[A-Z0-9]{16}(?![A-Za-z0-9])|ya29\.[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|(?:bot)?\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-]))/g;
+  /(?<![A-Za-z0-9_-])(?:(?:sk-ant|sk-|sk_|xai-|ghp_|gho_|ghu_|ghr_|ghs_|github_pat_|AKIA|xox[abeoprs]-|xapp-|glpat-|rk_live_|rk_test_|hlk_)[A-Za-z0-9._-]{8,}|whsec_[A-Za-z0-9+/=._-]{8,}|AIza[A-Za-z0-9_-]{30,}|(?:npm|hf|gsk)_[A-Za-z0-9]{30,}|ASIA[A-Z0-9]{16}(?![A-Za-z0-9])|ya29\.[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|(?:bot)?\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-]))/g;
 // The same rule without the `g` flag, whose `lastIndex` makes `test` depend on the previous call.
 const KNOWN_SECRET_PREFIXES_ONCE = new RegExp(KNOWN_SECRET_PREFIXES.source, "u");
 // An incoming webhook address is itself the credential: whoever has it can post to the channel. The
@@ -175,7 +175,7 @@ function uriEncoded(value: string): string | null {
 // shows `rnd_state_value` as `[redacted]` loses a little; a form that refuses it is a visible error.
 // So each prefix here needs a long random tail.
 const CREDENTIAL_TOKEN =
-  /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-|xai-|ghp_|gho_|ghu_|ghr_|ghs_|github_pat_|AKIA|xox[abeoprs]-|xapp-|lin_api_|lin_oauth_|rnd_|phx_|phc_|glpat-|sk_live_|rk_live_|AIza)[A-Za-z0-9._-]{16,}/u;
+  /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-|xai-|ghp_|gho_|ghu_|ghr_|ghs_|github_pat_|AKIA|xox[abeoprs]-|xapp-|lin_api_|lin_oauth_|rnd_|phx_|phc_|glpat-|sk_live_|rk_live_|hlk_|AIza)[A-Za-z0-9._-]{16,}/u;
 const CREDENTIAL_BEARER = /Bearer\s+[A-Za-z0-9._~+/=-]{16,}/iu;
 
 /**

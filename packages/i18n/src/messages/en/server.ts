@@ -714,4 +714,37 @@ export const messages = defineMessages("server", {
   "server.settings.shortcut.notifications": "Notifications",
   "server.settings.shortcut.appearance": "Light, dark and language",
   "server.settings.elsewhere": "Other settings",
+  // Server Settings › Notification modes: choose how mobile and web apps receive notifications.
+  "server.settings.notificationModesTitle": "Notification modes",
+  "server.settings.notificationModesDescription":
+    "Choose how this server sends alerts, reminders and Live Activities to mobile and web apps.",
+  "server.settings.notificationModesWeb": "Web apps",
+  "server.settings.notificationModesWebHint": "Browser notifications use native web push.",
+  "server.settings.notificationModesMobile": "Mobile apps",
+  "server.settings.notificationModesMobileHint":
+    "Use Native for direct app notifications, or PushWard to route mobile alerts, reminders and Live Activities through PushWard.",
+  "server.settings.notificationModeNative": "Native",
+  "server.settings.notificationModePushward": "PushWard",
+  "server.settings.pushwardKeyLabel": "PushWard key",
+  "server.settings.pushwardKeyHint":
+    "Paste the Integration Key from the PushWard app on your iPhone. It stays private on this server.",
+  "server.settings.pushwardKeyPlaceholder": "hlk_…",
+  "server.settings.pushwardKeySaved": "Saved ({hint})",
+  "server.settings.pushwardKeyNotSet": "Not set",
+  "server.settings.pushwardKeySave": "Save key",
+  "server.settings.pushwardKeyClear": "Remove key",
+  "server.settings.pushwardPushToggle": "Push notifications",
+  "server.settings.pushwardPushHint": "Send messages, approvals, questions and alerts through PushWard.",
+  "server.settings.pushwardLiveActivitiesToggle": "Live Activities",
+  "server.settings.pushwardLiveActivitiesHint":
+    "Show running agents in your latest space and agents waiting on permissions through PushWard.",
+  "server.settings.pushwardRemindersToggle": "Follow-up reminders",
+  "server.settings.pushwardRemindersHint":
+    "Send timed reminders through PushWard while approvals or questions wait on you.",
+  "server.settings.pushwardTest": "Send test",
+  "server.settings.pushwardTesting": "Sending…",
+  "server.settings.pushwardTestSent": "Test alert sent through PushWard.",
+  "server.settings.pushwardTestFailed": "Could not reach PushWard. Check the key and try again.",
+  "server.settings.notificationModesLoadFailed": "Could not load notification modes for this server.",
+  "server.settings.notificationModesSaveFailed": "Could not save notification modes. Try again.",
 });

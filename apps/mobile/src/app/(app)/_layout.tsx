@@ -16,7 +16,10 @@ import { MermaidRendererHost } from "@/features/chat/components/mermaid-renderer
 import { OutboxProvider } from "@/features/chat/context/outbox-context";
 import { QueuedMessagesProvider } from "@/features/chat/context/queued-messages-context";
 import { registerWorkspaceLinkBridge } from "@/features/links/model/incoming-links";
-import { setLiveActivityNavigator } from "@/features/live-activity/model/live-activity-link";
+import {
+  type LiveActivityNavigationTarget,
+  setLiveActivityNavigator,
+} from "@/features/live-activity/model/live-activity-link";
 import { AgentsWorkingNotification } from "@/features/needs-you/components/agents-working-notification";
 import { NeedsYouNotifications } from "@/features/needs-you/components/needs-you-notifications";
 import type { NotificationTarget } from "@/features/push-notifications/push-notifications-native.types";
@@ -150,7 +153,6 @@ function AuthenticatedStack() {
     [closeDrawer, navigationGate, openFromOutside],
   );
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
-  useEffect(() => setLiveActivityNavigator(openFromOutside), [openFromOutside]);
   useEffect(() => setQuickActionNavigator(openQuickAction), [openQuickAction]);
   useEffect(
     () =>
@@ -202,6 +204,34 @@ function AuthenticatedStack() {
     },
     [closeDrawer, focusServer, navigationGate, workspace],
   );
+  const openFromLiveActivity = useCallback(
+    (target: LiveActivityNavigationTarget) => {
+      if (target.type === "list") {
+        openFromOutside(null);
+        return;
+      }
+      if (target.type === "agent") {
+        if (target.serverId) focusServer(target.serverId);
+        openFromOutside(target.agentId);
+        return;
+      }
+      if (target.type === "channel") {
+        openChannelFromNotification(target.serverId ?? null, target.channelId, null, null);
+        return;
+      }
+      whenUnlocked(() => {
+        closeDrawer();
+        if (router.canDismiss()) router.dismissAll();
+        if (target.serverId) focusServer(target.serverId);
+        navigationGate.request(
+          () => router.push("/needs-you"),
+          () => onChatList.current,
+        );
+      });
+    },
+    [closeDrawer, focusServer, navigationGate, openChannelFromNotification, openFromOutside],
+  );
+  useEffect(() => setLiveActivityNavigator(openFromLiveActivity), [openFromLiveActivity]);
   /**
    * Routes a notification tap to its channel, channel thread, agent chat, or digest inbox.
    * Switches to the notification's server first so non-active-server taps and replies target it.

@@ -44,8 +44,8 @@
       --openbot-action-foreground: #f6f1e7;
       --openbot-accent: #b4441f;
       --openbot-accent-text: #b4441f;
-      --openbot-logo-production: #cdadec;
-      --openbot-logo-eye: #040007;
+      --openbot-logo-production: #b4441f;
+      --openbot-logo-eye: #1f1a15;
       --openbot-success: #2f7a47;
       --openbot-warning: #c8811a;
       --openbot-danger: #b3261e;
@@ -147,8 +147,8 @@
       --openbot-action-foreground: #171411;
       --openbot-accent: #ec8358;
       --openbot-accent-text: #ec8358;
-      --openbot-logo-production: #d6adf2;
-      --openbot-logo-eye: #040007;
+      --openbot-logo-production: #ec8358;
+      --openbot-logo-eye: #f3ece1;
       --openbot-success: #7cc48f;
       --openbot-warning: #e7b04f;
       --openbot-danger: #f07b6e;
@@ -250,8 +250,8 @@
       --openbot-action-foreground: #fafaf9;
       --openbot-accent: #2e3bff;
       --openbot-accent-text: #2e3bff;
-      --openbot-logo-production: #cdadec;
-      --openbot-logo-eye: #040007;
+      --openbot-logo-production: #2e3bff;
+      --openbot-logo-eye: #0b0b0c;
       --openbot-success: #157f4a;
       --openbot-warning: #d97a00;
       --openbot-danger: #d12c2c;
@@ -353,8 +353,8 @@
       --openbot-action-foreground: #0b0b0c;
       --openbot-accent: #8a93ff;
       --openbot-accent-text: #8a93ff;
-      --openbot-logo-production: #d6adf2;
-      --openbot-logo-eye: #040007;
+      --openbot-logo-production: #8a93ff;
+      --openbot-logo-eye: #f4f4f5;
       --openbot-success: #4ade80;
       --openbot-warning: #f5b544;
       --openbot-danger: #ff6b6b;
@@ -458,8 +458,8 @@
       --openbot-action-foreground: #f3efe6;
       --openbot-accent: #d81b74;
       --openbot-accent-text: #b3135f;
-      --openbot-logo-production: #cdadec;
-      --openbot-logo-eye: #040007;
+      --openbot-logo-production: #d81b74;
+      --openbot-logo-eye: #1d2a6b;
       --openbot-success: #1e7a55;
       --openbot-warning: #f2b23a;
       --openbot-danger: #c42b36;
@@ -561,8 +561,8 @@
       --openbot-action-foreground: #121428;
       --openbot-accent: #ff5aae;
       --openbot-accent-text: #ff7dbe;
-      --openbot-logo-production: #d6adf2;
-      --openbot-logo-eye: #040007;
+      --openbot-logo-production: #ff5aae;
+      --openbot-logo-eye: #f3efe6;
       --openbot-success: #5fd3a0;
       --openbot-warning: #f2b84b;
       --openbot-danger: #ff6b7a;

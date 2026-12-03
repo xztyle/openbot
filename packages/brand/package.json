@@ -15,6 +15,7 @@
     "./atelier-themes-native.css": "./src/atelier-themes-native.css",
     "./faces": "./src/faces/faces.ts",
     "./atelier-appearance": "./src/atelier-appearance.ts",
+    "./atelier-symbol-paths": "./src/atelier-symbol-paths.ts",
     "./article-gradient": "./src/article-gradient.ts",
     "./file-reference": "./src/file-reference.ts",
     "./app-logo-shape": "./src/app-logo-shape.ts",

@@ -8,6 +8,9 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MIN_RATE_LIMIT_MS = 1_000;
 const MAX_RATE_LIMIT_MS = 15 * 60 * 1_000;
 const DEFAULT_RATE_LIMIT_MS = 30_000;
+const MAX_DETAIL_LENGTH = 240;
+// Cloudflare in front of PushWard rejects some default user agents, so always send an explicit one.
+const USER_AGENT = `Atelier/${process.env.npm_package_version ?? "0.51.1"}`;
 
 export type PushWardNotificationLevel = "passive" | "active" | "time-sensitive" | "critical";
 
@@ -22,7 +25,6 @@ export interface PushWardNotificationPayload {
   body: string;
   subtitle?: string;
   level?: PushWardNotificationLevel;
-  sound?: string;
   thread_id?: string;
   url?: string;
   actions?: PushWardNotificationAction[];
@@ -38,7 +40,6 @@ export interface PushWardActivitySpec {
 }
 
 export interface PushWardTapAction {
-  type: "open_url";
   url: string;
 }
 
@@ -60,12 +61,13 @@ export interface PushWardBoardContent {
 
 export interface PushWardAlertContent {
   template: "alert";
-  severity: "warning" | "critical";
+  severity: "info" | "warning" | "critical";
   state: string;
   subtitle: string;
   icon: string;
   accent_color: string;
-  fired_at: string;
+  /** Unix timestamp in seconds. */
+  fired_at: number;
   tap_action: PushWardTapAction;
 }
 
@@ -79,6 +81,8 @@ export interface PushWardActivityPatch {
 
 export class PushWardClientError extends Schema.TaggedError<PushWardClientError>()("PushWardClientError", {
   status: Schema.NullOr(Schema.Number),
+  /** PushWard's own error `detail` / field errors, already cleaned of the key. Null when none. */
+  detail: Schema.NullOr(Schema.String),
   retryAfterMs: Schema.NullOr(Schema.Number),
   message: Schema.String,
   cause: Schema.Defect(),
@@ -190,7 +194,6 @@ export class PushWardClient {
       ...(subtitle ? { subtitle } : {}),
       body: "PushWard notifications are connected.",
       level: "active",
-      sound: "chime",
     };
     return yield* this.#request(trimmedKey, "POST", "/notifications", "application/json", payload, {
       bypassBackoff: true,
@@ -214,6 +217,7 @@ export class PushWardClient {
       const retryAfterMs = this.#backoffUntil - now;
       return yield* new PushWardClientError({
         status: 429,
+        detail: null,
         retryAfterMs,
         message: "PushWard rate limit backoff is active.",
         cause: new Error("PushWard rate limit backoff"),
@@ -226,6 +230,8 @@ export class PushWardClient {
           headers: {
             Authorization: `Bearer ${apiKey}`,
             "Content-Type": contentType,
+            Accept: "application/json, application/problem+json",
+            "User-Agent": USER_AGENT,
           },
           body: JSON.stringify(body),
           redirect: "error",
@@ -234,6 +240,7 @@ export class PushWardClient {
       catch: (cause) =>
         new PushWardClientError({
           status: null,
+          detail: null,
           retryAfterMs: null,
           message: "Could not reach PushWard.",
           cause,
@@ -251,21 +258,49 @@ export class PushWardClient {
       this.#backoffUntil = Math.max(this.#backoffUntil, this.#now() + retryAfterMs);
       return yield* new PushWardClientError({
         status: 429,
+        detail: null,
         retryAfterMs,
         message: "PushWard rate limit reached.",
         cause: new Error("PushWard answered 429"),
       });
     }
-    yield* Effect.tryPromise({
-      try: () => response.body?.cancel() ?? Promise.resolve(),
-      catch: () => undefined,
-    }).pipe(Effect.ignore);
+    const detail = yield* readProblemDetail(response, apiKey);
     return yield* new PushWardClientError({
       status: response.status,
+      detail,
       retryAfterMs: null,
-      message: `PushWard answered ${response.status}.`,
+      message: detail ? `PushWard answered ${response.status}: ${detail}` : `PushWard answered ${response.status}.`,
       cause: new Error(`PushWard answered ${response.status}`),
     });
+  });
+}
+
+/**
+ * Reads PushWard's RFC 9457 problem body (`detail` plus `errors[{message, location}]`) into one short
+ * line. Never includes request payload values, and masks the Integration Key if it is echoed back.
+ */
+function readProblemDetail(response: Response, apiKey: string): Effect.Effect<string | null> {
+  return Effect.gen(function* () {
+    const parsed = yield* Effect.tryPromise({
+      try: async (): Promise<unknown> => JSON.parse((await response.text()).slice(0, 16_384)),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!isDynamicRecord(parsed)) return null;
+    const parts: string[] = [];
+    if (typeof parsed.detail === "string" && parsed.detail.trim()) parts.push(parsed.detail.trim());
+    if (Array.isArray(parsed.errors)) {
+      for (const entry of parsed.errors.slice(0, 5)) {
+        if (!isDynamicRecord(entry)) continue;
+        const message = typeof entry.message === "string" ? entry.message : "";
+        const location = typeof entry.location === "string" ? entry.location : "";
+        if (message || location) parts.push([location, message].filter(Boolean).join(": "));
+      }
+    }
+    if (parts.length === 0) return null;
+    let text = parts.join("; ");
+    if (apiKey) text = text.split(apiKey).join("[key]");
+    text = text.replace(/\s+/gu, " ");
+    return text.length > MAX_DETAIL_LENGTH ? `${text.slice(0, MAX_DETAIL_LENGTH - 1)}…` : text;
   });
 }
 
@@ -306,17 +341,20 @@ function clampRateLimitMs(ms: number): number {
 }
 
 function safeTestDetail(error: PushWardClientError) {
-  if (error.status === 401 || error.status === 403) {
-    return "The PushWard key was rejected. Check your key in the PushWard app and try again.";
+  const status = error.status;
+  if (status === null) {
+    return "Could not reach PushWard. Check your internet connection and try again.";
   }
-  if (error.status === 429) {
+  if (status === 401 || status === 403) {
+    return "PushWard refused the key. Check your key in the PushWard app and try again.";
+  }
+  if (status === 429) {
     return "PushWard asked us to wait a moment before sending another alert. Try again soon.";
   }
-  if (error.status !== null && error.status >= 500) {
+  if (status >= 500) {
     return "PushWard is temporarily unavailable. Try again in a moment.";
   }
-  if (error.status !== null && error.status >= 400) {
-    return "PushWard could not accept the test alert. Check your setup and try again.";
-  }
-  return "Could not reach PushWard. Check your internet connection and try again.";
+  return error.detail
+    ? `PushWard rejected the test alert: ${error.detail}`
+    : "PushWard rejected the test alert. Check your setup and try again.";
 }

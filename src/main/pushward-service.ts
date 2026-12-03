@@ -218,7 +218,6 @@ export class PushWardService {
       body: clip(redactText(body), 240),
       subtitle: this.#serverName(),
       level,
-      sound: level === "critical" ? "alert" : "chime",
       thread_id: notice.agentId ? `atelier-agent-${notice.agentId}` : "atelier-owner",
       url: notice.agentId ? liveActivityAgentUrl(hostId, notice.agentId) : liveActivityNeedsYouUrl(hostId),
     };
@@ -242,7 +241,6 @@ export class PushWardService {
       body: clip(redactText(input.body), 240),
       subtitle: this.#serverName(),
       level: "time-sensitive",
-      sound: "chime",
       thread_id: `atelier-agent-${input.agentId}`,
       url: liveActivityAgentUrl(hostId, input.agentId),
     };
@@ -335,7 +333,6 @@ export class PushWardService {
       body: clip(redactText(bodyOverride ?? notice.body), 240),
       subtitle: this.#serverName(),
       level,
-      sound: level === "critical" ? "alert" : "chime",
       thread_id: threadId,
       url,
     };
@@ -397,7 +394,6 @@ export class PushWardService {
       body: clip(redactText(body), 240),
       subtitle: this.#serverName(),
       level: kind === "mention" ? "time-sensitive" : "active",
-      sound: "chime",
       thread_id: `atelier-channel-${channel.id}`,
       url: liveActivityChannelUrl(hostId, channel.id),
     };
@@ -569,7 +565,6 @@ export class PushWardService {
       body: clip(redactText(body), 240),
       subtitle: this.#serverName(),
       level: urgent ? "time-sensitive" : "active",
-      sound: urgent ? "alert" : "chime",
       thread_id: "atelier-needs-you",
       url: liveActivityNeedsYouUrl(this.#hostId()),
     };
@@ -822,23 +817,26 @@ function buildWorkspaceBoardContent(hostId: string, summary: LiveActivitySpaceSu
     },
     {
       label: "Active",
-      value: activeNames || "Idle",
+      value: clip(activeNames || "Idle", 16),
       icon: "person.2",
     },
   ];
   if (summary.waitingCount > 0) {
     tiles.push({
       label: "Needs you",
-      value: formatCompactNameList(
-        summary.waitingAgents.map((agent) => agent.name),
-        2,
+      value: clip(
+        formatCompactNameList(
+          summary.waitingAgents.map((agent) => agent.name),
+          2,
+        ),
+        16,
       ),
       color: "#D97706",
     });
   } else if (firstRunning) {
     tiles.push({
       label: clip(firstRunning.name, 20),
-      value: clip(firstRunning.task || "Working", 24),
+      value: clip(firstRunning.task || "Working", 16),
     });
   }
   return {
@@ -846,7 +844,6 @@ function buildWorkspaceBoardContent(hostId: string, summary: LiveActivitySpaceSu
     accent_color: "#B4441F",
     icon: "sparkles",
     tap_action: {
-      type: "open_url",
       url: summary.waitingCount > 0 ? liveActivityNeedsYouUrl(hostId) : (firstRunning?.url ?? LIVE_ACTIVITY_LIST_URL),
     },
     tiles,
@@ -871,9 +868,8 @@ function buildWaitingAlertContent(summary: LiveActivitySpaceSummary, firedAt: nu
     subtitle,
     icon: "checkmark.shield.fill",
     accent_color: "#D97706",
-    fired_at: new Date(firedAt).toISOString(),
+    fired_at: Math.floor(firedAt / 1000),
     tap_action: {
-      type: "open_url",
       url: firstWaiting?.url ?? liveActivityNeedsYouUrl(),
     },
   };

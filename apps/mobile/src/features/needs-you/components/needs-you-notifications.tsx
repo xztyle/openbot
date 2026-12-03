@@ -12,13 +12,27 @@ import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { whenUnlocked } from "@/features/app-lock/model/app-lock";
 import {
+  notifyLiveActivityAppearanceChanged,
+  notifyLiveActivityChannelsChanged,
+  registerLiveActivityStores,
+  setLiveActivityDecisions,
+} from "@/features/live-activity/model/live-activity-space-bridge";
+import {
   cancelNeedsYouReminders,
   NEEDS_YOU_ACTIONS,
   needsYouReminderData,
   scheduleNeedsYouReminders,
 } from "@/features/needs-you/model/needs-you-reminders";
 import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file";
+import { useDecisionQueue } from "@/features/needs-you/model/use-decision-queue";
 import { useOwnerAway } from "@/features/owner-away/model/use-owner-away";
+import {
+  isPushwardDeliveryActive,
+  retainNotificationModeServers,
+  setServerNotificationModes,
+  syncServerNotificationModes,
+  useAllServerNotificationModes,
+} from "@/features/push-notifications/model/notification-modes-store";
 import {
   mutedUntil,
   registeredSound,
@@ -26,6 +40,7 @@ import {
   usePushNotificationPreference,
 } from "@/features/settings/model/push-notifications";
 import { useAllAttentionItems } from "@/features/workspace/components/use-live-workspace";
+import { getWorkspaceAppearance, useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
 import {
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
@@ -59,8 +74,11 @@ export function NeedsYouNotifications() {
   const read = useMobileWorkspaceReader();
   const actions = useMobileWorkspaceActions();
   const preference = usePushNotificationPreference();
+  const notificationModesByServer = useAllServerNotificationModes();
+  const activeAppearance = useWorkspaceAppearance(activeServerId);
   const foreground = useAppForeground();
   const activeOwnerAway = useOwnerAway(activeServerId, { poll: false });
+  const activeDecisionQueue = useDecisionQueue(activeServerId, { poll: false });
   const [awayByServer, setAwayByServer] = useState<ReadonlyMap<string, OwnerAwayState | null>>(() => new Map());
   const awayFetchedAtRef = useRef(new Map<string, number>());
   const awayInFlightRef = useRef(new Set<string>());
@@ -73,6 +91,51 @@ export function NeedsYouNotifications() {
       mountedRef.current = false;
     };
   }, []);
+
+  // Bridge workspace stores and the active decision queue into `useLiveActivity`.
+  useEffect(
+    () =>
+      registerLiveActivityStores({
+        spacesStore: actions.spacesStore,
+        sidebarStore: actions.sidebarStore,
+        channelStore: actions.channelStore,
+        conversationStore: actions.conversationStore,
+        readWorkspaceAppearance: getWorkspaceAppearance,
+      }),
+    [actions.channelStore, actions.conversationStore, actions.sidebarStore, actions.spacesStore],
+  );
+
+  useEffect(() => {
+    if (activeAppearance === undefined) return;
+    notifyLiveActivityAppearanceChanged();
+  }, [activeAppearance]);
+
+  useEffect(
+    () => actions.channelStore.subscribe(activeServerId, notifyLiveActivityChannelsChanged),
+    [actions.channelStore, activeServerId],
+  );
+
+  useEffect(() => {
+    setLiveActivityDecisions(activeServerId, activeDecisionQueue.all);
+  }, [activeDecisionQueue.all, activeServerId]);
+
+  // Keep the cached per-server notification modes pruned to known servers and synced on connect.
+  useEffect(() => {
+    retainNotificationModeServers(serverIds ? serverIds.split("\n") : []);
+  }, [serverIds]);
+
+  useEffect(() => {
+    if (!onlineIds) return;
+    const workspace = read();
+    for (const serverId of onlineIds.split("\n")) {
+      if (!serverId) continue;
+      if (workspace.isForkHost(serverId)) {
+        void syncServerNotificationModes(serverId, actions.teamApi);
+      } else {
+        setServerNotificationModes(serverId, null);
+      }
+    }
+  }, [actions.teamApi, onlineIds, read]);
 
   // Sync the app icon badge with the total Needs you attention count across all servers (0 clears it).
   useEffect(() => {
@@ -144,9 +207,13 @@ export function NeedsYouNotifications() {
       }
       const servers = serverIds ? serverIds.split("\n") : [];
       // Before a host sends its list, the phone keeps the reminders it has for it, also the extension's.
-      const waiting = servers.filter((serverId) => all[serverId] === undefined);
+      // Never keep local reminders for servers routed through PushWard.
+      const waiting = servers.filter(
+        (serverId) => all[serverId] === undefined && !isPushwardDeliveryActive(notificationModesByServer.get(serverId)),
+      );
       const plan = servers
         .flatMap((serverId) => {
+          if (isPushwardDeliveryActive(notificationModesByServer.get(serverId))) return [];
           const list = all[serverId];
           const setting = serverNotificationSetting(preference, serverId);
           if (!list || setting.level === "nothing" || mutedUntil(setting, now) !== null) return [];
@@ -171,7 +238,16 @@ export function NeedsYouNotifications() {
       void scheduleNeedsYouReminders(plan, agentName, sound === "none" ? null : sound, keep).catch(() => undefined);
     }, PLAN_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [all, serverIds, preference, activeServerId, activeOwnerAway.state, awayByServer, read]);
+  }, [
+    all,
+    serverIds,
+    preference,
+    activeServerId,
+    activeOwnerAway.state,
+    awayByServer,
+    read,
+    notificationModesByServer,
+  ]);
 
   useNeedsYouActions(activeServerId);
   return null;

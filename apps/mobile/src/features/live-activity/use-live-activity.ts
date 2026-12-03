@@ -14,7 +14,7 @@ import {
   LIVE_ACTIVITY_MOODS,
   type LiveActivityAction,
   type LiveActivityMood,
-  liveActivityBloubFile,
+  liveActivityFaceFile,
   liveActivityFileName,
   liveActivityIslandText,
   liveActivityView,
@@ -22,9 +22,12 @@ import {
 import { encodeLiveActivityBytes } from "@openbot/team-client/live-activity-seal";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "react-native";
-import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
+import {
+  isServerPushwardActive,
+  subscribeNotificationModes,
+} from "@/features/push-notifications/model/notification-modes-store";
 import { useLiveActivitiesPreference } from "@/features/settings/model/live-activities";
 import {
   mutedUntil,
@@ -39,6 +42,7 @@ import { pushEnvironment } from "@/shared/lib/push-environment";
 import { currentLocale, currentText } from "@/shared/lib/text";
 import { agentLiveActivity } from "./agent-live-activity";
 import type { AgentLiveActivityNative } from "./agent-live-activity.types";
+import { getAtelierLiveActivityColor, resolveLiveActivityFaceProfile } from "./model/live-activity-face";
 import { useLiveActivityHost } from "./model/live-activity-host";
 import { liveActivityHostKeys, loadLiveActivitySecret, resetLiveActivitySecret } from "./model/live-activity-keys";
 import {
@@ -47,6 +51,11 @@ import {
   resetLiveActivityActions,
   setLiveActivityLinkKeys,
 } from "./model/live-activity-link";
+import {
+  buildMobileLiveActivitySpaceSummary,
+  readLiveActivityWorkspaceAppearance,
+  subscribeLiveActivitySpaceBridge,
+} from "./model/live-activity-space-bridge";
 import { LiveActivitySync } from "./model/live-activity-sync";
 
 /**
@@ -144,11 +153,11 @@ export function useLiveActivity({
   const photosRef = useRef<Record<string, string>>({});
   const photoQueueRef = useRef<{ serverId: string; agentId: string; avatarUrl: string; name: string }[]>([]);
   const photoInFlightRef = useRef(0);
-  const bloubWarmQueueRef = useRef<
-    { agent: Pick<DynamicIslandAgentIdentity, "avatarSeed" | "avatarHue">; mood: LiveActivityMood }[]
-  >([]);
-  const warmedBloubsRef = useRef(new Set<string>());
-  const bloubWarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const faceWarmQueueRef = useRef<{ serverId: string; agent: DynamicIslandAgentIdentity; mood: LiveActivityMood }[]>(
+    [],
+  );
+  const warmedFacesRef = useRef(new Set<string>());
+  const faceWarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pushRegisterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registerRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registerRetryAttempt = useRef(0);
@@ -199,24 +208,48 @@ export function useLiveActivity({
     live?.native.removeAvatars(new Set([...avatars.current.values()].filter((file) => file !== null)));
   }, [live]);
 
-  /** The file of a drawn bloub. It draws the picture lazily when an agent enters the Live Activity. */
-  const bloubFile = useCallback(
-    (agent: Pick<DynamicIslandAgentIdentity, "avatarSeed" | "avatarHue">, mood: LiveActivityMood): string => {
+  /** The file of a rasterized Atelier face. Renders lazily when an agent enters the Live Activity. */
+  const faceFile = useCallback(
+    (serverId: string, agent: DynamicIslandAgentIdentity, mood: LiveActivityMood): string => {
       if (!live) return "";
-      const file = liveActivityBloubFile(agent.avatarSeed, agent.avatarHue, mood);
+      const record = agentsRef.current.find(
+        (candidate) => candidate.serverId === serverId && candidate.id === agent.id,
+      );
+      const appearance = readLiveActivityWorkspaceAppearance(serverId);
+      const profile = resolveLiveActivityFaceProfile(
+        { faceStyle: record?.faceStyle, faceSkin: record?.faceSkin },
+        appearance,
+      );
+      const file = liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin);
       const saved = avatars.current.get(file);
       if (saved !== undefined) return saved ?? "";
       let written: string | null = null;
       try {
         if (live.native.hasAvatar(file)) written = file;
         else {
-          const dataUrl = live.native.renderBloub(agent.avatarSeed, agent.avatarHue, mood);
-          const base = liveActivityFileName(["bloub", agent.avatarSeed, String(agent.avatarHue ?? ""), mood]);
+          const dataUrl = live.native.renderFace({
+            seed: agent.avatarSeed,
+            hue: agent.avatarHue,
+            mood,
+            name: record?.name ?? agent.name,
+            faceStyle: record?.faceStyle,
+            faceSeed: record?.faceSeed,
+            faceSkin: record?.faceSkin,
+            appearance,
+          });
+          const base = liveActivityFileName([
+            "atelier",
+            agent.avatarSeed,
+            String(agent.avatarHue ?? ""),
+            mood,
+            profile.family,
+            profile.skin,
+          ]);
           written = dataUrl ? live.native.saveAvatar(base, dataUrl) : null;
         }
       } catch (error: unknown) {
         // Without the picture the activity shows the mode symbol.
-        supportLog.add("warn", "app", `Live Activity avatar render failed: ${supportLogValue(error)}`);
+        supportLog.add("warn", "app", `Live Activity face render failed: ${supportLogValue(error)}`);
       }
       avatars.current.set(file, written);
       return written ?? "";
@@ -225,42 +258,52 @@ export function useLiveActivity({
   );
 
   /** Lazily prepares the remaining moods for an agent that already entered Live Activity, one per tick. */
-  const warmBloubMoods = useCallback(
-    (agent: Pick<DynamicIslandAgentIdentity, "avatarSeed" | "avatarHue">, renderedMood: LiveActivityMood) => {
+  const warmFaceMoods = useCallback(
+    (serverId: string, agent: DynamicIslandAgentIdentity, renderedMood: LiveActivityMood) => {
       if (!live || disposed.current) return;
-      const key = `${agent.avatarSeed}:${String(agent.avatarHue ?? "")}`;
-      if (warmedBloubsRef.current.has(key)) return;
-      warmedBloubsRef.current.add(key);
+      const record = agentsRef.current.find(
+        (candidate) => candidate.serverId === serverId && candidate.id === agent.id,
+      );
+      const appearance = readLiveActivityWorkspaceAppearance(serverId);
+      const profile = resolveLiveActivityFaceProfile(
+        { faceStyle: record?.faceStyle, faceSkin: record?.faceSkin },
+        appearance,
+      );
+      const key = `${serverId}:${agent.avatarSeed}:${String(agent.avatarHue ?? "")}:${profile.family}:${profile.skin}`;
+      if (warmedFacesRef.current.has(key)) return;
+      warmedFacesRef.current.add(key);
       for (const mood of LIVE_ACTIVITY_MOODS) {
         if (mood === renderedMood) continue;
-        if (avatars.current.has(liveActivityBloubFile(agent.avatarSeed, agent.avatarHue, mood))) continue;
-        bloubWarmQueueRef.current.push({
-          agent: { avatarSeed: agent.avatarSeed, avatarHue: agent.avatarHue },
-          mood,
-        });
+        if (
+          avatars.current.has(
+            liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin),
+          )
+        )
+          continue;
+        faceWarmQueueRef.current.push({ serverId, agent, mood });
       }
-      if (bloubWarmTimer.current !== null || bloubWarmQueueRef.current.length === 0) return;
+      if (faceWarmTimer.current !== null || faceWarmQueueRef.current.length === 0) return;
       const step = () => {
-        bloubWarmTimer.current = null;
+        faceWarmTimer.current = null;
         if (disposed.current) {
-          bloubWarmQueueRef.current = [];
+          faceWarmQueueRef.current = [];
           return;
         }
-        const next = bloubWarmQueueRef.current.shift();
+        const next = faceWarmQueueRef.current.shift();
         if (!next) {
           if (avatars.current.size !== keptAvatars.current) keepAvatars();
           return;
         }
-        bloubFile(next.agent, next.mood);
-        if (bloubWarmQueueRef.current.length > 0) {
-          bloubWarmTimer.current = setTimeout(step, 0);
+        faceFile(next.serverId, next.agent, next.mood);
+        if (faceWarmQueueRef.current.length > 0) {
+          faceWarmTimer.current = setTimeout(step, 0);
         } else if (avatars.current.size !== keptAvatars.current) {
           keepAvatars();
         }
       };
-      bloubWarmTimer.current = setTimeout(step, 0);
+      faceWarmTimer.current = setTimeout(step, 0);
     },
-    [live, bloubFile, keepAvatars],
+    [live, faceFile, keepAvatars],
   );
 
   /** The `force` skips the background interval, for the stale date that the app must send before iOS suspends it. */
@@ -276,7 +319,7 @@ export function useLiveActivity({
         void syncFor(live.native).show(null);
         return;
       }
-      // The same for a server that the user muted. Its load publishes again.
+      // The same for a server that the user muted or routed through PushWard. Its load publishes again.
       const hiddenServers = hiddenRef.current;
       if (!hiddenServers) return;
       // The buttons need the keys. Their load publishes again.
@@ -286,17 +329,30 @@ export function useLiveActivity({
       const presentation = live.coordinator.presentation(shownOrder);
       const { unreadAgentIds, unreadCounts } = liveState.get();
       const unread = new Set(unreadAgentIds);
-      const servers = new Set(shownOrder);
+      const visibleServers = new Set(shownOrder);
+      const { t } = currentText();
+      const targetBrand = readLiveActivityWorkspaceAppearance(presentation.serverId)?.theme ?? "craft";
+      const spaceSummary =
+        presentation.mode === "idle"
+          ? null
+          : buildMobileLiveActivitySpaceSummary({
+              serverId: presentation.serverId,
+              agents: agentsRef.current,
+              liveState,
+              mutedAgentIds: live.coordinator.mutedAgentIds(presentation.serverId),
+              workingFallback: t("mobile.liveActivity.island.taskWorking"),
+            });
       const props = liveActivityView(presentation, {
-        t: currentText().t,
-        agentColor: getBloubAvatarColor,
+        t,
+        agentColor: (seed, hue) => getAtelierLiveActivityColor(seed, hue, targetBrand),
         avatar,
+        spaceSummary,
         unreadAgents: agentsRef.current
           // An agent with its notifications off is not in the island, so it is not in the list.
           .filter(
             (agent) =>
               unread.has(agent.id) &&
-              servers.has(agent.serverId) &&
+              visibleServers.has(agent.serverId) &&
               !live.coordinator.mutedAgentIds(agent.serverId).has(agent.id),
           )
           .map((agent) => ({
@@ -315,7 +371,7 @@ export function useLiveActivity({
       // footer when the view has no other line there.
       const needsYou = liveState.get().attentionItems[presentation.serverId]?.length ?? 0;
       if (props && !props.footer && needsYou > 0)
-        props.footer = currentText().t("mobile.workspace.needsYou.footer", { count: needsYou });
+        props.footer = t("mobile.workspace.needsYou.footer", { count: needsYou });
       if (avatars.current.size !== keptAvatars.current) keepAvatars();
       const mode = props?.mode ?? null;
       const wait = lastPublish.current.at + BACKGROUND_PUBLISH_INTERVAL_MS - Date.now();
@@ -332,10 +388,10 @@ export function useLiveActivity({
 
       function avatar(serverId: string, agent: DynamicIslandAgentIdentity, mood: LiveActivityMood): string {
         if (!live) return "";
-        // The app avatar without a photo is the bloub. Render its active mood now and warm the rest lazily.
+        // Render the Atelier face for this mood now and warm the remaining moods lazily.
         if (!agent.avatarUrl) {
-          const rendered = bloubFile(agent, mood);
-          warmBloubMoods(agent, mood);
+          const rendered = faceFile(serverId, agent, mood);
+          warmFaceMoods(serverId, agent, mood);
           return rendered;
         }
         const name = photoName(serverId, agent.id, agent.avatarUrl);
@@ -345,7 +401,7 @@ export function useLiveActivity({
         return "";
       }
     },
-    [live, liveState, syncFor, bloubFile, warmBloubMoods, keepAvatars],
+    [live, liveState, syncFor, faceFile, warmFaceMoods, keepAvatars],
   );
 
   /** Loads agent photos into the App Group with bounded concurrency, then triggers one debounced push update. */
@@ -479,11 +535,28 @@ export function useLiveActivity({
     let shown = liveState.get();
     return liveState.subscribe(() => {
       const next = liveState.get();
-      if (next.unreadAgentIds === shown.unreadAgentIds && next.unreadCounts === shown.unreadCounts) return;
-      shown = next;
-      applyUnread();
+      if (next.unreadAgentIds !== shown.unreadAgentIds || next.unreadCounts !== shown.unreadCounts) {
+        shown = next;
+        applyUnread();
+        return;
+      }
+      if (
+        next.activityByServer !== shown.activityByServer ||
+        next.attentionItems !== shown.attentionItems ||
+        next.approvalRequests !== shown.approvalRequests ||
+        next.browserRequests !== shown.browserRequests
+      ) {
+        shown = next;
+        schedule();
+      }
     });
   }, [live, liveState, serverIds, agents, schedule]);
+
+  // Republish when spaces, sidebar preferences, channels, decision queue, or workspace face defaults change.
+  useEffect(() => {
+    if (!live) return;
+    return subscribeLiveActivitySpaceBridge(schedule);
+  }, [live, schedule]);
 
   useEffect(() => (live ? onLiveActivityAction(setRequest) : undefined), [live]);
 
@@ -549,8 +622,9 @@ export function useLiveActivity({
     [publish],
   );
 
-  // The notification settings of each server also decide whether the Live Activity shows it. A change
-  // shows at once, and the activity ends when no server that it can show has anything to show.
+  // The notification settings and PushWard delivery mode of each server decide whether the local
+  // Live Activity shows it. A change shows at once, and the activity ends when no server that it
+  // can show has anything to show.
   // A subscription, not a hook: a change that shows no other server must not re-render the workspace.
   useEffect(() => {
     let muteEnd: ReturnType<typeof setTimeout> | null = null;
@@ -565,7 +639,9 @@ export function useLiveActivity({
           (serverId) => [serverId, serverNotificationSetting(preference, serverId)] as const,
         );
         next = new Set(
-          settings.filter(([, setting]) => !showsInLiveActivity(setting, now)).map(([serverId]) => serverId),
+          settings
+            .filter(([serverId, setting]) => isServerPushwardActive(serverId) || !showsInLiveActivity(setting, now))
+            .map(([serverId]) => serverId),
         );
         // A timed mute ends with no change of the settings. While iOS suspends the app, the timer
         // waits, and it runs when the app runs again.
@@ -582,11 +658,13 @@ export function useLiveActivity({
       publish();
     };
     apply();
-    const unsubscribe = usePushNotificationPreference.subscribe((state, previous) => {
+    const unsubscribePreference = usePushNotificationPreference.subscribe((state, previous) => {
       if (state.ready !== previous.ready || state.servers !== previous.servers) apply();
     });
+    const unsubscribeModes = subscribeNotificationModes(apply);
     return () => {
-      unsubscribe();
+      unsubscribePreference();
+      unsubscribeModes();
       if (muteEnd) clearTimeout(muteEnd);
     };
   }, [serverIds, publish]);
@@ -749,7 +827,7 @@ export function useLiveActivity({
     if (!pushServerOnline && registered.current) registered.current = { ...registered.current, key: "" };
     if (!pushServerId || !pushServerOnline || !pushToken || !secret) return;
     // Register right away with cached photos; newly downloaded photos trigger one debounced update.
-    // Bloub avatars render lazily when an agent actually enters Live Activity.
+    // Atelier face avatars render lazily when an agent actually enters Live Activity.
     schedulePushRegister(true);
     for (const agent of agentsRef.current) {
       if (agent.serverId === pushServerId && agent.avatarUrl) {
@@ -783,12 +861,12 @@ export function useLiveActivity({
       pushRegisterTimer.current = null;
       if (registerRetryTimer.current !== null) clearTimeout(registerRetryTimer.current);
       registerRetryTimer.current = null;
-      if (bloubWarmTimer.current !== null) clearTimeout(bloubWarmTimer.current);
-      bloubWarmTimer.current = null;
+      if (faceWarmTimer.current !== null) clearTimeout(faceWarmTimer.current);
+      faceWarmTimer.current = null;
       registerRetryAttempt.current = 0;
       photoQueueRef.current = [];
-      bloubWarmQueueRef.current = [];
-      warmedBloubsRef.current.clear();
+      faceWarmQueueRef.current = [];
+      warmedFacesRef.current.clear();
       // Sign-out removes the workspace. The activity must not keep its agents, messages, and actions,
       // and the host of that workspace must not update the next one.
       resetLiveActivityActions();

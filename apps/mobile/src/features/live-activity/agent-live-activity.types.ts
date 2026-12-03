@@ -1,6 +1,5 @@
-import type { AvatarMood } from "@openbot/brand/bloub-avatar-motion";
-import type { AvatarHue } from "@openbot/contracts/ipc";
 import type { AgentLiveActivityProps } from "@openbot/team-client/live-activity-props";
+import type { RenderAtelierFaceOptions } from "./model/live-activity-face";
 import type { LiveActivityStarter } from "./model/live-activity-sync";
 
 export interface AgentLiveActivityNative {
@@ -17,8 +16,8 @@ export interface AgentLiveActivityNative {
   saveAvatar(name: string, dataUrl: string): string | null;
   /** Whether the App Group has the picture file already. */
   hasAvatar(file: string): boolean;
-  /** Draws the agent bloub with the face of `mood` as a PNG data URL, for `saveAvatar`. */
-  renderBloub(seed: string, hue: AvatarHue | null, mood: AvatarMood): string | null;
+  /** Rasterizes an Atelier agent face as a PNG data URL, for `saveAvatar`. */
+  renderFace(options: Omit<RenderAtelierFaceOptions, "size">): string | null;
   /** Deletes the picture files that `keep` does not name. */
   removeAvatars(keep: ReadonlySet<string>): void;
 }

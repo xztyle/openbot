@@ -214,7 +214,11 @@ export function ServerSettingsScreen() {
           ) : null}
         </SettingsSection>
       ) : null}
-      <ServerNotificationSettings server={server} title={t("mobile.settings.notifications.title")} />
+      <ServerNotificationSettings
+        server={server}
+        title={t("mobile.settings.notifications.title")}
+        showNotificationModes
+      />
       <SettingsSection title={t("mobile.server.settings.maintenanceSection")} footer={error ?? restarted}>
         {update.access || update.query.data ? <ServerUpdatesRow serverId={serverId} update={update} /> : null}
         <SettingsRow disclosure={false} disabled={busy} onPress={() => void perform(() => refreshServer(serverId))}>

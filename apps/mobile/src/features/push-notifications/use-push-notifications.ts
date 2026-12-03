@@ -13,6 +13,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useLiveActivityHost } from "@/features/live-activity/model/live-activity-host";
 import { liveActivityHostKeys, loadLiveActivitySecret } from "@/features/live-activity/model/live-activity-keys";
+import {
+  isPushwardDeliveryActive,
+  useAllServerNotificationModes,
+} from "@/features/push-notifications/model/notification-modes-store";
 import { useLiveActivitiesPreference } from "@/features/settings/model/live-activities";
 import {
   loadPushNotificationPreference,
@@ -54,6 +58,7 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const activityHost = useLiveActivityHost();
+  const notificationModesByServer = useAllServerNotificationModes();
   const [token, setToken] = useState<string | null>(null);
   const [secret, setSecret] = useState<Uint8Array | null>(null);
   /** What the phone last told each host, so an unchanged state is not sent again. */
@@ -160,10 +165,17 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
         continue;
       }
       if (!supportsPush(server.id)) continue;
+      // When PushWard handles mobile delivery for this server, suppress duplicate native push registration.
+      const pushwardActive = isPushwardDeliveryActive(notificationModesByServer.get(server.id));
       const setting = serverNotificationSetting(preference, server.id);
       const muted = mutedUntil(setting, now);
       let registration: PushNotificationRegistration | AndroidPushNotificationRegistration | null = null;
-      if ((deliverable || activitySound) && setting.level !== "nothing" && muted !== Number.POSITIVE_INFINITY) {
+      if (
+        !pushwardActive &&
+        (deliverable || activitySound) &&
+        setting.level !== "nothing" &&
+        muted !== Number.POSITIVE_INFINITY
+      ) {
         const common = {
           serverId: server.id,
           secret: encodeLiveActivityBytes(liveActivityHostKeys(secret, server.id).secret),
@@ -214,7 +226,19 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
         }
       });
     }
-  }, [servers, foreground, token, secret, preference, liveActivities, activityHost, supportsPush, enqueue, attempt]);
+  }, [
+    servers,
+    foreground,
+    token,
+    secret,
+    preference,
+    liveActivities,
+    activityHost,
+    supportsPush,
+    enqueue,
+    attempt,
+    notificationModesByServer,
+  ]);
 
   useEffect(() => {
     const sent = registered.current;

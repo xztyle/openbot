@@ -58,6 +58,7 @@ export default function ServerSettingsLayout() {
       <Stack.Screen name="backups" options={{ title: t("backups.sectionTitle") }} />
       <Stack.Screen name="browser-profiles" options={{ title: t("agentSettings.browserProfile.label") }} />
       <Stack.Screen name="workspace-settings" options={{ title: t("workspace.sidebar.label") }} />
+      <Stack.Screen name="notification-modes" options={{ title: t("mobile.server.route.notificationModes") }} />
       <Stack.Screen name="billing" options={{ title: t("billing.title") }} />
       <Stack.Screen name="crop-logo" options={{ title: t("mobile.server.route.cropLogo") }} />
     </Stack>

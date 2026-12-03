@@ -27,6 +27,7 @@ import {
 } from "@/features/auth/api/mobile-auth";
 import { cancelNeedsYouReminders } from "@/features/needs-you/model/needs-you-reminders";
 import { deleteAgentAvatars } from "@/features/workspace/model/agent-avatar-cache";
+import { clearCachedSignalUrls } from "@/features/workspace/model/native-webrtc";
 import { type QueryScope, queryKeys } from "@/features/workspace/model/query-keys";
 import { clearMobileWorkspaceCopy } from "@/features/workspace/model/workspace-copy";
 import { queryClient } from "@/shared/lib/query-client";
@@ -77,7 +78,10 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     }
     mobileAnalytics.setUser(session?.user ?? null);
     // A signed-out phone shows no workspace of the last account at the next start.
-    if (session === null && sessionRef.current !== null) clearMobileWorkspaceCopy(null);
+    if (session === null && sessionRef.current !== null) {
+      clearMobileWorkspaceCopy(null);
+      clearCachedSignalUrls();
+    }
     sessionRef.current = session;
     setSessionState(session);
   }, []);

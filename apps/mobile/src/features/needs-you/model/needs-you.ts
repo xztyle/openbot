@@ -24,7 +24,7 @@ export const CHAT_CARD_KIND: Record<AgentAttentionItem["kind"], MobileTextKey> =
   secret: "mobile.workspace.needsYou.kind.secret",
 };
 
-/** The items, the oldest first, so what has waited longest is on top. */
+/** The items, the newest first, so the latest request is on top. */
 export function sortNeedsYou(items: readonly AgentAttentionItem[]): AgentAttentionItem[] {
-  return [...items].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+  return [...items].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
 }

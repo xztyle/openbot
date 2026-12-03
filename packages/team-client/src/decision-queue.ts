@@ -279,13 +279,13 @@ type SortableDecision = Pick<DecisionItem, "blocking" | "amountUsd" | "at" | "ke
 
 /**
  * The order of the queue: what stops an agent's work first, then what spends the most money, then
- * the oldest. The key breaks a tie, so the order never jumps between reads.
+ * the newest. The key breaks a tie, so the order never jumps between reads.
  */
 export function compareDecisions(left: SortableDecision, right: SortableDecision): number {
   if (left.blocking !== right.blocking) return left.blocking ? -1 : 1;
   const money = (right.amountUsd ?? 0) - (left.amountUsd ?? 0);
   if (money !== 0) return money;
-  if (left.at !== right.at) return left.at - right.at;
+  if (left.at !== right.at) return right.at - left.at;
   return left.key.localeCompare(right.key);
 }
 

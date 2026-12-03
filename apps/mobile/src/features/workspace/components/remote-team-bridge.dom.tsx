@@ -19,6 +19,11 @@ type BridgeJson = Parameters<DOMImperativeFactory[string]>[0];
 export type RemoteTeamBridgeHandle = {
   browserView: (command: BridgeJson) => void;
   /**
+   * Notifies the peer that the app returned to `AppState: active`, failing an OS-frozen peer at
+   * once before `setActive(true)` runs.
+   */
+  pageResumed: () => void;
+  /**
    * Synchronizes foreground/background state on the imperative channel before `teamCommands` runs,
    * avoiding the React prop race where a foreground `connect` arrives before `active=true`.
    */
@@ -35,6 +40,10 @@ interface RemoteTeamBridgeProps extends RemoteTeamPeerActions {
   active: boolean;
   /** Safe per-account storage scope for the cached Signal URL. */
   accountScope: string;
+  /** Cached Signal URL read synchronously from the app's storage before mount. */
+  initialSignalUrl: string | null;
+  /** Persists the latest Signal URL into the app's storage for the next cold launch. */
+  onSignalUrlWrite?: (url: string) => Promise<void>;
   onCommandResult: (result: RemoteTeamCommandResult) => Promise<void>;
   /** The page can take commands. It calls this once per load, after its handle is registered. */
   onReady?: () => Promise<void>;
@@ -49,25 +58,36 @@ interface RemoteTeamBridgeProps extends RemoteTeamPeerActions {
 const KNOWN_COMMAND_LIMIT = 1_000;
 
 /**
- * The Signal address of the last ticket, scoped per account in the storage of this page. The first
- * connect after a start of the app opens its Signal socket while the account service makes the ticket.
+ * The Signal address of the last ticket, backed by the app's storage (passed in at mount and
+ * written back via `onWrite`) with `localStorage` as a secondary mirror. The first connect after a
+ * start of the app opens its Signal socket while the account service makes the ticket.
  */
 const SIGNAL_URL_PREFIX = "openbot.mobile.signal-url:";
-function createSignalUrlStore(accountScope: string) {
+function createSignalUrlStore(
+  accountScope: string,
+  initialSignalUrl: string | null,
+  onWrite: { current: ((url: string) => Promise<void>) | undefined },
+) {
   const storageKey = `${SIGNAL_URL_PREFIX}${accountScope}`;
+  let current = initialSignalUrl;
   return {
     read(): string | null {
+      if (current) return current;
       try {
-        return window.localStorage.getItem(storageKey);
+        current = window.localStorage.getItem(storageKey);
+        return current;
       } catch {
         return null;
       }
     },
     write(url: string): void {
+      if (!url || current === url) return;
+      current = url;
+      void onWrite.current?.(url);
       try {
         window.localStorage.setItem(storageKey, url);
       } catch {
-        // The address helps only the next start.
+        // The app storage already keeps the address for the next start.
       }
     },
   };
@@ -77,11 +97,15 @@ export default function RemoteTeamBridge({
   ref,
   active,
   accountScope,
+  initialSignalUrl,
+  onSignalUrlWrite,
   onCommandResult,
   onReady,
   onBrowserViewEvent,
   ...callbacks
 }: RemoteTeamBridgeProps) {
+  const signalUrlWrite = useRef(onSignalUrlWrite);
+  signalUrlWrite.current = onSignalUrlWrite;
   const browserViewEvent = useRef(onBrowserViewEvent);
   browserViewEvent.current = onBrowserViewEvent;
   const browserView = useRef<ReturnType<typeof createBrowserViewBridge> | null>(null);
@@ -96,17 +120,22 @@ export default function RemoteTeamBridge({
   };
   const runtime = useRef<ReturnType<typeof createRemoteTeamPeer> | null>(null);
   if (!runtime.current) {
-    runtime.current = createRemoteTeamPeer(actions, { signalUrlStore: createSignalUrlStore(accountScope) });
+    runtime.current = createRemoteTeamPeer(actions, {
+      signalUrlStore: createSignalUrlStore(accountScope, initialSignalUrl, signalUrlWrite),
+    });
   }
   const peer = runtime.current;
   const lastActive = useRef<boolean | null>(null);
+  const notifyPageResumed = useRef(() => {
+    peer.pageResumed();
+  }).current;
   const applyActive = useRef((next: BridgeJson) => {
     if (typeof next !== "boolean" || lastActive.current === next) return;
     lastActive.current = next;
     // The phone can stop this page before the change to inactive arrives, and then send both
-    // changes at the return. A heartbeat check that is far past its time shows that stop: the peer
-    // fails now, so the native side connects again at once and does not wait on a dead path.
-    peer.pageResumed();
+    // changes at the return. Call `pageResumed` before `setActive(true)` so a frozen peer fails at
+    // once and does not wait on a dead path.
+    if (next) peer.pageResumed();
     peer.setActive(next);
   }).current;
   if (!browserView.current)
@@ -155,8 +184,8 @@ export default function RemoteTeamBridge({
 
   useDOMImperativeHandle<RemoteTeamBridgeHandle>(
     ref ?? null,
-    () => ({ browserView: views.command, setActive: applyActive, teamCommands }),
-    [views, applyActive, teamCommands],
+    () => ({ browserView: views.command, pageResumed: notifyPageResumed, setActive: applyActive, teamCommands }),
+    [views, notifyPageResumed, applyActive, teamCommands],
   );
 
   // After the handle effect above, so the native side knows the handle before it sends the commands.

@@ -22,6 +22,7 @@ import { referenceFrom } from "@openbot/user-errors";
 import type { DOMProps } from "expo/dom";
 import * as Crypto from "expo-crypto";
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { AppState } from "react-native";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import {
   type BrowserViewBridgeCommand,
@@ -132,8 +133,9 @@ export const RemoteTeamTransport = memo(
     const accountScope = session
       ? remoteHostFingerprint(JSON.stringify([new URL(session.apiUrl).origin, session.user.id]))
       : "signed-out";
-    const latest = useRef({ props, refreshProfile });
-    latest.current = { props, refreshProfile };
+    const [initialSignalUrl] = useState(() => createNativeSignalUrlStore(accountScope).read());
+    const latest = useRef({ props, refreshProfile, accountScope });
+    latest.current = { props, refreshProfile, accountScope };
 
     const viewListeners = useRef(new Map<string, (event: BrowserViewBridgeEvent) => void>());
     const uploadListeners = useRef(new Map<string, (fraction: number) => void>());
@@ -222,12 +224,27 @@ export const RemoteTeamTransport = memo(
       (next: boolean) => {
         if (runtime.mode !== "native" || lastNativeActive.current === next) return;
         lastNativeActive.current = next;
-        // Mirrors `remote-team-bridge.dom.tsx`: check for OS-frozen timers before updating active state.
-        runtime.peer.pageResumed();
+        // Call `pageResumed()` before `setActive(true)` so an OS-frozen peer fails at once.
+        if (next) runtime.peer.pageResumed();
         runtime.peer.setActive(next);
       },
       [runtime],
     );
+
+    // Call `pageResumed()` on every AppState → active transition (including `inactive` → `active`
+    // after a screen lock where `props.active` stayed true) before `setActive(true)` runs.
+    useEffect(() => {
+      const subscription = AppState.addEventListener("change", (nextState) => {
+        if (nextState !== "active") return;
+        if (runtime.mode === "native") {
+          runtime.peer.pageResumed();
+          return;
+        }
+        const pageResumed = bridge.current?.pageResumed;
+        if (typeof pageResumed === "function") pageResumed();
+      });
+      return () => subscription.remove();
+    }, [runtime]);
 
     useEffect(() => {
       if (runtime.mode === "native") {
@@ -252,6 +269,10 @@ export const RemoteTeamTransport = memo(
       if (runtime.mode === "native") {
         applyNativeActive(props.active);
         return;
+      }
+      if (props.active) {
+        const pageResumed = bridge.current?.pageResumed;
+        if (typeof pageResumed === "function") pageResumed();
       }
       const setActive = bridge.current?.setActive;
       if (typeof setActive === "function") setActive(props.active);
@@ -448,6 +469,10 @@ export const RemoteTeamTransport = memo(
       [mailbox],
     );
 
+    const handleSignalUrlWrite = useCallback(async (url: string) => {
+      createNativeSignalUrlStore(latest.current.accountScope).write(url);
+    }, []);
+
     if (runtime.mode === "native") return null;
 
     return (
@@ -455,6 +480,8 @@ export const RemoteTeamTransport = memo(
         ref={bridge}
         active={props.active}
         accountScope={accountScope}
+        initialSignalUrl={initialSignalUrl}
+        onSignalUrlWrite={handleSignalUrlWrite}
         dom={BRIDGE_DOM}
         onCommandResult={handleCommandResult}
         onReady={handleReady}

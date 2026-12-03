@@ -213,8 +213,9 @@ function signalUrlFile(accountScope: string): File {
 }
 
 /**
- * Persistent per-account Signal URL cache for native WebRTC mode, matching the WebView bridge's
- * `localStorage` cache so cold starts open the Signal socket in parallel with ticket creation.
+ * Persistent per-account Signal URL cache backed by app storage (`Paths.cache`), used by both
+ * native WebRTC and the WebView fallback so cold starts open the Signal socket while the ticket is
+ * being created.
  */
 export function createNativeSignalUrlStore(accountScope: string) {
   return {
@@ -250,4 +251,15 @@ export function createNativeSignalUrlStore(accountScope: string) {
       });
     },
   };
+}
+
+/** Removes all cached Signal URLs on sign-out. */
+export function clearCachedSignalUrls(): void {
+  signalUrlMemory.clear();
+  try {
+    const directory = signalUrlDirectory();
+    if (directory.exists) directory.delete();
+  } catch {
+    // Non-fatal: cache folder is optional.
+  }
 }

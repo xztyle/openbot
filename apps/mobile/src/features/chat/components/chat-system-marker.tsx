@@ -74,7 +74,14 @@ export function ChatSystemMarkerRow({
       case "vault-change":
         return { Icon: KeyRound, label: sourceText(marker.text) };
       case "skill-lifecycle":
-        return { Icon: Sparkles, label: t(SKILL_KEYS[marker.action]), detail: marker.skillName };
+        return {
+          Icon: Sparkles,
+          label:
+            (marker.agentIds?.length ?? 0) > 1
+              ? t("mobile.chat.marker.skill.installedMany", { count: marker.agentIds?.length ?? 0 })
+              : t(SKILL_KEYS[marker.action]),
+          detail: marker.skillName,
+        };
       case "marketplace-suggestion":
         return { Icon: Blocks, label: t("mobile.chat.marker.marketplaceSuggestion"), detail: marker.appId };
       case "mcp-sign-in":

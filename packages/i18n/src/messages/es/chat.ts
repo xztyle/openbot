@@ -177,6 +177,12 @@ export const messages = {
   "chat.marker.skill.created": "Habilidad creada",
   "chat.marker.skill.revised": "Habilidad revisada",
   "chat.marker.skill.installed": "Habilidad instalada",
+  "chat.marker.skill.installedMany": {
+    one: "Habilidad instalada en {count} agente",
+    other: "Habilidad instalada en {count} agentes",
+  },
+  "chat.marker.skill.showAgents": { one: "Ver el agente", other: "Ver los {count} agentes" },
+  "chat.marker.skill.hideAgents": { one: "Ocultar el agente", other: "Ocultar los {count} agentes" },
   "chat.marker.messageGroup": {
     one: "{count} mensaje con",
     other: "{count} mensajes con",

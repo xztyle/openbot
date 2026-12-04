@@ -968,6 +968,15 @@ button.chat-action-target:active,
   text-align: center;
 }
 
+.chat-action-skill-agents {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: var(--openbot-space-2);
+  row-gap: var(--openbot-space-1);
+  padding-top: var(--openbot-space-1);
+}
+
 .chat-action-message-text {
   align-self: stretch;
   margin-block: var(--openbot-space-2);

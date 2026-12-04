@@ -123,7 +123,15 @@ export interface RoutineRunMarkerModel {
 
 export type ChatActionMarkerModel =
   | { kind: "event-check"; name: string; checkId: string; timestamp: string }
-  | (SkillConversationEvent & { kind: "skill-lifecycle"; timestamp: string })
+  | (SkillConversationEvent & {
+      kind: "skill-lifecycle";
+      timestamp: string;
+      /**
+       * Set when the timeline joined several installs of one skill into this row: the agents it went
+       * to, oldest first. `timestamp` is the time of the newest install.
+       */
+      agentIds?: string[];
+    })
   | AgentMessageMarkerModel
   /**
    * Consecutive agent messages, oldest first, drawn as one row. Only the timeline joins them: each

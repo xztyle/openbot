@@ -398,6 +398,10 @@ export const messages = {
   "mobile.chat.marker.skill.created": "Habilidad creada",
   "mobile.chat.marker.skill.revised": "Habilidad actualizada",
   "mobile.chat.marker.skill.installed": "Habilidad instalada",
+  "mobile.chat.marker.skill.installedMany": {
+    one: "Habilidad instalada en {count} agente",
+    other: "Habilidad instalada en {count} agentes",
+  },
   "mobile.chat.marker.marketplaceSuggestion": "App sugerida",
   "mobile.chat.marker.mcpSignIn": "Inicio de sesión necesario",
   "mobile.chat.marker.eventCheck": "Revisión de eventos: {name}",

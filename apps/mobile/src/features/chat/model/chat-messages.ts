@@ -63,7 +63,9 @@ export type RoutineMarkerEvent = RoutineConversationEventAction | RoutineRunStat
 
 export type ChatPlanStepState = "pending" | "active" | "done";
 
-export type SystemChatMarker = Exclude<ClassifiedConversationMarker, { kind: "context-reset" }>;
+export type SystemChatMarker =
+  | Exclude<ClassifiedConversationMarker, { kind: "context-reset" | "skill-lifecycle" }>
+  | (Extract<ClassifiedConversationMarker, { kind: "skill-lifecycle" }> & { agentIds?: string[] });
 
 export type ChatMessage =
   | {
@@ -547,6 +549,28 @@ function projectPlan(message: ConversationMessage): ChatMessage | null {
 }
 
 /** Reuse the item projected from the same host message, so memoized rows skip unchanged items. */
+/**
+ * An agent that installs a skill for several agents stores one event each. A install that follows
+ * one of the same skill joins its row, as on desktop: the row lists the agents and keeps the first id.
+ */
+function joinSkillInstall(
+  entries: Array<{ item: ChatMessage; createdAt?: string | undefined }>,
+  marker: SystemChatMarker,
+  message: ConversationMessage,
+): boolean {
+  if (marker.kind !== "skill-lifecycle" || marker.action !== "installed") return false;
+  const last = entries.at(-1);
+  const item = last?.item;
+  if (!last || item?.kind !== "system-marker") return false;
+  const previous = item.marker;
+  if (previous.kind !== "skill-lifecycle" || previous.action !== "installed" || previous.skillId !== marker.skillId)
+    return false;
+  const agentIds = [...(previous.agentIds ?? (previous.agentId ? [previous.agentId] : []))];
+  if (marker.agentId && !agentIds.includes(marker.agentId)) agentIds.push(marker.agentId);
+  last.item = { ...item, marker: { ...previous, timestamp: message.createdAt, agentIds } };
+  return true;
+}
+
 function projectedMarker(
   cache: WeakMap<ConversationMessage, ChatMessage>,
   message: ConversationMessage,
@@ -816,6 +840,8 @@ export function projectChatMessages(
           message,
           { isBackground: false },
         );
+      } else if (joinSkillInstall(entries, systemMarker, message)) {
+        continue;
       } else {
         const notice = storedNoticeKind(message.itemType);
         const isBackground = isBackgroundRow(message, bgTurns) || notice !== "restart-resume";

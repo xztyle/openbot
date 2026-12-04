@@ -23,7 +23,7 @@ import { currentText } from "@openbot/ui/text";
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { eventCheckOrigins, eventCheckOriginsEqual, isEventCheckMarkerMessage } from "../../../app-message-projection";
 import { useShowAgentMessages, useShowAgentReasoning } from "../../../chat-visibility-preferences";
-import { groupAgentMessageMarkers, markOpenAgentMessages } from "../agent-message-timeline";
+import { groupAgentMessageMarkers, groupSkillInstallMarkers, markOpenAgentMessages } from "../agent-message-timeline";
 import { agentActivityTurns, foldAgentTurns } from "../agent-turn-folds";
 import type { ConversationProps, ConversationTarget } from "../conversation-types";
 import {
@@ -220,7 +220,9 @@ export function createScrollStore(deps: ScrollStoreDeps) {
   function projectTimeline(): AgentMessage[] {
     const group = (messages: readonly AgentMessage[]) =>
       groupRoutineRunMarkers(
-        groupAgentMessageMarkers(messages, unreadBoundaryMessageId(), { collapsed: !showAgentMessages() }),
+        groupAgentMessageMarkers(groupSkillInstallMarkers(messages), unreadBoundaryMessageId(), {
+          collapsed: !showAgentMessages(),
+        }),
         unreadBoundaryMessageId(),
       );
     const state = deps.props.contextState;

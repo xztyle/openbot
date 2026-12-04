@@ -466,6 +466,9 @@ function SingleChatActionMarker(
     props.agentMessageText
       ? props.marker
       : undefined;
+  const [skillAgentsOpen, setSkillAgentsOpen] = createSignal(false);
+  // The agents of a skill install that the timeline joined into one row.
+  const skillAgentIds = () => (props.marker.kind === "skill-lifecycle" ? (props.marker.agentIds ?? []) : []);
   const openTextMessage = () => {
     const marker = textMessage();
     return marker?.expanded === true ? marker : undefined;
@@ -532,6 +535,22 @@ function SingleChatActionMarker(
           <time class="chat-action-marker-time" datetime={props.marker.timestamp}>
             {formatMarkerTime(props.marker.timestamp, t, format)}
           </time>
+          <Show when={skillAgentIds().length > 1}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="chat-action-history-toggle"
+              type="button"
+              aria-expanded={skillAgentsOpen() ? "true" : "false"}
+              aria-label={t(skillAgentsOpen() ? "chat.marker.skill.hideAgents" : "chat.marker.skill.showAgents", {
+                count: skillAgentIds().length,
+              })}
+              data-cuelume-tap={skillAgentsOpen() ? "close" : "open"}
+              onClick={() => setSkillAgentsOpen(!skillAgentsOpen())}
+            >
+              <ChevronDown aria-hidden="true" />
+            </Button>
+          </Show>
           <Show when={messagesRun()}>
             {(run) => (
               <Button
@@ -617,6 +636,19 @@ function SingleChatActionMarker(
               onClosed={() => setHistoryMounted(historyExpanded())}
             />
           )}
+        </Show>
+        <Show when={skillAgentsOpen() && skillAgentIds().length > 1}>
+          <div class="chat-action-skill-agents">
+            <For each={skillAgentIds()}>
+              {(agentId) => (
+                <AgentButton
+                  agent={props.agents.find((agent) => agent.id === agentId)}
+                  fallbackId={agentId}
+                  onSelectAgent={props.onSelectAgent}
+                />
+              )}
+            </For>
+          </div>
         </Show>
         {/* Keyed on the id: each timeline update makes a new marker, which would build the text again. */}
         <Show when={openTextMessage()?.messageId}>
@@ -962,7 +994,10 @@ function markerLabel(
   if (marker.kind === "context-reset") return t("chat.marker.contextReset");
   if (marker.kind === "marketplace-suggestion") return t("chat.marker.marketplaceSuggestion");
   if (marker.kind === "mcp-sign-in") return t("chat.marker.mcpSignIn");
-  if (marker.kind === "skill-lifecycle") return t(SKILL_ACTION_LABELS[marker.action]);
+  if (marker.kind === "skill-lifecycle") {
+    const count = marker.agentIds?.length ?? 0;
+    return count > 1 ? t("chat.marker.skill.installedMany", { count }) : t(SKILL_ACTION_LABELS[marker.action]);
+  }
   if (marker.kind === "agent-message") {
     if (marker.expectsReply)
       return marker.direction === "outgoing" ? t("chat.marker.messaged") : t("chat.marker.messageFrom");

@@ -391,6 +391,10 @@ export const messages = defineMessages("mobile.chat", {
   "mobile.chat.marker.skill.created": "Created skill",
   "mobile.chat.marker.skill.revised": "Updated skill",
   "mobile.chat.marker.skill.installed": "Installed skill",
+  "mobile.chat.marker.skill.installedMany": {
+    one: "Installed skill on {count} agent",
+    other: "Installed skill on {count} agents",
+  },
   "mobile.chat.marker.marketplaceSuggestion": "Suggested an app",
   "mobile.chat.marker.mcpSignIn": "App sign-in needed",
   "mobile.chat.marker.eventCheck": "Event check: {name}",

@@ -137,3 +137,38 @@ export function groupedMessageIds(message: AgentMessage | undefined): string | u
   if (marker?.kind === "routine-run-group") return marker.runs.map((entry) => entry.id).join(" ");
   return undefined;
 }
+
+/**
+ * Joins consecutive installs of one skill into one row. An agent that installs a skill for several
+ * agents makes one stored event for each, and the chat would repeat the same line. The row keeps the
+ * id of the first event and lists the agents, so it stays the same row while the run grows. An
+ * install with no recorded agent (stored before it was recorded) stands for one install. The stored
+ * messages stay unchanged.
+ */
+export function groupSkillInstallMarkers(messages: readonly AgentMessage[]): AgentMessage[] {
+  const rows: AgentMessage[] = [];
+  for (const message of messages) {
+    const marker = message.actionMarker;
+    const previous = rows.at(-1);
+    const previousMarker = previous?.actionMarker;
+    if (
+      marker?.kind === "skill-lifecycle" &&
+      marker.action === "installed" &&
+      previous &&
+      previousMarker?.kind === "skill-lifecycle" &&
+      previousMarker.action === "installed" &&
+      previousMarker.skillId === marker.skillId &&
+      !startsDay(previous, message)
+    ) {
+      const agentIds = [...(previousMarker.agentIds ?? (previousMarker.agentId ? [previousMarker.agentId] : []))];
+      if (marker.agentId && !agentIds.includes(marker.agentId)) agentIds.push(marker.agentId);
+      rows[rows.length - 1] = {
+        ...previous,
+        actionMarker: { ...previousMarker, revision: marker.revision, timestamp: marker.timestamp, agentIds },
+      };
+      continue;
+    }
+    rows.push(message);
+  }
+  return rows;
+}

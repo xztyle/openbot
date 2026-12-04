@@ -155,6 +155,7 @@ export const runLocalSkillTool = Effect.fn("SkillTools.run")(function* (
         skillId: skill.skillId,
         revision: skill.installedVersion,
         skillName: skill.name,
+        agentId: target,
       });
       return skill;
     }

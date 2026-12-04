@@ -3225,12 +3225,16 @@ export async function createApplicationServices({
         catch: (cause) => new RemoteWorkflowError({ cause }),
       }),
   });
-  // Each host ticket request tells the account service the direct address, while the listener runs.
-  centralAuth.setDirectAdvertisement(() =>
-    directConfig && host.directTransportStatus()?.listening
+  // Each host ticket request tells the account service the direct address. It says "none" only when
+  // the listener failed to start: a ticket asked for while the listener still starts (or stops, during
+  // a restart) once cleared the saved address, and devices then went to WebRTC, which a direct-only
+  // host refuses with "update the app".
+  centralAuth.setDirectAdvertisement(() => {
+    const status = host.directTransportStatus();
+    return directConfig && status && !status.failed
       ? { url: directConfig.publicUrl, directOnly: directOnly.get() }
-      : null,
-  );
+      : null;
+  });
   pushHost = host;
   teardown.push(TEARDOWN_ORDER.host, "the local host", () => runCauseEffect(host.shutdown()));
   // Goals, money, costs and the daily briefing (`backend/insight`), after the host: the briefing is for
@@ -3954,7 +3958,7 @@ export async function createApplicationServices({
             configured: directConfig !== null,
             url: directConfig?.publicUrl ?? null,
             directOnly: directOnly.get(),
-            ...(host.directTransportStatus() ?? { listening: false, connections: 0 }),
+            ...(host.directTransportStatus() ?? { listening: false, failed: false, connections: 0 }),
           }),
           // The next ticket request tells the account service, so new connects follow at once.
           setDirectOnly: (value) =>

@@ -403,6 +403,8 @@ interface PeerState {
   /** The host's direct endpoint from the ticket answer, or null. */
   directUrl: string | null;
   directOnly: boolean;
+  /** Direct attempts made again on this session while the host takes direct connections only. */
+  directRetries: number;
   /** The direct socket while its handshake runs, and the link once the keys are set. */
   directPending: PendingDirectSocket | null;
   direct: DirectLink | null;
@@ -495,6 +497,9 @@ const DIRECT_OPEN_MS = 2_500;
 const DIRECT_AUTH_MS = 6_000;
 /** After a failed direct attempt, the connects to that host use WebRTC first for this long. */
 const DIRECT_RETRY_AFTER_MS = 5 * 60_000;
+/** The pauses between direct attempts on a host that takes direct connections only: 0.5 s doubling to 4 s. */
+const DIRECT_RETRY_FIRST_MS = 500;
+const DIRECT_RETRY_MAX_MS = 4_000;
 /** A `reauth` whose ticket call failed is tried again after this. The host waits 5 minutes in all. */
 const DIRECT_REAUTH_RETRY_MS = 30_000;
 /** The direct socket holds this much unsent data at most before a send waits. */
@@ -1155,7 +1160,11 @@ export function createRemoteTeamPeer(
           }),
         ),
       );
-      rememberDirectUrl(hostId, bootstrap.directUrl ?? null);
+      // A ticket answer without the direct address (the account service had not heard it again after a
+      // host restart) keeps the last one: the attempt costs a few seconds if the host stopped listening,
+      // and WebRTC follows. Forgetting it sent devices to WebRTC on a host that takes direct only.
+      if (bootstrap.directUrl) rememberDirectUrl(hostId, bootstrap.directUrl);
+      const directUrl = bootstrap.directUrl ?? directHint(hostId);
       if (retainedSession?.sessionId === existingSessionId) retainedSession = null;
       if (bootstrap.signalUrl !== lastSignalUrl) {
         lastSignalUrl = bootstrap.signalUrl;
@@ -1221,8 +1230,9 @@ export function createRemoteTeamPeer(
         probing: null,
         failureReason: null,
         route: null,
-        directUrl: bootstrap.directUrl ?? null,
+        directUrl,
         directOnly: bootstrap.directUrl !== undefined && bootstrap.directOnly === true,
+        directRetries: 0,
         directPending: null,
         direct: null,
         directTimers: [],
@@ -1337,6 +1347,23 @@ export function createRemoteTeamPeer(
     directFailedAt.set(state.hostId, Date.now());
     diagnose(state, "direct", `failed: ${reason}`);
     const refused = close?.refusal === "authentication_required" || close?.code === DIRECT_CLOSE.authentication;
+    if (state.directOnly && !refused && state.connectedTimer !== null) {
+      // A host that takes direct connections only is tried again over direct, quietly and with a
+      // growing pause, until the connect deadline; never over WebRTC, which that host refuses.
+      const url = state.directUrl;
+      const delay = Math.min(DIRECT_RETRY_MAX_MS, DIRECT_RETRY_FIRST_MS * 2 ** state.directRetries);
+      state.directRetries += 1;
+      state.binding = null;
+      state.hostNonce = null;
+      state.clientNonce = randomBase64Url(32);
+      state.handled = {};
+      state.directTimers.push(
+        setTimeout(() => {
+          if (url && !state.closed && peer === state && !state.authenticated) openDirect(state, url, actions);
+        }, delay),
+      );
+      return;
+    }
     if (state.directOnly) {
       failPeer(
         state,

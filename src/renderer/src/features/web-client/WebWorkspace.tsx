@@ -752,6 +752,24 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       !workspace.state.hostedIssue
     );
   };
+  // A host that needs a newer client than this page reloads the page once, quietly: the cached page is
+  // usually an old build, and the new one is already on the server. Once per ten minutes, so a host
+  // that is really ahead of the web client shows the notice instead of reloading without end.
+  createEffect(
+    () => Boolean(blockedServer()) && workspace.state.incompatibility?.code === "client_update_required",
+    (outdated) => {
+      if (!outdated) return;
+      const key = "openbot.web.update-reload-at";
+      try {
+        const last = Number(window.sessionStorage.getItem(key) ?? 0);
+        if (Date.now() - last < 10 * 60_000) return;
+        window.sessionStorage.setItem(key, String(Date.now()));
+      } catch {
+        return;
+      }
+      window.location.reload();
+    },
+  );
   // A phone shows the sidebar as a full pane, so it is never compact there.
   const phoneQuery = window.matchMedia?.(PHONE_LAYOUT_QUERY);
   const [phone, setPhone] = createSignal(phoneQuery?.matches ?? false);

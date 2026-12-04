@@ -51,7 +51,7 @@ export const messages = {
   "server.compatibility.unsafeDataTitle": "El host devolvió datos no seguros",
   "server.compatibility.cannotConnectTitle": "No se puede conectar con {name}",
   "server.compatibility.updateClientDescription":
-    "Esta aplicación solo admite protocolos anteriores a los del host. Actualiza esta aplicación y vuelve a intentarlo.",
+    "Esta aplicación es más antigua que tu servidor. Recarga la página (o actualiza la app del móvil o del ordenador) y vuelve a intentarlo.",
   "server.compatibility.updateHostDescription":
     "El host solo admite protocolos anteriores a los de esta aplicación. Actualiza el host y vuelve a intentarlo.",
   "server.compatibility.unsafeDataDescription":

@@ -307,6 +307,8 @@ export class HostService extends EventEmitter<HostEvents> {
   readonly #hostKeyLock = Semaphore.makeUnsafe(1);
   #webRtcOnline = false;
   #directListening = false;
+  /** True once the direct listener failed to start; until then the host counts as a direct host. */
+  #directFailed = false;
   /** `undefined` until the account service first reports, so the first report always binds. */
   #boundAccountId: string | null | undefined = undefined;
   #legacyCredentialRemoved = false;
@@ -628,9 +630,13 @@ export class HostService extends EventEmitter<HostEvents> {
   }
 
   /** The direct transport's state, for the operator's status route. Null when it is not configured. */
-  directTransportStatus(): { listening: boolean; connections: number } | null {
+  directTransportStatus(): { listening: boolean; failed: boolean; connections: number } | null {
     return this.#directHost
-      ? { listening: this.#directListening, connections: this.#directHost.connectionCount() }
+      ? {
+          listening: this.#directListening,
+          failed: this.#directFailed,
+          connections: this.#directHost.connectionCount(),
+        }
       : null;
   }
 
@@ -1067,6 +1073,7 @@ export class HostService extends EventEmitter<HostEvents> {
           directHost.start({ hostId: identity.serverId, localApiPort: apiPort, listen: directListen }),
         );
         this.#directListening = Result.isSuccess(started);
+        this.#directFailed = Result.isFailure(started);
         if (Result.isFailure(started))
           logger.warn("The direct transport did not start; devices use WebRTC.", {
             reason: started.failure.cause instanceof Error ? started.failure.cause.message : "unknown",

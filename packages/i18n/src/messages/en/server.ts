@@ -46,7 +46,7 @@ export const messages = defineMessages("server", {
   "server.compatibility.unsafeDataTitle": "The host returned unsafe data",
   "server.compatibility.cannotConnectTitle": "Cannot connect to {name}",
   "server.compatibility.updateClientDescription":
-    "This app supports only older protocols than the host. Update this app, then try again.",
+    "This app is older than your server. Reload the page (or update the app on your phone or computer), then try again.",
   "server.compatibility.updateHostDescription":
     "The host supports only older protocols than this app. Update the host, then try again.",
   "server.compatibility.unsafeDataDescription":

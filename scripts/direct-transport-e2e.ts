@@ -130,13 +130,18 @@ interface Step {
 }
 const report: { passed: boolean; steps: Step[] } = { passed: false, steps: [] };
 
-async function step<T>(name: string, run: () => Promise<T>, summarize: (value: T) => unknown = (value) => value) {
+async function step<T>(
+  name: string,
+  run: () => Promise<T>,
+  summarize: (value: T) => unknown = (value) => value,
+  deadlineMs = STEP_DEADLINE_MS,
+) {
   let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
       run(),
       new Promise<never>((_, reject) => {
-        deadline = setTimeout(() => reject(new Error(`No result within ${STEP_DEADLINE_MS} ms.`)), STEP_DEADLINE_MS);
+        deadline = setTimeout(() => reject(new Error(`No result within ${deadlineMs} ms.`)), deadlineMs);
       }),
     ]);
     report.steps.push({ name, passed: true, detail: summarize(value) });
@@ -553,16 +558,27 @@ try {
     return { diagnostics: c.diagnostics.filter((d) => d.step === "direct").map((d) => d.detail) };
   });
 
-  await step("directOnly with no listener: offline with a plain message, no Signal", async () => {
-    const hellosBefore = signalHellos.length;
-    const c = client({ directUrl: closedUrl, directOnly: true });
-    const result = await c.connect();
-    assert.equal(result.ok, false);
-    const update = offline(c.updates);
-    assert.ok(update?.message, "No offline message.");
-    assert.equal(signalHellos.length, hellosBefore);
-    return { message: update.message, reference: update.reference ?? null };
-  });
+  // A direct-only host is retried over direct, quietly, until the client's 30 s connect deadline.
+  // Only then is the client offline, with a plain message, and Signal is never used.
+  await step(
+    "directOnly with no listener: retries direct until the deadline, then offline with a plain message, no Signal",
+    async () => {
+      const hellosBefore = signalHellos.length;
+      const c = client({ directUrl: closedUrl, directOnly: true });
+      const connecting = c.connect();
+      await new Promise((resolveWait) => setTimeout(resolveWait, 3_000));
+      assert.equal(offline(c.updates), undefined, "The client went offline before its deadline.");
+      assert.ok(c.diagnostics.filter((d) => d.step === "direct").length >= 2, "The client did not retry direct.");
+      const result = await connecting;
+      assert.equal(result.ok, false);
+      const update = offline(c.updates);
+      assert.ok(update?.message, "No offline message.");
+      assert.equal(signalHellos.length, hellosBefore);
+      return { message: update.message, reference: update.reference ?? null };
+    },
+    undefined,
+    45_000,
+  );
 
   await step("no direct address (a local install): Signal and WebRTC only", async () => {
     const hellosBefore = signalHellos.length;

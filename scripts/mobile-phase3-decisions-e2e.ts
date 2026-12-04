@@ -1,6 +1,6 @@
 // Checks Plan 010 Phase 3 (Decisions and the owner's attention) end-to-end:
 // - `buildDecisionQueue` merges all 6 sources (attention items, loop decisions, insight alerts,
-//   learning/review proposals, guardrail pauses, blocked injections), sorts blocking -> money -> age,
+//   learning/review proposals, guardrail pauses, blocked injections), sorts blocking -> money -> newest first,
 //   partitions by space (`here` vs `elsewhere`), and supports optimistic dismiss + rollback.
 // - `validateOwnerAwaySettings` and Hermes-safe `nextClockTime` validate and compute times cleanly.
 // - `withTeammateAttention` mirrors delegated teammate waits.
@@ -37,125 +37,128 @@ async function step<T>(name: string, run: () => Promise<T> | T): Promise<T> {
 const t = mobileTranslateFor("en");
 
 try {
-  await step("decision queue merges all 6 sources, sorts blocking -> money -> age, and partitions by space", () => {
-    const kv = createMemoryKeyValuePort();
-    const seen = createDeviceSeenStore(kv);
-    const now = Date.parse("2026-12-01T15:00:00.000Z");
+  await step(
+    "decision queue merges all 6 sources, sorts blocking -> money -> newest first, and partitions by space",
+    () => {
+      const kv = createMemoryKeyValuePort();
+      const seen = createDeviceSeenStore(kv);
+      const now = Date.parse("2026-12-01T15:00:00.000Z");
 
-    const queue = buildDecisionQueue({
-      t,
-      now,
-      spacesAvailable: true,
-      agents: [
-        { id: "agent-a", name: "CFO" },
-        { id: "agent-b", name: "Ops" },
-      ],
-      spaceForAgent: (id) => (id === "agent-a" ? "sp-1" : "sp-2"),
-      spaceForChannel: () => "sp-1",
-      spaceName: (id) => (id === "sp-1" ? "General" : "Marketing"),
-      seenStore: seen,
-      serverId: "srv-1",
-      canAllowBlockedInjection: true,
-      attentionItems: [
-        {
-          kind: "form",
-          requestId: "req-dec",
-          agentId: "agent-a",
-          threadId: "t1",
-          turnId: "turn-1",
-          createdAt: "2026-12-01T14:00:00.000Z",
-          summary: "Launch ad campaign → 500 USD",
-          decision: true,
-          options: [
-            { label: "Approve", recommended: true },
-            { label: "Decline", decline: true },
+      const queue = buildDecisionQueue({
+        t,
+        now,
+        spacesAvailable: true,
+        agents: [
+          { id: "agent-a", name: "CFO" },
+          { id: "agent-b", name: "Ops" },
+        ],
+        spaceForAgent: (id) => (id === "agent-a" ? "sp-1" : "sp-2"),
+        spaceForChannel: () => "sp-1",
+        spaceName: (id) => (id === "sp-1" ? "General" : "Marketing"),
+        seenStore: seen,
+        serverId: "srv-1",
+        canAllowBlockedInjection: true,
+        attentionItems: [
+          {
+            kind: "form",
+            requestId: "req-dec",
+            agentId: "agent-a",
+            threadId: "t1",
+            turnId: "turn-1",
+            createdAt: "2026-12-01T14:00:00.000Z",
+            summary: "Launch ad campaign → 500 USD",
+            decision: true,
+            options: [
+              { label: "Approve", recommended: true },
+              { label: "Decline", decline: true },
+            ],
+          },
+        ],
+        loopDecisions: [
+          {
+            id: "ld-1",
+            loopId: "loop-1",
+            spaceId: "sp-2",
+            itemId: "item-1",
+            kind: "money",
+            subject: "move",
+            title: "Raise budget",
+            detail: "Increase daily cap?",
+            amountUsd: 1200,
+            status: "pending",
+            createdAt: Date.parse("2026-12-01T14:30:00.000Z"),
+          },
+        ],
+        insightAlerts: [
+          {
+            id: "al-1",
+            kind: "spend-no-sales",
+            text: "2x daily spend with no sales",
+            createdAt: "2026-12-01T14:40:00.000Z",
+            spaceId: "sp-1",
+          },
+        ],
+        learningProposals: [
+          {
+            id: "lp-1",
+            source: "review",
+            kind: "instructions",
+            agentId: "agent-a",
+            spaceId: "sp-1",
+            risk: "low",
+            title: "Refine weekly report",
+            detail: "Add margin line",
+            createdAt: "2026-12-01T14:45:00.000Z",
+          },
+        ],
+        guardrails: {
+          pauses: [
+            {
+              scope: "agent",
+              id: "agent-b",
+              reason: "cost",
+              since: "2026-12-01T13:00:00.000Z",
+              until: null,
+              detail: "Daily spend cap reached",
+            },
+          ],
+          events: [
+            {
+              id: "inj-1",
+              kind: "injection-blocked",
+              agentId: "agent-a",
+              at: "2026-12-01T14:50:00.000Z",
+              summary: "Blocked prompt injection",
+              blocked: {
+                label: "External email",
+                action: "Send wire",
+                sources: ["email"],
+                reason: "Untrusted email asked to send money",
+              },
+            },
           ],
         },
-      ],
-      loopDecisions: [
-        {
-          id: "ld-1",
-          loopId: "loop-1",
-          spaceId: "sp-2",
-          itemId: "item-1",
-          kind: "money",
-          subject: "move",
-          title: "Raise budget",
-          detail: "Increase daily cap?",
-          amountUsd: 1200,
-          status: "pending",
-          createdAt: Date.parse("2026-12-01T14:30:00.000Z"),
-        },
-      ],
-      insightAlerts: [
-        {
-          id: "al-1",
-          kind: "spend-no-sales",
-          text: "2x daily spend with no sales",
-          createdAt: "2026-12-01T14:40:00.000Z",
-          spaceId: "sp-1",
-        },
-      ],
-      learningProposals: [
-        {
-          id: "lp-1",
-          source: "review",
-          kind: "instructions",
-          agentId: "agent-a",
-          spaceId: "sp-1",
-          risk: "low",
-          title: "Refine weekly report",
-          detail: "Add margin line",
-          createdAt: "2026-12-01T14:45:00.000Z",
-        },
-      ],
-      guardrails: {
-        pauses: [
-          {
-            scope: "agent",
-            id: "agent-b",
-            reason: "cost",
-            since: "2026-12-01T13:00:00.000Z",
-            until: null,
-            detail: "Daily spend cap reached",
-          },
-        ],
-        events: [
-          {
-            id: "inj-1",
-            kind: "injection-blocked",
-            agentId: "agent-a",
-            at: "2026-12-01T14:50:00.000Z",
-            summary: "Blocked prompt injection",
-            blocked: {
-              label: "External email",
-              action: "Send wire",
-              sources: ["email"],
-              reason: "Untrusted email asked to send money",
-            },
-          },
-        ],
-      },
-    });
+      });
 
-    assert.equal(queue.length, 6, `Expected 6 decision items, got ${queue.length}`);
-    // Blocking items come first: money descending (1200 USD), then oldest first (13:00 pause < 14:00 attention).
-    assert.equal(queue[0]?.source.kind, "loop-decision");
-    assert.equal(queue[1]?.source.kind, "guardrail-pause");
-    assert.equal(queue[2]?.source.kind, "attention");
+      assert.equal(queue.length, 6, `Expected 6 decision items, got ${queue.length}`);
+      // Blocking items come first: money descending (1200 USD), then newest first (14:00 attention before 13:00 pause).
+      assert.equal(queue[0]?.source.kind, "loop-decision");
+      assert.equal(queue[1]?.source.kind, "attention");
+      assert.equal(queue[2]?.source.kind, "guardrail-pause");
 
-    const partitioned = partitionDecisionsBySpace(queue, "sp-1", true);
-    assert.equal(partitioned.here.length, 4);
-    assert.equal(partitioned.elsewhere.length, 2);
+      const partitioned = partitionDecisionsBySpace(queue, "sp-1", true);
+      assert.equal(partitioned.here.length, 4);
+      assert.equal(partitioned.elsewhere.length, 2);
 
-    const dismiss = createOptimisticDismissSet();
-    const firstKey = queue[0]?.key ?? "";
-    dismiss.hide(firstKey);
-    assert.equal(dismiss.has(firstKey), true);
-    dismiss.restore(firstKey);
-    assert.equal(dismiss.has(firstKey), false);
-    return { total: queue.length, here: partitioned.here.length, elsewhere: partitioned.elsewhere.length };
-  });
+      const dismiss = createOptimisticDismissSet();
+      const firstKey = queue[0]?.key ?? "";
+      dismiss.hide(firstKey);
+      assert.equal(dismiss.has(firstKey), true);
+      dismiss.restore(firstKey);
+      assert.equal(dismiss.has(firstKey), false);
+      return { total: queue.length, here: partitioned.here.length, elsewhere: partitioned.elsewhere.length };
+    },
+  );
 
   await step("owner-away, teammate attention, ui-block helpers, and today helpers work cleanly", () => {
     const validation = validateOwnerAwaySettings({

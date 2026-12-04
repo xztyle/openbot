@@ -91,6 +91,11 @@ function shownContent(): string | null {
 
 // React Native defines `__DEV__`; the developer-only previews stay off.
 Object.assign(globalThis, { __DEV__: false });
+// React Native defines `requestAnimationFrame`; the face warm-up queue uses it.
+Object.assign(globalThis, {
+  requestAnimationFrame: (callback: (time: number) => void) => setTimeout(() => callback(Date.now()), 0),
+  cancelAnimationFrame: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
+});
 const keychain = new Map<string, string>();
 plugin({
   name: "live-activity-phone-boundaries",

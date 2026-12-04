@@ -111,7 +111,7 @@ process.stdin.on("data", (chunk) => {
     else if (message.type === "user") {
       // A message that asks for it ends this process as a crash does, or answers late.
       const raw = JSON.stringify(message);
-      if (raw.includes("e2e-crash-now")) process.kill(process.pid, "SIGABRT");
+      if (raw.includes("e2e-crash-now")) process.kill(process.pid, "SIGKILL");
       setTimeout(() => write({ type: "result", subtype: "success", is_error: false, result: "Done.", session_id: sessionId, uuid: randomUUID(),
         duration_ms: 1, duration_api_ms: 1, num_turns: 1, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 },
         permission_denials: [] }), raw.includes("e2e-slow-turn") ? 3000 : 0);

@@ -69,5 +69,10 @@
       <p>Connecting to bots.delynith.com…</p>
       <button type="button" onclick="window.location.href='https://bots.delynith.com/app'">Reconnect</button>
     </div>
+    <script>
+      window.addEventListener("online", () => {
+        window.location.href = "https://bots.delynith.com/app";
+      });
+    </script>
   </body>
 </html>

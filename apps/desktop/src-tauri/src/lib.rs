@@ -1,11 +1,18 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -15,31 +22,82 @@ use url::Url;
 const APP_ORIGIN: &str = "https://bots.delynith.com";
 const APP_HOME_URL: &str = "https://bots.delynith.com/app";
 const APP_HOST: &str = "bots.delynith.com";
+const MAIN_LABEL: &str = "main";
+const PREVIEW_LABEL: &str = "preview";
 const BRIDGE_SCRIPT: &str = include_str!("bridge.js");
+const PREVIEW_SCRIPT: &str = include_str!("preview.js");
 
 const ZOOM_MIN: f64 = 0.7;
 const ZOOM_MAX: f64 = 1.6;
 const ZOOM_STEP: f64 = 0.1;
 
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
 struct AppState {
     exit_requested: AtomicBool,
     zoom: Mutex<f64>,
+    downloads: Mutex<HashMap<String, PathBuf>>,
+    preview_token: Mutex<Option<String>>,
 }
 
-fn is_allowed_in_app_host(host: &str) -> bool {
+fn generate_preview_token() -> String {
+    let mut bytes = [0u8; 16];
+    let filled = File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .is_ok();
+    if !filled {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed) as u128;
+        let mixed = now ^ (seq << 64) ^ ((std::process::id() as u128) << 32);
+        bytes = mixed.to_le_bytes();
+    }
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn is_allowed_in_app_url(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
     let lower = host.to_ascii_lowercase();
+    if lower == "github.com" {
+        let path = url.path();
+        return path == "/login"
+            || path.starts_with("/login/")
+            || path == "/session"
+            || path.starts_with("/sessions/");
+    }
     lower == APP_HOST
         || lower.ends_with(".delynith.com")
         || lower.ends_with(".cloudflareaccess.com")
+        || lower == "challenges.cloudflare.com"
         || lower == "accounts.google.com"
         || lower == "appleid.apple.com"
-        || lower == "github.com"
+        || lower == "idmsa.apple.com"
         || lower == "login.microsoftonline.com"
         || lower == "login.live.com"
+        || lower == "account.live.com"
+        || lower.ends_with(".microsoft.com")
         || lower == "auth0.com"
         || lower.ends_with(".auth0.com")
         || lower == "okta.com"
         || lower.ends_with(".okta.com")
+        || lower.ends_with(".duosecurity.com")
+        || lower.ends_with(".onelogin.com")
+}
+
+fn is_http_or_https(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
 }
 
 fn is_allowed_external_scheme(url: &Url) -> bool {
@@ -47,6 +105,9 @@ fn is_allowed_external_scheme(url: &Url) -> bool {
 }
 
 fn assert_trusted_caller(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() != MAIN_LABEL {
+        return Err("Untrusted window".into());
+    }
     let current = window.url().map_err(|err| err.to_string())?;
     let host = current.host_str().unwrap_or("");
     if current.scheme() == "https" && host.eq_ignore_ascii_case(APP_HOST) {
@@ -54,6 +115,206 @@ fn assert_trusted_caller(window: &WebviewWindow) -> Result<(), String> {
     } else {
         Err("Untrusted origin".into())
     }
+}
+
+fn clear_main_badge(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        let _ = window.set_badge_count(None);
+    }
+}
+
+fn show_and_focus_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn handle_download_event(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            if let Ok(downloads_dir) = app.path().download_dir() {
+                let target = unique_download_path(&downloads_dir, destination);
+                *destination = target.clone();
+                let state = app.state::<AppState>();
+                let mut map = state
+                    .downloads
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                map.insert(url.to_string(), target);
+            }
+            true
+        }
+        DownloadEvent::Finished { url, path, success } => {
+            let tracked = {
+                let state = app.state::<AppState>();
+                let mut map = state
+                    .downloads
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                map.remove(url.as_str())
+            };
+            let saved_path = path.or(tracked);
+            let file_name = saved_path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("File");
+            if success {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("Download complete")
+                    .body(file_name)
+                    .show();
+            } else {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("Download failed")
+                    .body(file_name)
+                    .show();
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+fn compute_preview_geometry(app: &AppHandle) -> (f64, f64, Option<(f64, f64)>) {
+    let default_w = 1040.0;
+    let default_h = 740.0;
+    let Some(main) = app.get_webview_window(MAIN_LABEL) else {
+        return (default_w, default_h, None);
+    };
+    let scale = main.scale_factor().unwrap_or(1.0).max(0.5);
+    let Ok(size) = main.outer_size() else {
+        return (default_w, default_h, None);
+    };
+    let main_w = size.width as f64 / scale;
+    let main_h = size.height as f64 / scale;
+    let width = (main_w * 0.82).clamp(760.0, 1240.0);
+    let height = (main_h * 0.86).clamp(560.0, 920.0);
+    let pos = main.outer_position().ok().map(|p| {
+        let main_x = p.x as f64 / scale;
+        let main_y = p.y as f64 / scale;
+        let x = main_x + ((main_w - width) * 0.5);
+        let y = main_y + ((main_h - height) * 0.5);
+        (x.max(24.0), y.max(48.0))
+    });
+    (width, height, pos)
+}
+
+fn open_preview_window(app: &AppHandle, target: Url) -> Result<(), String> {
+    if !is_http_or_https(&target) {
+        return Err("Preview supports only http and https URLs".into());
+    }
+
+    let title = target
+        .host_str()
+        .map(|host| format!("{host} — Atelier Preview"))
+        .unwrap_or_else(|| "Atelier Preview".to_string());
+
+    if let Some(existing) = app.get_webview_window(PREVIEW_LABEL) {
+        let _ = existing.set_title(&title);
+        let _ = existing.navigate(target);
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let token = generate_preview_token();
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state
+            .preview_token
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = Some(token.clone());
+    }
+    let init_script = PREVIEW_SCRIPT.replace("__ATELIER_PREVIEW_TOKEN__", &token);
+
+    let (width, height, pos) = compute_preview_geometry(app);
+    let app_nav = app.clone();
+    let app_new = app.clone();
+    let app_dl = app.clone();
+    let app_close = app.clone();
+
+    let mut builder = WebviewWindowBuilder::new(app, PREVIEW_LABEL, WebviewUrl::External(target))
+        .title(&title)
+        .inner_size(width, height)
+        .min_inner_size(560.0, 420.0)
+        .background_color(Color(0x17, 0x14, 0x11, 0xff))
+        .initialization_script(&init_script)
+        .on_navigation(move |url| {
+            let scheme = url.scheme();
+            if matches!(scheme, "http" | "https" | "about" | "data" | "blob") {
+                return true;
+            }
+            if scheme == "mailto" {
+                let _ = app_nav.opener().open_url(url.as_str(), None::<&str>);
+            }
+            false
+        })
+        .on_new_window(move |url, _features| {
+            if is_http_or_https(&url) {
+                if let Some(preview) = app_new.get_webview_window(PREVIEW_LABEL) {
+                    if let Some(host) = url.host_str() {
+                        let _ = preview.set_title(&format!("{host} — Atelier Preview"));
+                    }
+                    let _ = preview.navigate(url);
+                }
+            } else if url.scheme() == "mailto" {
+                let _ = app_new.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(move |_webview, event| handle_download_event(&app_dl, event));
+
+    if let Some((x, y)) = pos {
+        builder = builder.position(x, y);
+    } else {
+        builder = builder.center();
+    }
+
+    let preview = builder.build().map_err(|err| err.to_string())?;
+    let _ = preview.set_size(LogicalSize::new(width, height));
+    if let Some((x, y)) = pos {
+        let _ = preview.set_position(LogicalPosition::new(x, y));
+    }
+
+    preview.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            let state = app_close.state::<AppState>();
+            let mut guard = state
+                .preview_token
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            *guard = None;
+            show_and_focus_main(&app_close);
+        }
+    });
+
+    let _ = preview.show();
+    let _ = preview.set_focus();
+    Ok(())
+}
+
+fn expand_preview_to_browser(app: &AppHandle) -> Result<(), String> {
+    let Some(preview) = app.get_webview_window(PREVIEW_LABEL) else {
+        return Ok(());
+    };
+    let current = preview.url().map_err(|err| err.to_string())?;
+    if !is_allowed_external_scheme(&current) {
+        return Err("Blocked URL scheme".into());
+    }
+    app.opener()
+        .open_url(current.as_str(), None::<&str>)
+        .map_err(|err| err.to_string())?;
+    let _ = preview.close();
+    Ok(())
 }
 
 #[tauri::command]
@@ -64,7 +325,12 @@ fn set_badge_count(window: WebviewWindow, count: Option<i64>) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn show_notification(app: AppHandle, window: WebviewWindow, title: String, body: String) -> Result<(), String> {
+fn show_notification(
+    app: AppHandle,
+    window: WebviewWindow,
+    title: String,
+    body: String,
+) -> Result<(), String> {
     assert_trusted_caller(&window)?;
     let clean_title = if title.trim().is_empty() {
         "Atelier".to_string()
@@ -88,6 +354,51 @@ fn open_external(app: AppHandle, window: WebviewWindow, url: String) -> Result<(
     app.opener()
         .open_url(parsed.as_str(), None::<&str>)
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn open_preview(app: AppHandle, window: WebviewWindow, url: String) -> Result<(), String> {
+    assert_trusted_caller(&window)?;
+    let parsed = Url::parse(&url).map_err(|err| err.to_string())?;
+    if parsed.scheme() == "mailto" {
+        return app
+            .opener()
+            .open_url(parsed.as_str(), None::<&str>)
+            .map_err(|err| err.to_string());
+    }
+    open_preview_window(&app, parsed)
+}
+
+#[tauri::command]
+fn preview_action(
+    app: AppHandle,
+    window: WebviewWindow,
+    action: String,
+    token: String,
+) -> Result<(), String> {
+    if window.label() != PREVIEW_LABEL {
+        return Err("Untrusted window".into());
+    }
+    let matches_token = {
+        let state = app.state::<AppState>();
+        let guard = state
+            .preview_token
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        guard.as_deref() == Some(token.as_str())
+    };
+    if !matches_token {
+        return Err("Invalid preview token".into());
+    }
+    match action.as_str() {
+        "close" => {
+            let _ = window.close();
+            show_and_focus_main(&app);
+            Ok(())
+        }
+        "open_browser" => expand_preview_to_browser(&app),
+        _ => Err("Unknown preview action".into()),
+    }
 }
 
 fn unique_download_path(dir: &Path, suggested: &Path) -> PathBuf {
@@ -117,7 +428,15 @@ fn unique_download_path(dir: &Path, suggested: &Path) -> PathBuf {
             return next;
         }
     }
-    candidate
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let fallback = match ext {
+        Some(ext) if !ext.is_empty() => format!("{stem}-{stamp}.{ext}"),
+        _ => format!("{stem}-{stamp}"),
+    };
+    dir.join(fallback)
 }
 
 fn map_deep_link_to_web_url(raw: &Url) -> Option<Url> {
@@ -126,28 +445,41 @@ fn map_deep_link_to_web_url(raw: &Url) -> Option<Url> {
     }
     let host = raw.host_str().unwrap_or("");
     let path = raw.path().trim_start_matches('/');
+    if path
+        .split('/')
+        .any(|segment| segment == ".." || segment == "%2e%2e" || segment == "%2E%2E")
+    {
+        return None;
+    }
     let query = raw.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let fragment = raw.fragment().map(|f| format!("#{f}")).unwrap_or_default();
     let combined = if host.is_empty() {
-        format!("{APP_HOME_URL}{query}")
+        if path.is_empty() {
+            format!("{APP_HOME_URL}{query}{fragment}")
+        } else {
+            format!("{APP_ORIGIN}/app/{path}{query}{fragment}")
+        }
     } else if host.eq_ignore_ascii_case("app") {
         if path.is_empty() {
-            format!("{APP_HOME_URL}{query}")
+            format!("{APP_HOME_URL}{query}{fragment}")
         } else {
-            format!("{APP_ORIGIN}/app/{path}{query}")
+            format!("{APP_ORIGIN}/app/{path}{query}{fragment}")
         }
     } else if path.is_empty() {
-        format!("{APP_ORIGIN}/app/{host}{query}")
+        format!("{APP_ORIGIN}/app/{host}{query}{fragment}")
     } else {
-        format!("{APP_ORIGIN}/app/{host}/{path}{query}")
+        format!("{APP_ORIGIN}/app/{host}/{path}{query}{fragment}")
     };
-    Url::parse(&combined).ok()
-}
-
-fn show_and_focus_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    let parsed = Url::parse(&combined).ok()?;
+    let valid_host = parsed
+        .host_str()
+        .map(|h| h.eq_ignore_ascii_case(APP_HOST))
+        .unwrap_or(false);
+    let valid_path = parsed.path() == "/app" || parsed.path().starts_with("/app/");
+    if parsed.scheme() == "https" && valid_host && valid_path {
+        Some(parsed)
+    } else {
+        None
     }
 }
 
@@ -162,7 +494,7 @@ fn apply_zoom(app: &AppHandle, delta: Option<f64>) {
         *guard = (updated * 100.0).round() / 100.0;
         *guard
     };
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
         let _ = window.set_zoom(next_zoom);
     }
 }
@@ -174,7 +506,9 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let home_item = MenuItemBuilder::with_id("home", "Home")
         .accelerator("CmdOrCtrl+Shift+H")
         .build(app)?;
-    let open_browser_item = MenuItemBuilder::with_id("open-in-browser", "Open in Browser").build(app)?;
+    let open_browser_item = MenuItemBuilder::with_id("open-in-browser", "Open in Browser")
+        .accelerator("CmdOrCtrl+O")
+        .build(app)?;
     let zoom_in_item = MenuItemBuilder::with_id("zoom-in", "Zoom In")
         .accelerator("CmdOrCtrl+=")
         .build(app)?;
@@ -239,31 +573,53 @@ pub fn run() {
         .manage(AppState {
             exit_requested: AtomicBool::new(false),
             zoom: Mutex::new(1.0),
+            downloads: Mutex::new(HashMap::new()),
+            preview_token: Mutex::new(None),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN)
+                .with_denylist(&[PREVIEW_LABEL])
+                .with_state_flags(
+                    StateFlags::SIZE
+                        | StateFlags::POSITION
+                        | StateFlags::MAXIMIZED
+                        | StateFlags::FULLSCREEN,
+                )
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
             set_badge_count,
             show_notification,
-            open_external
+            open_external,
+            open_preview,
+            preview_action
         ])
         .setup(|app| {
             let menu = build_menu(app.handle())?;
             app.set_menu(menu)?;
 
+            let app_handle_notif = app.handle().clone();
+            let _ = app.notification().on_action(move |_action| {
+                show_and_focus_main(&app_handle_notif);
+            });
+
             let app_handle_nav = app.handle().clone();
             let app_handle_new = app.handle().clone();
             let app_handle_dl = app.handle().clone();
 
-            let start_url = Url::parse(APP_HOME_URL).expect("valid start URL");
+            let initial_deep_link = app
+                .deep_link()
+                .get_current()
+                .ok()
+                .flatten()
+                .and_then(|urls| urls.into_iter().find_map(|u| map_deep_link_to_web_url(&u)));
+            let start_url =
+                initial_deep_link.unwrap_or_else(|| Url::parse(APP_HOME_URL).expect("valid start URL"));
 
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(start_url))
+            let window = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::External(start_url))
                 .title("Atelier")
                 .inner_size(1360.0, 880.0)
                 .min_inner_size(900.0, 600.0)
@@ -275,48 +631,46 @@ pub fn run() {
                     if scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "tauri" {
                         return true;
                     }
-                    if let Some(host) = url.host_str() {
-                        if is_allowed_in_app_host(host) || host == "tauri.localhost" {
-                            return true;
-                        }
+                    if url.host_str() == Some("tauri.localhost") {
+                        return true;
                     }
-                    if is_allowed_external_scheme(url) {
+                    if is_allowed_in_app_url(url) {
+                        if let Some(host) = url.host_str() {
+                            if !host.eq_ignore_ascii_case(APP_HOST) {
+                                clear_main_badge(&app_handle_nav);
+                            }
+                        }
+                        return true;
+                    }
+                    if is_http_or_https(url) {
+                        let _ = open_preview_window(&app_handle_nav, url.clone());
+                    } else if url.scheme() == "mailto" {
                         let _ = app_handle_nav.opener().open_url(url.as_str(), None::<&str>);
                     }
                     false
                 })
                 .on_new_window(move |url, _features| {
-                    if is_allowed_external_scheme(&url) {
+                    let on_auth_host = app_handle_new
+                        .get_webview_window(MAIN_LABEL)
+                        .and_then(|win| win.url().ok())
+                        .and_then(|u| u.host_str().map(|h| !h.eq_ignore_ascii_case(APP_HOST)))
+                        .unwrap_or(false);
+
+                    if on_auth_host && is_allowed_in_app_url(&url) {
+                        if let Some(main) = app_handle_new.get_webview_window(MAIN_LABEL) {
+                            let _ = main.navigate(url);
+                        }
+                        return NewWindowResponse::Deny;
+                    }
+
+                    if is_http_or_https(&url) {
+                        let _ = open_preview_window(&app_handle_new, url);
+                    } else if url.scheme() == "mailto" {
                         let _ = app_handle_new.opener().open_url(url.as_str(), None::<&str>);
                     }
                     NewWindowResponse::Deny
                 })
-                .on_download(move |_webview, event| {
-                    match event {
-                        DownloadEvent::Requested { destination, .. } => {
-                            if let Ok(downloads_dir) = app_handle_dl.path().download_dir() {
-                                *destination = unique_download_path(&downloads_dir, destination);
-                            }
-                            true
-                        }
-                        DownloadEvent::Finished { path, success, .. } => {
-                            if success {
-                                if let Some(saved_path) = path {
-                                    if let Some(file_name) = saved_path.file_name().and_then(|n| n.to_str()) {
-                                        let _ = app_handle_dl
-                                            .notification()
-                                            .builder()
-                                            .title("Download complete")
-                                            .body(file_name)
-                                            .show();
-                                    }
-                                }
-                            }
-                            true
-                        }
-                        _ => true,
-                    }
-                })
+                .on_download(move |_webview, event| handle_download_event(&app_handle_dl, event))
                 .build()?;
 
             let window_handle = window.clone();
@@ -327,7 +681,10 @@ pub fn run() {
                     if !state.exit_requested.load(Ordering::SeqCst) {
                         api.prevent_close();
                         let _ = app_handle_close.save_window_state(
-                            StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
+                            StateFlags::SIZE
+                                | StateFlags::POSITION
+                                | StateFlags::MAXIMIZED
+                                | StateFlags::FULLSCREEN,
                         );
                         let _ = window_handle.hide();
                     }
@@ -339,7 +696,7 @@ pub fn run() {
                 show_and_focus_main(&app_handle_dl_open);
                 if let Some(first) = event.urls().first() {
                     if let Some(target) = map_deep_link_to_web_url(first) {
-                        if let Some(main_window) = app_handle_dl_open.get_webview_window("main") {
+                        if let Some(main_window) = app_handle_dl_open.get_webview_window(MAIN_LABEL) {
                             let _ = main_window.navigate(target);
                         }
                     }
@@ -350,20 +707,34 @@ pub fn run() {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "reload" => {
-                if let Some(window) = app.get_webview_window("main") {
+                if let Some(preview) = app.get_webview_window(PREVIEW_LABEL) {
+                    if preview.is_focused().unwrap_or(false) {
+                        let _ = preview.reload();
+                        return;
+                    }
+                }
+                clear_main_badge(app);
+                if let Some(window) = app.get_webview_window(MAIN_LABEL) {
                     let _ = window.reload();
                 }
             }
             "home" => {
-                if let Some(window) = app.get_webview_window("main") {
+                clear_main_badge(app);
+                if let Some(window) = app.get_webview_window(MAIN_LABEL) {
                     if let Ok(home) = Url::parse(APP_HOME_URL) {
                         let _ = window.navigate(home);
                     }
                 }
             }
             "open-in-browser" => {
+                if let Some(preview) = app.get_webview_window(PREVIEW_LABEL) {
+                    if preview.is_focused().unwrap_or(false) {
+                        let _ = expand_preview_to_browser(app);
+                        return;
+                    }
+                }
                 let target = app
-                    .get_webview_window("main")
+                    .get_webview_window(MAIN_LABEL)
                     .and_then(|window| window.url().ok())
                     .filter(|url| is_allowed_external_scheme(url))
                     .map(|url| url.to_string())
@@ -378,7 +749,10 @@ pub fn run() {
                     .exit_requested
                     .store(true, Ordering::SeqCst);
                 let _ = app.save_window_state(
-                    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
+                    StateFlags::SIZE
+                        | StateFlags::POSITION
+                        | StateFlags::MAXIMIZED
+                        | StateFlags::FULLSCREEN,
                 );
                 app.exit(0);
             }

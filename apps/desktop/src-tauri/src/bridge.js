@@ -11,6 +11,17 @@ void (() => {
     return internals.invoke(cmd, args).catch(() => undefined);
   };
 
+  // Track modifier keys from user clicks so Cmd+Click or Shift+Click skips Glance preview
+  // and opens directly in the default macOS browser.
+  let lastBypassPreviewAt = 0;
+  const recordModifierClick = (event) => {
+    if (event.metaKey || event.shiftKey || event.button === 1) {
+      lastBypassPreviewAt = Date.now();
+    }
+  };
+  window.addEventListener("mousedown", recordModifierClick, true);
+  window.addEventListener("click", recordModifierClick, true);
+
   // Bridge Web Badging API (used by web-title-badge.ts) to the native macOS Dock badge.
   if (typeof navigator !== "undefined") {
     try {
@@ -18,7 +29,12 @@ void (() => {
         configurable: true,
         writable: true,
         value: (count) => {
-          const parsed = typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : null;
+          let parsed = null;
+          if (count === undefined) {
+            parsed = 1;
+          } else if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+            parsed = Math.floor(count);
+          }
           return invoke("set_badge_count", { count: parsed });
         },
       });
@@ -31,6 +47,10 @@ void (() => {
       // Ignore if navigator properties are non-configurable.
     }
   }
+
+  window.addEventListener("pagehide", () => {
+    void invoke("set_badge_count", { count: null });
+  });
 
   // Bridge Web Notification API (used by web-notifications.ts) to native macOS Notification Center.
   class AtelierNotification extends EventTarget {
@@ -57,8 +77,10 @@ void (() => {
     }
 
     close() {
+      const event = new Event("close");
+      this.dispatchEvent(event);
       if (typeof this.onclose === "function") {
-        this.onclose(new Event("close"));
+        this.onclose(event);
       }
     }
   }
@@ -73,25 +95,32 @@ void (() => {
     // Ignore if Notification is non-configurable.
   }
 
-  // Handle two-step `const p = window.open("about:blank", "_blank"); p.location.href = url;`
-  // used by MCP / connector OAuth flows so external sign-in opens in the default macOS browser.
-  const openExternal = (rawUrl) => {
+  const openLink = (rawUrl, { forceExternal }) => {
     if (typeof rawUrl !== "string") return;
     const trimmed = rawUrl.trim();
     if (!trimmed || trimmed === "about:blank") return;
     try {
       const resolved = new URL(trimmed, window.location.href);
-      if (resolved.protocol === "http:" || resolved.protocol === "https:" || resolved.protocol === "mailto:") {
+      if (resolved.protocol === "mailto:") {
         void invoke("open_external", { url: resolved.toString() });
+        return;
       }
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+        return;
+      }
+      const bypassPreview = forceExternal || Date.now() - lastBypassPreviewAt < 500;
+      const command = bypassPreview ? "open_external" : "open_preview";
+      void invoke(command, { url: resolved.toString() });
     } catch {
       // Ignore malformed URLs.
     }
   };
 
+  // Normal links open in the floating Glance preview; Cmd/Shift+Click and two-step
+  // `window.open("about:blank")` OAuth popups open directly in the default macOS browser.
   window.open = (url) => {
     if (typeof url === "string" && url.trim() && url.trim() !== "about:blank") {
-      openExternal(url);
+      openLink(url, { forceExternal: false });
       return null;
     }
     let closed = false;
@@ -100,13 +129,13 @@ void (() => {
         return "about:blank";
       },
       set href(next) {
-        openExternal(next);
+        openLink(next, { forceExternal: true });
       },
       assign(next) {
-        openExternal(next);
+        openLink(next, { forceExternal: true });
       },
       replace(next) {
-        openExternal(next);
+        openLink(next, { forceExternal: true });
       },
     };
     return {

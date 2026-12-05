@@ -1,4 +1,61 @@
 {
+  "__app-acl__": {
+    "default_permission": null,
+    "permissions": {
+      "allow-open-external": {
+        "identifier": "allow-open-external",
+        "description": "Enables the open_external command without any pre-configured scope.",
+        "commands": { "allow": ["open_external"], "deny": [] }
+      },
+      "allow-open-preview": {
+        "identifier": "allow-open-preview",
+        "description": "Enables the open_preview command without any pre-configured scope.",
+        "commands": { "allow": ["open_preview"], "deny": [] }
+      },
+      "allow-preview-action": {
+        "identifier": "allow-preview-action",
+        "description": "Enables the preview_action command without any pre-configured scope.",
+        "commands": { "allow": ["preview_action"], "deny": [] }
+      },
+      "allow-set-badge-count": {
+        "identifier": "allow-set-badge-count",
+        "description": "Enables the set_badge_count command without any pre-configured scope.",
+        "commands": { "allow": ["set_badge_count"], "deny": [] }
+      },
+      "allow-show-notification": {
+        "identifier": "allow-show-notification",
+        "description": "Enables the show_notification command without any pre-configured scope.",
+        "commands": { "allow": ["show_notification"], "deny": [] }
+      },
+      "deny-open-external": {
+        "identifier": "deny-open-external",
+        "description": "Denies the open_external command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["open_external"] }
+      },
+      "deny-open-preview": {
+        "identifier": "deny-open-preview",
+        "description": "Denies the open_preview command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["open_preview"] }
+      },
+      "deny-preview-action": {
+        "identifier": "deny-preview-action",
+        "description": "Denies the preview_action command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["preview_action"] }
+      },
+      "deny-set-badge-count": {
+        "identifier": "deny-set-badge-count",
+        "description": "Denies the set_badge_count command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["set_badge_count"] }
+      },
+      "deny-show-notification": {
+        "identifier": "deny-show-notification",
+        "description": "Denies the show_notification command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["show_notification"] }
+      }
+    },
+    "permission_sets": {},
+    "global_scope_schema": null
+  },
   "core": {
     "default_permission": {
       "identifier": "default",

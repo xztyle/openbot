@@ -225,6 +225,8 @@
     "./team-protocol/attention-items-v1": "./src/team-protocol/attention-items-v1.ts",
     "./team-protocol/owner-away-v1": "./src/team-protocol/owner-away-v1.ts",
     "./team-protocol/notification-modes-v1": "./src/team-protocol/notification-modes-v1.ts",
+    "./team-protocol/notification-rules-v1": "./src/team-protocol/notification-rules-v1.ts",
+    "./team-protocol/computer-activity-v1": "./src/team-protocol/computer-activity-v1.ts",
     "./team-protocol/connector-access-v1": "./src/team-protocol/connector-access-v1.ts",
     "./team-protocol/host-backups-v1": "./src/team-protocol/host-backups-v1.ts",
     "./team-protocol/host-cloud-backups-v1": "./src/team-protocol/host-cloud-backups-v1.ts",

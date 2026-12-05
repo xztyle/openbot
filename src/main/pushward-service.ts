@@ -9,6 +9,7 @@ import {
   channelKind,
   type LoopDecision,
   latestTurnAnswer,
+  type NotificationRules,
   type WorkspaceSpaces,
 } from "@openbot/contracts/ipc";
 import type { PushWardTestResult } from "@openbot/contracts/team-protocol/notification-modes-v1";
@@ -39,6 +40,11 @@ import {
   type NeedsYouReminderItem,
   planNeedsYouReminders,
 } from "@openbot/team-client/needs-you-reminders";
+import {
+  notificationRulesAllow,
+  notificationRulesAwayAfterMs,
+  notificationTargetForAgentEvent,
+} from "@openbot/team-client/notification-rules";
 import { Effect, Exit, Scope } from "effect";
 import { isNoUpdateAnswer } from "../backend/agent/routine-quiet-runs";
 import type { OwnerAwayService } from "../backend/owner-away";
@@ -108,6 +114,9 @@ export interface PushWardServiceOptions {
   subscribeSidebar?: (listener: () => void) => () => void;
   workspace?: WebPushWorkspace;
   ownerAway?: Pick<OwnerAwayService, "state" | "allowPush" | "quietNow" | "activeNow" | "subscribe">;
+  ownerRules?: () => NotificationRules | null;
+  awayAfterMs?: number;
+  atComputer?: (awayAfterMs: number, event?: AgentEvent | null) => boolean;
   hostId: () => string | null;
   serverName: () => string;
   ownerMemberId: () => string | null;
@@ -361,6 +370,19 @@ export class PushWardService {
     );
     if (!notice) return;
 
+    const now = this.#now();
+    const rules = this.#options.ownerRules?.() ?? null;
+    if (rules) {
+      const target = notificationTargetForAgentEvent(event, notice.agentId);
+      if (!target || !notificationRulesAllow(rules, { ...target, channelId: notice.channelId ?? null }, "phone", now)) {
+        return;
+      }
+    }
+    const awayAfterMs = rules ? notificationRulesAwayAfterMs(rules) : (this.#options.awayAfterMs ?? 0);
+    if (awayAfterMs !== null && awayAfterMs > 0 && this.#options.atComputer?.(awayAfterMs, event)) {
+      return;
+    }
+
     const { level, urgent, bodyOverride } = classifyAgentEvent(event);
     const burstKey = `${event.type}\n${notice.channelId ?? notice.agentId}\n${notice.title}`;
     if (this.#options.ownerAway && !this.#options.ownerAway.allowPush(burstKey, urgent)) {
@@ -416,6 +438,27 @@ export class PushWardService {
     if (!viewer) return;
     const kind = webPushChannelKind(message, channel, viewer, (rootId) => workspace.follows(channel, viewer, rootId));
     if (!kind) return;
+
+    const rules = this.#options.ownerRules?.() ?? null;
+    if (
+      rules &&
+      !notificationRulesAllow(
+        rules,
+        {
+          kind: "channel",
+          agentId: message.author.kind === "member" ? null : message.author.id,
+          channelId: channel.id,
+        },
+        "phone",
+        now,
+      )
+    ) {
+      return;
+    }
+    const awayAfterMs = rules ? notificationRulesAwayAfterMs(rules) : (this.#options.awayAfterMs ?? 0);
+    if (awayAfterMs !== null && awayAfterMs > 0 && this.#options.atComputer?.(awayAfterMs, event)) {
+      return;
+    }
 
     const author = message.externalAuthor?.name ?? message.author.name;
     const direct = channelKind(channel) === "dm" || channel.name.length === 0;
@@ -1177,7 +1220,7 @@ function buildNeedsDoneContent(hostId: string, translate: AppTranslate, firedAt:
   };
 }
 
-function needsIcon(first: LiveActivityWaitingAgent | undefined): string {
+function needsIcon(first: LiveActivityWaitingAgent | undefined) {
   if (!first) return "bell.badge.fill";
   if (first.ownerOnly) return "exclamationmark.shield.fill";
   if (first.kind === "approval") return "checkmark.shield.fill";

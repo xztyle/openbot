@@ -45,6 +45,7 @@ export default function AgentInfoLayout() {
       <Stack.Screen name="permissions" options={{ title: t("mobile.agent.permissions.title") }} />
       <Stack.Screen name="advanced" options={{ title: t("mobile.agent.advanced.title") }} />
       <Stack.Screen name="history" options={{ title: t("efficiency.history.title") }} />
+      <Stack.Screen name="notifications" options={{ title: t("mobile.settings.notifications.title") }} />
       <Stack.Screen name="crop-photo" options={{ title: t("mobile.agent.route.cropPhoto") }} />
     </Stack>
   );

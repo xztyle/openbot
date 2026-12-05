@@ -1,8 +1,10 @@
-import type { AgentEvent, ServerSummary } from "@openbot/contracts/ipc";
-import { agentEventCanNotify, agentEventNeedsUser } from "@openbot/team-client/agent-notifications";
+import type { AgentEvent, NotificationRules, ServerSummary } from "@openbot/contracts/ipc";
+import { agentEventAgentId, agentEventCanNotify, agentEventNeedsUser } from "@openbot/team-client/agent-notifications";
+import { notificationKindForAgentEvent, notificationRulesAllow } from "@openbot/team-client/notification-rules";
 import { Effect } from "effect";
 import type { Notification } from "electron";
 import type { NotificationPreferenceStore } from "./notification-preference-store";
+import { notificationRulesAllowMutableKind } from "./notification-rule-filters";
 
 /**
  * Whether the desktop notifies about a server's event while its window does not have focus. The
@@ -18,6 +20,31 @@ export function desktopShowsAgentEvent(
   if (event.type === "usage-limit-reached") return true;
   if (!agentEventCanNotify(event)) return false;
   return server.notificationLevel === "all" || agentEventNeedsUser(event);
+}
+
+export interface DesktopRulesTarget {
+  now: number;
+  channelId?: string | null;
+  hiddenAgentIds?: ReadonlySet<string> | null;
+  sideThread?: boolean;
+}
+
+export function desktopRulesAgentEventLevel(
+  event: AgentEvent,
+  server: Pick<ServerSummary, "notificationsMuted"> | undefined,
+  enabled: boolean,
+  rules: NotificationRules,
+  { now, channelId = null, hiddenAgentIds = null, sideThread = false }: DesktopRulesTarget,
+): "all" | null {
+  if (!enabled || !server || server.notificationsMuted) return null;
+  if (event.type === "usage-limit-reached")
+    return notificationRulesAllowMutableKind(rules, null, "computer", now) ? "all" : null;
+  if (!agentEventCanNotify(event)) return null;
+  const kind = notificationKindForAgentEvent(event, { sideThread });
+  if (!kind) return null;
+  const agentId = agentEventAgentId(event);
+  const hidden = agentId !== null && hiddenAgentIds?.has(agentId) === true;
+  return notificationRulesAllow(rules, { kind, agentId, channelId }, "computer", now, hidden) ? "all" : null;
 }
 
 // Enough for every agent that can wait for the user at once, and small enough that notifications the

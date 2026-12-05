@@ -1,15 +1,20 @@
 import { type WorkspaceAgentNoise, workspaceAgentNoise } from "@openbot/contracts/ipc";
+import { findNotificationException } from "@openbot/team-client/notification-rules";
+import { router } from "expo-router";
 import { Typography } from "heroui-native";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { useUniwind } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { exceptionSummary } from "@/features/push-notifications/components/notification-rule-parts";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import { useNotificationRules } from "@/features/settings/model/notification-rules";
 import { useServerSidebar } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
+  useMobileWorkspace,
   useMobileWorkspaceActions,
   useMobileWorkspaceReader,
 } from "@/features/workspace/context/mobile-workspace-context";
@@ -65,12 +70,38 @@ export function AgentNoiseRow({ agent, available }: { agent: MobileAgent; availa
  * any member can change, and it applies to every member. A change saves at once, as on desktop.
  */
 export function AgentNotificationsRow({ agent, available }: { agent: MobileAgent; available: boolean }) {
-  const { t } = useText();
+  const text = useText();
+  const { t } = text;
+  const { canSetNotificationRules } = useMobileWorkspace();
   const { updateAgent } = useMobileWorkspaceActions();
   const { theme } = useUniwind();
+  const rules = useNotificationRules((state) => state.servers[agent.serverId]);
   // The requested value shows until the host answers, so the switch does not move back during the save.
   const [pending, setPending] = useState<boolean | null>(null);
   if (agent.notifications === undefined) return null;
+
+  if (canSetNotificationRules(agent.serverId)) {
+    const own = rules ? findNotificationException(rules, "agent", agent.id) : undefined;
+    const summary =
+      agent.notifications === false
+        ? t("mobile.settings.notifications.offForEveryone")
+        : own
+          ? (exceptionSummary(own, Date.now(), text) ?? t("mobile.settings.notificationRules.level.default"))
+          : undefined;
+    return (
+      <SettingsRow
+        supportingText={summary}
+        onPress={() =>
+          router.push({
+            pathname: "/agent-info/[agentId]/notifications",
+            params: { agentId: agent.id, serverId: agent.serverId },
+          })
+        }
+      >
+        <Typography.Paragraph>{t("mobile.agent.notifications.title")}</Typography.Paragraph>
+      </SettingsRow>
+    );
+  }
 
   async function save(notifications: boolean): Promise<void> {
     setPending(notifications);

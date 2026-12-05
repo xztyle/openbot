@@ -2,15 +2,23 @@ import type {
   AgentEvent,
   ChannelSummary,
   ClientAgentSummary,
+  NotificationRules,
   ServerNotificationLevel,
   WorkspaceNotifyLevel,
 } from "@openbot/contracts/ipc";
 import {
   type AgentNotificationChannel,
+  agentEventAgentId,
   agentEventRequestThread,
   inputEscalationDelegator,
+  notificationRequestKey,
 } from "@openbot/team-client/agent-notifications";
 import { channelReplyNotifications, recordSettledChannelReplies } from "@openbot/team-client/channel-notifications";
+import {
+  notificationAllowed,
+  notificationRulesAllow,
+  notificationTargetForAgentEvent,
+} from "@openbot/team-client/notification-rules";
 import type { TextValue } from "@openbot/ui/text";
 import { onCleanup, untrack } from "solid-js";
 import { startActionSounds } from "../../action-sounds";
@@ -30,9 +38,11 @@ import {
   withdrawWebAgentNotification,
 } from "./web-notifications";
 
+const RULES_CACHE_MS = 30_000;
+
 /**
  * The browser notifications and sounds of host events. As on desktop, mute and the notification level
- * decide what a host's event says; the sound follows them too.
+ * (or saved `notification-rules-v1` rules) decide what a host's event says; the sound follows them too.
  */
 export function createWebNotificationRouting(options: {
   workspace: Pick<WebWorkspace, "state" | "onHostEvent" | "onHostNotice">;
@@ -44,6 +54,10 @@ export function createWebNotificationRouting(options: {
   onOpenChannel: (hostId: string, channelId: string) => void;
   /** The channel of a thread on the open host, from its channel list, or null. */
   channelForThread: (hostId: string, threadId: string) => AgentNotificationChannel | null;
+  /** Reads the host's unified notification rules, or null when the host does not support them. */
+  readRules?: ((hostId: string) => Promise<NotificationRules | null>) | undefined;
+  /** Agents hidden by the user on the given host. */
+  hiddenAgentIds?: ((hostId: string) => ReadonlySet<string>) | undefined;
   /** True when the host sends push notifications to this browser for the host. The page then shows none of its own. */
   pushes?: (hostId: string) => boolean;
   /**
@@ -62,10 +76,55 @@ export function createWebNotificationRouting(options: {
   const quietConversation = (hostId: string, conversationId: string) =>
     options.conversationQuiet?.(hostId, conversationId) ?? false;
   const { workspace, notifications } = options;
-  function notify(hostId: string, event: AgentEvent, agents: ClientAgentSummary[]): void {
-    withdrawWebAgentNotification(hostId, event);
-    const { muted, level } = untrack(() => notifications.state(hostId));
-    if (muted || level === "nothing" || ownerQuiet(hostId)) return;
+
+  const waitingRequests = new Set<string>();
+  const savedRules = new Map<string, NotificationRules>();
+  const rulesApplied = new Map<string, number>();
+  const rulesReadAt = new Map<string, number>();
+
+  function applyRules(hostId: string, rules: NotificationRules | null): void {
+    rulesApplied.set(hostId, (rulesApplied.get(hostId) ?? 0) + 1);
+    if (rules?.saved) savedRules.set(hostId, rules);
+    else savedRules.delete(hostId);
+  }
+
+  async function rulesOf(hostId: string, fresh = false): Promise<NotificationRules | undefined> {
+    const read = options.readRules;
+    const readAt = rulesReadAt.get(hostId);
+    if (read && (fresh || readAt === undefined || Date.now() - readAt > RULES_CACHE_MS)) {
+      rulesReadAt.set(hostId, Date.now());
+      const before = rulesApplied.get(hostId) ?? 0;
+      try {
+        const rules = await read(hostId);
+        if ((rulesApplied.get(hostId) ?? 0) === before) applyRules(hostId, rules);
+      } catch {
+        rulesReadAt.delete(hostId);
+      }
+    }
+    return savedRules.get(hostId);
+  }
+
+  function refreshRules(hostId: string): void {
+    void rulesOf(hostId, true);
+  }
+
+  function rulesDecision(
+    hostId: string,
+    rules: NotificationRules | undefined,
+    event: AgentEvent,
+    agentId: string | null,
+    hidden: boolean,
+  ): boolean | null {
+    if (!rules) return null;
+    const target = notificationTargetForAgentEvent(event, agentId);
+    if (!target) return null;
+    const threadId = agentEventRequestThread(event);
+    const channelId = threadId === null ? null : (options.channelForThread(hostId, threadId)?.id ?? null);
+    return notificationRulesAllow(rules, { ...target, channelId }, "computer", Date.now(), hidden);
+  }
+
+  function show(hostId: string, event: AgentEvent, agents: ClientAgentSummary[], level: ServerNotificationLevel): void {
+    if (level === "nothing" || ownerQuiet(hostId)) return;
     // A reply in a conversation set to Just mentions, Nothing or mute is quiet, as in Slack. The channel of
     // the agent's thread is unknown for a reply, so the DM's level decides.
     if (event.type === "turn-completed" && quietConversation(hostId, `agent:${event.agentId}`)) return;
@@ -92,6 +151,44 @@ export function createWebNotificationRouting(options: {
         channelId ? options.onOpenChannel(hostId, channelId) : options.onOpen(hostId, agentId),
     });
   }
+
+  function notify(hostId: string, event: AgentEvent, agents: ClientAgentSummary[]): void {
+    withdrawWebAgentNotification(hostId, event);
+    const requestKey = notificationRequestKey(hostId, event);
+    if (event.type === "agent-input-resolved" || event.type === "browser-takeover-resolved") {
+      if (requestKey) waitingRequests.delete(requestKey);
+      return;
+    }
+    const { muted, level } = untrack(() => notifications.state(hostId));
+    if (muted || ownerQuiet(hostId)) return;
+    const agentId = agentEventAgentId(event);
+    if (agentId === null) {
+      const allowed = rulesDecision(hostId, savedRules.get(hostId), event, null, false);
+      if (allowed === null) show(hostId, event, agents, level);
+      else if (allowed) show(hostId, event, agents, "all");
+      return;
+    }
+    const readAt = rulesReadAt.get(hostId);
+    const needsRead = options.readRules !== undefined && (readAt === undefined || Date.now() - readAt > RULES_CACHE_MS);
+    if (!needsRead) {
+      const hidden = untrack(() => options.hiddenAgentIds?.(hostId))?.has(agentId) ?? false;
+      const allowed = rulesDecision(hostId, savedRules.get(hostId), event, agentId, hidden);
+      if (allowed === null) show(hostId, event, agents, level);
+      else if (allowed) show(hostId, event, agents, "all");
+      return;
+    }
+    if (requestKey) waitingRequests.add(requestKey);
+    void rulesOf(hostId).then((rules) => {
+      if (requestKey && !waitingRequests.delete(requestKey)) return;
+      const current = untrack(() => notifications.state(hostId));
+      if (current.muted || ownerQuiet(hostId)) return;
+      const hidden = untrack(() => options.hiddenAgentIds?.(hostId))?.has(agentId) ?? false;
+      const allowed = rulesDecision(hostId, rules, event, agentId, hidden);
+      if (allowed === null) show(hostId, event, agents, current.level);
+      else if (allowed) show(hostId, event, agents, "all");
+    });
+  }
+
   /** The last settled agent reply signature seen per channel on each host, so silent task cycles do not re-notify. */
   const channelReplySignatures = new Map<string, Map<string, string>>();
   /**
@@ -118,15 +215,25 @@ export function createWebNotificationRouting(options: {
     const { muted, level } = untrack(() => notifications.state(hostId));
     // The host's push message tells a channel reply with the same levels, as it tells an agent event.
     if (muted || options.pushes?.(hostId) || ownerQuiet(hostId)) return;
+    const rules = savedRules.get(hostId);
     const replies = channelReplyNotifications(previous, next, {
       agents: untrack(() => workspace.state.agents),
       translate: options.t,
-      level,
+      level: rules ? "all" : level,
       conversationLevel,
       // As for an agent reply, the web client shows no preview.
       redact: null,
       notified: beforeSeen,
-    });
+    }).filter(
+      (reply) =>
+        !rules ||
+        notificationAllowed(
+          rules,
+          { kind: "channel", agentId: reply.agentId, channelId: reply.channelId },
+          "computer",
+          Date.now(),
+        ),
+    );
     showWebChannelNotifications({ hostId, replies, onOpen: (channelId) => options.onOpenChannel(hostId, channelId) });
   }
   function notifyPermissionDenied(): void {
@@ -161,9 +268,13 @@ export function createWebNotificationRouting(options: {
     const hostId = workspace.state.host?.hostId;
     if (!hostId) return false;
     const { muted, level } = untrack(() => notifications.state(hostId));
+    const rules = savedRules.get(hostId);
+    const allowed = rules
+      ? notificationAllowed(rules, { kind: "reply", agentId, channelId: null }, "computer", Date.now())
+      : level !== "nothing";
     return (
       !muted &&
-      level !== "nothing" &&
+      allowed &&
       !ownerQuiet(hostId) &&
       untrack(() => workspace.state.agents).some((agent) => agent.id === agentId && agent.notifications)
     );
@@ -177,5 +288,5 @@ export function createWebNotificationRouting(options: {
       if (hostId && claimWebNotificationSound(hostId, event)) playAgentEventSound(event);
     }),
   );
-  return { setMuted, setNotificationLevel, notifyChannelReplies };
+  return { setMuted, setNotificationLevel, notifyChannelReplies, applyRules, refreshRules };
 }

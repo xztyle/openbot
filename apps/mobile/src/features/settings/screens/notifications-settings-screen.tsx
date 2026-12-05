@@ -1,23 +1,30 @@
+import { router, useLocalSearchParams } from "expo-router";
 import { Typography } from "heroui-native";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Linking } from "react-native";
 import { useUniwind } from "uniwind";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
-import { ServerNotificationSettings } from "@/features/push-notifications/components/server-notification-settings";
+import { NotificationExceptionEditor } from "@/features/push-notifications/components/notification-exception-editor";
+import { NotificationRulesSettings } from "@/features/push-notifications/components/notification-rules-settings";
+import {
+  ServerNotificationSettings,
+  ServerOwnerAwaySection,
+} from "@/features/push-notifications/components/server-notification-settings";
 import {
   isPushwardDeliveryActive,
   useServerNotificationModes,
 } from "@/features/push-notifications/model/notification-modes-store";
-import { pushNotificationsNative } from "@/features/push-notifications/push-notifications-native";
+import { TrailingValue } from "@/features/servers/components/trailing-value";
 import {
   SettingsContent,
   SettingsNote,
   SettingsRow,
   SettingsSection,
 } from "@/features/settings/components/settings-content";
-import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
+import { SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { saveLiveActivitiesPreference, useLiveActivitiesPreference } from "@/features/settings/model/live-activities";
+import { notificationSoundKey } from "@/features/settings/model/notification-sounds";
 import {
   savePushNotificationPreference,
   usePushNotificationPreference,
@@ -27,16 +34,11 @@ import { haptics } from "@/shared/lib/haptics";
 import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 
-/**
- * The screen goes from the ways the phone tells the user, to the one sound that they play, to the
- * choices for each server, which the desktop app has in its server settings. On iOS, notifications
- * and Live Activities tell the user, and the sound is there while either is on. Android has
- * notifications only, which reach the phone through Google.
- */
 export function NotificationsSettingsScreen() {
   const { t } = useText();
   const { theme } = useUniwind();
-  const { activeServer, servers } = useMobileWorkspace();
+  const { serverId, agentId } = useLocalSearchParams<{ serverId?: string; agentId?: string }>();
+  const { activeServer, servers, canSetNotificationRules } = useMobileWorkspace();
   const activeModes = useServerNotificationModes(activeServer.id);
   const activeUsesPushward = isPushwardDeliveryActive(activeModes);
   const preference = usePushNotificationPreference();
@@ -47,6 +49,14 @@ export function NotificationsSettingsScreen() {
   const busy = !preference.ready || preference.saving;
   const denied = preference.enabled && preference.permission === "denied";
   const soundAvailable = !busy && (preference.enabled || (!isAndroid && liveActivities.enabled));
+  const ruleServers = useMemo(
+    () => servers.filter((server) => canSetNotificationRules(server.id)),
+    [servers, canSetNotificationRules],
+  );
+  const legacyServers = useMemo(
+    () => servers.filter((server) => !canSetNotificationRules(server.id)),
+    [servers, canSetNotificationRules],
+  );
 
   function save(change: Parameters<typeof savePushNotificationPreference>[0]) {
     setError(null);
@@ -70,18 +80,38 @@ export function NotificationsSettingsScreen() {
     void saveLiveActivitiesPreference(enabled).catch(() => setLiveActivitiesError(t("mobile.settings.saveFailed")));
   }
 
+  if (serverId && agentId && canSetNotificationRules(serverId))
+    return <NotificationExceptionEditor serverId={serverId} scope="agent" id={agentId} />;
+
   return (
     <SettingsContent>
       {activeUsesPushward ? <SettingsNote>{t("mobile.settings.notifications.pushwardActive")}</SettingsNote> : null}
+      {ruleServers.length > 0 ? (
+        <>
+          <NotificationRulesSettings servers={ruleServers} />
+          {ruleServers.map((server) => (
+            <ServerOwnerAwaySection
+              key={`${server.id}:away`}
+              server={server}
+              title={ruleServers.length > 1 ? server.name : undefined}
+            />
+          ))}
+          {legacyServers.map((server) => (
+            <ServerNotificationSettings key={server.id} server={server} title={server.name} showAgentNoise />
+          ))}
+        </>
+      ) : (
+        servers.map((server) => (
+          <ServerNotificationSettings key={server.id} server={server} title={server.name} showAgentNoise />
+        ))
+      )}
       <SettingsSection
-        title={t("mobile.settings.notifications.title")}
+        title={t("mobile.settings.notifications.thisPhone")}
         footer={
           error ??
           (denied
             ? t(isAndroid ? "mobile.settings.notifications.deniedAndroid" : "mobile.settings.notifications.denied")
-            : isAndroid
-              ? `${t("mobile.settings.notifications.footerAndroid")}\n\n${t("mobile.settings.notifications.previewFooterAndroid")}`
-              : `${t("mobile.settings.notifications.footer")}\n\n${t("mobile.settings.notifications.previewFooter")}`)
+            : undefined)
         }
       >
         <SettingsRow>
@@ -113,6 +143,21 @@ export function NotificationsSettingsScreen() {
             onValueChange={(preview) => save({ preview })}
           />
         </SettingsRow>
+        <SettingsRow
+          disabled={!soundAvailable}
+          onPress={() => router.push("/settings/notification-sound")}
+          trailing={
+            <TrailingValue
+              value={
+                preference.playSound
+                  ? t(notificationSoundKey(preference.sound))
+                  : t("mobile.settings.notifications.soundOff")
+              }
+            />
+          }
+        >
+          <Typography.Paragraph>{t("mobile.settings.notifications.sound")}</Typography.Paragraph>
+        </SettingsRow>
       </SettingsSection>
       {isAndroid ? null : (
         <SettingsSection
@@ -142,59 +187,6 @@ export function NotificationsSettingsScreen() {
           ) : null}
         </SettingsSection>
       )}
-      <SettingsSection
-        title={t("mobile.settings.notifications.sound")}
-        footer={t(
-          isAndroid ? "mobile.settings.notifications.soundFooterAndroid" : "mobile.settings.notifications.soundFooter",
-        )}
-      >
-        {/* The hosts get the sound with the notification choices, also with notifications off. */}
-        <SettingsRow>
-          <SettingsSwitch
-            value={preference.playSound}
-            disabled={!soundAvailable}
-            label={t("mobile.settings.notifications.playSound")}
-            dark={dark}
-            onValueChange={(playSound) => save({ playSound })}
-          />
-        </SettingsRow>
-        <SettingsRow
-          trailing={
-            <SettingsPicker
-              value={preference.sound}
-              options={[
-                { value: "openbot", label: t("mobile.settings.notifications.sound.openbot") },
-                { value: "warm", label: t("mobile.settings.notifications.sound.warm") },
-                { value: "mech", label: t("mobile.settings.notifications.sound.mech") },
-                { value: "bubble", label: t("mobile.settings.notifications.sound.bubble") },
-                { value: "press", label: t("mobile.settings.notifications.sound.press") },
-                {
-                  value: "default",
-                  label: t(
-                    isAndroid
-                      ? "mobile.settings.notifications.sound.defaultAndroid"
-                      : "mobile.settings.notifications.sound.default",
-                  ),
-                },
-              ]}
-              enabled={soundAvailable && preference.playSound}
-              dark={dark}
-              label={t("mobile.settings.notifications.sound")}
-              onChange={(sound) => {
-                void haptics.selection();
-                save({ sound });
-                // Without notification permission the phone plays nothing, as it would for a notification.
-                void pushNotificationsNative?.previewSound(sound).catch(() => undefined);
-              }}
-            />
-          }
-        >
-          <Typography.Paragraph>{t("mobile.settings.notifications.sound")}</Typography.Paragraph>
-        </SettingsRow>
-      </SettingsSection>
-      {servers.map((server) => (
-        <ServerNotificationSettings key={server.id} server={server} title={server.name} showAgentNoise />
-      ))}
     </SettingsContent>
   );
 }

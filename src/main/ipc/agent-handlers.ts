@@ -42,6 +42,8 @@ import {
   hostAnalyticsQuery,
   isAgentModelOption,
   isWorkspaceChannelCommand,
+  LOCAL_SERVER_ID,
+  type NotificationScope,
   parseAgentAnalyticsInput,
   parseAskSideQuestion,
   parseChannelCommand,
@@ -50,11 +52,14 @@ import {
   parseGenerateAgentProfile,
   parseHostAnalyticsInput,
   parseLocalBrowserSecretResponse,
+  parseRemoveNotificationExceptionInput,
   parseResetAgentSessionSetting,
   parseSaveAgentProfile,
   parseSecretVaultCall,
   parseSetAgentHiddenInput,
   parseSetAgentSessionSetting,
+  parseSetNotificationDefaultsInput,
+  parseSetNotificationExceptionInput,
   parseWorkspaceActivityInput,
   parseWorkspaceAgentExchangeInput,
   parseWorkspaceAgentPairsInput,
@@ -268,6 +273,17 @@ export function agentIpcHandlers({
     if (!service.insight) throw new Error(sourceText("error.team.workspaceUnsupported"));
     return service.insight;
   };
+  const requireLocalNotificationTarget = (scope: NotificationScope, id: string): void => {
+    if (scope === "agent" && !service.listAgents().some((agent) => agent.id === id))
+      throw new Error(sourceText("error.team.agentNotFound"));
+    if (
+      scope === "channel" &&
+      !service.channels.store
+        .list(host.channelActor().id, true, host.channelViewer())
+        .some((channel) => channel.id === id)
+    )
+      throw new Error(sourceText("error.backend.channelNotFound"));
+  };
   return {
     agent: {
       ...workspaceStateHandlers({ service, host, remoteServers }),
@@ -391,6 +407,25 @@ export function agentIpcHandlers({
             }),
           );
         },
+      }),
+      getNotificationRules: scopedQueryHandler({
+        local: () => runCauseEffect(remoteServers.notificationRules(LOCAL_SERVER_ID)),
+        remote: (serverId) => runCauseEffect(remoteServers.notificationRules(serverId)),
+      }),
+      setNotificationDefaults: scopedHandler(parseSetNotificationDefaultsInput, {
+        local: (input) => runCauseEffect(remoteServers.setNotificationDefaults(LOCAL_SERVER_ID, input)),
+        remote: (input, serverId) => runCauseEffect(remoteServers.setNotificationDefaults(serverId, input)),
+      }),
+      setNotificationException: scopedHandler(parseSetNotificationExceptionInput, {
+        local: (input) => {
+          requireLocalNotificationTarget(input.exception.scope, input.exception.id);
+          return runCauseEffect(remoteServers.setNotificationException(LOCAL_SERVER_ID, input));
+        },
+        remote: (input, serverId) => runCauseEffect(remoteServers.setNotificationException(serverId, input)),
+      }),
+      removeNotificationException: scopedHandler(parseRemoveNotificationExceptionInput, {
+        local: (input) => runCauseEffect(remoteServers.removeNotificationException(LOCAL_SERVER_ID, input)),
+        remote: (input, serverId) => runCauseEffect(remoteServers.removeNotificationException(serverId, input)),
       }),
       listAgents: scopedQueryHandler({
         local: () => service.listAgents(),

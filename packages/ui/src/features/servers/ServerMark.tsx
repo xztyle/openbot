@@ -35,7 +35,7 @@ export function serverStatusLabels(
 }
 
 /** The logo of a server, or a gradient made from its id when it has no logo or the logo fails. */
-export function ServerMark(props: { server: ServerSummary }) {
+export function ServerMark(props: { server: Pick<ServerSummary, "id" | "logoUrl"> }) {
   const [failed, setFailed] = createSignal(false);
   createEffect(
     () => props.server.logoUrl,

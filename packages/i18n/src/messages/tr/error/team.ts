@@ -81,6 +81,8 @@ export const messages = {
   "error.team.instanceTransferUnsupported": "Bu bağlantı ajan aktarımını desteklemiyor.",
   "error.team.liveActivityUnsupported": "Bu ana makine bir telefonun Canlı Etkinliğini güncelleyemez.",
   "error.team.pushNotificationsUnsupported": "Bu ana makine bir telefona bildirim gönderemez.",
+  "error.team.notificationRulesUnsupported":
+    "Bu sunucu bildirim kurallarınızı saklayamıyor. Sunucuyu çalıştıran bilgisayarda Atelier'yi güncelleyin.",
   "error.team.agentUpdateTargetRequired": "Güncellenecek bir ajan gereklidir.",
   "error.team.queueEditUnsupported": "Bu istemci kuyruk düzenlemeyi desteklemiyor.",
   "error.team.skillsUnsupported": "Beceriler bu bağlantı tarafından desteklenmiyor.",

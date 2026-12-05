@@ -49,6 +49,7 @@ import { BROWSER_USER_CONTROL_CAPABILITY } from "@openbot/contracts/team-protoco
 import { CLASSIC_CAPABILITIES, hasWideCapabilityLists } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import { CLAUDE_API_KEY_CAPABILITY } from "@openbot/contracts/team-protocol/claude-api-key-v1";
 import { CLAUDE_CONTEXT_CAPABILITY } from "@openbot/contracts/team-protocol/claude-context-v1";
+import { COMPUTER_ACTIVITY_CAPABILITY } from "@openbot/contracts/team-protocol/computer-activity-v1";
 import {
   AGENT_ADMIN_CAPABILITY,
   AGENT_HOST_SETTINGS_CAPABILITY,
@@ -127,6 +128,7 @@ import {
   INPUT_ESCALATIONS_EVENT,
   visibleInputEscalations,
 } from "@openbot/contracts/team-protocol/input-escalations-v1";
+import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import { type OptionalTeamEvent, optionalTeamEvent } from "@openbot/contracts/team-protocol/optional-events";
 import { PROVIDER_ACCOUNT_POOL_CAPABILITY } from "@openbot/contracts/team-protocol/provider-account-pool-v1";
 import { PROVIDER_ENVIRONMENT_CAPABILITY } from "@openbot/contracts/team-protocol/provider-environment-v1";
@@ -226,6 +228,7 @@ import { hiddenTabTest, routeBrowser, visibleControlState } from "./team-api/rou
 import { routeBrowserProfiles } from "./team-api/route-browser-profiles";
 import { routeChannels } from "./team-api/route-channels";
 import { routeClaudeContext } from "./team-api/route-claude-context";
+import { routeComputerActivity } from "./team-api/route-computer-activity";
 import { routeConnectorAccess } from "./team-api/route-connector-access";
 import { routeConnectors } from "./team-api/route-connectors";
 import { routeContextReset } from "./team-api/route-context-reset";
@@ -256,6 +259,11 @@ import { routeMcpSignIn } from "./team-api/route-mcp-sign-in";
 import { routeMcpSignInApp } from "./team-api/route-mcp-sign-in-app";
 import { routeMediaAllowance } from "./team-api/route-media-allowance";
 import { routeNotificationModes } from "./team-api/route-notification-modes";
+import {
+  routeNotificationRules,
+  visibleNotificationRules,
+  visiblePeerChannelsForMember,
+} from "./team-api/route-notification-rules";
 import { routeOnePasswordConnector } from "./team-api/route-onepassword-connector";
 import { routeOwnerAway } from "./team-api/route-owner-away";
 import { routePortfolio } from "./team-api/route-portfolio";
@@ -407,6 +415,7 @@ export class TeamApiServer {
   #agentListener: ((event: AgentEvent) => void) | null = null;
   #sidebarLayoutListener: ((layout: SidebarLayoutSnapshot) => void) | null = null;
   #stopAgentAccessListener: (() => void) | null = null;
+  #stopNotificationRulesListener: (() => void) | null = null;
   #localTypingAgentId: string | null = null;
   readonly #reportedUnrepresentableAgents = new Set<string>();
   /** Per protocol view, whether the codec can describe an agent, by the agent's exact content. */
@@ -505,6 +514,8 @@ export class TeamApiServer {
     this.#options.sidebarLayout.on("changed", this.#sidebarLayoutListener);
     // A change from Settings on this computer and one from a joined admin both arrive here.
     this.#stopAgentAccessListener = this.#options.agentAccess?.subscribe(() => this.agentAccessChanged()) ?? null;
+    this.#stopNotificationRulesListener =
+      this.#options.notificationRules?.subscribe((memberId) => this.#sendNotificationRules(memberId)) ?? null;
     this.#heartbeat = setInterval(() => {
       for (const [client, connection] of this.#eventClients) {
         if (!this.#options.store.authenticate(connection.token)) {
@@ -526,6 +537,8 @@ export class TeamApiServer {
     this.#sidebarLayoutListener = null;
     this.#stopAgentAccessListener?.();
     this.#stopAgentAccessListener = null;
+    this.#stopNotificationRulesListener?.();
+    this.#stopNotificationRulesListener = null;
     yield* Scope.close(this.#legacyConversationScope, Exit.void);
     this.#legacyConversationScope = Scope.makeUnsafe();
     for (const [client, connection] of this.#eventClients) {
@@ -1108,12 +1121,22 @@ export class TeamApiServer {
         return;
       if ((await routeWebPush(context, this.#options.webPush)) === "handled") return;
       if ((await routeNotificationModes(context, this.#options.notificationModes)) === "handled") return;
+      if (
+        (await routeNotificationRules(context, {
+          rules: this.#options.notificationRules,
+          agents: this.#options.agents,
+          channels: this.#options.channels,
+          hiddenAgentIds: hidden,
+        })) === "handled"
+      )
+        return;
       if ((await routeOwnerAway(context, this.#options.ownerAway)) === "handled") return;
       if ((await routeConnectorAccess(context, this.#options.connectorAccess)) === "handled") return;
       if ((await routeAgentMailboxes(context, this.#options.agentMailboxes)) === "handled") return;
       if ((await routeHostBackups(context, this.#options.hostBackups)) === "handled") return;
       if ((await routeHostCloudBackups(context, this.#options.cloudBackups)) === "handled") return;
       if ((await routePushNotifications(context, this.#options.pushNotifications)) === "handled") return;
+      if ((await routeComputerActivity(context, this.#options.pushNotifications)) === "handled") return;
       if (
         (await routeFocusUse(context, this.#options.focusUse ? (id) => this.#recordFocusUse(id) : undefined)) ===
         "handled"
@@ -2077,6 +2100,28 @@ export class TeamApiServer {
     }
   }
 
+  #sendNotificationRules(memberId: string): void {
+    const rules = this.#options.notificationRules;
+    if (!rules) return;
+    for (const [client, connection] of this.#eventClients) {
+      if (
+        connection.memberId !== memberId ||
+        !connection.capabilities.has(NOTIFICATION_RULES_CAPABILITY) ||
+        client.readyState !== webSockets.WebSocket.OPEN
+      )
+        continue;
+      const member = this.#connectionMember(connection);
+      const hidden = this.hiddenAgentIds(eventProtocol(connection.capabilities), connection.capabilities, member);
+      const channels = this.#options.channels;
+      const visible = visibleNotificationRules(rules.rules(memberId), hidden, () =>
+        channels
+          ? new Set(visiblePeerChannelsForMember(channels, member, hidden).map((channel) => channel.id))
+          : new Set<string>(),
+      );
+      client.send(JSON.stringify({ type: "notification-rules-changed", rules: visible }));
+    }
+  }
+
   #publishDirectMessage(message: DirectMessage): void {
     const memberIds: [string, string] = [message.senderMemberId, message.recipientMemberId];
     const event: DirectMessageRealtimeEvent = {
@@ -2489,9 +2534,11 @@ export class TeamApiServer {
         if (
           capability === PUSH_NOTIFICATIONS_CAPABILITY ||
           capability === ANDROID_PUSH_NOTIFICATIONS_CAPABILITY ||
-          capability === PUSH_SILENT_CLEAR_CAPABILITY
+          capability === PUSH_SILENT_CLEAR_CAPABILITY ||
+          capability === COMPUTER_ACTIVITY_CAPABILITY
         )
           return this.#options.pushNotifications !== undefined;
+        if (capability === NOTIFICATION_RULES_CAPABILITY) return this.#options.notificationRules !== undefined;
         if (capability === FOCUS_USE_CAPABILITY) return this.#options.focusUse === true;
         // One string covers the fork's features. A host that has any of them advertises it, and a
         // client that uses a feature the host lacks gets that route's own refusal.

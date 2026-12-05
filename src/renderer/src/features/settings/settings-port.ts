@@ -29,7 +29,17 @@ export interface SettingsPort {
   setExternalLinkPreference: OpenBotDesktopApi["setExternalLinkPreference"];
   setRemoteNetworkRoute: OpenBotDesktopApi["setRemoteNetworkRoute"];
   setRemoteSessionReusePreference: OpenBotDesktopApi["setRemoteSessionReusePreference"];
-  agent: Pick<OpenBotDesktopApi["agent"], "listAgents" | "updateAgent">;
+  agent: Pick<
+    OpenBotDesktopApi["agent"],
+    | "listAgents"
+    | "listChannels"
+    | "updateAgent"
+    | "getNotificationRules"
+    | "setNotificationDefaults"
+    | "setNotificationException"
+    | "removeNotificationException"
+    | "onScopedEvent"
+  >;
   dynamicIsland: Pick<
     OpenBotDesktopApi["dynamicIsland"],
     "getBuiltInDisplayGeometry" | "getPreference" | "setPreference"

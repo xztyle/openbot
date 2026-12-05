@@ -80,6 +80,8 @@ export const messages = {
   "error.team.instanceTransferUnsupported": "이 연결에서는 에이전트 이전을 지원하지 않아요.",
   "error.team.liveActivityUnsupported": "이 호스트는 휴대폰의 Live Activity를 업데이트할 수 없어요.",
   "error.team.pushNotificationsUnsupported": "이 호스트는 휴대폰으로 알림을 보낼 수 없어요.",
+  "error.team.notificationRulesUnsupported":
+    "이 서버는 알림 규칙을 저장할 수 없어요. 서버를 실행하는 컴퓨터에서 Atelier를 업데이트하세요.",
   "error.team.agentUpdateTargetRequired": "업데이트할 에이전트를 지정해 주세요.",
   "error.team.queueEditUnsupported": "이 클라이언트는 대기열 편집을 지원하지 않아요.",
   "error.team.skillsUnsupported": "이 연결에서는 스킬을 지원하지 않아요.",

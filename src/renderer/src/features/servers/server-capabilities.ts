@@ -87,7 +87,9 @@ export function serverSupportsCapability(
       capability === "side-question-v1" ||
       capability === "provider-account-pool-v1" ||
       capability === "provider-environment-v1" ||
-      capability === "provider-accounts-events-v1") &&
+      capability === "provider-accounts-events-v1" ||
+      capability === "notification-rules-v1" ||
+      capability === "computer-activity-v1") &&
     server?.kind === "remote"
   ) {
     return server.compatibility?.capabilities.includes(capability) === true;

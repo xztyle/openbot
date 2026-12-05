@@ -57,9 +57,11 @@ import type {
   McpTestResult,
   MessagingOverview,
   MessagingPlatform,
+  NotificationRules,
   OnePasswordConnectorStatus,
   QueuedMessageReceipt,
   QueueSnapshot,
+  RemoveNotificationExceptionInput,
   ResetAgentSessionSettingInput,
   RespondToApprovalInput,
   RespondToBrowserSecretInput,
@@ -75,6 +77,8 @@ import type {
   SetAgentProviderAccountInput,
   SetAgentSessionSettingInput,
   SetEnabledSkillInput,
+  SetNotificationDefaultsInput,
+  SetNotificationExceptionInput,
   SetRoutineResultDestinationInput,
   SharedTable,
   SidebarLayoutAction,
@@ -310,6 +314,14 @@ export interface MobileWorkspaceContextValue {
    * `push-notifications-android-v1` for an Android phone.
    */
   canSendNotifications: (serverId: string) => boolean;
+  canSetNotificationRules: (serverId: string) => boolean;
+  loadNotificationRules: (serverId: string) => Promise<NotificationRules>;
+  setNotificationDefaults: (input: SetNotificationDefaultsInput, serverId: string) => Promise<NotificationRules>;
+  setNotificationException: (input: SetNotificationExceptionInput, serverId: string) => Promise<NotificationRules>;
+  removeNotificationException: (
+    input: RemoveNotificationExceptionInput,
+    serverId: string,
+  ) => Promise<NotificationRules>;
   /** An absent field stays unchanged; a `null` logo removes it. */
   updateServerIdentity: (
     serverId: string,
@@ -706,7 +718,8 @@ export type MobileWorkspaceCapabilityCheck =
   | "canInstallAgentTemplate"
   | "canSearchFiles"
   | "canUseTasks"
-  | "canReadServerStorage";
+  | "canReadServerStorage"
+  | "canSetNotificationRules";
 
 type MobileWorkspaceStateKey =
   | MobileWorkspaceCapabilityCheck

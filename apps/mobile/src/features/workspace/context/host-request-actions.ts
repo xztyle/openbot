@@ -72,6 +72,7 @@ import {
   type PushWardTestResult,
   type UpdateNotificationModesInput,
 } from "@openbot/contracts/team-protocol/notification-modes-v1";
+import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
 import {
   decodeOwnerAwayState,
@@ -136,6 +137,8 @@ import {
   previewAgentTemplate,
   publishAgentTemplate,
   readAgentSessionSettings,
+  readNotificationRules,
+  removeNotificationException as removeHostNotificationException,
   removeMcpServer,
   resetAgentSessionSetting,
   rotateEventRoutineSecret,
@@ -147,6 +150,8 @@ import {
   setAgentSkillEnabled,
   setHostAgentAccess,
   setHostAgentMemoryLimit,
+  setNotificationDefaults as setHostNotificationDefaults,
+  setNotificationException as setHostNotificationException,
   setHostTimezone,
   setHostUpdateSettings,
   setMcpServerEnabled,
@@ -315,6 +320,10 @@ type HostRequestActions = Pick<
   | "setMessageReaction"
   | "downloadAttachment"
   | "loadOwnerAway"
+  | "loadNotificationRules"
+  | "setNotificationDefaults"
+  | "setNotificationException"
+  | "removeNotificationException"
 >;
 
 /** A host that serves `agent-hidden-v1` owns the hidden agents of its members. */
@@ -442,6 +451,8 @@ export function createHostRequestActions({
   /** The MCP servers are an optional admin route set. */
   const mcpAdmin = (serverId: string) =>
     capabilityApi(serverId, MCP_SERVERS_CAPABILITY, "mobile.server.mcp.unsupported");
+  const notificationRulesApi = (serverId: string) =>
+    capabilityApi(serverId, NOTIFICATION_RULES_CAPABILITY, "mobile.settings.notificationRules.unsupported");
   function memoryRequest(serverId: string): AgentMemoriesRequest<TeamRequestError> {
     return (method, path, decode, body) =>
       Effect.tryPromise({
@@ -457,6 +468,7 @@ export function createHostRequestActions({
     canSearchFiles: (serverId) => has(serverId, CONVERSATION_FILE_SEARCH_CAPABILITY),
     canUseTasks: (serverId) => has(serverId, AGENT_TASKS_CAPABILITY),
     canReadServerStorage: (serverId) => has(serverId, STORAGE_CAPABILITY),
+    canSetNotificationRules: (serverId) => has(serverId, NOTIFICATION_RULES_CAPABILITY),
     canStartNewChat: (serverId) => has(serverId, CONTEXT_RESET_CAPABILITY),
     canChooseNewAgentModel: (serverId) => has(serverId, TEAM_AGENT_CREATE_MODEL_CAPABILITY),
     canInstallAgentTemplate: (serverId) => has(serverId, AGENT_INSTALL_CAPABILITY),
@@ -481,6 +493,13 @@ export function createHostRequestActions({
       runTeamRequest(setHostAgentMemoryLimit(memoryLimitAdmin(serverId), limit)),
     loadServerRoles: async (serverId) => runTeamRequest(getHostAgentAccess(rolesAdmin(serverId))),
     setServerRoles: async (change, serverId) => runTeamRequest(setHostAgentAccess(rolesAdmin(serverId), change)),
+    loadNotificationRules: async (serverId) => runTeamRequest(readNotificationRules(notificationRulesApi(serverId))),
+    setNotificationDefaults: async (input, serverId) =>
+      runTeamRequest(setHostNotificationDefaults(notificationRulesApi(serverId), input)),
+    setNotificationException: async (input, serverId) =>
+      runTeamRequest(setHostNotificationException(notificationRulesApi(serverId), input)),
+    removeNotificationException: async (input, serverId) =>
+      runTeamRequest(removeHostNotificationException(notificationRulesApi(serverId), input)),
     githubConnector: async (route, serverId) =>
       runTeamRequest(githubConnectorRequest(connectorsAdmin(serverId), route)),
     loadGitHubRepositories: async (serverId) => runTeamRequest(githubConnectorRepositories(connectorsAdmin(serverId))),

@@ -57,6 +57,8 @@ import { BrowserViewGateway } from "./browser-view-gateway";
 import type { VerifiedRemoteSessionTicket } from "./central-auth-manager";
 import type { GoogleSignInWindows } from "./google-sign-in-windows";
 import { type LiveActivityPushOptions, LiveActivityPushService, LiveActivitySendFailure } from "./live-activity-push";
+import { notificationRulesQuietAgents } from "./notification-rule-filters";
+import { type NotificationRulesStore, OWNER_NOTIFICATION_KEY } from "./notification-rules-store";
 import type { PushNotificationStore } from "./push-notification-store";
 import {
   type NotificationRelayRequest,
@@ -68,6 +70,7 @@ import type { RemoteDesktopRuntimePaths } from "./remote-desktop-runtime-artifac
 import { appendRemoteDiagnosticLog } from "./remote-diagnostics";
 import { RemoteScreenGateway, type RemoteScreenGatewayCreateRuntime } from "./remote-screen-gateway";
 import { RemoteWorkflowError, remoteDecode } from "./remote-service-effects";
+import type { TeamApiNotificationRules } from "./team-api/dependencies";
 import { emailLocalPart, teamPersonName } from "./team-api/person-name";
 import { TeamApiServer } from "./team-api-server";
 import { TeamDirectHost, type TeamDirectHostListen } from "./team-direct-host";
@@ -119,6 +122,8 @@ interface HostServiceOptions {
   webPush?: ForwardedApiOptions["webPush"];
   /** Per-surface mobile/web notification delivery modes (`notification-modes-v1`). */
   notificationModes?: ForwardedApiOptions["notificationModes"];
+  /** Per-member unified notification rules (`notification-rules-v1`). */
+  notificationRules?: NotificationRulesStore;
   ownerAway?: ForwardedApiOptions["ownerAway"];
   connectorAccess?: ForwardedApiOptions["connectorAccess"];
   agentMailboxes?: ForwardedApiOptions["agentMailboxes"];
@@ -221,8 +226,10 @@ interface HostServiceOptions {
   workspace?: WebPushWorkspace;
   /** Quiet hours and focus mode of the owner for native phone pushes. */
   away?: WebPushAway;
+  /** Default idle window (ms) before phone notifications send while desktop is active. Defaults to `0` (off). */
+  awayAfterMs?: number;
   /** Whether the owner uses the desktop app on this computer now and sees the event there, so the owner's phone stays quiet. */
-  hostComputerInUse?: (event: AgentEvent) => boolean;
+  hostComputerInUse?: (event: AgentEvent | null, awayAfterMs: number) => boolean;
   /** Suppresses native APNs/FCM mobile pushes when PushWard handles mobile push notifications. */
   suppressNativeMobilePush?: () => boolean;
   /** Suppresses native APNs Live Activity relay pushes when PushWard handles Live Activities. */
@@ -436,6 +443,12 @@ export class HostService extends EventEmitter<HostEvents> {
           ...(options.suppressNativeLiveActivities === undefined
             ? {}
             : { suppressNativeLiveActivities: options.suppressNativeLiveActivities }),
+          quietAgentIds: (memberId) => {
+            const rules = options.notificationRules?.savedRules(this.#notificationKey(memberId));
+            if (!rules) return new Set();
+            const agentIds = options.agents.listAgents().map((agent) => agent.id);
+            return notificationRulesQuietAgents(rules, agentIds, "phone", Date.now());
+          },
           logger,
         })
       : undefined;
@@ -467,9 +480,12 @@ export class HostService extends EventEmitter<HostEvents> {
               return member !== null && !member.disabled;
             },
             lastUseElsewhere: (memberId, sessionId) => this.#api.lastMemberUseElsewhere(memberId, sessionId),
+            ...(options.awayAfterMs === undefined ? {} : { awayAfterMs: options.awayAfterMs }),
             // The desktop app of this computer runs as the owner.
-            atHostComputer: (memberId, event) =>
-              memberId === options.store.getOwnerMemberId() && (options.hostComputerInUse?.(event) ?? false),
+            atHostComputer: (memberId, event, awayAfterMs) =>
+              memberId === options.store.getOwnerMemberId() &&
+              (options.hostComputerInUse?.(event, awayAfterMs) ?? false),
+            memberRules: (memberId) => options.notificationRules?.savedRules(this.#notificationKey(memberId)) ?? null,
             liveActivityShows: (sessionId, alert, startedAt) =>
               this.#liveActivityPush?.showsEvent(sessionId, alert, startedAt) ?? false,
             channelForThread: (threadId) => this.channelForThread(threadId),
@@ -506,6 +522,9 @@ export class HostService extends EventEmitter<HostEvents> {
       ...(options.guardrails === undefined ? {} : { guardrails: options.guardrails }),
       ...(options.webPush === undefined ? {} : { webPush: options.webPush }),
       ...(options.notificationModes === undefined ? {} : { notificationModes: options.notificationModes }),
+      ...(options.notificationRules === undefined
+        ? {}
+        : { notificationRules: this.#notificationRules(options.notificationRules) }),
       ...(options.ownerAway === undefined ? {} : { ownerAway: options.ownerAway }),
       ...(options.connectorAccess === undefined ? {} : { connectorAccess: options.connectorAccess }),
       ...(options.agentMailboxes === undefined ? {} : { agentMailboxes: options.agentMailboxes }),
@@ -648,6 +667,13 @@ export class HostService extends EventEmitter<HostEvents> {
   /** Sends an away summary or an urgent alert to the owner's registered phones. */
   notifyOwner(notice: WebPushOwnerNotice): void {
     this.#pushNotifications?.notifyOwner(notice);
+  }
+
+  /** Last remote desktop activity timestamp reported for the host owner, or `null`. */
+  lastOwnerComputerInput(): number | null {
+    const ownerId = this.#options.store.getOwnerMemberId();
+    if (!ownerId) return null;
+    return this.#pushNotifications?.lastComputerInput(ownerId) ?? null;
   }
 
   /** Sends a waiting Motion ticket to registered phones of owners and admins. */
@@ -1461,10 +1487,12 @@ export class HostService extends EventEmitter<HostEvents> {
         }
         yield* this.#revokeMemberSessions(memberId);
         yield* this.#forgetMemberRoles(hostId, memberId);
+        yield* this.#forgetMemberNotificationRules(memberId);
         return;
       }
       yield* this.#options.store.removeMember(memberId);
       if (hostId) yield* this.#forgetMemberRoles(hostId, memberId);
+      yield* this.#forgetMemberNotificationRules(memberId);
       yield* this.#remoteScreen.revokeMember(memberId);
       this.#options.browser.releaseUserControlHeldBy({ kind: "member", memberId });
       this.#api.refreshPresence();
@@ -1475,6 +1503,36 @@ export class HostService extends EventEmitter<HostEvents> {
   /** Gives a duplicated agent the levels of its source agent. */
   copyAgentAccess(sourceAgentId: string, agentId: string): Effect.Effect<void> {
     return this.#api.copyAgentAccess(sourceAgentId, agentId);
+  }
+
+  #notificationKey(memberId: string): string {
+    return memberId === this.#options.store.getOwnerMemberId() ? OWNER_NOTIFICATION_KEY : memberId;
+  }
+
+  #notificationRules(store: NotificationRulesStore): TeamApiNotificationRules {
+    return {
+      rules: (memberId) => store.rules(this.#notificationKey(memberId)),
+      setDefaults: (memberId, defaults) => store.setDefaults(this.#notificationKey(memberId), defaults),
+      setException: (memberId, exception) => store.setException(this.#notificationKey(memberId), exception),
+      removeException: (memberId, input) => store.removeException(this.#notificationKey(memberId), input),
+      subscribe: (listener) =>
+        store.subscribe((key) => {
+          const memberId = key === OWNER_NOTIFICATION_KEY ? this.#options.store.getOwnerMemberId() : key;
+          if (memberId) listener(memberId);
+        }),
+    };
+  }
+
+  #forgetMemberNotificationRules(memberId: string): Effect.Effect<void> {
+    const store = this.#options.notificationRules;
+    if (!store || memberId === this.#options.store.getOwnerMemberId()) return Effect.void;
+    return store
+      .removeMember(memberId)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => logger.warn("The removed member's notification rules did not save.", toLogValue(error))),
+        ),
+      );
   }
 
   /** A removed member keeps no roles. The member is gone either way, so a failed write only logs. */

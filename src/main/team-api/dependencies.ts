@@ -52,9 +52,13 @@ import type {
   Channel,
   DirectMessageRealtimeEvent,
   DirectTypingRealtimeEvent,
+  NotificationDefaults,
+  NotificationException,
   NotificationModesSettings,
+  NotificationRules,
   PushWardTestResult,
   RemoteControlAccess,
+  RemoveNotificationExceptionInput,
   RoutineResultConnectionOption,
   RoutineResultDestination,
   RoutineResultRoutineInput,
@@ -93,6 +97,7 @@ import type { McpToolRuntimePreparation } from "../ipc/mcp-server-handlers";
 import type { LiveActivityPushService } from "../live-activity-push";
 import type { McpHostSignIns } from "../mcp-host-sign-ins";
 import type { OnePasswordConnectorService } from "../onepassword-connector-service";
+import type { PreferenceFileFailure } from "../preference-file";
 import type { ProviderAccountsHost } from "../provider-accounts-host";
 import type { ProviderHostSignIns } from "../provider-host-sign-ins";
 import type { PushNotificationService } from "../push-notifications";
@@ -578,6 +583,24 @@ export interface TeamApiNotificationModes {
   testPushward(): Effect.Effect<PushWardTestResult>;
 }
 
+/** `notification-rules-v1`: unified per-member notification rules (kinds, exceptions, devices, mute, handoff). */
+export interface TeamApiNotificationRules {
+  rules(memberId: string): NotificationRules;
+  setDefaults(
+    memberId: string,
+    defaults: NotificationDefaults,
+  ): Effect.Effect<NotificationRules, PreferenceFileFailure>;
+  setException(
+    memberId: string,
+    exception: NotificationException,
+  ): Effect.Effect<NotificationRules, PreferenceFileFailure>;
+  removeException(
+    memberId: string,
+    input: RemoveNotificationExceptionInput,
+  ): Effect.Effect<NotificationRules, PreferenceFileFailure>;
+  subscribe(listener: (memberId: string) => void): () => void;
+}
+
 export interface TeamApiOptions {
   /** `events-v1`: admin-only event source and routine management. */
   events?: HostEventsApi | undefined;
@@ -617,6 +640,8 @@ export interface TeamApiOptions {
   webPush?: Pick<WebPushService, "publicKey" | "register" | "remove"> | undefined;
   /** `notification-modes-v1` (`fork-host-v1`): per-surface mobile/web notification delivery modes. */
   notificationModes?: TeamApiNotificationModes | undefined;
+  /** `notification-rules-v1`: per-member notification rules. */
+  notificationRules?: TeamApiNotificationRules | undefined;
   /** `file-tickets-v1`: signed links that a browser downloads from the host's own download address. */
   downloadTickets?: Pick<DownloadTickets, "mint"> | undefined;
   /** `attachment-previews-v1`: small copies of image attachments for a client that shows them inline. */

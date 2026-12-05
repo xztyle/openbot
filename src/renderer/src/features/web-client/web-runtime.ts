@@ -15,6 +15,7 @@ import type {
   BrowserPreview,
   BrowserTab,
   CancelQueuedMessageInput,
+  ChannelSummary,
   ClientAgentModelOption,
   ClientAgentSummary,
   ConversationPage,
@@ -26,8 +27,10 @@ import type {
   FileReferenceTarget,
   HiddenAgentsSnapshot,
   InvitePreview,
+  NotificationRules,
   OpenFileReferenceInput,
   QueueSnapshot,
+  RemoveNotificationExceptionInput,
   ReorderQueueInput,
   RespondToApprovalInput,
   RespondToBrowserSecretInput,
@@ -37,6 +40,8 @@ import type {
   RoutineRun,
   SetAgentHiddenInput,
   SetMessageReactionInput,
+  SetNotificationDefaultsInput,
+  SetNotificationExceptionInput,
   SidebarLayoutAction,
   SidebarLayoutSnapshot,
   SteerQueuedMessageInput,
@@ -112,6 +117,7 @@ import {
   type FileTicketSource,
 } from "@openbot/contracts/team-protocol/file-tickets-v1";
 import { FOCUS_USE_ROUTES } from "@openbot/contracts/team-protocol/focus-use-v1";
+import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import { ROUTINE_FLOWS_CAPABILITY } from "@openbot/contracts/team-protocol/routine-flows-v1";
 import { type TeamProtocolSupportV1, teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
@@ -151,7 +157,15 @@ import {
   remoteRequestFailure,
   remoteWorkspaceReadTimeout,
 } from "@openbot/team-client/remote-recovery";
-import { listHiddenAgents, setAgentHidden, setAgentProviderAccount } from "@openbot/team-client/team-admin-requests";
+import {
+  listHiddenAgents,
+  readNotificationRules,
+  removeNotificationException,
+  setAgentHidden,
+  setAgentProviderAccount,
+  setNotificationDefaults,
+  setNotificationException,
+} from "@openbot/team-client/team-admin-requests";
 import {
   cancelQueuedMessage,
   deleteAgent,
@@ -180,6 +194,7 @@ import {
   createWebHostConnections,
   type WebHostConnections,
   type WebHostNotice,
+  type WebHostNotificationRules,
   WebHostRequestError,
 } from "./web-host-connections";
 import { acquireWebHostLock, openWebHostChannel, type WebHostState, webTabInstanceId } from "./web-host-lock";
@@ -346,6 +361,11 @@ export interface WebWorkspaceRuntime {
   listHiddenAgents?: () => Promise<HiddenAgentsSnapshot>;
   /** Hides or restores an agent, and returns the host's hidden list. Needs `agent-hidden-v1`. */
   setAgentHidden?: (input: SetAgentHiddenInput) => Promise<HiddenAgentsSnapshot>;
+  notificationRules?: (hostId: string) => Promise<NotificationRules | null>;
+  notificationRulesSettings?: (hostId: string) => Promise<WebHostNotificationRules>;
+  setNotificationDefaults?: (hostId: string, input: SetNotificationDefaultsInput) => Promise<NotificationRules>;
+  setNotificationException?: (hostId: string, input: SetNotificationExceptionInput) => Promise<NotificationRules>;
+  removeNotificationException?: (hostId: string, input: RemoveNotificationExceptionInput) => Promise<NotificationRules>;
   react(input: SetMessageReactionInput): Promise<void>;
   /** The agent with its new face, when the host answers with it. */
   setAvatar(agentId: string, image: AvatarImageInput | null): Promise<ClientAgentSummary | null>;
@@ -855,6 +875,10 @@ export function createWebWorkspaceRuntime(
     },
   };
   const channels = teamChannelsApi(teamApi, { supportsWorkspace: () => capabilities.includes(WORKSPACE_CAPABILITY) });
+  function requireNotificationRules(): void {
+    if (!capabilities.includes(NOTIFICATION_RULES_CAPABILITY))
+      throw new Error(currentText().t("error.team.notificationRulesUnsupported"));
+  }
   /** The routine flow routes, sent only to a host that negotiated them. */
   async function routineFlowsRequest<T>(
     method: string,
@@ -1422,6 +1446,51 @@ export function createWebWorkspaceRuntime(
     listHiddenAgents: () => runTeamEffect(listHiddenAgents(teamApi).pipe(Effect.mapError((error) => error.cause))),
     setAgentHidden: (input) =>
       runTeamEffect(setAgentHidden(teamApi, input).pipe(Effect.mapError((error) => error.cause))),
+    async notificationRules(hostId) {
+      if (hostId !== openedHostId) {
+        if (!hosts) throw new Error(currentText().t("webClient.error.hostChanged"));
+        return hosts.notificationRules(hostId);
+      }
+      if (!capabilities.includes(NOTIFICATION_RULES_CAPABILITY)) return null;
+      return runTeamEffect(readNotificationRules(teamApi).pipe(Effect.mapError((error) => error.cause)));
+    },
+    async notificationRulesSettings(hostId) {
+      if (hostId !== openedHostId) {
+        if (!hosts) throw new Error(currentText().t("webClient.error.hostChanged"));
+        return hosts.notificationRulesSettings(hostId);
+      }
+      if (!capabilities.includes(NOTIFICATION_RULES_CAPABILITY)) return { agents: [], channels: [], rules: null };
+      const [rules, agents, list] = await Promise.all([
+        runTeamEffect(readNotificationRules(teamApi).pipe(Effect.mapError((error) => error.cause))),
+        request("GET", TEAM_API_ROUTES.agents.all).then(guardedListDecoder(isClientAgentSummary, "teammates")),
+        channels.listChannels().catch((): ChannelSummary[] => []),
+      ]);
+      return { agents, channels: list, rules };
+    },
+    async setNotificationDefaults(hostId, input) {
+      if (hostId !== openedHostId) {
+        if (!hosts) throw new Error(currentText().t("webClient.error.hostChanged"));
+        return hosts.setNotificationDefaults(hostId, input);
+      }
+      requireNotificationRules();
+      return runTeamEffect(setNotificationDefaults(teamApi, input).pipe(Effect.mapError((error) => error.cause)));
+    },
+    async setNotificationException(hostId, input) {
+      if (hostId !== openedHostId) {
+        if (!hosts) throw new Error(currentText().t("webClient.error.hostChanged"));
+        return hosts.setNotificationException(hostId, input);
+      }
+      requireNotificationRules();
+      return runTeamEffect(setNotificationException(teamApi, input).pipe(Effect.mapError((error) => error.cause)));
+    },
+    async removeNotificationException(hostId, input) {
+      if (hostId !== openedHostId) {
+        if (!hosts) throw new Error(currentText().t("webClient.error.hostChanged"));
+        return hosts.removeNotificationException(hostId, input);
+      }
+      requireNotificationRules();
+      return runTeamEffect(removeNotificationException(teamApi, input).pipe(Effect.mapError((error) => error.cause)));
+    },
     async models() {
       return guardedListDecoder(
         isClientAgentModelOption,

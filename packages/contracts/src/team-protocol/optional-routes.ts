@@ -27,6 +27,7 @@ import { BROWSER_PROFILES_CODECS } from "./browser-profiles-v1";
 import { BROWSER_SIGN_IN_CODECS } from "./browser-sign-in-v1";
 import { BROWSER_USER_CONTROL_CODECS } from "./browser-user-control-v1";
 import { CLAUDE_CONTEXT_CODECS } from "./claude-context-v1";
+import { COMPUTER_ACTIVITY_CODECS } from "./computer-activity-v1";
 import { CONNECTOR_ACCESS_CODECS } from "./connector-access-v1";
 import { CONNECTORS_CODECS } from "./connectors-v1";
 import { CONTEXT_RESET_CODECS } from "./context-reset-v1";
@@ -59,6 +60,7 @@ import { MCP_SIGN_IN_APP_CODECS } from "./mcp-sign-in-app-v1";
 import { MCP_SIGN_IN_CODECS } from "./mcp-sign-in-v1";
 import { MEDIA_ALLOWANCE_CODECS } from "./media-allowance-v1";
 import { NOTIFICATION_MODES_CODECS } from "./notification-modes-v1";
+import { NOTIFICATION_RULES_CODECS } from "./notification-rules-v1";
 import { ONEPASSWORD_CONNECTOR_CODECS } from "./onepassword-connector-v1";
 import { OWNER_AWAY_CODECS } from "./owner-away-v1";
 import { PORTFOLIO_CODECS } from "./portfolio-v1";
@@ -206,6 +208,8 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...UNTRUSTED_AGENTS_CODECS,
   ...MEDIA_ALLOWANCE_CODECS,
   ...NOTIFICATION_MODES_CODECS,
+  ...NOTIFICATION_RULES_CODECS,
+  ...COMPUTER_ACTIVITY_CODECS,
 ]);
 
 export function optionalRouteCodec(path: string): OptionalRouteCodec | undefined {

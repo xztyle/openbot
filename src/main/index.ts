@@ -118,6 +118,7 @@ import {
 } from "./main-window";
 import { ensureMacApplicationPresence, secondLaunchResponse } from "./main-window-state";
 import { MessageLinkRelay, openHttpLink } from "./message-link-relay";
+import { OWNER_NOTIFICATION_KEY } from "./notification-rules-store";
 import { startMainLog } from "./provider-log";
 import { watchRemoteHostDirectory } from "./remote-server-host-directory";
 import { createRendererForwarders } from "./renderer-forwarders";
@@ -393,6 +394,7 @@ const {
   getFormat: () => createFormat(services?.language.locale ?? "en"),
   desktopNotificationsEnabled: () => services?.notificationPreference.get().desktopNotifications ?? true,
   notificationPreviewEnabled: () => services?.notificationPreference.get().messagePreview ?? true,
+  ownNotificationRules: () => services?.notificationRules.savedRules(OWNER_NOTIFICATION_KEY) ?? null,
 });
 
 // Resolved once, safely: every `app.setPath("userData", ...)` above has already run.

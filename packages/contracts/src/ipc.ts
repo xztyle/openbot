@@ -66,6 +66,7 @@ export * from "./ipc-instance-transfer";
 export * from "./ipc-marketplace-agents";
 export * from "./ipc-mcp-servers";
 export * from "./ipc-messaging";
+export * from "./ipc-notification-rules";
 export * from "./ipc-notifications";
 export * from "./ipc-onepassword-connector";
 export * from "./ipc-prompt-cache";

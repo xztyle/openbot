@@ -78,6 +78,7 @@ export const messages = {
   "error.team.instanceTransferUnsupported": "当前连接不支持迁移助手。",
   "error.team.liveActivityUnsupported": "这台主机无法更新手机的实时活动。",
   "error.team.pushNotificationsUnsupported": "这台主机无法向手机发送通知。",
+  "error.team.notificationRulesUnsupported": "此服务器无法保存你的通知规则。请在运行它的电脑上更新 Atelier。",
   "error.team.agentUpdateTargetRequired": "需要指定要更新的助手。",
   "error.team.queueEditUnsupported": "当前客户端不支持编辑队列。",
   "error.team.skillsUnsupported": "当前连接不支持技能。",

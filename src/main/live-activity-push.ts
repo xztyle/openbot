@@ -63,6 +63,8 @@ export interface LiveActivityPushOptions {
   faceAppearance?: () => { family: string; skin: string };
   /** When true (e.g., PushWard handles Live Activities), skip Native APNs Live Activity relay pushes. */
   suppressNativeLiveActivities?: () => boolean;
+  /** Agents whose unified notification rules suppress every phone notification kind for `memberId`. */
+  quietAgentIds?(memberId: string): ReadonlySet<string>;
   logger?: { warn(message: string, ...values: unknown[]): void };
 }
 
@@ -303,7 +305,8 @@ export class LiveActivityPushService {
 
   #view(registration: Registration) {
     const { value, viewer, coordinator } = registration;
-    const hidden = viewer.hiddenAgentIds();
+    const quiet = this.#options.quietAgentIds?.(viewer.memberId);
+    const hidden = quiet?.size ? new Set([...viewer.hiddenAgentIds(), ...quiet]) : viewer.hiddenAgentIds();
     const snapshot = visibleSnapshot(this.#options.agents.getRuntimeSnapshot(), hidden);
     coordinator.applyEvent({ serverId: value.serverId, event: { type: "runtime-snapshot", snapshot } }, value.serverId);
     const reads = this.#options.agents.listConversationReads(viewer.memberId, viewer.readOptions);

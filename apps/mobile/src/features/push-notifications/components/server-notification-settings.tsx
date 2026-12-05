@@ -40,7 +40,7 @@ import { showsOnline } from "@/features/workspace/model/server-status";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
-import { useText } from "@/shared/lib/text";
+import { currentText, type MobileText, useText } from "@/shared/lib/text";
 
 const AGENT_NOISE_PREVIEW_LIMIT = 8;
 
@@ -61,6 +61,118 @@ const MUTE_KEYS = [
 
 type MuteChoice = "current" | "off" | "forever" | `${number}`;
 
+function muteEnd(until: number, format: MobileText["format"]): string {
+  const end = new Date(until);
+  return format.date(end, {
+    ...(end.toDateString() === new Date().toDateString() ? {} : { weekday: "short" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export function ServerMuteRow({
+  serverId,
+  enabled,
+  label,
+  onError,
+}: {
+  serverId: string;
+  enabled: boolean;
+  label?: string;
+  onError: (message: string | null) => void;
+}) {
+  const { t, format } = useText();
+  const { theme } = useUniwind();
+  const preference = usePushNotificationPreference();
+  const until = mutedUntil(serverNotificationSetting(preference, serverId), Date.now());
+  const mute: MuteChoice = until === null ? "off" : until === Number.POSITIVE_INFINITY ? "forever" : "current";
+
+  function save(choice: MuteChoice) {
+    if (choice === "current") return;
+    onError(null);
+    void haptics.selection();
+    void saveServerNotificationSetting(serverId, {
+      mute: choice === "off" ? null : { until: choice === "forever" ? null : Date.now() + Number(choice) },
+    }).catch(() => {
+      onError(currentText().t("mobile.settings.saveFailed"));
+      void haptics.notification("error");
+    });
+  }
+
+  return (
+    <SettingsRow
+      trailing={
+        <SettingsPicker<MuteChoice>
+          value={mute}
+          options={[
+            // A timed mute shows its end, as no choice below names it.
+            ...(until !== null && until !== Number.POSITIVE_INFINITY
+              ? [
+                  {
+                    value: "current" as const,
+                    label: t("mobile.settings.notifications.mute.until", { time: muteEnd(until, format) }),
+                  },
+                ]
+              : []),
+            { value: "off", label: t("mobile.settings.notifications.mute.off") },
+            ...SERVER_MUTE_DURATIONS_MS.flatMap((duration, index) => {
+              const key = MUTE_KEYS[index];
+              return key ? [{ value: `${duration}` as const, label: t(key) }] : [];
+            }),
+            { value: "forever", label: t("mobile.settings.notifications.mute.untilTurnedOn") },
+          ]}
+          enabled={enabled}
+          dark={isDarkTheme(theme)}
+          label={t("mobile.settings.notifications.mute")}
+          onChange={save}
+        />
+      }
+    >
+      <Typography.Paragraph>{label ?? t("mobile.settings.notifications.mute")}</Typography.Paragraph>
+    </SettingsRow>
+  );
+}
+
+/**
+ * Quiet Hours & Focus navigation section for fork-host admins on servers using notification rules.
+ */
+export function ServerOwnerAwaySection({
+  server,
+  title,
+}: {
+  server: Pick<MobileServer, "id" | "state" | "role">;
+  title?: string;
+}) {
+  const { t } = useText();
+  const forkHost = useIsForkHost(server.id);
+  const isAdmin = canAdministerServer(server.role);
+  const online = showsOnline(server);
+  const ownerAway = useOwnerAway(server.id, { poll: false });
+  const attemptedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!forkHost || !isAdmin || !online || ownerAway.state || ownerAway.unsupported) return;
+    if (attemptedRef.current === server.id) return;
+    attemptedRef.current = server.id;
+    void ownerAway.refresh().catch(() => undefined);
+  }, [forkHost, isAdmin, online, ownerAway, server.id]);
+
+  if (!forkHost || !isAdmin || !ownerAway.supported) return null;
+  return (
+    <SettingsSection title={title}>
+      <SettingsRow
+        supportingText={t("workspace.away.settingsDescription")}
+        onPress={() => {
+          void haptics.impact("soft");
+          router.push({ pathname: "/owner-away-settings", params: { serverId: server.id } });
+        }}
+      >
+        <Typography.Paragraph>{t("workspace.away.settingsTitle")}</Typography.Paragraph>
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
+
 /**
  * What one server may notify about on this phone, and a mute, as the desktop server settings have.
  * On iOS the same choices decide whether the Live Activity shows this server and when it plays the
@@ -79,7 +191,7 @@ export function ServerNotificationSettings({
   /** When true, shows the Notification modes navigation row for fork-host admins. */
   showNotificationModes?: boolean;
 }) {
-  const { t, format } = useText();
+  const { t } = useText();
   const { theme } = useUniwind();
   const { agents, canSendNotifications, sidebarStore } = useMobileWorkspace();
   const actions = useMobileWorkspaceActions();
@@ -146,10 +258,8 @@ export function ServerNotificationSettings({
       : serverAgents.slice(0, AGENT_NOISE_PREVIEW_LIMIT);
 
   const setting = serverNotificationSetting(preference, server.id);
-  const until = mutedUntil(setting, Date.now());
   // Android has no Live Activity.
   const enabled = preference.ready && !preference.saving && (preference.enabled || (isIOS && liveActivities.enabled));
-  const mute: MuteChoice = until === null ? "off" : until === Number.POSITIVE_INFINITY ? "forever" : "current";
 
   function save(change: Partial<ServerNotificationSetting>) {
     setError(null);
@@ -205,49 +315,7 @@ export function ServerNotificationSettings({
         >
           <Typography.Paragraph>{t("mobile.settings.notifications.notifyAbout")}</Typography.Paragraph>
         </SettingsRow>
-        <SettingsRow
-          trailing={
-            <SettingsPicker<MuteChoice>
-              value={mute}
-              options={[
-                // A timed mute shows its end, as no choice below names it.
-                ...(until !== null && until !== Number.POSITIVE_INFINITY
-                  ? [
-                      {
-                        value: "current" as const,
-                        label: t("mobile.settings.notifications.mute.until", {
-                          time: format.date(new Date(until), {
-                            ...(new Date(until).toDateString() === new Date().toDateString()
-                              ? {}
-                              : { weekday: "short" }),
-                            hour: "numeric",
-                            minute: "2-digit",
-                          }),
-                        }),
-                      },
-                    ]
-                  : []),
-                { value: "off", label: t("mobile.settings.notifications.mute.off") },
-                ...SERVER_MUTE_DURATIONS_MS.flatMap((duration, index) => {
-                  const key = MUTE_KEYS[index];
-                  return key ? [{ value: `${duration}` as const, label: t(key) }] : [];
-                }),
-                { value: "forever", label: t("mobile.settings.notifications.mute.untilTurnedOn") },
-              ]}
-              enabled={enabled}
-              dark={dark}
-              label={t("mobile.settings.notifications.mute")}
-              onChange={(choice) => {
-                if (choice === "current") return;
-                save({
-                  mute: choice === "off" ? null : { until: choice === "forever" ? null : Date.now() + Number(choice) },
-                });
-              }}
-            />
-          }
-        >
-          <Typography.Paragraph>{t("mobile.settings.notifications.mute")}</Typography.Paragraph>
-        </SettingsRow>
+        <ServerMuteRow serverId={server.id} enabled={enabled} onError={setError} />
         {forkHost && isAdmin && ownerAway.supported ? (
           <SettingsRow
             supportingText={t("workspace.away.settingsDescription")}

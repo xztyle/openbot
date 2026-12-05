@@ -58,7 +58,6 @@ import { LocalSkillLibrary } from "./local-skill-library";
 import { localSkillTools } from "./local-skill-tools";
 import { MAC_PERMISSION_URLS } from "./mac-permission-urls";
 import { PushNotificationStore } from "./push-notification-store";
-import { DESKTOP_USE_MS } from "./push-notifications";
 import { PushWardClient } from "./pushward-client";
 import { PushWardService } from "./pushward-service";
 import { RemoteMcpSignIn } from "./remote-mcp-sign-in";
@@ -92,6 +91,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { selfHostedApiOrigin } from "@openbot/contracts/invite-links";
 import type {
+  AgentEvent,
   AgentStatus,
   AppVariant,
   BrowserDisplayState,
@@ -118,6 +118,7 @@ import { isString } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, toLogValue } from "@openbot/logging";
 import { REMOTE_ACCOUNT_CHECK_INTERVAL_MS } from "@openbot/team-client";
+import { agentEventRequestThread } from "@openbot/team-client/agent-notifications";
 import {
   app,
   BrowserWindow,
@@ -198,6 +199,7 @@ import { CentralAuthManager, readCentralAuthApiUrl, readMobileConnectApiUrl } fr
 import { ChatVisualPreviewer } from "./chat-visual-preview";
 import { ClaudeContextPreferenceStore } from "./claude-context-preference-store";
 import { CloudBackups } from "./cloud-backups";
+import { createComputerIdle } from "./computer-idle";
 import { ComputerUseHighlightController } from "./computer-use-highlight-window";
 import { applicationBundlePath, applicationIconName } from "./computer-use-permission-app";
 import { ComputerUsePermissionHelpWindowController } from "./computer-use-permission-help-window";
@@ -216,7 +218,7 @@ import { CUSTOM_AGENTS_FILE, CustomAgentStore } from "./custom-agent-store";
 import { type CustomProviderChanges, createCustomProviderChanges } from "./custom-provider-changes";
 import { CustomProviderStore } from "./custom-provider-store";
 import { MCP_OAUTH_REDIRECT_URL } from "./deep-link-router";
-import { desktopShowsAgentEvent } from "./desktop-notifications";
+import { desktopRulesAgentEventLevel, desktopShowsAgentEvent } from "./desktop-notifications";
 import {
   applyDevelopmentRemoteAccount,
   type DevelopmentRemoteRole,
@@ -294,6 +296,8 @@ import { createHumanBackfill } from "./motion-events/motion-human-backfill";
 import { motionPageOfUrl } from "./motion-events/motion-human-text";
 import { NotificationModesStore } from "./notification-modes-store";
 import { NotificationPreferenceStore } from "./notification-preference-store";
+import { LONGEST_AWAY_MS } from "./notification-rule-filters";
+import { NotificationRulesStore, OWNER_NOTIFICATION_KEY } from "./notification-rules-store";
 import { OnePasswordConnectorService } from "./onepassword-connector-service";
 import { OnePasswordConnectorStore } from "./onepassword-connector-store";
 import { wireOwnerAway } from "./owner-away-wiring";
@@ -426,6 +430,7 @@ const INTERFACE_SIZE_PREFERENCE_FILE = "openbot-interface-size-preference-v1.jso
 const UPDATE_PREFERENCE_FILE = "openbot-update-preference-v1.json";
 const NOTIFICATION_PREFERENCE_FILE = "openbot-notification-preference-v1.json";
 const NOTIFICATION_MODES_FILE = "openbot-notification-modes-v1.json";
+const NOTIFICATION_RULES_FILE = "openbot-notification-rules-v1.json";
 const PUSH_NOTIFICATION_FILE = "openbot-push-notifications-v1.json";
 const BUSY_MESSAGE_MODE_PREFERENCE_FILE = "openbot-busy-message-mode-v1.json";
 const PROVIDER_CLI_APP_VERSION_FILE = "openbot-provider-cli-app-version-v1.json";
@@ -674,6 +679,7 @@ export interface ApplicationServices {
   interfaceSize: InterfaceSizeService;
   notificationPreference: NotificationPreferenceStore;
   notificationModes: NotificationModesStore;
+  notificationRules: NotificationRulesStore;
   pushward: PushWardService;
   busyMessageMode: BusyMessageModePreferenceStore;
   agentDefaults: AgentDefaultsPreferenceStore;
@@ -1303,6 +1309,7 @@ export async function createApplicationServices({
   const notificationPreference = new NotificationPreferenceStore(
     join(app.getPath("userData"), NOTIFICATION_PREFERENCE_FILE),
   );
+  const notificationRules = new NotificationRulesStore(join(app.getPath("userData"), NOTIFICATION_RULES_FILE));
   const busyMessageMode = new BusyMessageModePreferenceStore(
     join(app.getPath("userData"), BUSY_MESSAGE_MODE_PREFERENCE_FILE),
   );
@@ -1362,6 +1369,7 @@ export async function createApplicationServices({
       runCauseEffect(appearance.load()),
       runCauseEffect(interfaceSize.load()),
       runCauseEffect(notificationPreference.load()),
+      runCauseEffect(notificationRules.load()),
       runCauseEffect(busyMessageMode.load()),
       runCauseEffect(agentMemoryLimit.load()),
       runCauseEffect(agentCreationLimit.load()),
@@ -2734,6 +2742,40 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.webPush, "the web push service", () => webPush.dispose());
   const notificationModes = new NotificationModesStore(join(app.getPath("userData"), NOTIFICATION_MODES_FILE));
   notificationModes.load();
+  const awaySeconds = app.isPackaged ? Number.NaN : Number(process.env.OPENBOT_DEV_AWAY_SECONDS);
+  const awayAfterMs = Number.isInteger(awaySeconds) && awaySeconds > 0 ? awaySeconds * 1_000 : 0;
+  const computerIdle = createComputerIdle(
+    (contents) =>
+      windows.getMainWindow()?.webContents === contents ||
+      windows.getChatWindows().some((secondary) => secondary.webContents === contents),
+  );
+  // The owner is at this computer only with recent input, also when the window was left in focus.
+  // Then the focused window shows the event, or the desktop notifies. When mute or the level of
+  // this server keeps the desktop quiet about the event, the phone tells the owner.
+  const hostComputerInUse = (event: AgentEvent | null, away: number): boolean => {
+    if (away <= 0) return false;
+    const window = windows.getMainWindow();
+    if (!window || window.isDestroyed()) return false;
+    if (powerMonitor.getSystemIdleState(Math.ceil(away / 1_000)) !== "active") return false;
+    if (computerIdle.seconds() * 1_000 >= away) return false;
+    if (window.isFocused() || windows.getChatWindows().some((secondary) => secondary.isFocused())) return true;
+    // Without a notification service, as on Linux without a daemon, the desktop shows nothing.
+    if (!event || !Notification.isSupported()) return false;
+    // Read when an event arrives, after the manager below exists.
+    const local = remoteServers.list().find((server) => server.id === LOCAL_SERVER_ID);
+    const rules = notificationRules.savedRules(OWNER_NOTIFICATION_KEY);
+    if (rules) {
+      const threadId = agentEventRequestThread(event);
+      return (
+        desktopRulesAgentEventLevel(event, local, notificationPreference.get().desktopNotifications, rules, {
+          now: Date.now(),
+          channelId: threadId === null ? null : (pushHost?.channelForThread(threadId)?.id ?? null),
+          hiddenAgentIds: new Set(service.listHiddenAgents().agents.map((agent) => agent.agentId)),
+        }) !== null
+      );
+    }
+    return desktopShowsAgentEvent(event, local, notificationPreference.get().desktopNotifications);
+  };
   const pushward = new PushWardService({
     store: notificationModes,
     client: new PushWardClient(),
@@ -2751,6 +2793,13 @@ export async function createApplicationServices({
     subscribeSidebar: (listener) => workspaceSidebar.onChanged(() => listener()),
     workspace: pushWorkspace,
     ownerAway,
+    ownerRules: () => notificationRules.savedRules(OWNER_NOTIFICATION_KEY),
+    awayAfterMs,
+    atComputer: (away, event = null) => {
+      if (hostComputerInUse(event, away)) return true;
+      const lastRemote = pushHost?.lastOwnerComputerInput() ?? null;
+      return lastRemote !== null && Date.now() - lastRemote < away;
+    },
     hostId: () => teamStore.getIdentity()?.serverId ?? null,
     serverName: () => teamStore.getIdentity()?.serverName ?? "Atelier",
     ownerMemberId: () => teamStore.getOwnerMemberId() ?? pushHost?.channelActor().id ?? null,
@@ -3017,6 +3066,7 @@ export async function createApplicationServices({
       update: (input) => notificationModes.update(input),
       testPushward: () => pushward.testConnection(),
     },
+    notificationRules,
     // The owner's quiet hours, focus and "When you're back" list (`owner-away-v1`, `fork-host-v1`).
     ownerAway,
     // The owner's MCP tokens and the webhook inbox senders (`connector-access-v1`, `fork-host-v1`).
@@ -3155,20 +3205,8 @@ export async function createApplicationServices({
         preferredSpaceId: workspaceSidebar.get(viewer.memberId)?.space ?? null,
         hiddenAgentIds: viewer.hiddenAgentIds(),
       }),
-    // The owner is at this computer only with recent input, also when the window was left in focus.
-    // Then the focused window shows the event, or the desktop notifies. When mute or the level of
-    // this server keeps the desktop quiet about the event, the phone tells the owner.
-    hostComputerInUse: (event) => {
-      const window = windows.getMainWindow();
-      if (!window || window.isDestroyed()) return false;
-      if (powerMonitor.getSystemIdleState(DESKTOP_USE_MS / 1_000) !== "active") return false;
-      if (window.isFocused()) return true;
-      // Without a notification service, as on Linux without a daemon, the desktop shows nothing.
-      if (!Notification.isSupported()) return false;
-      // Read when an event arrives, after the manager below exists.
-      const local = remoteServers.list().find((server) => server.id === LOCAL_SERVER_ID);
-      return desktopShowsAgentEvent(event, local, notificationPreference.get().desktopNotifications);
-    },
+    awayAfterMs,
+    hostComputerInUse,
     verifyRemoteSessionTicket: (ticket) => centralAuth.verifyRemoteSessionTicket(ticket).pipe(toRemoteWorkflowError),
     directTransport: directConfig ? { listen: directConfig.listen, directOnly: () => directOnly.get() } : null,
     endRemoteSession: (sessionId) => centralAuth.endRemoteSession(sessionId).pipe(toRemoteWorkflowError),
@@ -3496,6 +3534,37 @@ export async function createApplicationServices({
       appVersion: app.getVersion(),
       connectTrace,
       accountReady: centralAuthInitialization,
+      localNotificationRules: {
+        rules: () => notificationRules.rules(OWNER_NOTIFICATION_KEY),
+        setDefaults: (input) => notificationRules.setDefaults(OWNER_NOTIFICATION_KEY, input.defaults),
+        setException: (input) => notificationRules.setException(OWNER_NOTIFICATION_KEY, input.exception),
+        removeException: (input) => notificationRules.removeException(OWNER_NOTIFICATION_KEY, input),
+        subscribe: (listener) =>
+          notificationRules.subscribe((key) => {
+            if (key === OWNER_NOTIFICATION_KEY) listener();
+          }),
+      },
+      headlessHost: Boolean(hostedServer || serverModeEnvironment),
+      ...(hostedServer || serverModeEnvironment
+        ? {}
+        : {
+            computerActivity: {
+              awayAfterMs: Math.max(awayAfterMs, LONGEST_AWAY_MS),
+              idleSeconds: () => computerIdle.seconds(),
+              showsEvents: (server) => {
+                const window = windows.getMainWindow();
+                if (!window || window.isDestroyed()) return false;
+                if (window.isFocused() || windows.getChatWindows().some((secondary) => secondary.isFocused()))
+                  return true;
+                return (
+                  Notification.isSupported() &&
+                  notificationPreference.get().desktopNotifications &&
+                  !server.notificationsMuted &&
+                  server.notificationLevel !== "nothing"
+                );
+              },
+            },
+          }),
       getLocalHostId: () => teamStore.getIdentity()?.serverId ?? null,
       hostedServers: {
         unavailable: (serverId, wake) => hostedServers.unavailableHost(serverId, wake),
@@ -4095,6 +4164,7 @@ export async function createApplicationServices({
     interfaceSize,
     notificationPreference,
     notificationModes,
+    notificationRules,
     pushward,
     busyMessageMode,
     agentDefaults,

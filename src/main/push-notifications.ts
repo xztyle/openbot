@@ -6,6 +6,7 @@ import {
   agentAttentionKey,
   channelKind,
   latestTurnAnswer,
+  type NotificationRules,
 } from "@openbot/contracts/ipc";
 import type { LiveActivityRelayPush } from "@openbot/contracts/live-activity-relay";
 import {
@@ -33,6 +34,7 @@ import {
   LIVE_ACTIVITY_NONCE_BYTES,
   LIVE_ACTIVITY_SECRET_BYTES,
 } from "@openbot/team-client/live-activity-seal";
+import { notificationKindForAgentEvent, notificationRulesAllow } from "@openbot/team-client/notification-rules";
 import {
   type PushNotificationContent,
   type PushNotificationKeys,
@@ -43,6 +45,7 @@ import {
 import { Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { isNoUpdateAnswer } from "../backend/agent/routine-quiet-runs";
 import { canSeeChannel } from "../backend/channel-visibility";
+import { LONGEST_AWAY_MS, notificationRulesAwayAfterMs } from "./notification-rule-filters";
 import type { PushNotificationStore, PushTarget, StoredPushRegistration } from "./push-notification-store";
 import type { TeamApiAgents } from "./team-api/dependencies";
 import { type WebPushAway, type WebPushOwnerNotice, type WebPushWorkspace, webPushKind } from "./web-push";
@@ -87,8 +90,12 @@ interface PushNotificationOptions {
   memberActive(memberId: string): boolean;
   /** The last send, answer or typing of the member in a session other than this phone, or `null`. */
   lastUseElsewhere(memberId: string, sessionId: string): number | null;
+  /** Default idle window (ms) before phone notifications send while desktop is active. Defaults to `0` (off). */
+  awayAfterMs?: number;
+  /** Saved unified notification rules for `memberId`, or `null` when none are saved yet. */
+  memberRules?(memberId: string): NotificationRules | null;
   /** Whether the member is at the computer of this host, where the desktop app shows the event. */
-  atHostComputer(memberId: string, event: AgentEvent): boolean;
+  atHostComputer(memberId: string, event: AgentEvent, awayAfterMs: number): boolean;
   /**
    * Whether the session's phone shows a Live Activity of this host, which then shows the event in
    * place of a notification. With `alert`, the activity lights up the screen and plays the sound.
@@ -160,6 +167,8 @@ export class PushNotificationService {
   readonly #options: PushNotificationOptions;
   readonly #now: () => number;
   readonly #registrations = new Map<string, Registration>();
+  readonly #computerInput = new Map<string, { memberId: string; at: number }>();
+  readonly #awayAfterMs: number;
   readonly #digests = new Map<string, Digest>();
   readonly #decided = new Set<string>();
   readonly #activeAttention = new Map<string, TrackedAttention>();
@@ -191,6 +200,46 @@ export class PushNotificationService {
   constructor(options: PushNotificationOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+    this.#awayAfterMs = options.awayAfterMs ?? 0;
+  }
+
+  /** Records desktop idle time reported by a remote desktop client (`computer-activity-v1`). */
+  computerInput(sessionId: string, memberId: string, idleSeconds: number): boolean {
+    const now = this.#now();
+    const kept = Math.max(this.#awayAfterMs, LONGEST_AWAY_MS);
+    for (const [other, input] of this.#computerInput) {
+      if (now - input.at >= kept) this.#computerInput.delete(other);
+    }
+    const at = now - idleSeconds * 1_000;
+    if (now - at < kept) this.#computerInput.set(sessionId, { memberId, at });
+    else this.#computerInput.delete(sessionId);
+    return [...this.#registrations.values()].some((registration) => registration.stored.memberId === memberId);
+  }
+
+  /** Last desktop activity timestamp reported for `memberId` across connected desktop clients, or `null`. */
+  lastComputerInput(memberId: string): number | null {
+    let last: number | null = null;
+    for (const input of this.#computerInput.values()) {
+      if (input.memberId === memberId && (last === null || input.at > last)) last = input.at;
+    }
+    return last;
+  }
+
+  #lastUseElsewhere(memberId: string, sessionId: string): number | null {
+    let last = this.#options.lastUseElsewhere(memberId, sessionId);
+    for (const [other, input] of this.#computerInput) {
+      if (other !== sessionId && input.memberId === memberId && (last === null || input.at > last)) last = input.at;
+    }
+    return last;
+  }
+
+  /** Whether device handoff allows a phone push right now (`true` when handoff is off or user is away). */
+  #reachesPhoneAwayCheck(memberId: string, sessionId: string, event: AgentEvent, now: number): boolean {
+    const rules = this.#options.memberRules?.(memberId) ?? null;
+    const awayAfterMs = rules ? notificationRulesAwayAfterMs(rules) : this.#awayAfterMs;
+    if (awayAfterMs === null || awayAfterMs <= 0) return true;
+    const used = this.#lastUseElsewhere(memberId, sessionId);
+    return !((used !== null && now - used < awayAfterMs) || this.#options.atHostComputer(memberId, event, awayAfterMs));
   }
 
   /** Reads the saved phones when the host starts. They count as away until they connect again. */
@@ -231,6 +280,7 @@ export class PushNotificationService {
 
   /** The phone turned notifications off, signed out, or the session ended. */
   remove(sessionId: string): void {
+    this.#computerInput.delete(sessionId);
     this.#clearDigest(sessionId);
     if (this.#running && this.#registrations.delete(sessionId)) this.#save();
   }
@@ -256,6 +306,7 @@ export class PushNotificationService {
     this.#digests.clear();
     this.#activeAttention.clear();
     this.#registrations.clear();
+    this.#computerInput.clear();
     yield* Fiber.awaitAll([...this.#saves]);
     yield* Scope.close(this.#scope, Exit.void);
     this.#scope = Scope.makeUnsafe();
@@ -420,8 +471,7 @@ export class PushNotificationService {
         return false;
       }
       if (stored.platform !== "android" && stored.value.token === null) return false;
-      const used = this.#options.lastUseElsewhere(memberId, sessionId);
-      return !((used !== null && now - used < DESKTOP_USE_MS) || this.#options.atHostComputer(memberId, event));
+      return this.#reachesPhoneAwayCheck(memberId, sessionId, event, now);
     });
     if (!targets.length) return;
     const author = message.externalAuthor?.name ?? message.author.name;
@@ -439,7 +489,22 @@ export class PushNotificationService {
         this.#options.hiddenAgentIds(protocol, capabilities, memberId).has(message.author.id)
       )
         continue;
-      if (!webPushAllowed(kind, value.level, workspace.notifyLevel(memberId, channel.id))) continue;
+      const rules = this.#options.memberRules?.(memberId) ?? null;
+      if (
+        rules &&
+        !notificationRulesAllow(
+          rules,
+          {
+            kind: "channel",
+            agentId: message.author.kind === "member" ? null : message.author.id,
+            channelId: channel.id,
+          },
+          "phone",
+          now,
+        )
+      )
+        continue;
+      if (!webPushAllowed(kind, rules ? "all" : value.level, workspace.notifyLevel(memberId, channel.id))) continue;
       // An agent's update that does not name the reader follows the agent's noise: Important only drops
       // it, Digest counts it for one later notice. A mention always goes.
       if (message.author.kind !== "member" && kind !== "mention") {
@@ -495,7 +560,20 @@ export class PushNotificationService {
       if (this.#options.hiddenAgentIds(protocol, capabilities, memberId).has(input.agentId)) continue;
       const role = workspace?.viewer(memberId)?.role;
       if (role !== undefined && role !== "owner" && role !== "admin") continue;
-      if (!webPushAllowed("needs-input", value.level, workspace?.notifyLevel(memberId, conversation) ?? null)) continue;
+      const rules = this.#options.memberRules?.(memberId) ?? null;
+      if (
+        rules &&
+        !notificationRulesAllow(rules, { kind: "input", agentId: input.agentId, channelId: null }, "phone", now)
+      )
+        continue;
+      if (
+        !webPushAllowed(
+          "needs-input",
+          rules ? "all" : value.level,
+          workspace?.notifyLevel(memberId, conversation) ?? null,
+        )
+      )
+        continue;
       if (away?.appliesTo(memberId) && !away.allowPush(`input\n${input.agentId}\n${input.title}`, false)) continue;
       const content: PushNotificationContent = {
         serverId: value.serverId,
@@ -561,9 +639,7 @@ export class PushNotificationService {
       }
       if (this.#options.hiddenAgentIds(protocol, registration.capabilities, memberId).has(subject.agentId))
         return false;
-      // A member at a desktop app sees the event there, and the phone would only repeat it.
-      const used = this.#options.lastUseElsewhere(memberId, sessionId);
-      return !((used !== null && now - used < DESKTOP_USE_MS) || this.#options.atHostComputer(memberId, event));
+      return this.#reachesPhoneAwayCheck(memberId, sessionId, event, now);
     });
     if (!targets.length) return;
     const agents = this.#options.agents.listAgents();
@@ -588,10 +664,24 @@ export class PushNotificationService {
       const { stored, capabilities } = registration;
       const { value, memberId, protocol, sessionId } = stored;
       const translate = translateFor(resolveLocale("system", value.locale));
+      const rules = this.#options.memberRules?.(memberId) ?? null;
+      const ruleKind = notificationKindForAgentEvent(event);
+      if (
+        rules &&
+        (!ruleKind ||
+          !notificationRulesAllow(
+            rules,
+            { kind: ruleKind, agentId: subject.agentId, channelId: channel?.id ?? null },
+            "phone",
+            now,
+          ))
+      )
+        continue;
+      const effectiveLevel = rules ? "all" : value.level;
       // A phone from before channel-attention-v1 has no channel view, so its title names the agent only.
       const eventChannel = capabilities.has(TEAM_CHANNEL_ATTENTION_CAPABILITY) ? channel : null;
       // The fixed text, as the desktop shows it without a preview.
-      const fixed = notificationForAgentEvent(event, agents, translate, value.level, null, eventChannel, delegator);
+      const fixed = notificationForAgentEvent(event, agents, translate, effectiveLevel, null, eventChannel, delegator);
       if (!fixed) continue;
       if (
         fixed.agentId !== subject.agentId &&
@@ -605,7 +695,7 @@ export class PushNotificationService {
       }
       const conversation = fixed.channelId ?? webPushAgentConversation(fixed.agentId);
       const bell = workspace?.notifyLevel(memberId, conversation) ?? null;
-      if (pushKind && !webPushAllowed(pushKind, value.level, bell)) continue;
+      if (pushKind && !webPushAllowed(pushKind, effectiveLevel, bell)) continue;
       // Check quiet hours and focus BEFORE Live Activity alerts so the Live Activity sound stays quiet too.
       if (
         away?.appliesTo(memberId) &&
@@ -634,7 +724,7 @@ export class PushNotificationService {
             event,
             agents,
             translate,
-            value.level,
+            effectiveLevel,
             { reply: answer ?? null, redact: redactText },
             eventChannel,
             delegator,

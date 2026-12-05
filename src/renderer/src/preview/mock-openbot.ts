@@ -204,6 +204,7 @@ import { createMockHostedServers } from "./mock-hosted-servers";
 import { createMockInsight } from "./mock-insight";
 import { createMockLicense } from "./mock-license";
 import { createMockMessaging } from "./mock-messaging";
+import { createMockNotificationRules } from "./mock-notification-rules";
 import { createMockOnePasswordConnector } from "./mock-onepassword-connector";
 import { createMockProviderRuntimes, type MockProviderRuntimeOptions } from "./mock-provider-runtimes";
 import { mockRoutineCalendar } from "./mock-routine-calendar";
@@ -1027,6 +1028,11 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       : mockChannels.listChannelRoutineRuns({ channelId: owner.id, routineId, limit }),
   );
   const mockEventChecks = createMockEventChecks();
+  const mockNotificationRules = createMockNotificationRules({
+    agentIds: (serverId) =>
+      (serverId === storyForeignServerId ? [...agents, STORY_FOREIGN_AGENT] : agents).map((agent) => agent.id),
+    channelIds: () => (options.channels ?? []).map((seed) => seed.channel.id),
+  });
   const billingPlans = previewBillingServers();
 
   const api: OpenBotDesktopApi = {
@@ -1806,6 +1812,10 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
         emitAgentEvent({ type: "agents-changed", agents });
         return snapshot;
       },
+      getNotificationRules: mockNotificationRules.getNotificationRules,
+      setNotificationDefaults: mockNotificationRules.setNotificationDefaults,
+      setNotificationException: mockNotificationRules.setNotificationException,
+      removeNotificationException: mockNotificationRules.removeNotificationException,
       readAgentSessionSettings: async (agentId) => clone(previewSessionSettings(agentId)),
       setAgentSessionSetting: async ({ agentId, settingId, value }) => {
         const settings = previewSessionSettings(agentId);

@@ -33,6 +33,7 @@ import {
 } from "./ipc-conversations";
 import { type HiddenAgent, isHiddenAgentsSnapshot } from "./ipc-hidden-agents";
 import { type AgentInputEscalation, isAgentInputEscalationList } from "./ipc-input-escalations";
+import { isNotificationRules, type NotificationRules } from "./ipc-notification-rules";
 import { isQueueSnapshot, type QueueSnapshot } from "./ipc-queue";
 import { isSidebarLayoutSnapshot, type SidebarLayoutSnapshot } from "./ipc-sidebar-layout";
 import { isWorkspaceFleetChange } from "./ipc-workspace-fleet";
@@ -97,6 +98,7 @@ export type AgentEvent =
   | { type: "sidebar-layout-changed"; layout: SidebarLayoutSnapshot }
   /** The whole hidden list, in the `agent-hidden-v1` wire shape, so the Team API sends it as it is. */
   | { type: "hidden-agents-changed"; agents: HiddenAgent[] }
+  | { type: "notification-rules-changed"; rules: NotificationRules }
   /** The roles changed. A client reads `/v1/agent-access` again for its own levels. */
   | { type: "agent-access-changed"; revision: number }
   | { type: "conversation"; snapshot: ConversationSnapshot }
@@ -289,6 +291,8 @@ export function isAgentEvent(value: unknown): value is AgentEvent {
       return isSidebarLayoutSnapshot(value.layout);
     case "hidden-agents-changed":
       return isHiddenAgentsSnapshot({ agents: value.agents });
+    case "notification-rules-changed":
+      return isNotificationRules(value.rules);
     case "agent-access-changed":
       return isNumber(value.revision) && Number.isSafeInteger(value.revision) && value.revision >= 0;
     case "conversation":

@@ -1,13 +1,20 @@
 import {
   type AgentEvent,
+  type ChannelSummary,
   type ClientAgentSummary,
   isClientAgentSummary,
+  type NotificationRules,
+  type RemoveNotificationExceptionInput,
+  type SetNotificationDefaultsInput,
+  type SetNotificationExceptionInput,
   type TeamRealtimeEvent,
 } from "@openbot/contracts/ipc";
 import { guardedListDecoder } from "@openbot/contracts/ipc-decoding";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
+import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import { teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
+import { runTeamEffect } from "@openbot/team-client";
 import { agentEventCanNotify } from "@openbot/team-client/agent-notifications";
 import type { RemoteTeamHost } from "@openbot/team-client/remote-directory";
 import {
@@ -16,8 +23,16 @@ import {
   type RemoteTeamPeerActions,
 } from "@openbot/team-client/remote-peer";
 import { createRemoteConnectionRecovery, type RemoteRecoveryStatus } from "@openbot/team-client/remote-recovery";
+import {
+  readNotificationRules,
+  removeNotificationException,
+  setNotificationDefaults,
+  setNotificationException,
+} from "@openbot/team-client/team-admin-requests";
+import { type TeamApiRequest, teamChannelsApi } from "@openbot/team-client/team-api-requests";
 import { currentText } from "@openbot/ui/text";
 import { referenceFrom } from "@openbot/user-errors";
+import { Effect } from "effect";
 import {
   type acquireWebHostLock,
   decodeWebHostTabMessage,
@@ -62,6 +77,7 @@ interface HostEntry {
   /** Session ends in progress. The peer starts some without waiting, for example after a protocol error. */
   endingSessions: Set<Promise<void>>;
   phase: RemoteRecoveryStatus["phase"];
+  capabilities: string[] | null;
   incompatible: boolean;
   sessionRevokedCount: number;
   /** The host's agents, for the name and the notification switch of an event's agent. */
@@ -104,7 +120,18 @@ export interface WebHostConnections {
   refresh(): void;
   /** The browser saw the network come back. Each connection that waits to retry tries again now. */
   networkRestored(): void;
+  notificationRules(hostId: string): Promise<NotificationRules | null>;
+  notificationRulesSettings(hostId: string): Promise<WebHostNotificationRules>;
+  setNotificationDefaults(hostId: string, input: SetNotificationDefaultsInput): Promise<NotificationRules>;
+  setNotificationException(hostId: string, input: SetNotificationExceptionInput): Promise<NotificationRules>;
+  removeNotificationException(hostId: string, input: RemoveNotificationExceptionInput): Promise<NotificationRules>;
   dispose(): Promise<void>;
+}
+
+export interface WebHostNotificationRules {
+  agents: ClientAgentSummary[];
+  channels: ChannelSummary[];
+  rules: NotificationRules | null;
 }
 
 /**
@@ -164,6 +191,7 @@ export function createWebHostConnections(options: {
       connecting: null,
       endingSessions: new Set(),
       phase: "connecting",
+      capabilities: null,
       incompatible: false,
       sessionRevokedCount: 0,
       agents: [],
@@ -262,10 +290,14 @@ export function createWebHostConnections(options: {
         const support = decodeTeamProtocolSupportWide(response.body);
         // The same rule as opening the host, so the rail and the open agree.
         if (teamProtocolUpdateDirection(REMOTE_PEER_PROTOCOLS, support.protocol)) {
+          entry.capabilities = null;
           entry.incompatible = true;
           recovery.suspend();
           void peer.execute({ id: crypto.randomUUID(), type: "disconnect" }).catch(() => undefined);
-        } else if (options.onNotice) void readAgents(entry);
+        } else {
+          entry.capabilities = support.capabilities;
+          if (options.onNotice) void readAgents(entry);
+        }
       },
       () => undefined,
       (status) => {
@@ -289,6 +321,30 @@ export function createWebHostConnections(options: {
     entry.recovery = recovery;
     // Unlike mobile, a hidden tab keeps retrying: it holds the lock, so no other tab can take its place.
     recovery.setActive(true);
+  }
+
+  function hostRequest(hostId: string): { entry: HostEntry; request: TeamApiRequest } {
+    const entry = entries.get(hostId);
+    const peer = entry?.peer;
+    if (!entry?.capabilities || !peer)
+      throw new WebHostRequestError(currentText().t("webClient.error.connectionUnavailable"), null);
+    const request: TeamApiRequest = async (method, path, decode, body = {}) => {
+      const response = await peer.execute({ id: crypto.randomUUID(), type: "request", method, path, body });
+      if (!response.ok || (response.status ?? 500) >= 400)
+        throw new WebHostRequestError(
+          response.error ?? currentText().t("webClient.error.requestIncomplete"),
+          response.status === undefined ? (response.reference ?? null) : referenceFrom("http", response.status),
+        );
+      return decode(response.body);
+    };
+    return { entry, request };
+  }
+
+  function rulesRequest(hostId: string): { entry: HostEntry; request: TeamApiRequest } {
+    const found = hostRequest(hostId);
+    if (!found.entry.capabilities?.includes(NOTIFICATION_RULES_CAPABILITY))
+      throw new Error(currentText().t("error.team.notificationRulesUnsupported"));
+    return found;
   }
 
   /** The status stays online without the list. Notifications then wait for the next `agents-changed`. */
@@ -439,6 +495,36 @@ export function createWebHostConnections(options: {
         entry.peer?.networkRestored();
         entry.recovery?.networkRestored();
       }
+    },
+    async notificationRules(hostId) {
+      const { entry, request } = hostRequest(hostId);
+      if (!entry.capabilities?.includes(NOTIFICATION_RULES_CAPABILITY)) return null;
+      return runTeamEffect(readNotificationRules(request).pipe(Effect.mapError((error) => error.cause)));
+    },
+    async notificationRulesSettings(hostId) {
+      const { entry, request } = hostRequest(hostId);
+      if (!entry.capabilities?.includes(NOTIFICATION_RULES_CAPABILITY))
+        return { agents: [], channels: [], rules: null };
+      if (entry.agents.length === 0) await readAgents(entry);
+      const [rules, channels] = await Promise.all([
+        runTeamEffect(readNotificationRules(request).pipe(Effect.mapError((error) => error.cause))),
+        teamChannelsApi(request)
+          .listChannels()
+          .catch((): ChannelSummary[] => []),
+      ]);
+      return { agents: entry.agents, channels, rules };
+    },
+    async setNotificationDefaults(hostId, input) {
+      const { request } = rulesRequest(hostId);
+      return runTeamEffect(setNotificationDefaults(request, input).pipe(Effect.mapError((error) => error.cause)));
+    },
+    async setNotificationException(hostId, input) {
+      const { request } = rulesRequest(hostId);
+      return runTeamEffect(setNotificationException(request, input).pipe(Effect.mapError((error) => error.cause)));
+    },
+    async removeNotificationException(hostId, input) {
+      const { request } = rulesRequest(hostId);
+      return runTeamEffect(removeNotificationException(request, input).pipe(Effect.mapError((error) => error.cause)));
     },
     async dispose() {
       disposed = true;

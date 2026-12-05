@@ -98,6 +98,7 @@ import { MobileChannelStore } from "@/features/channels/model/channel-store";
 import { useLiveActivity } from "@/features/live-activity/use-live-activity";
 import { usePushNotifications } from "@/features/push-notifications/use-push-notifications";
 import { QuickActionsSync } from "@/features/quick-actions/quick-actions-sync";
+import { clearNotificationRules, setNotificationRules } from "@/features/settings/model/notification-rules";
 import { markConnectCycle, recordConnectTiming } from "@/features/support/model/connect-timing";
 import { fetch } from "@/features/support/model/logged-fetch";
 import { supportLog, supportLogValue } from "@/features/support/model/support-log";
@@ -1880,6 +1881,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         applyHostHidden(serverId, event.agents);
         return;
       }
+      if (event.type === "notification-rules-changed") {
+        setNotificationRules(serverId, event.rules);
+        return;
+      }
       syncEventQueries(queryClient, queryScope, serverId, event);
       if (event.type === "channel-message") {
         channelStore.applyMessageEvent(serverId, event.channelId, event.message, event.revision);
@@ -2153,6 +2158,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       }),
     [request, liveState],
   );
+  useEffect(() => clearNotificationRules, []);
 
   // One object for the session. A command reads the latest workspace from the refs when it runs.
   const actions = useMemo<MobileWorkspaceActions>(() => {

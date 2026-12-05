@@ -35,6 +35,7 @@ import { CAPABILITY_LISTS_CAPABILITY, CLASSIC_CAPABILITIES, capabilitiesForPeer 
 import { TEAM_CHANNEL_ATTENTION_CAPABILITY } from "./channel-attention-v1";
 import { CLAUDE_API_KEY_CAPABILITY } from "./claude-api-key-v1";
 import { CLAUDE_CONTEXT_CAPABILITY } from "./claude-context-v1";
+import { COMPUTER_ACTIVITY_CAPABILITY } from "./computer-activity-v1";
 import { CONNECTORS_CAPABILITY } from "./connectors-v1";
 import { CONTEXT_RESET_CAPABILITY } from "./context-reset-v1";
 import { CONVERSATION_FILE_SEARCH_CAPABILITY } from "./conversation-file-search-v1";
@@ -57,6 +58,7 @@ import { LIVE_ACTIVITY_PUSH_CAPABILITY } from "./live-activity-push-v1";
 import { MCP_SIGN_IN_APP_CAPABILITY } from "./mcp-sign-in-app-v1";
 import { MCP_SIGN_IN_CAPABILITY } from "./mcp-sign-in-v1";
 import { TEAM_MESSAGE_CLIENT_ID_CAPABILITY } from "./message-client-id-v1";
+import { NOTIFICATION_RULES_CAPABILITY } from "./notification-rules-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "./onepassword-connector-v1";
 import { PROMPT_CACHE_TTL_CAPABILITY } from "./prompt-cache-ttl-v1";
 import { TEAM_PROMPT_MULTI_SELECT_CAPABILITY } from "./prompt-multi-select-v1";
@@ -157,6 +159,7 @@ export {
   BROWSER_USER_CONTROL_CAPABILITY,
   CHANNEL_DELETE_CAPABILITY,
   CLAUDE_CONTEXT_CAPABILITY,
+  COMPUTER_ACTIVITY_CAPABILITY,
   CONNECTORS_CAPABILITY,
   CONTEXT_RESET_CAPABILITY,
   CONVERSATION_FILE_SEARCH_CAPABILITY,
@@ -176,6 +179,7 @@ export {
   MCP_SERVERS_CAPABILITY,
   MCP_SIGN_IN_APP_CAPABILITY,
   MCP_SIGN_IN_CAPABILITY,
+  NOTIFICATION_RULES_CAPABILITY,
   ONEPASSWORD_CONNECTOR_CAPABILITY,
   PROMPT_CACHE_TTL_CAPABILITY,
   PROVIDER_ACCOUNT_RELAY_CAPABILITY,
@@ -330,6 +334,8 @@ export const TEAM_CURRENT_CAPABILITIES = [
   CAPABILITY_LISTS_CAPABILITY,
   PUSH_SILENT_CLEAR_CAPABILITY,
   PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
+  COMPUTER_ACTIVITY_CAPABILITY,
+  NOTIFICATION_RULES_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -535,6 +541,8 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY &&
       capability !== CAPABILITY_LISTS_CAPABILITY &&
       capability !== PUSH_SILENT_CLEAR_CAPABILITY &&
-      capability !== PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
+      capability !== PROVIDER_ACCOUNTS_EVENTS_CAPABILITY &&
+      capability !== COMPUTER_ACTIVITY_CAPABILITY &&
+      capability !== NOTIFICATION_RULES_CAPABILITY,
   );
 }

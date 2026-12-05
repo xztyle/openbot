@@ -184,6 +184,23 @@ export function agentEventRequestThread(event: AgentEvent): string | null {
   return null;
 }
 
+/** The agent that an agent notification event belongs to, or null when the event names none. */
+export function agentEventAgentId(event: AgentEvent): string | null {
+  switch (event.type) {
+    case "prompt":
+    case "turn-completed":
+      return event.agentId;
+    case "approval":
+      return event.approval.agentId;
+    case "browser-takeover-requested":
+      return event.request.agentId;
+    case "error":
+      return event.agentId ?? null;
+    default:
+      return null;
+  }
+}
+
 /**
  * What a server's agent event says to the user, or null when the server level or the agent's own
  * switch keeps it quiet. "needs-me" keeps only the events that wait for the user, and the failures of

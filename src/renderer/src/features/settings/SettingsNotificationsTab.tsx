@@ -11,10 +11,12 @@ import {
   toast,
 } from "@openbot/ui";
 import type { GeneralSettingsValue } from "@openbot/ui/features/settings/app-settings";
+import { NotificationRules, NotificationScopeTitle } from "@openbot/ui/features/settings/NotificationRules";
 import { SoundThemePicker } from "@openbot/ui/features/settings/SoundThemePicker";
 import { Show } from "solid-js";
 import { replayActionSoundChoice } from "../../action-sounds";
 import { useI18n } from "../../i18n-context";
+import type { NotificationRulesStore } from "./notification-rules-store";
 
 interface SettingsNotificationsTabProps {
   value: GeneralSettingsValue;
@@ -24,6 +26,9 @@ interface SettingsNotificationsTabProps {
   onTestNotification?: (() => void | Promise<void>) | undefined;
   /** Opens the operating system notification settings. Absent where the system has no such page. */
   onOpenNotificationSettings?: (() => void | Promise<void>) | undefined;
+  rules?: NotificationRulesStore | undefined;
+  focusRequest?: { serverId: string; nonce: number } | null | undefined;
+  menuMount?: HTMLElement | undefined;
 }
 
 export function SettingsNotificationsTab(props: SettingsNotificationsTabProps) {
@@ -38,9 +43,40 @@ export function SettingsNotificationsTab(props: SettingsNotificationsTabProps) {
         toast.error(i18n.t(failed), { report: { operation: "settings", source: "system", cause_code: "unknown" } }),
       );
   };
+  const rulesFocus = () => {
+    const request = props.focusRequest;
+    const rules = props.rules;
+    return request && rules && !rules.legacyServerIds().has(request.serverId) ? request : null;
+  };
   return (
     <>
-      <SettingsSection title={i18n.t("settings.alerts.title")}>
+      <Show when={props.rules?.hasRulesServers() ? props.rules : undefined}>
+        {(rules) => (
+          <NotificationRules
+            servers={rules().servers()}
+            defaults={rules().defaults()}
+            onSetDefaults={rules().setDefaults}
+            onSetException={rules().setException}
+            onRemoveException={rules().removeException}
+            onRetry={rules().retry}
+            focusRequest={rulesFocus()}
+            menuMount={props.menuMount}
+          />
+        )}
+      </Show>
+
+      <SettingsSection
+        title={
+          props.rules?.hasRulesServers() ? (
+            <NotificationScopeTitle
+              title={i18n.t("settings.alerts.title")}
+              scope="settings.notifications.thisComputer"
+            />
+          ) : (
+            i18n.t("settings.alerts.title")
+          )
+        }
+      >
         <ItemGroup class="settings-modal-card">
           <SwitchField
             data-settings-row="settings.desktopNotifications.title"

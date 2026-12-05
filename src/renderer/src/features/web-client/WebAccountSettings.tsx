@@ -26,6 +26,7 @@ import {
 } from "@openbot/ui";
 import { AppearanceSelect } from "@openbot/ui/features/settings/AppearanceSelect";
 import { LanguageSelect } from "@openbot/ui/features/settings/LanguageSelect";
+import { NotificationRules } from "@openbot/ui/features/settings/NotificationRules";
 import { SendShortcutSelect } from "@openbot/ui/features/settings/SendShortcutSelect";
 import { SettingsDialogShell, type SettingsPagePlacement } from "@openbot/ui/features/settings/SettingsDialogShell";
 import { SettingsProfileTab } from "@openbot/ui/features/settings/SettingsProfileTab";
@@ -53,6 +54,7 @@ import {
   type WebAccountSettingsTab,
 } from "./web-account-settings-tabs";
 import { setWebAnalyticsEnabled } from "./web-analytics";
+import type { WebNotificationSettings } from "./web-notification-settings";
 import { isNotificationTextEnabled, setNotificationTextEnabled } from "./web-notification-text";
 import type { WebPushAvailability, WebPushFailure } from "./web-push";
 
@@ -114,6 +116,9 @@ export interface WebAccountSettingsProps {
   onOpenQuietHours?: (() => void) | undefined;
   /** How much each agent's updates push, on a host that keeps it (`agentNoise`). */
   agentNoise?: AgentNoiseOptions | undefined;
+  /** Unified notification rules across the user's hosts (`notification-rules-v1`). */
+  notifications?: WebNotificationSettings | undefined;
+  notificationFocusRequest?: { serverId: string; nonce: number } | null | undefined;
   /** Push notifications from the opened host. Absent in a build that has none. */
   push?: {
     availability: WebPushAvailability;
@@ -176,6 +181,18 @@ export default function WebAccountSettings(props: WebAccountSettingsProps) {
     () => activeTab() === "profile",
   );
   const navItem = () => TAB_ITEMS[activeTab()];
+  const hasRules = () => Boolean(props.notifications && props.notifications.rules.servers().length > 0);
+  const rulesFocus = () => {
+    const request = props.open ? (props.notificationFocusRequest ?? null) : null;
+    if (!request || !props.notifications) return null;
+    return props.notifications.rules.servers().some((server) => server.id === request.serverId) ? request : null;
+  };
+  createEffect(
+    () => (props.open ? props.notificationFocusRequest : null),
+    (request) => {
+      if (request) setActiveTab("notifications");
+    },
+  );
 
   return (
     <Tabs.Root
@@ -348,7 +365,23 @@ export default function WebAccountSettings(props: WebAccountSettingsProps) {
         </Tabs.Content>
 
         <Tabs.Content value="notifications" class="settings-modal-tab-panel" data-tab="notifications">
-          <SettingsSection title={t("settings.notifications.title")}>
+          <Show when={hasRules() ? props.notifications : undefined}>
+            {(notifications) => (
+              <NotificationRules
+                servers={notifications().rules.servers()}
+                defaults={notifications().rules.defaults()}
+                onSetDefaults={notifications().rules.setDefaults}
+                onSetException={notifications().rules.setException}
+                onRemoveException={notifications().rules.removeException}
+                onRetry={notifications().rules.retry}
+                focusRequest={rulesFocus()}
+                menuMount={modalElement}
+              />
+            )}
+          </Show>
+          <SettingsSection
+            title={hasRules() ? t("settings.notifications.thisBrowser") : t("settings.notifications.title")}
+          >
             <ItemGroup class="settings-modal-card">
               <SwitchField
                 checked={completionSound()}

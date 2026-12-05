@@ -84,6 +84,8 @@ export const messages = {
   "error.team.instanceTransferUnsupported": "Diese Verbindung unterstützt keine Übertragung von Agenten.",
   "error.team.liveActivityUnsupported": "Dieser Host kann die Live Activity eines Telefons nicht aktualisieren.",
   "error.team.pushNotificationsUnsupported": "Dieser Host kann keine Mitteilungen an ein Telefon senden.",
+  "error.team.notificationRulesUnsupported":
+    "Dieser Server kann deine Benachrichtigungsregeln nicht speichern. Aktualisiere Atelier auf dem Computer, auf dem er läuft.",
   "error.team.agentUpdateTargetRequired": "Ein Agent zum Aktualisieren ist erforderlich.",
   "error.team.queueEditUnsupported": "Dieser Client unterstützt das Bearbeiten der Warteschlange nicht.",
   "error.team.skillsUnsupported": "Diese Verbindung unterstützt keine Fähigkeiten.",

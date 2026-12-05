@@ -11,6 +11,7 @@ import { type BrowserUserControlEvent, browserUserControlEvent } from "./browser
 import { type ChannelEvent, channelEvent } from "./channels-v1";
 import { type HostRestartEvent, hostRestartEvent } from "./host-update-v1";
 import { type InputEscalationsEvent, inputEscalationsEvent } from "./input-escalations-v1";
+import { type NotificationRulesEvent, notificationRulesEvent } from "./notification-rules-v1";
 import { type ProviderAccountsEvent, providerAccountsEvent } from "./provider-accounts-events-v1";
 import { type QuietTurnCompletedEvent, quietTurnEvent } from "./quiet-turn-v1";
 import { type RoutineFlowsEvent, routineFlowsEvent } from "./routine-flows-v1";
@@ -35,6 +36,7 @@ export type OptionalTeamEvent =
   | ChannelEvent
   | HostRestartEvent
   | InputEscalationsEvent
+  | NotificationRulesEvent
   | ProviderAccountsEvent
   | SkillsEvent
   | QuietTurnCompletedEvent
@@ -61,6 +63,7 @@ export function optionalTeamEvent(value: unknown): OptionalTeamEvent | null {
     channelEvent(value) ??
     hostRestartEvent(value) ??
     inputEscalationsEvent(value) ??
+    notificationRulesEvent(value) ??
     providerAccountsEvent(value) ??
     skillsEvent(value) ??
     quietTurnEvent(value) ??

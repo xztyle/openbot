@@ -87,6 +87,8 @@ export const messages = defineMessages("error.team", {
   "error.team.webPushEndpointRefused": "This host sends push messages only to the push service of a browser.",
   "error.team.webPushLimit": "This host has reached its limit of browsers that get push messages.",
   "error.team.pushNotificationsUnsupported": "This host cannot send notifications to a phone.",
+  "error.team.notificationRulesUnsupported":
+    "This server cannot save your notification rules. Update Atelier on the computer that runs it.",
   "error.team.agentUpdateTargetRequired": "An agent to update is required.",
   "error.team.queueEditUnsupported": "This client does not support queue editing.",
   "error.team.skillsUnsupported": "Skills are not supported by this connection.",

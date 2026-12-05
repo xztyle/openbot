@@ -340,6 +340,7 @@ import { createWebAgentTemplateCalls, createWebMarketplaceCalls } from "./web-ma
 import { webHostMessaging } from "./web-messaging-connector";
 import { createWebServerNotifications } from "./web-notification-preferences";
 import { createWebNotificationRouting } from "./web-notification-routing";
+import { createWebNotificationSettings } from "./web-notification-settings";
 import { requestWebNotificationPermission } from "./web-notifications";
 import { webOnePasswordConnectorPort } from "./web-onepassword-connector";
 import { createWebPaneHistory, paneOf, type WebPhoneLevel } from "./web-pane-history";
@@ -937,13 +938,23 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     }
     if (workspace.state.host?.hostId === hostId) await channels.open(channelId);
   }
-  const { setMuted, setNotificationLevel, notifyChannelReplies } = createWebNotificationRouting({
+  const noAgentIds: ReadonlySet<string> = new Set();
+  const hiddenAgentIds = createMemo(() => new Set(workspace.state.userHiddenAgents.map((entry) => entry.agentId)));
+  const {
+    setMuted,
+    setNotificationLevel,
+    notifyChannelReplies,
+    applyRules: applyNotificationRules,
+    refreshRules,
+  } = createWebNotificationRouting({
     workspace,
     notifications,
     t,
     onOpen: (hostId, agentId) => void openNotified(hostId, agentId),
     pushes: push.pushes,
     onOpenChannel: (hostId, channelId) => void openNotifiedChannel(hostId, channelId),
+    readRules: workspace.runtime.notificationRules,
+    hiddenAgentIds: (hostId) => (hostId === workspace.state.host?.hostId ? hiddenAgentIds() : noAgentIds),
     // The bell's levels and the mutes are the open host's; another host's are not loaded.
     conversationQuiet: (hostId, conversationId) =>
       workspaceOn() &&
@@ -964,6 +975,34 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
           )
         : null,
   });
+  const onlineHostIds = createMemo(() =>
+    servers()
+      .filter((item) => item.state === "online")
+      .map((item) => item.id)
+      .join("\n"),
+  );
+  createEffect(onlineHostIds, (ids, previous) => {
+    const before = new Set(previous ? previous.split("\n") : []);
+    for (const hostId of ids ? ids.split("\n") : []) if (!before.has(hostId)) refreshRules(hostId);
+  });
+  const notificationSettings = createWebNotificationSettings({
+    visible: accountSettingsOpen,
+    servers,
+    runtime: workspace.runtime,
+    onRulesWritten: applyNotificationRules,
+  });
+  onCleanup(
+    workspace.onHostEvent((event) => {
+      const hostId = server()?.id;
+      if (!hostId) return;
+      if (event.type === "notification-rules-changed") {
+        applyNotificationRules(hostId, event.rules);
+        notificationSettings.rules.applyRules(hostId, event.rules);
+      } else if (event.type === "agents-changed" || event.type === "channels-changed") {
+        notificationSettings.rules.reloadQuietly(hostId);
+      }
+    }),
+  );
   const [searchOpen, setSearchOpen] = createSignal(false);
   const communityCard = createCommunityCardVisibility();
   const [messageFocusRequest, setMessageFocusRequest] = createSignal<{
@@ -3953,6 +3992,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                       onSectionChange={setAccountSettingsSection}
                       onOpenShortcut={server() ? openSettingsShortcut : undefined}
                       onOpenQuietHours={ownerAway.supported() ? () => setQuietHoursOpen(true) : undefined}
+                      notifications={notificationSettings}
                       agentNoise={
                         workspaceOn() && workspaceController.agentNoiseSupported()
                           ? {

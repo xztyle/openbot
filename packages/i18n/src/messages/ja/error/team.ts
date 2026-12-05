@@ -81,6 +81,8 @@ export const messages = {
   "error.team.instanceTransferUnsupported": "この接続ではエージェントを移行できません。",
   "error.team.liveActivityUnsupported": "このホストはスマートフォンのライブアクティビティを更新できません。",
   "error.team.pushNotificationsUnsupported": "このホストはスマートフォンに通知を送信できません。",
+  "error.team.notificationRulesUnsupported":
+    "このサーバーは通知ルールを保存できません。サーバーを実行しているコンピューターで Atelier を更新してください。",
   "error.team.agentUpdateTargetRequired": "更新するエージェントを指定してください。",
   "error.team.queueEditUnsupported": "このクライアントはキューの編集に対応していません。",
   "error.team.skillsUnsupported": "この接続ではスキルを利用できません。",

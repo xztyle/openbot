@@ -116,6 +116,12 @@ export function SettingsRow({
       {content}
     </ListGroup.Item>
   ) : (
-    <View className="min-h-12 flex-row items-center gap-3 px-4 py-3">{content}</View>
+    <View
+      accessibilityState={disabled ? { disabled } : undefined}
+      className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+      style={disabled ? { opacity: 0.45 } : undefined}
+    >
+      {content}
+    </View>
   );
 }

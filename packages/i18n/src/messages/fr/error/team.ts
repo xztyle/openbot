@@ -86,6 +86,8 @@ export const messages = {
   "error.team.instanceTransferUnsupported": "Cette connexion ne prend pas en charge le transfert d’agents.",
   "error.team.liveActivityUnsupported": "Cet hôte ne peut pas mettre à jour l’activité en direct d’un téléphone.",
   "error.team.pushNotificationsUnsupported": "Cet hôte ne peut pas envoyer de notifications à un téléphone.",
+  "error.team.notificationRulesUnsupported":
+    "Ce serveur ne peut pas garder vos règles de notifications. Mettez à jour Atelier sur l’ordinateur qui l’exécute.",
   "error.team.agentUpdateTargetRequired": "Un agent à mettre à jour est requis.",
   "error.team.queueEditUnsupported": "Ce client ne prend pas en charge la modification de la file d’attente.",
   "error.team.skillsUnsupported": "Les compétences ne sont pas prises en charge par cette connexion.",

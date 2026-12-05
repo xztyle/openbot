@@ -89,6 +89,8 @@ export const messages = {
   "error.team.webPushEndpointRefused": "Este host solo envía notificaciones push al servicio push de un navegador.",
   "error.team.webPushLimit": "Este host llegó a su límite de navegadores que reciben notificaciones push.",
   "error.team.pushNotificationsUnsupported": "Este host no puede enviar notificaciones a un teléfono.",
+  "error.team.notificationRulesUnsupported":
+    "Este servidor no puede guardar tus reglas de notificaciones. Actualiza Atelier en el ordenador que lo ejecuta.",
   "error.team.agentUpdateTargetRequired": "Se requiere un agente para actualizar.",
   "error.team.queueEditUnsupported": "Este cliente no admite la edición de la cola.",
   "error.team.skillsUnsupported": "Esta conexión no admite habilidades.",

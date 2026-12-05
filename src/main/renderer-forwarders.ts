@@ -24,6 +24,7 @@ import {
   IPC_ENDPOINTS,
   LOCAL_SERVER_ID,
   latestTurnAnswer,
+  type NotificationRules,
   type ServerNotificationLevel,
   type SpeechModelStatus,
   type VoiceModelStatus,
@@ -36,6 +37,7 @@ import { OWNER_MESSAGE_ITEM_TYPE } from "@openbot/contracts/owner-conversation";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { TEAM_CHANNEL_ATTENTION_CAPABILITY } from "@openbot/contracts/team-protocol/current";
+import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import {
   WORKSPACE_SIDEBAR_CAPABILITY,
   WORKSPACE_SIDEBAR_ROUTES,
@@ -57,6 +59,7 @@ import {
   newChannelReplies,
   recordSettledChannelReplies,
 } from "@openbot/team-client/channel-notifications";
+import { notificationRulesAllow } from "@openbot/team-client/notification-rules";
 import { BrowserWindow, Notification } from "electron";
 import { isNoUpdateAnswer } from "../backend/agent/routine-quiet-runs";
 import type { AgentService } from "../backend/agent-service";
@@ -65,6 +68,7 @@ import type { WorkflowNotice } from "../backend/workflows/workflows";
 import type { HostAnalytics } from "./analytics";
 import {
   closeRetainedNotification,
+  desktopRulesAgentEventLevel,
   desktopShowsAgentEvent,
   RETAINED_NOTIFICATION_LIMIT,
   showRetainedNotification,
@@ -80,10 +84,19 @@ export interface RendererForwarderDependencies {
   getMainWindow: () => BrowserWindow | null;
   /** Each chat window shows a live chat, so it gets the chat, server and provider events too. */
   getChatWindows: () => BrowserWindow[];
-  getAgentService: () => Pick<AgentService, "listAgents"> | null;
+  getAgentService: () => Pick<AgentService, "listAgents" | "listHiddenAgents"> | null;
   getHostService: () => HostService | null;
   getHostAnalytics: () => HostAnalytics | null;
-  getRemoteServerManager: () => Pick<RemoteServerManager, "list" | "request" | "readAgentConversationPage"> | null;
+  getRemoteServerManager: () => Pick<
+    RemoteServerManager,
+    | "list"
+    | "request"
+    | "readAgentConversationPage"
+    | "knownNotificationRules"
+    | "notificationRules"
+    | "supportsCapability"
+  > | null;
+  ownNotificationRules?: () => NotificationRules | null;
   showMainWindow: (window: BrowserWindow) => void;
   /** The language every desktop notification is written in, read at the moment one is raised. */
   getTranslate: () => AppTranslate;
@@ -119,6 +132,7 @@ export function createRendererForwarders({
   desktopNotificationsEnabled,
   notificationPreviewEnabled,
   getWorkspaceSidebar,
+  ownNotificationRules,
 }: RendererForwarderDependencies) {
   // The user looks at the app when the main window or one of its chat windows has focus.
   /** The main window and each chat window (#2964). A chat window does not outlive the main window. */
@@ -189,6 +203,24 @@ export function createRendererForwarders({
     return server.notificationLevel;
   }
 
+  function knownSavedRules(serverId: string): NotificationRules | null {
+    if (serverId === LOCAL_SERVER_ID) return ownNotificationRules?.() ?? null;
+    const known = getRemoteServerManager()?.knownNotificationRules(serverId);
+    return known?.saved ? known : null;
+  }
+
+  function savedNotificationRules(serverId: string): NotificationRules | null | Promise<NotificationRules | null> {
+    if (serverId === LOCAL_SERVER_ID) return ownNotificationRules?.() ?? null;
+    const remoteManager = getRemoteServerManager();
+    if (!remoteManager?.supportsCapability(serverId, NOTIFICATION_RULES_CAPABILITY)) return null;
+    const known = remoteManager.knownNotificationRules(serverId);
+    if (known) return known.saved ? known : null;
+    return runCauseEffect(remoteManager.notificationRules(serverId)).then(
+      (rules) => (rules.saved ? rules : null),
+      () => null,
+    );
+  }
+
   /**
    * One read at a time for each server. A change during a read causes one more read after it. A
    * streaming reply changes the channels on each frame, so a server whose replies cannot notify is
@@ -196,9 +228,11 @@ export function createRendererForwarders({
    * on its own when the list has none.
    */
   function refreshChannels(serverId: string): void {
-    if (replyLevel(serverId) !== "all") {
+    const level = replyLevel(serverId);
+    if (level !== "all" && (level === null || !knownSavedRules(serverId))) {
       channelLists.delete(serverId);
       channelReplySignatures.delete(serverId);
+      if (level !== null) void Promise.resolve(savedNotificationRules(serverId)).catch(() => undefined);
       return;
     }
     if (channelReads.has(serverId)) {
@@ -285,8 +319,10 @@ export function createRendererForwarders({
     // The lookups are skipped while a reply streams, when no reply is new.
     const fresh = newChannelReplies(previous, next, beforeSeen);
     if (!level() || fresh.length === 0) return;
+    const rulesLookup = savedNotificationRules(serverId);
+    const rules = rulesLookup instanceof Promise ? await rulesLookup : rulesLookup;
     const conversationLevel = await conversationLevels(serverId);
-    if (!fresh.some(({ channel }) => (conversationLevel?.(channel.id) ?? level()) === "all")) return;
+    if (!rules && !fresh.some(({ channel }) => (conversationLevel?.(channel.id) ?? level()) === "all")) return;
     const remoteManager = getRemoteServerManager();
     const agents =
       serverId === LOCAL_SERVER_ID
@@ -297,14 +333,24 @@ export function createRendererForwarders({
     // The settings are read again: the user can change them while the lookup runs.
     const current = level();
     if (!current) return;
+    const now = Date.now();
     const replies = channelReplyNotifications(previous, next, {
       agents,
       translate: getTranslate(),
-      level: current,
+      level: rules ? "all" : current,
       ...(conversationLevel ? { conversationLevel } : {}),
       redact: notificationPreviewEnabled() ? redactText : null,
       notified: beforeSeen,
-    });
+    }).filter(
+      (reply) =>
+        !rules ||
+        notificationRulesAllow(
+          rules,
+          { kind: "channel", agentId: reply.agentId, channelId: reply.channelId },
+          "computer",
+          now,
+        ),
+    );
     for (const reply of replies) {
       const key = `${serverId}\n${reply.channelId}`;
       const notification = new Notification({ title: reply.title, body: reply.body });
@@ -375,18 +421,40 @@ export function createRendererForwarders({
     withdrawResolvedNotification(serverId, event);
     // Most events stream while an agent works. Only these can notify, so the others skip the server list.
     if (!agentEventCanNotify(event) && event.type !== "usage-limit-reached") return;
-    // Like Discord, nothing pops up while the user is looking at the app. The level is read again
-    // after the lookup, with the rest, because the user can change it while the lookup runs.
-    const notifyLevel = () => {
+    const shownServer = () => {
       const window = getMainWindow();
-      const server = getRemoteServerManager()
+      if (!window || window.isDestroyed() || appFocused(window)) return undefined;
+      return getRemoteServerManager()
         ?.list()
         .find((candidate) => candidate.id === serverId);
-      if (!window || window.isDestroyed() || appFocused(window) || !server) return null;
+    };
+    if (!shownServer() || !desktopNotificationsEnabled() || !Notification.isSupported()) return;
+    const rulesLookup = savedNotificationRules(serverId);
+    const rules = rulesLookup instanceof Promise ? await rulesLookup : rulesLookup;
+    // Like Discord, nothing pops up while the user is looking at the app. The level is read again
+    // after the lookup, with the rest, because the user can change it while the lookup runs.
+    const notifyLevel = (channelId: string | null = null): ServerNotificationLevel | null => {
+      const server = shownServer();
+      if (!server) return null;
+      if (rules) {
+        const hiddenAgentIds =
+          serverId === LOCAL_SERVER_ID
+            ? new Set(
+                getAgentService()
+                  ?.listHiddenAgents()
+                  .agents.map((agent) => agent.agentId) ?? [],
+              )
+            : null;
+        return desktopRulesAgentEventLevel(event, server, desktopNotificationsEnabled(), rules, {
+          now: Date.now(),
+          channelId,
+          hiddenAgentIds,
+        });
+      }
       return desktopShowsAgentEvent(event, server, desktopNotificationsEnabled()) ? server.notificationLevel : null;
     };
     // The level also rules out an event before the remote agent lookup.
-    if (!notifyLevel() || !Notification.isSupported()) return;
+    if (!rules && !notifyLevel()) return;
     const requestKey = notificationRequestKey(serverId, event);
     if (!requestKey) return showAgentNotification(serverId, event, notifyLevel, null);
     // A shown notification of the same request stays until the new one replaces it.
@@ -402,7 +470,7 @@ export function createRendererForwarders({
   async function showAgentNotification(
     serverId: string,
     event: AgentEvent,
-    notifyLevel: () => ServerNotificationLevel | null,
+    notifyLevel: (channelId?: string | null) => ServerNotificationLevel | null,
     requestKey: string | null,
   ): Promise<void> {
     const remoteManager = getRemoteServerManager();
@@ -420,7 +488,7 @@ export function createRendererForwarders({
     const reply = answer ? await answer : null;
     const lookup = eventChannel(serverId, event);
     const channel = lookup instanceof Promise ? await lookup : lookup;
-    const level = notifyLevel();
+    const level = notifyLevel(channel?.id ?? null);
     const content = !level
       ? null
       : event.type === "usage-limit-reached"
@@ -496,6 +564,13 @@ export function createRendererForwarders({
   /** A workflow step that waits for the user, or a workflow output. A click shows the main window. */
   function forwardWorkflowNotice(notice: WorkflowNotice): void {
     if (!desktopNotificationsEnabled()) return;
+    const rules = ownNotificationRules?.() ?? null;
+    const target = {
+      kind: notice.kind === "approval" ? ("approval" as const) : ("workflow" as const),
+      agentId: null,
+      channelId: null,
+    };
+    if (rules && !notificationRulesAllow(rules, target, "computer", Date.now())) return;
     const translate = getTranslate();
     const preview = notificationPreviewEnabled() ? redactText(notice.text).trim() : "";
     const fallback =

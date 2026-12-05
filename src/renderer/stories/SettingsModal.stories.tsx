@@ -142,6 +142,7 @@ function SettingsModalStory(props: {
             }}
             appInfo={storyAppInfo}
             servers={STORY_SERVERS}
+            notificationRulesApi={mock.api.agent}
             updateStatus={updateStatus()}
             onCancelScheduledRestart={async () => {
               const { scheduledRestart: _cancelled, ...rest } = updateStatus();

@@ -84,6 +84,8 @@ export const messages = {
   "error.team.liveActivityUnsupported":
     "Este computador anfitrião não pode atualizar a Atividade ao Vivo de um celular.",
   "error.team.pushNotificationsUnsupported": "Este computador anfitrião não pode enviar notificações para um celular.",
+  "error.team.notificationRulesUnsupported":
+    "Este servidor não pode guardar suas regras de notificações. Atualize o Atelier no computador que o executa.",
   "error.team.agentUpdateTargetRequired": "É necessário informar um agente para atualizar.",
   "error.team.queueEditUnsupported": "Este cliente não oferece suporte à edição da fila.",
   "error.team.skillsUnsupported": "Esta conexão não oferece suporte a habilidades.",

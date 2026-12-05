@@ -44,6 +44,7 @@ import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { useI18n } from "../../i18n-context";
 import { ComputerUseSetup } from "../computer-use/ComputerUseSetup";
 import { licenseContactUs, trackLicenseEvent } from "./license-analytics";
+import { createNotificationRulesStore, type NotificationRulesPort } from "./notification-rules-store";
 import { createProfileActivityStore } from "./profile-activity-store";
 import { renderProfileShareImage } from "./profile-share-image";
 import { createSettingsAgentsSection } from "./SettingsAgentsSection";
@@ -79,8 +80,10 @@ export interface SettingsModalProps {
   chatWindow?: boolean;
   /** The built-in display's notch, null when it has none, or undefined before main answers. */
   builtInDisplayGeometry?: DynamicIslandGeometry | undefined;
-  /** The servers that the Dynamic Island tab lists. */
+  /** The servers that the Dynamic Island and Notifications tabs list. */
   servers?: readonly ServerSummary[];
+  notificationRulesApi?: NotificationRulesPort | undefined;
+  notificationFocusRequest?: { serverId: string; nonce: number } | null | undefined;
   updateStatus: UpdateStatus;
   onUpdateAction: () => Promise<void>;
   onOpenWhatsNew?: (() => void) | undefined;
@@ -157,6 +160,11 @@ export function SettingsModal(props: SettingsModalProps) {
   );
   const hostedServers = createSettingsHostedServersStore(props, () => activeTab() === "billing");
   const voice = createSettingsVoiceStore(() => props.open && activeTab() === "voice");
+  const notificationRules = createNotificationRulesStore({
+    visible: () => props.open && activeTab() === "notifications",
+    servers: () => props.servers ?? [],
+    port: () => props.notificationRulesApi,
+  });
   const agents = createSettingsAgentsSection({
     visible: () => props.open && activeTab() === "agents",
     value: () => props.value,
@@ -315,6 +323,9 @@ export function SettingsModal(props: SettingsModalProps) {
                 ? props.onOpenNotificationSettings
                 : undefined
             }
+            rules={notificationRules}
+            focusRequest={props.notificationFocusRequest}
+            menuMount={modalElement}
           />
         </Tabs.Content>
 

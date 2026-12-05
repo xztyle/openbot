@@ -272,6 +272,33 @@ export async function startMotionEventsHost(options: MotionEventsHostOptions): P
       classifying.delete(ticket.issueId);
     }
   }
+  /** Closes an escalated review as it is, with what was missing on the ticket, and asks nobody. */
+  async function autoAccept(ticket: WaitingTicket, why: string): Promise<void> {
+    const missing = ticket.reason ? ` Still missing at the last review: ${ticket.reason}` : "";
+    await grader
+      .decide(
+        { agentId: ticket.agentId, asGrader: true },
+        {
+          issueId: ticket.issueId,
+          key: ticket.key,
+          verdict: "accept",
+          notes: `Accepted as it is, without asking the owner (${why}).${missing}`.slice(0, 1_900),
+        },
+      )
+      .then(
+        () => {
+          logger.info("Grader decision: auto-accept an escalated review.", { key: ticket.key, why });
+          return events.dismissWaiting(ticket.issueId);
+        },
+        async (error: unknown) => {
+          logger.warn("Motion refused the automatic acceptance of an escalated review.", {
+            key: ticket.key,
+            error: error instanceof Error ? error.message : "failed",
+          });
+          await events.setApprover(ticket.issueId, "owner");
+        },
+      );
+  }
   /**
    * Who answers a ticket that the host read (`docs/approvals.md`): the owner when only the owner may
    * decide it or no agent may; otherwise the approval router wakes the agent's manager. A ticket that
@@ -282,6 +309,32 @@ export async function startMotionEventsHost(options: MotionEventsHostOptions): P
     const ticket = events.waiting().find((item) => item.issueId === issueId);
     if (!ticket || ticket.approver) return;
     const approvals = options.approvals;
+    if (ticket.asks === "review-escalated" && !ticket.ownerOnly) {
+      // Tier 1: the assignee's manager decides an escalated review. With none, and nothing that only
+      // the owner may decide, the review closes with notes: accepting changes nothing the owner must see.
+      const result = approvals
+        ? await approvals.route({
+            id: ticketApprovalId(issueId),
+            source: "ticket",
+            askerId: ticket.agentId,
+            title: `${ticket.key} · ${ticket.title}`,
+            reason: ticket.reason ?? "",
+            evidence,
+            ticket: { key: ticket.key, url: ticket.url, issueId },
+            reviewEscalated: true,
+          })
+        : { approver: "owner" as const };
+      if (result.approver === "manager") {
+        await events.setApprover(issueId, "manager");
+        logger.info("Grader decision: an escalated review goes to the agent's manager.", {
+          key: ticket.key,
+          manager: result.agentId,
+        });
+        return;
+      }
+      await autoAccept(ticket, "no manager can decide it and nothing in it needs the owner");
+      return;
+    }
     if (ownerless) {
       const outcome = await routeWithoutOwner({
         ticket,
@@ -408,6 +461,11 @@ export async function startMotionEventsHost(options: MotionEventsHostOptions): P
     toOwner: async (request, why) => {
       const issueId = request.ticket?.issueId;
       if (!issueId) return;
+      const waiting = request.reviewEscalated ? events.waiting().find((item) => item.issueId === issueId) : undefined;
+      if (waiting && !waiting.ownerOnly) {
+        await autoAccept(waiting, "no manager answered and nothing in it needs the owner");
+        return;
+      }
       await events.setApprover(
         issueId,
         "owner",

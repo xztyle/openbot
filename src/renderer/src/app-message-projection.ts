@@ -5,6 +5,7 @@ import {
   CONVERSATION_MEMORY_CHANGES_ITEM_TYPE,
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
+  isAgentNarration,
   isPlanContinuationMarker,
   isPlanStoppedNotice,
   parseConversationPlanText,
@@ -194,12 +195,19 @@ export function toAgentMessages(
   ownerAgentId?: string,
   convert: (message: ConversationMessage, index: number) => AgentMessage = (message) =>
     toAgentMessage(message, ownerAgentId),
+  /** `steps` folds narration into the turn's reasoning, as a channel does: its row IDs are not message IDs. */
+  narration: "message" | "steps" = "message",
 ): AgentMessage[] {
   const result: AgentMessage[] = [];
   const thinkingByTurn = new Map<string, AgentMessage>();
   for (const [index, message] of messages.entries()) {
     if (hiddenFromTranscript(message)) continue;
-    if (message.author !== "assistant" || message.itemType !== "commentary") {
+    // Narration is text to the reader: a message of its own, not a step under the turn's reasoning.
+    if (
+      message.author !== "assistant" ||
+      message.itemType !== "commentary" ||
+      (narration === "message" && isAgentNarration(message))
+    ) {
       result.push(convert(message, index));
       continue;
     }

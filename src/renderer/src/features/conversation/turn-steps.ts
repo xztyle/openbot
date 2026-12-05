@@ -181,6 +181,8 @@ export function createTurnSteps(deps: {
     const memory = new Map<string, AgentMessage>();
     const subagents = new Map<string, AgentMessage>();
     const answers = new Map<string, string>();
+    /** The turns with an answer that is not narration: text the agent wrote between its tool calls. */
+    const finalAnswers = new Set<string>();
     const answerTimes = new Map<string, string>();
     const startTimes = new Map<string, string>();
     const traces = new Map<string, ConversationTurnTrace>();
@@ -198,9 +200,12 @@ export function createTurnSteps(deps: {
       if (message.kind === "thinking") thinking.set(turnId, message);
       else if (message.kind === "memory-changes") memory.set(turnId, message);
       else if (message.kind === "subagents") subagents.set(turnId, message);
-      else if (isTurnAnswer(message) && !answers.has(turnId)) {
-        answers.set(turnId, message.id);
-        if (message.createdAt) answerTimes.set(turnId, message.createdAt);
+      else if (isTurnAnswer(message)) {
+        if (!answers.has(turnId)) {
+          answers.set(turnId, message.id);
+          if (message.createdAt) answerTimes.set(turnId, message.createdAt);
+        }
+        if (message.itemType !== "commentary") finalAnswers.add(turnId);
       }
     }
     // The caches keep only what the chat still holds, so another page or chat frees them.
@@ -209,7 +214,7 @@ export function createTurnSteps(deps: {
     const lines = deps.lines() ?? {};
     for (const turnId of lists.keys())
       if (!thinking.has(turnId) && !memory.has(turnId) && !lines[turnId] && !traces.has(turnId)) lists.delete(turnId);
-    return { thinking, memory, subagents, answers, answerTimes, startTimes, traces, sent, replies };
+    return { thinking, memory, subagents, answers, finalAnswers, answerTimes, startTimes, traces, sent, replies };
   });
 
   /** The thoughts and the progress lines of a turn, each with its time, in time order. */
@@ -305,15 +310,16 @@ export function createTurnSteps(deps: {
      */
     activeSteps: createMemo(() => {
       const turnId = deps.activeTurnId();
-      return turnId && sources().answers.has(turnId) ? NO_STEPS : stepsOf(turnId);
+      // Narration is not the answer: the turn still works, and its steps stay on the line.
+      return turnId && sources().finalAnswers.has(turnId) ? NO_STEPS : stepsOf(turnId);
     }),
     /**
      * The steps of the channel turns that run, while they have no answer. A channel runs several turns
      * at once and has no single running turn.
      */
     workingSteps(turnIds: readonly string[]): AgentStep[] {
-      const { answers } = sources();
-      const turns = turnIds.filter((turnId) => !answers.has(turnId));
+      const { finalAnswers } = sources();
+      const turns = turnIds.filter((turnId) => !finalAnswers.has(turnId));
       return turns.length === 0 ? NO_STEPS : turns.flatMap(stepsOf);
     },
     /** The steps above an answer, or undefined for a message that has none. */

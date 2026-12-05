@@ -22,6 +22,7 @@ import type {
 import {
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
+  isAgentNarration,
   isPlanContinuationMarker,
   isPlanStoppedNotice,
   mcpSignInEvent,
@@ -952,7 +953,9 @@ export function projectChatMessages(
       continue;
     }
     if (message.author === "system") continue;
-    if (message.author === "assistant" && message.itemType === "commentary") {
+    // Narration, the text the agent wrote between its tool calls, is a message to the reader as it
+    // arrives, as on desktop. Only the reasoning folds into the thinking steps.
+    if (message.author === "assistant" && message.itemType === "commentary" && !isAgentNarration(message)) {
       const rawBody = message.exchange ? "" : message.text;
       if (!rawBody.trim() && !message.attachments?.length && !message.voiceRecording && !message.imageGeneration) {
         continue;

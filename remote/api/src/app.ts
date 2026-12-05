@@ -130,7 +130,16 @@ export function createRemoteApiApp(
   // Null when Signal has no Discord bot token: the Discord route answers 503.
   discord: DiscordApi | null = null,
 ) {
-  const app = new Elysia()
+  const app = new Elysia({
+    websocket: {
+      idleTimeout: 120,
+      maxPayloadLength: 64 * 1024,
+      backpressureLimit: 256 * 1024,
+      closeOnBackpressureLimit: true,
+      perMessageDeflate: false,
+      sendPings: true,
+    },
+  })
     .get("/health/live", () => ({ service: "openbot-remote-api", status: "live", commit: config.sourceCommit }))
     .get("/health/ready", () => ({ service: "openbot-remote-api", status: "ready" }))
     .post("/internal/auth-events", async ({ request, set }) => {
@@ -356,12 +365,6 @@ export function createRemoteApiApp(
       { parse: "none" },
     )
     .ws("/v1/signal", {
-      idleTimeout: 120,
-      maxPayloadLength: 64 * 1024,
-      backpressureLimit: 256 * 1024,
-      closeOnBackpressureLimit: true,
-      perMessageDeflate: false,
-      sendPings: true,
       open(ws) {
         signal.connect(socketAdapter(ws, config.trustProxy));
       },
@@ -374,6 +377,9 @@ export function createRemoteApiApp(
             ? message
             : JSON.stringify(message);
         await runtime.runPromise(signal.receive(socket, input));
+      },
+      drain(ws) {
+        signal.drain(socketAdapter(ws, config.trustProxy));
       },
       pong(ws) {
         signal.pong(socketAdapter(ws, config.trustProxy));
@@ -394,6 +400,8 @@ interface ElysiaSocketLike {
   id?: string;
   data?: { request?: Request; id?: string };
   remoteAddress?: string;
+  raw?: { send(data: string): unknown; getBufferedAmount?(): number };
+  getBufferedAmount?(): number;
   send(data: string): unknown;
   close(code?: number, reason?: string): void;
   ping(): unknown;
@@ -407,11 +415,16 @@ function socketAdapter(ws: ElysiaSocketLike, trustProxy: boolean): SignalSocket 
     send: (message) => {
       ws.send(message);
     },
+    sendWithStatus: (message) => {
+      const status = ws.send(message);
+      return typeof status === "number" ? status : 1;
+    },
     close: (code, reason) => ws.close(code, reason.slice(0, 123)),
     ping: () => {
       ws.ping();
     },
     terminate: () => ws.terminate(),
+    bufferedAmount: () => ws.raw?.getBufferedAmount?.() ?? ws.getBufferedAmount?.() ?? 0,
   };
 }
 

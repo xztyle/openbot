@@ -84,6 +84,12 @@ const COOKIE_HEADER =
 // or a template is not taken for a secret. The search for the digit is bounded, so a line of
 // repeated `?key=` with no digit does not scan the rest of the line once each.
 const QUERY_SECRET = /([?&](?:key|code|ticket|sig)=)(?!\[redacted\])(?=[^&#\s"'<>)\]]{0,256}\d)[^&#\s"'<>)\]]{8,}/giu;
+// Credentials embedded in a URL authority (`scheme://user:secret@host` or `scheme://token@host`).
+// Runs before `EMAIL` so IP hosts, `localhost`, and owner-visible text (`emails: false`) are all
+// masked as URL userinfo rather than left behind or turned into `[redacted-email]`. Bounded and
+// excludes `/` so repeated schemes or long payloads cannot backtrack.
+const URL_USERINFO =
+  /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)(?!\[redacted\]@)[^\s/@"'<>?#)\]]{1,512}@(?=[^\s/@"'<>?#)\]])/gu;
 // Bounded for the same reason as the label above, and more sharply: with `+`
 // on the local part, every character of a long payload consumed the rest of
 // the run looking for an `@` and then backtracked over all of it.
@@ -289,6 +295,7 @@ function applyTextRules(value: string, rules: RedactionRules): string {
     // leave a `]` behind it.
     .replace(QUERY_SECRET, "$1[redacted]")
     .replace(WEBHOOK_URL_SECRET, "$1[redacted]")
+    .replace(URL_USERINFO, "$1[redacted]@")
     .replace(KNOWN_SECRET_PREFIXES, "[redacted]")
     .replace(JSON_WEB_TOKEN, "[redacted]");
   return rules.emails ? redacted.replace(EMAIL, "[redacted-email]") : redacted;

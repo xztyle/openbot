@@ -1032,6 +1032,11 @@ html:active-view-transition-type(open)::view-transition-new(*) {
   font-size: var(--openbot-text-md);
 }
 
+.first-run-launch-back {
+  margin-top: var(--openbot-space-2);
+  -webkit-app-region: no-drag;
+}
+
 @media (max-width: 760px) {
   .first-run-launch-team {
     gap: var(--openbot-space-1-5);

@@ -340,6 +340,7 @@ interface PeerState {
   resumeToken: string | null;
   signalUrl: string;
   socket: WebSocket | null;
+  markSignalReplaced: (() => void) | null;
   signalLock: Semaphore.Semaphore;
   connectionId: string | null;
   connection: RTCPeerConnection | null;
@@ -412,6 +413,8 @@ interface PeerState {
   reauthTimer: ReturnType<typeof setTimeout> | null;
   /** When the next `reauth` is due. Background time does not move it. */
   reauthDueAt: number;
+  /** One `reauthenticate` call runs at a time per peer. */
+  reauthenticating: boolean;
   /** The frames of each channel run one at a time, in the order they arrive. */
   handled: Partial<Record<ChannelKind, Promise<void>>>;
 }
@@ -1012,7 +1015,10 @@ export function createRemoteTeamPeer(
     state.reconnectTimer = null;
     const socket = state.socket;
     state.restartIceOnReady = true;
-    // Clear it first, so the close handler does not schedule a second reconnect.
+    // Mark replaced and clear first, so queued frames from this socket are ignored and the
+    // close handler does not schedule a second reconnect.
+    state.markSignalReplaced?.();
+    state.markSignalReplaced = null;
     state.socket = null;
     socket?.close();
     openSignal(state, actions);
@@ -1189,6 +1195,7 @@ export function createRemoteTeamPeer(
         resumeToken: null,
         signalUrl: bootstrap.signalUrl,
         socket: null,
+        markSignalReplaced: null,
         signalLock: Semaphore.makeUnsafe(1),
         connectionId: null,
         connection: null,
@@ -1238,6 +1245,7 @@ export function createRemoteTeamPeer(
         directTimers: [],
         reauthTimer: null,
         reauthDueAt: 0,
+        reauthenticating: false,
         handled: {},
       };
       peer = state;
@@ -1396,7 +1404,7 @@ export function createRemoteTeamPeer(
   ): void {
     if (state.directPending !== pending || state.closed || peer !== state) return;
     if (channel !== "control") {
-      receive(state, channel, data, actions, false);
+      receive(state, channel, data, actions, false, pending);
       return;
     }
     state.inboundAt = Date.now();
@@ -1412,17 +1420,19 @@ export function createRemoteTeamPeer(
    * socket. This is what Signal does at once for a WebRTC peer when it hears of the revocation.
    */
   function scheduleReauth(state: PeerState, delay = options.directReauthIntervalMs ?? DIRECT_REAUTH_INTERVAL_MS): void {
-    if (!active || state.closed || peer !== state || !state.direct) return;
+    if (state.closed || peer !== state || !state.direct) return;
     state.reauthDueAt = Date.now() + delay;
     armReauth(state, delay);
   }
 
   function resumeReauth(state: PeerState): void {
-    if (state.direct && state.authenticated) armReauth(state, Math.max(0, state.reauthDueAt - Date.now()));
+    if (state.direct && state.authenticated && !state.reauthenticating)
+      armReauth(state, Math.max(0, state.reauthDueAt - Date.now()));
   }
 
   function armReauth(state: PeerState, delay: number): void {
     if (!active || state.closed || peer !== state || !state.direct) return;
+    state.reauthDueAt = Date.now() + delay;
     if (state.reauthTimer !== null) clearTimeout(state.reauthTimer);
     state.reauthTimer = setTimeout(() => {
       state.reauthTimer = null;
@@ -1435,31 +1445,48 @@ export function createRemoteTeamPeer(
   function reauthenticate(state: PeerState) {
     return Effect.fn("RemotePeer.reauthenticate")(function* () {
       const link = state.direct;
-      if (!active || state.closed || peer !== state || !link || !state.authenticated) return;
-      const bootstrap = yield* RemotePeerIO.use((io) =>
-        io.bootstrap(state.hostId, state.clientPublicKey, state.sessionId),
+      if (!active || state.closed || peer !== state || !link || !state.authenticated || state.reauthenticating) return;
+      state.reauthenticating = true;
+      yield* Effect.gen(function* () {
+        const bootstrap = yield* RemotePeerIO.use((io) =>
+          io.bootstrap(state.hostId, state.clientPublicKey, state.sessionId),
+        );
+        if (!active || state.closed || peer !== state || state.direct !== link) {
+          if (bootstrap.sessionId !== state.sessionId) {
+            yield* peerCall(() => actions.current.endSession(bootstrap.sessionId)).pipe(
+              Effect.catch(() => Effect.void),
+            );
+          }
+          return;
+        }
+        if (bootstrap.sessionId !== state.sessionId) {
+          // The account service ended this session and opened another one: this connection ends, and
+          // the next connect makes its own session.
+          yield* peerCall(() => actions.current.endSession(bootstrap.sessionId)).pipe(Effect.catch(() => Effect.void));
+          failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "direct/reauth/session"), actions);
+          return;
+        }
+        const transcript = directReauthTranscript({
+          hostId: state.hostId,
+          sessionId: state.sessionId,
+          ticket: bootstrap.ticket,
+          clientFingerprint: link.clientFingerprint,
+          hostFingerprint: link.hostFingerprint,
+        });
+        const signature = yield* signEd25519(new TextEncoder().encode(transcript), state.identity.secretKey);
+        if (!active || state.closed || peer !== state || state.direct !== link) return;
+        yield* peerDecode(() =>
+          link.sendControl({ type: "reauth", ticket: bootstrap.ticket, signature: bytesToBase64Url(signature) }),
+        );
+        // `reauth-ok` sets the next one. Without an answer, the next try is soon.
+        armReauth(state, Math.min(DIRECT_REAUTH_RETRY_MS, options.directReauthIntervalMs ?? DIRECT_REAUTH_RETRY_MS));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            state.reauthenticating = false;
+          }),
+        ),
       );
-      if (state.closed || peer !== state || state.direct !== link) return;
-      if (bootstrap.sessionId !== state.sessionId) {
-        // The account service ended this session and opened another one: this connection ends, and
-        // the next connect makes its own session.
-        yield* peerCall(() => actions.current.endSession(bootstrap.sessionId)).pipe(Effect.catch(() => Effect.void));
-        failPeer(state, referenced(sourceText("error.remote.connectionDropped"), "direct/reauth/session"), actions);
-        return;
-      }
-      const transcript = directReauthTranscript({
-        hostId: state.hostId,
-        sessionId: state.sessionId,
-        ticket: bootstrap.ticket,
-        clientFingerprint: link.clientFingerprint,
-        hostFingerprint: link.hostFingerprint,
-      });
-      const signature = yield* signEd25519(new TextEncoder().encode(transcript), state.identity.secretKey);
-      yield* peerDecode(() =>
-        link.sendControl({ type: "reauth", ticket: bootstrap.ticket, signature: bytesToBase64Url(signature) }),
-      );
-      // `reauth-ok` sets the next one. Without an answer, the next try is soon.
-      armReauth(state, Math.min(DIRECT_REAUTH_RETRY_MS, options.directReauthIntervalMs ?? DIRECT_REAUTH_RETRY_MS));
     })();
   }
 
@@ -1485,7 +1512,11 @@ export function createRemoteTeamPeer(
     if (!state.waitingForHost) armConnectedTimer(state, actions);
     const prepared = takePreparedSignal(state.signalUrl);
     const socket = prepared ?? new WebSocket(state.signalUrl);
+    let replaced = false;
     state.socket = socket;
+    state.markSignalReplaced = () => {
+      replaced = true;
+    };
     state.signalReady = false;
     // Signal closes with 1008 after several refusals, and an expired session is not a rate limit (#1867).
     // The error frame arrives before the close, but its locked handler can run after it.
@@ -1511,7 +1542,8 @@ export function createRemoteTeamPeer(
         state.signalLock.withPermit(
           Effect.gen(function* () {
             // A frame still queued from a socket that `renewSignal` replaced belongs to a removed connection.
-            if (state.closed || peer !== state || state.socket !== socket) return;
+            // A socket that closed on its own still processes its final error/revocation frame.
+            if (state.closed || peer !== state || replaced) return;
             let message: SignalServerMessage | null;
             try {
               message = decodeSignalServerMessage(JSON.parse(data));
@@ -1530,7 +1562,7 @@ export function createRemoteTeamPeer(
         // Only what handling a frame this peer did read can throw -- an ICE or SDP operation the
         // browser refused, or a host that said it went away. Those are connections failing.
         .catch((error) => {
-          if (state.socket === socket) failPeer(state, error, actions);
+          if (!replaced) failPeer(state, error, actions);
         });
     };
     socket.onerror = () => socket.close();
@@ -1540,6 +1572,7 @@ export function createRemoteTeamPeer(
     socket.onclose = (event?: CloseEvent) => {
       if (state.socket !== socket) return;
       state.socket = null;
+      state.markSignalReplaced = null;
       state.signalReady = false;
       if (state.hostWaitTimer !== null) clearTimeout(state.hostWaitTimer);
       state.hostWaitTimer = null;
@@ -1823,7 +1856,14 @@ export function createRemoteTeamPeer(
    * A semaphore does not keep that order: a frame that arrives while the permit is free between two
    * holders runs first, and the event stream then has a gap that disconnects the peer.
    */
-  function receive(state: PeerState, kind: ChannelKind, data: unknown, actions: ActionsRef, framed: boolean): void {
+  function receive(
+    state: PeerState,
+    kind: ChannelKind,
+    data: unknown,
+    actions: ActionsRef,
+    framed: boolean,
+    directPending: PendingDirectSocket | null = null,
+  ): void {
     state.inboundAt = Date.now();
     // A read whose deadline passes while frames arrive or wait here is not lost: it waits on.
     if (kind === "rpc") {
@@ -1834,6 +1874,7 @@ export function createRemoteTeamPeer(
       .then(() =>
         runPeerEffect(
           Effect.gen(function* () {
+            if (directPending !== null && state.directPending !== directPending) return;
             const decoded = yield* Effect.try({
               try: () => {
                 if (!isString(data) && !(data instanceof ArrayBuffer)) {
@@ -1843,11 +1884,14 @@ export function createRemoteTeamPeer(
               },
               catch: peerError,
             });
-            if (decoded !== undefined) yield* handleChannelData(state, kind, decoded, actions);
+            if (decoded !== undefined) yield* handleChannelData(state, kind, decoded, actions, directPending);
           }),
         ),
       )
-      .catch((error) => failPeer(state, error, actions))
+      .catch((error) => {
+        if (directPending !== null && state.directPending !== directPending) return;
+        failPeer(state, error, actions);
+      })
       .finally(() => {
         if (kind === "rpc") state.rpcFramesWaiting -= 1;
       });
@@ -1881,6 +1925,7 @@ export function createRemoteTeamPeer(
         }),
       );
       const signature = yield* signEd25519(new TextEncoder().encode(transcript), state.identity.secretKey);
+      if (state.closed || peer !== state || (link !== null && state.direct !== link)) return;
       yield* sendPayload(
         state,
         "rpc",
@@ -1898,9 +1943,15 @@ export function createRemoteTeamPeer(
     })();
   }
 
-  function handleChannelData(state: PeerState, kind: ChannelKind, data: string | ArrayBuffer, actions: ActionsRef) {
+  function handleChannelData(
+    state: PeerState,
+    kind: ChannelKind,
+    data: string | ArrayBuffer,
+    actions: ActionsRef,
+    directPending: PendingDirectSocket | null = null,
+  ) {
     return Effect.fn("RemotePeer.handleChannelData")(function* () {
-      if (state.closed || peer !== state) return;
+      if (state.closed || peer !== state || (directPending !== null && state.directPending !== directPending)) return;
       if (kind === "desktop") {
         if (!state.authenticated)
           return yield* new RemotePeerError({ message: "The host sent stream data before authentication." });
@@ -1915,7 +1966,11 @@ export function createRemoteTeamPeer(
       }
       if (!isString(data)) return;
       if (kind === "rpc" && !state.authenticated) {
-        yield* handleAuthenticationFrameEffect(state, yield* peerDecode(() => decodeTeamProtocolV2AuthFrame(data)));
+        yield* handleAuthenticationFrameEffect(
+          state,
+          yield* peerDecode(() => decodeTeamProtocolV2AuthFrame(data)),
+          directPending,
+        );
         return;
       }
       if (!state.authenticated)
@@ -1926,7 +1981,7 @@ export function createRemoteTeamPeer(
           return yield* new RemotePeerError({ message: "The host returned an invalid RPC frame." });
         state.answeredRequest = true;
         const pending = pendingRequests.get(frame.requestId);
-        if (!pending) return;
+        if (!pending || pending.answered) return;
         // The host's code names its operation. Its text stays the message, as before.
         if ("error" in frame)
           pending.reject(referenced(frame.error.message, referenceFrom("host", frame.error.status, frame.error.code)));
@@ -1935,12 +1990,29 @@ export function createRemoteTeamPeer(
         } else if (isDynamicRecord(frame.result.file) && isString(frame.result.file.transferId)) {
           // The RPC response arrived; the file receiver now owns the inactivity
           // deadline. A download failure rejects this request, not the peer.
+          // Fork into `workScope` so waiting for chunks on `files` does not block
+          // later RPC responses queued behind this frame on `state.handled["rpc"]`.
           pending.answered = true;
           clearTimeout(pending.timer);
+          const requestId = frame.requestId;
+          const status = frame.result.status;
           const transferId = frame.result.file.transferId;
-          const file = yield* downloads.take(transferId).pipe(Effect.result);
-          if (Result.isSuccess(file)) pending.resolve({ status: frame.result.status, body: { ...file.success } });
-          else pending.reject(file.failure);
+          yield* Effect.forkIn(
+            downloads.take(transferId).pipe(
+              Effect.result,
+              Effect.andThen((file) =>
+                Effect.sync(() => {
+                  clearTimeout(pending.timer);
+                  if (pendingRequests.get(requestId) === pending) pendingRequests.delete(requestId);
+                  if (Result.isSuccess(file)) pending.resolve({ status, body: { ...file.success } });
+                  else pending.reject(file.failure);
+                }),
+              ),
+            ),
+            workScope,
+            { startImmediately: true },
+          );
+          return;
         } else {
           const sideRoute = teamSideRouteCodec(pending.path);
           const status = frame.result.status;
@@ -2017,7 +2089,11 @@ export function createRemoteTeamPeer(
     })();
   }
 
-  function handleAuthenticationFrameEffect(state: PeerState, frame: TeamProtocolV2AuthFrame) {
+  function handleAuthenticationFrameEffect(
+    state: PeerState,
+    frame: TeamProtocolV2AuthFrame,
+    directPending: PendingDirectSocket | null = null,
+  ) {
     return Effect.fn("RemotePeer.handleAuthenticationFrame")(function* () {
       if (frame.type === "auth-ready") {
         if (!state.binding || frame.clientNonce !== state.clientNonce)
@@ -2040,7 +2116,7 @@ export function createRemoteTeamPeer(
           new TextEncoder().encode(transcript),
           state.hostPublicKey,
         );
-        if (state.closed || peer !== state) return;
+        if (state.closed || peer !== state || (directPending !== null && state.directPending !== directPending)) return;
         if (!valid)
           return yield* new RemotePeerError({ message: sourceText("error.remote.desktopIdentityNotVerified") });
         state.hostNonce = frame.hostNonce;

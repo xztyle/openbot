@@ -103,7 +103,10 @@ function modifierOf(token: string): { key: SearchModifier; value: string } | nul
     .slice(colon + 1)
     .replace(/^"(.*)"$/u, "$1")
     .trim();
-  return value ? { key, value } : null;
+  if (!value) return null;
+  if (key === "from" && !value.replace(/^@/u, "").trim()) return null;
+  if (key === "in" && !value.replace(/^[#@]/u, "").trim()) return null;
+  return { key, value };
 }
 
 /** Parses a workspace search bar string into clean query terms and structured modifiers. */
@@ -127,7 +130,7 @@ export function parseSearchQuery(query: string): ParsedWorkspaceSearchQuery {
     }
     const { key, value } = modifier;
     if (key === "in") parsed.in.push(value);
-    else if (key === "from") parsed.from.push(value.replace(/^@/u, ""));
+    else if (key === "from") parsed.from.push(value.replace(/^@/u, "").trim());
     else if (key === "is") {
       const lower = value.toLocaleLowerCase();
       if (lower === "thread" || lower === "threads") parsed.threads = true;
@@ -223,8 +226,9 @@ export function searchDateRange(parsed: ParsedWorkspaceSearchQuery, now = new Da
 }
 
 function nameMatches(name: string, typed: string): boolean {
+  const value = foldedSearchText(typed.trim());
+  if (!value) return false;
   const full = foldedSearchText(name);
-  const value = foldedSearchText(typed);
   return full === value || full.startsWith(value) || full.split(/[\s\-_.]+/u).some((word) => word.startsWith(value));
 }
 
@@ -261,11 +265,12 @@ function resolveChannelIds(
   const ids: string[] = [];
   const unknown: string[] = [];
   const named = (name: string) => {
-    const clean = foldedSearchText(name.replace(/^#/u, ""));
+    const clean = foldedSearchText(name.replace(/^#/u, "").trim());
+    if (!clean) return [];
     return channels.filter((channel) => channelKind(channel) === "channel" && foldedSearchText(channel.name) === clean);
   };
   const withMember = (name: string) => {
-    const clean = name.replace(/^@/u, "");
+    const clean = name.replace(/^@/u, "").trim();
     return channels.filter(
       (channel) =>
         channelKind(channel) !== "channel" &&

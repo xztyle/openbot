@@ -15,7 +15,13 @@ import { AudioWaveformHost } from "@/features/chat/components/audio-waveform-hos
 import { MermaidRendererHost } from "@/features/chat/components/mermaid-renderer-host";
 import { OutboxProvider } from "@/features/chat/context/outbox-context";
 import { QueuedMessagesProvider } from "@/features/chat/context/queued-messages-context";
-import { registerWorkspaceLinkBridge } from "@/features/links/model/incoming-links";
+import {
+  applyWorkspaceTargetContext,
+  navigateToWorkspaceTarget,
+  type PendingIncomingLinkAction,
+  registerWorkspaceLinkBridge,
+  setIncomingLinkOpener,
+} from "@/features/links/model/incoming-links";
 import {
   type LiveActivityNavigationTarget,
   setLiveActivityNavigator,
@@ -215,7 +221,29 @@ function AuthenticatedStack() {
     },
     [closeDrawer, navigationGate, openFromOutside],
   );
+  const openIncomingLink = useCallback(
+    (action: PendingIncomingLinkAction) =>
+      whenUnlocked(() => {
+        closeDrawer();
+        const run = () => {
+          if (action.kind === "push") {
+            router.push(action.href);
+            return;
+          }
+          const serverId = applyWorkspaceTargetContext(action.target, workspace());
+          navigateToWorkspaceTarget(action.target, serverId, "incoming");
+        };
+        if (router.canDismiss()) {
+          router.dismissAll();
+          navigationGate.request(run, () => onChatList.current);
+          return;
+        }
+        run();
+      }),
+    [closeDrawer, navigationGate, workspace],
+  );
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
+  useEffect(() => setIncomingLinkOpener(openIncomingLink), [openIncomingLink]);
   useEffect(() => setQuickActionNavigator(openQuickAction), [openQuickAction]);
   useEffect(
     () =>

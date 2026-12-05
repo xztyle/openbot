@@ -558,6 +558,10 @@ export function createWorkspaceLinkUrl(
   options: FormatWebLocationOptions = {},
 ): string {
   const trimmedBase = baseUrl.trim().replace(/\/+$/u, "");
+  const path = formatWebLocation(target, {
+    includeHost: options.includeHost ?? Boolean(target.hostId),
+    defaultSpace: options.defaultSpace,
+  });
   if (trimmedBase === "openbot://workspace") {
     if (
       (target.kind === "thread" || target.kind === "channel") &&
@@ -575,16 +579,16 @@ export function createWorkspaceLinkUrl(
       }
       return `${WORKSPACE_LINK_PREFIX}${encodePart(target.hostId)}/${encodePart(target.channelId)}`;
     }
+    return `${trimmedBase}${path}`;
   }
-  const path = formatWebLocation(target, {
-    includeHost: options.includeHost ?? Boolean(target.hostId),
-    defaultSpace: options.defaultSpace,
-  });
   if (!trimmedBase) return path;
   try {
     const parsed = new URL(trimmedBase);
-    return `${parsed.origin}${path}`;
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return `${parsed.origin}${path}`;
+    }
   } catch {
-    return `${trimmedBase}${path}`;
+    // Non-URL base strings fall through to direct prefix joining.
   }
+  return `${trimmedBase}${path}`;
 }

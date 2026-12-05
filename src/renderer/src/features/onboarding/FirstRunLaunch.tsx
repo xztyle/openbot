@@ -1,7 +1,8 @@
 import type { AppLogoVariant } from "@openbot/brand";
+import { Button } from "@openbot/ui";
 import { AgentAvatar } from "@openbot/ui/features/agents/AgentAvatar";
 import { useText } from "@openbot/ui/text";
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import type { OnboardingAvatarVariant } from "./onboarding-avatars";
 
 // A zigzag in the hand of the logo eyes. It fills from the left with the download, or draws and
@@ -18,6 +19,8 @@ interface FirstRunLaunchProps {
   downloading: boolean;
   /** The download in percent, or null when it reports none. */
   progress: number | null;
+  /** Returns to onboarding steps while waiting for the free provider to become ready. */
+  onBack?: (() => void) | undefined;
 }
 
 /**
@@ -70,6 +73,11 @@ export function FirstRunLaunch(props: FirstRunLaunchProps) {
           <p class="first-run-launch-label" role="status">
             {label()}
           </p>
+          <Show when={props.onBack}>
+            <Button type="button" variant="ghost" class="first-run-launch-back" onClick={() => props.onBack?.()}>
+              {t("common.back")}
+            </Button>
+          </Show>
         </div>
       </div>
     </div>

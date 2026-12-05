@@ -1,6 +1,6 @@
 import { OPENBOT_CONTROL_PLANE_ORIGIN } from "@openbot/contracts/invite-links";
 import { parseMobileConnectUrl } from "@openbot/contracts/mobile-connect";
-import { Redirect, router, Stack, useLocalSearchParams } from "expo-router";
+import { router, Stack, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
 import { openBrowserAsync } from "expo-web-browser";
 import { Button, Typography } from "heroui-native";
@@ -13,16 +13,14 @@ import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { redeemMobileConnectUrl } from "@/features/auth/api/mobile-auth";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { SignInScreen } from "@/features/auth/screens/sign-in-screen";
+import { HOME_TAB_ROUTE } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import {
-  applyWorkspaceTargetContext,
-  fallbackWorkspaceServerId,
   forgetIncomingLink,
-  navigateToWorkspaceTarget,
+  openIncomingLinkInApp,
   pendingSignInLinkId,
   readIncomingLink,
-  readWorkspaceLinkBridge,
 } from "../model/incoming-links";
 
 export function IncomingLinkScreen() {
@@ -43,29 +41,32 @@ function IncomingLinkContent({ request }: { request?: string }) {
   useEffect(() => {
     if (!paired || busy) return;
     const pending = pendingSignInLinkId();
-    router.replace(pending ? { pathname: "/incoming-link", params: { request: pending } } : "/connected");
+    if (pending) {
+      router.replace({ pathname: "/incoming-link", params: { request: pending } });
+      return;
+    }
+    router.dismissTo(HOME_TAB_ROUTE);
   }, [paired, busy]);
   const opened = useRef(false);
   const signedIn = Boolean(session);
   useEffect(() => {
-    if (link.kind !== "template" || !signedIn || opened.current) return;
-    opened.current = true;
-    // Return to the running workspace, then open the sheet in its stack. A replace from this root
-    // screen would mount a second workspace, which opens a second connection to each host. With no
-    // workspace under this screen, `dismissTo` replaces this screen with one.
-    router.dismissTo("/connected");
-    router.push({ pathname: "/install-agent", params: { request } });
-  }, [link.kind, signedIn, request]);
-  useEffect(() => {
-    if (link.kind !== "workspace" || !signedIn || opened.current) return;
-    opened.current = true;
-    forgetIncomingLink(request);
-    const workspace = readWorkspaceLinkBridge();
-    const serverId = workspace
-      ? applyWorkspaceTargetContext(link.target, workspace)
-      : fallbackWorkspaceServerId(link.target, session);
-    navigateToWorkspaceTarget(link.target, serverId, "incoming");
-  }, [link, request, session, signedIn]);
+    if (!signedIn || opened.current) return;
+    if (link.kind === "invite") {
+      opened.current = true;
+      openIncomingLinkInApp({ kind: "push", href: { pathname: "/add-server", params: { request } } });
+      return;
+    }
+    if (link.kind === "template") {
+      opened.current = true;
+      openIncomingLinkInApp({ kind: "push", href: { pathname: "/install-agent", params: { request } } });
+      return;
+    }
+    if (link.kind === "workspace") {
+      opened.current = true;
+      forgetIncomingLink(request);
+      openIncomingLinkInApp({ kind: "workspace", target: link.target });
+    }
+  }, [link, request, signedIn]);
   const locked = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -78,7 +79,8 @@ function IncomingLinkContent({ request }: { request?: string }) {
   function close() {
     if (locked.current) return;
     forgetIncomingLink(request);
-    router.replace(session ? "/connected" : "/");
+    if (session) router.dismissTo(HOME_TAB_ROUTE);
+    else router.replace("/");
   }
 
   async function pair() {
@@ -107,7 +109,7 @@ function IncomingLinkContent({ request }: { request?: string }) {
   }
 
   if (link.kind === "invite") {
-    if (session) return <Redirect href={{ pathname: "/add-server", params: { request } }} />;
+    if (session) return null;
     return (
       <SignInScreen
         notice={{

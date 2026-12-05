@@ -480,7 +480,8 @@ export function decodeChannelPage(value: unknown): ChannelPage {
     !Array.isArray(value.tasks) ||
     !value.tasks.every(isChannelTask) ||
     !(value.olderCursor === null || sequence(value.olderCursor)) ||
-    !sequence(value.throughSequence)
+    !sequence(value.throughSequence) ||
+    !(value.threadRootId === undefined || isIdentifier(value.threadRootId))
   ) {
     throw new Error("Invalid channel conversation response.");
   }
@@ -491,6 +492,7 @@ export function decodeChannelPage(value: unknown): ChannelPage {
     olderCursor: value.olderCursor,
     throughSequence: value.throughSequence,
     ...optionalHistoryExtent(value),
+    ...(value.threadRootId === undefined ? {} : { threadRootId: value.threadRootId }),
   };
 }
 

@@ -152,7 +152,6 @@ export class AuthService {
         if (existing) return yield* this.#replayEmailSignIn(existing, email, challengeId, now);
       }
 
-      yield* this.#enforceRateLimit(`start:email:${email}`, 5, now);
       yield* this.#enforceRateLimit(`start:ip:${normalizeSourceIp(sourceIp)}`, 20, now);
 
       if (idempotencyKey) {
@@ -170,6 +169,8 @@ export class AuthService {
           retryAfterSeconds,
         );
       }
+
+      yield* this.#enforceRateLimit(`start:email:${email}`, 5, now);
 
       const code = dependencies.exposeDevelopmentCode
         ? yield* developmentOneTimeCode(challengeId)

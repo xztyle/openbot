@@ -42,6 +42,12 @@ interface FirstRunState {
   saving: boolean;
   /** The user asked to open OpenBot before the provider was ready, so setup ends when it is. */
   finishWhenReady: boolean;
+  /** The free provider downloads once on its own. A failed download waits for the user. */
+  freeDownloadRequested: boolean;
+  /** The free provider is started once on its own. A failed start waits for the user. */
+  freeStartRequested: boolean;
+  /** Download or connect requests for the free provider currently awaiting their IPC round trip. */
+  pendingFreeRequests: number;
   /** The user left the plan step with "Start free instead". */
   skipped: boolean;
 }
@@ -58,6 +64,9 @@ export function FirstRunFlow(props: FirstRunFlowProps) {
     path: null,
     saving: false,
     finishWhenReady: false,
+    freeDownloadRequested: false,
+    freeStartRequested: false,
+    pendingFreeRequests: 0,
     skipped: false,
   });
   /**
@@ -72,10 +81,6 @@ export function FirstRunFlow(props: FirstRunFlowProps) {
   // The first screen and the splash show the same team, so the agents that greet the user also jump
   // while the app opens.
   const team = createOnboardingTeam(onboardingSessionSeed(), TEAM_SIZE);
-  /** The free provider downloads once on its own. A failed download waits for the user. */
-  let freeDownloadRequested = false;
-  /** The free provider is started once on its own. A failed start waits for the user. */
-  let freeStartRequested = false;
 
   const stepsFor = (path: FirstRunPath): FirstRunStep[] => {
     const permissions: FirstRunStep[] = props.platform === "darwin" ? ["computer"] : [];
@@ -94,19 +99,51 @@ export function FirstRunFlow(props: FirstRunFlowProps) {
     },
   );
 
+  const freeRuntimeReady = (free: ReturnType<typeof option>): boolean =>
+    Boolean(
+      free &&
+        (free.runtimeStatus?.phase === "ready" || (free.runtimeStatus === undefined && free.state !== "not-installed")),
+    );
+  const canAutoDownloadFree = (free: ReturnType<typeof option>): boolean =>
+    Boolean(
+      !state.freeDownloadRequested &&
+        props.onDownloadProvider &&
+        free?.state === "not-installed" &&
+        free.runtimeStatus?.phase === "not-downloaded",
+    );
+  const canAutoStartFree = (free: ReturnType<typeof option>): boolean =>
+    Boolean(
+      !state.freeStartRequested &&
+        free &&
+        !props.refreshingProviders &&
+        freeRuntimeReady(free) &&
+        free.state !== "available" &&
+        free.state !== "checking" &&
+        free.state !== "outdated" &&
+        free.state !== "error" &&
+        free.connectionState !== "connecting" &&
+        props.connection?.connectKind(FREE_PROVIDER),
+    );
+
   // Most users start free, so its download starts before they choose. It waits until the status says
   // there is no OpenCode CLI: a user with their own gets no download. It goes to the host directly,
   // because the row action would also choose the provider and fix the plan rows before the user saw
   // them. A failed request leaves the provider not downloaded; "Start free" tries again and says why.
   createEffect(
-    () => {
-      const free = option(FREE_PROVIDER);
-      return free?.state === "not-installed" && free.runtimeStatus?.phase === "not-downloaded";
-    },
+    () => canAutoDownloadFree(option(FREE_PROVIDER)),
     (missing) => {
-      if (!missing || freeDownloadRequested) return;
-      freeDownloadRequested = true;
-      untrack(() => void Promise.resolve(props.onDownloadProvider?.(FREE_PROVIDER)).catch(() => undefined));
+      if (!missing) return;
+      setState((current) => {
+        current.freeDownloadRequested = true;
+      });
+      untrack(() =>
+        trackFreeRequest(
+          Promise.resolve(props.onDownloadProvider?.(FREE_PROVIDER)).then(
+            () => true,
+            () => false,
+          ),
+        ),
+      );
     },
   );
 
@@ -114,40 +151,44 @@ export function FirstRunFlow(props: FirstRunFlowProps) {
   // for its models, and the permission step gives it time to answer. A provider refresh ignores a
   // connection, so the start waits for it to end.
   createEffect(
-    () => {
-      const free = state.path === "free" ? option(FREE_PROVIDER) : undefined;
-      return Boolean(
-        free &&
-          !props.refreshingProviders &&
-          (free.runtimeStatus?.phase ?? "ready") === "ready" &&
-          free.state !== "available" &&
-          free.connectionState !== "connecting",
-      );
-    },
+    () => state.path === "free" && canAutoStartFree(option(FREE_PROVIDER)),
     (startable) => {
-      if (!startable || freeStartRequested) return;
-      freeStartRequested = true;
-      untrack(() => void providers.connectProvider(FREE_PROVIDER).then(stopWaitUnlessSent));
+      if (!startable) return;
+      setState((current) => {
+        current.freeStartRequested = true;
+      });
+      untrack(() => trackFreeRequest(providers.connectProvider(FREE_PROVIDER)));
     },
   );
 
-  // Open waits for the provider; a failed download or start stops the wait, and the reason says why.
-  // A request that fails before either begins stops it in `stopWaitUnlessSent`.
+  // Open waits only while the selected provider is actively downloading, starting, or about to.
+  // Any non-available settled state exits the launch splash so the user is never trapped.
   createEffect(
-    () => ({
-      waiting: state.finishWhenReady,
-      ready: providers.selectedProviderConnected(),
-      failed:
-        option(providers.selectedProvider())?.runtimeStatus?.phase === "download-error" ||
-        option(providers.selectedProvider())?.state === "error",
-    }),
-    ({ waiting, ready, failed }) => {
+    () => {
+      if (!state.finishWhenReady) return { waiting: false as const, ready: false, canWait: false };
+      if (providers.selectedProviderConnected()) return { waiting: true as const, ready: true, canWait: true };
+      const selected = option(providers.selectedProvider());
+      const phase = selected?.runtimeStatus?.phase;
+      const canWait = Boolean(
+        selected &&
+          (state.pendingFreeRequests > 0 ||
+            props.refreshingProviders ||
+            selected.state === "checking" ||
+            phase === "downloading" ||
+            phase === "finishing" ||
+            selected.connectionState === "connecting" ||
+            (selected.id === FREE_PROVIDER && (canAutoDownloadFree(selected) || canAutoStartFree(selected)))),
+      );
+      return { waiting: true as const, ready: false, canWait };
+    },
+    ({ waiting, ready, canWait }) => {
       if (!waiting) return;
       if (ready) untrack(() => void finish());
-      else if (failed)
+      else if (!canWait) {
         setState((current) => {
           current.finishWhenReady = false;
         });
+      }
     },
   );
 
@@ -230,24 +271,58 @@ export function FirstRunFlow(props: FirstRunFlowProps) {
     });
   }
 
-  /** Downloads the free provider again, or starts it again, after it failed. */
+  /** Downloads the free provider again, or starts it again, after it failed or settled. */
   function retryFree(): void {
+    if (state.pendingFreeRequests > 0) return;
     const free = option(FREE_PROVIDER);
     const phase = free?.runtimeStatus?.phase;
     if (phase === "not-downloaded" || phase === "download-error") {
-      freeDownloadRequested = true;
-      void providers.downloadProvider(FREE_PROVIDER).then(stopWaitUnlessSent);
+      if (!props.onDownloadProvider) return;
+      setState((current) => {
+        current.freeDownloadRequested = true;
+      });
+      trackFreeRequest(providers.downloadProvider(FREE_PROVIDER));
       return;
     }
-    if (free?.state === "error") {
-      freeStartRequested = true;
-      void providers.connectProvider(FREE_PROVIDER).then(stopWaitUnlessSent);
+    if (
+      free &&
+      freeRuntimeReady(free) &&
+      !props.refreshingProviders &&
+      free.state !== "available" &&
+      free.state !== "outdated" &&
+      free.connectionState !== "connecting" &&
+      props.connection?.connectKind(FREE_PROVIDER)
+    ) {
+      setState((current) => {
+        current.freeStartRequested = true;
+      });
+      trackFreeRequest(providers.connectProvider(FREE_PROVIDER));
     }
   }
 
-  /** A rejected request changes no provider status, so the wait for the provider stops here. */
-  function stopWaitUnlessSent(sent: boolean): void {
-    if (sent) return;
+  /** Tracks an in-flight download or start request, and stops waiting if it fails to start. */
+  function trackFreeRequest(request: Promise<boolean>): void {
+    setState((current) => {
+      current.pendingFreeRequests += 1;
+    });
+    void request
+      .then((sent) => {
+        setState((current) => {
+          current.pendingFreeRequests = Math.max(0, current.pendingFreeRequests - 1);
+          if (!sent) current.finishWhenReady = false;
+        });
+      })
+      .catch(() => {
+        setState((current) => {
+          current.pendingFreeRequests = Math.max(0, current.pendingFreeRequests - 1);
+          current.finishWhenReady = false;
+        });
+      });
+  }
+
+  function cancelLaunch(): void {
+    if (state.saving) return;
+    trackStep("back");
     setState((current) => {
       current.finishWhenReady = false;
     });
@@ -333,6 +408,7 @@ export function FirstRunFlow(props: FirstRunFlowProps) {
             variant={logoVariant()}
             downloading={freeDownloading()}
             progress={freeProgress()}
+            onBack={state.saving ? undefined : cancelLaunch}
           />
         }
       >

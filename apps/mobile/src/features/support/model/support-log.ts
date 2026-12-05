@@ -52,7 +52,7 @@ function serializeBounded(value: unknown, budget: { remaining: number }, depth: 
     return text.length > budget.remaining ? `${text.slice(0, budget.remaining)}…` : text;
   }
   if (value instanceof Date) return JSON.stringify(value.toISOString());
-  if (value instanceof URL) return JSON.stringify(value.href);
+  if (value instanceof URL) return JSON.stringify(supportLogUrl(value.href));
   const kind = typeof value;
   if (kind === "string") {
     const raw = String(value);

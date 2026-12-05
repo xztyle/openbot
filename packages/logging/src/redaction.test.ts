@@ -81,7 +81,21 @@ describe("redactText", () => {
     const started = performance.now();
     redactText("cookie:".repeat(20_000));
     redactText("?key=".repeat(20_000));
+    redactText("https://".repeat(20_000));
+    redactText(`https://${"a".repeat(50_000)}`);
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("redacts URL userinfo credentials before email redaction", () => {
+    expect(redactText("GET https://user:secret@127.0.0.1:8080/ failed")).toBe(
+      "GET https://[redacted]@127.0.0.1:8080/ failed",
+    );
+    expect(redactText("GET https://user:secret@example.com/ failed")).toBe(
+      "GET https://[redacted]@example.com/ failed",
+    );
+    expect(redactText("postgres://user:secret@localhost:5432/db")).toBe("postgres://[redacted]@localhost:5432/db");
+    expect(redactText("https://[redacted]@example.com/")).toBe("https://[redacted]@example.com/");
+    expect(redactText("https://example.com/@alice/post")).toBe("https://example.com/@alice/post");
   });
 
   it("redacts credential query values in a URL", () => {
@@ -534,6 +548,12 @@ describe("redactSecrets", () => {
       "client_secret=[redacted] for jan@example.com",
     );
     expect(redactSecrets(`key sk-ant-${run64(24)} for jan@example.com`)).toBe("key [redacted] for jan@example.com");
+    expect(redactSecrets("GET https://user:secret@127.0.0.1:8080/ for jan@example.com")).toBe(
+      "GET https://[redacted]@127.0.0.1:8080/ for jan@example.com",
+    );
+    expect(redactSecrets("GET https://user:secret@example.com/ for jan@example.com")).toBe(
+      "GET https://[redacted]@example.com/ for jan@example.com",
+    );
   });
 
   it("keeps email addresses in embedded and whole JSON and still removes secret keys", () => {

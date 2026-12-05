@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import type { CustomProviderSummary, SaveCustomProviderInput, UpdateCustomProviderInput } from "@openbot/contracts/ipc";
 import { sameCustomProviderOrigin } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
+import { registerSecretValues } from "@openbot/logging";
 import { Effect, Schema, Semaphore } from "effect";
 import { z } from "zod";
 import { writeFileAtomically } from "../backend/atomic-json-file";
@@ -150,6 +151,7 @@ export class CustomProviderStore {
       if (this.#entries.some((entry) => entry.stored.id === input.id)) throw new Error(DUPLICATE_MESSAGE);
       const secret: ProviderSecret | null =
         input.apiKey || input.headers.length > 0 ? { apiKey: input.apiKey || null, headers: input.headers } : null;
+      registerProviderSecret(secret);
       // Refused only for an endpoint that has something to protect. A keyless local endpoint still
       // saves on a computer with no keychain, which is the common case for one.
       if (secret && !this.#cipher.canPersist()) throw new Error(NO_SECURE_STORAGE_MESSAGE);
@@ -188,6 +190,7 @@ export class CustomProviderStore {
         const apiKey = keepKey ? (current.secret?.apiKey ?? null) : input.apiKey || null;
         const headers = keepHeaders ? (current.secret?.headers ?? []) : (input.headers ?? []);
         secret = apiKey || headers.length > 0 ? { apiKey, headers } : null;
+        registerProviderSecret(secret);
         if (secret && !this.#cipher.canPersist()) throw new Error(NO_SECURE_STORAGE_MESSAGE);
         sealed = secret ? this.#cipher.encrypt(JSON.stringify(secret)).toString("base64") : null;
       }
@@ -287,7 +290,9 @@ export class CustomProviderStore {
     if (!sealed) return null;
     return yield* providerSync(() => {
       const parsed = secretSchema.parse(JSON.parse(this.#cipher.decrypt(Buffer.from(sealed, "base64"))));
-      return { apiKey: parsed.apiKey || null, headers: parsed.headers ?? [] };
+      const secret: ProviderSecret = { apiKey: parsed.apiKey || null, headers: parsed.headers ?? [] };
+      registerProviderSecret(secret);
+      return secret;
     }).pipe(Effect.catch(() => Effect.succeed(null)));
   });
 
@@ -300,6 +305,17 @@ export class CustomProviderStore {
       Effect.mapError(({ cause }) => new CustomProviderFailure({ cause })),
     );
   });
+}
+
+/** Registers non-empty custom provider credentials for log redaction in one pattern rebuild. */
+function registerProviderSecret(secret: ProviderSecret | null): void {
+  if (!secret) return;
+  const values: string[] = [];
+  if (secret.apiKey) values.push(secret.apiKey);
+  for (const header of secret.headers) {
+    if (header.value) values.push(header.value);
+  }
+  if (values.length > 0) registerSecretValues(values);
 }
 
 /**

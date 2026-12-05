@@ -102,11 +102,15 @@ export interface SignalSocket {
   id: string;
   ip: string;
   send(message: string): void;
+  /** Sends a frame and returns Bun's status (>0 bytes sent, -1 backpressure, 0 dropped). */
+  sendWithStatus?(message: string): number;
   close(code: number, reason: string): void;
   /** A WebSocket ping. A live peer answers it with a pong (`SignalService.pong`). */
   ping?(): void;
   /** Ends the socket at once, without the closing handshake that a dead peer never answers. */
   terminate?(): void;
+  /** Bytes currently buffered on the socket send queue. Defaults to 0 when omitted. */
+  bufferedAmount?(): number;
 }
 
 interface AuthenticatedPeer {
@@ -280,6 +284,9 @@ const DEFAULT_INGRESS_DELIVERY_LIMITS: IngressDeliveryLimits = {
 
 const UNAVAILABLE = { status: 503 } as const;
 
+// Keep buffered ingress deliveries under the 256 KB WebSocket backpressure close limit, leaving
+// 32 KB headroom for control frames and acknowledgements.
+const SOCKET_BACKPRESSURE_HIGH_WATER_BYTES = 224 * 1024;
 const MAXIMUM_RATE_WINDOWS = 100_000;
 const RATE_WINDOW_MILLISECONDS = 60_000;
 const SIGNAL_RECONNECT_GRACE_MILLISECONDS = 30_000;
@@ -436,6 +443,12 @@ export class SignalService {
     if (this.#hostSeenAt.has(socket.id)) this.#hostSeenAt.set(socket.id, Date.now());
   }
 
+  /** A socket drained its send buffer: resume sending queued ingress events held for it. */
+  drain(socket: SignalSocket): void {
+    const peer = this.#peers.get(socket.id);
+    if (peer?.peer === "ingress") this.#flushQueue(peer);
+  }
+
   #watchHost(socket: SignalSocket): void {
     this.#hostSeenAt.set(socket.id, Date.now());
     if (this.#hostLivenessTimer !== null || !socket.ping || !socket.terminate) return;
@@ -551,9 +564,19 @@ export class SignalService {
           return;
         }
         const resumeToken = yield* tokens.issueResumeToken(peer.claims);
+        if (this.#peers.get(socket.id) !== peer) return;
         const now = Date.now();
+        if (peer.claims.sessionExpiresAt <= Math.floor(now / 1_000)) {
+          this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+          return;
+        }
         if (!peer.turnCredentials || now - peer.turnCredentials.issuedAt >= TURN_CREDENTIAL_REUSE_MILLISECONDS) {
-          peer.turnCredentials = { iceServers: this.#tokens.iceServers(peer.claims), issuedAt: now };
+          const iceServers = this.#iceServers(peer.claims);
+          if (!iceServers) {
+            this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+            return;
+          }
+          peer.turnCredentials = { iceServers, issuedAt: now };
         }
         this.#send(socket, {
           type: "ready",
@@ -590,7 +613,10 @@ export class SignalService {
         return;
       }
       if (message.type === "queued-delivery-ack") {
-        if (peer.peer === "ingress") this.#queue.acknowledge(peer.claims.hostId, message.id);
+        if (peer.peer === "ingress") {
+          this.#queue.acknowledge(peer.claims.hostId, message.id);
+          this.#flushQueue(peer);
+        }
         return;
       }
       if (message.type === "slack-delivery-result" || message.type === "webhook-delivery-result") {
@@ -770,7 +796,8 @@ export class SignalService {
     const ingress = socketId ? this.#peers.get(socketId) : undefined;
     const frame = { type: "discord-delivery", version: 1, guildId, delivery } as const;
     const message = encodeSignalServerMessage(frame);
-    if (new TextEncoder().encode(message).byteLength > SIGNAL_MESSAGE_BYTES_LIMIT) {
+    const frameBytes = new TextEncoder().encode(message).byteLength;
+    if (frameBytes > SIGNAL_MESSAGE_BYTES_LIMIT) {
       this.#metrics.discordDeliveriesUnavailable += 1;
       return false;
     }
@@ -780,7 +807,10 @@ export class SignalService {
       if (delivery.kind !== "removed") this.#fork(this.#keep({ platform: "discord", guildId }, guildId, true, frame));
       return false;
     }
-    ingress.socket.send(message);
+    if (!this.#canSendBytes(ingress.socket, frameBytes) || this.#sendRaw(ingress.socket, message) === 0) {
+      this.#metrics.discordDeliveriesUnavailable += 1;
+      return false;
+    }
     this.#metrics.discordDeliveries += 1;
     return true;
   }
@@ -988,6 +1018,9 @@ export class SignalService {
           return this.#undelivered(kind);
         }
         const requestId = randomIdentifier();
+        const message = encodeSignalServerMessage(frame(requestId, Buffer.from(body).toString("base64")));
+        const frameBytes = new TextEncoder().encode(message).byteLength;
+        if (!this.#canSendBytes(ingress.socket, frameBytes)) return this.#undelivered(kind);
         return yield* Effect.callback<IngressDeliveryResult | null>((resume) => {
           const resolve = (result: IngressDeliveryResult | null) => resume(Effect.succeed(result));
           const timer = setTimeout(
@@ -997,7 +1030,7 @@ export class SignalService {
           timer.unref?.();
           this.#pendingDeliveries.set(requestId, { kind, socketId: ingress.socket.id, hostId, bytes, timer, resolve });
           this.#metrics[`${kind}Deliveries`] += 1;
-          this.#send(ingress.socket, frame(requestId, Buffer.from(body).toString("base64")));
+          if (this.#sendRaw(ingress.socket, message) === 0) this.#settleDelivery(requestId, null);
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -1071,9 +1104,14 @@ export class SignalService {
       );
       return false;
     }
+    const message = encodeSignalServerMessage(frame);
+    const frameBytes = new TextEncoder().encode(message).byteLength;
+    if (!this.#canSendBytes(ingress.socket, frameBytes) || this.#sendRaw(ingress.socket, message) === 0) {
+      this.#metrics.telegramDeliveriesUnrouted += 1;
+      return false;
+    }
     if (callbackQueryId) this.#rememberCallback(telegramRouteKey(botId, callbackQueryId), ingress.socket.id);
     this.#metrics.telegramDeliveries += 1;
-    this.#send(ingress.socket, frame);
     return true;
   }
 
@@ -1106,8 +1144,13 @@ export class SignalService {
       this.#metrics.telegramDeliveriesUnrouted += 1;
       return;
     }
+    const message = encodeSignalServerMessage(frame);
+    const frameBytes = new TextEncoder().encode(message).byteLength;
+    if (!this.#canSendBytes(peer.socket, frameBytes) || this.#sendRaw(peer.socket, message) === 0) {
+      this.#metrics.telegramDeliveriesUnrouted += 1;
+      return;
+    }
     this.#metrics.telegramDeliveries += 1;
-    this.#send(peer.socket, frame);
   });
 
   /**
@@ -1264,7 +1307,7 @@ export class SignalService {
     return outcome;
   });
 
-  /** Sends the kept events of the routes that this socket now holds. */
+  /** Sends the kept events of the routes that this socket now holds, pausing on backpressure. */
   #flushQueue(peer: AuthenticatedPeer): void {
     const socketId = peer.socket.id;
     const held = new Set<string>();
@@ -1274,15 +1317,31 @@ export class SignalService {
       if (this.#telegramChats.get(key) === socketId) held.add(queueRouteKey("telegram", key));
     for (const key of peer.discordGuilds)
       if (this.#discordGuilds.get(key) === socketId) held.add(queueRouteKey("discord", key));
-    for (const frame of this.#queue.take(peer.claims.hostId, socketId, (route) => held.has(route))) {
-      if (frame.telegramCallback)
-        this.#rememberCallback(
-          telegramRouteKey(frame.telegramCallback.botId, frame.telegramCallback.queryId),
-          peer.socket.id,
-        );
-      this.#metrics.queuedDeliveriesFlushed += 1;
-      this.#send(peer.socket, { type: "queued-delivery", version: 1, id: frame.id, sealed: frame.sealed });
-    }
+    this.#queue.take(
+      peer.claims.hostId,
+      socketId,
+      (route) => held.has(route),
+      (frame) => {
+        const message = encodeSignalServerMessage({
+          type: "queued-delivery",
+          version: 1,
+          id: frame.id,
+          sealed: frame.sealed,
+        });
+        const frameBytes = new TextEncoder().encode(message).byteLength;
+        if (!this.#canSendBytes(peer.socket, frameBytes)) return "stop";
+        const status = this.#sendRaw(peer.socket, message);
+        if (status === 0) return "stop";
+        if (frame.telegramCallback) {
+          this.#rememberCallback(
+            telegramRouteKey(frame.telegramCallback.botId, frame.telegramCallback.queryId),
+            peer.socket.id,
+          );
+        }
+        this.#metrics.queuedDeliveriesFlushed += 1;
+        return status === -1 ? "backpressured" : "sent";
+      },
+    );
   }
 
   metrics(): SignalMetrics {
@@ -1408,6 +1467,11 @@ export class SignalService {
           return;
         }
         const { claims, slackRoute, telegramRoute, discordRoute, webhookRoute, resumeToken } = authentication.success;
+        if (claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000)) {
+          this.#metrics.authenticationFailures += 1;
+          this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+          return;
+        }
         // A reconnect replaces the old client even when its host has disconnected and the peer has
         // no connection record. Admission and replacement must have no asynchronous gap.
         const replaced = message.peer === "client" ? this.#clientForSession(claims) : null;
@@ -1418,6 +1482,35 @@ export class SignalService {
           this.#userClientCount(claims.userId, replaced?.socket.id) >= this.#maximumConnectionsPerUser
         ) {
           this.#fail(socket, "rate_limited", "Too many active remote connections.", 1008);
+          return;
+        }
+        const host = message.peer === "client" ? this.#currentHost(claims.hostId) : null;
+        if (message.peer === "client" && !host && message.waitForHost !== true) {
+          if (usedInitialTicket) this.#usedTicketIds.set(claims.jti, claims.exp);
+          this.#metrics.activeSockets = this.#sockets.size;
+          this.#fail(socket, "host_unavailable", "The host is offline.", 1013);
+          return;
+        }
+        // A desktop serves multiple devices. Only a reconnect of the SAME logical
+        // session replaces a socket; other sessions must retain their connections.
+        const existing =
+          message.peer === "client" && host ? this.#connectionForSession(claims.hostId, claims.sessionId) : null;
+        if (
+          message.peer === "client" &&
+          host &&
+          !host.multiplex &&
+          [...this.#connections.values()].some(
+            (connection) => connection.hostId === claims.hostId && connection !== existing,
+          )
+        ) {
+          if (usedInitialTicket) this.#usedTicketIds.set(claims.jti, claims.exp);
+          this.#fail(socket, "host_busy", "The host already has an active remote session.", 1013);
+          return;
+        }
+        const iceServers = message.peer !== "client" || host !== null ? this.#iceServers(claims) : null;
+        if ((message.peer !== "client" || host !== null) && !iceServers) {
+          this.#metrics.authenticationFailures += 1;
+          this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
           return;
         }
         if (usedInitialTicket) this.#usedTicketIds.set(claims.jti, claims.exp);
@@ -1442,7 +1535,6 @@ export class SignalService {
           turnCredentials: null,
         };
         this.#peers.set(socket.id, peer);
-        this.#schedulePeerExpiration(peer);
         this.#metrics.acceptedConnections += 1;
         this.#metrics.activeSockets = this.#sockets.size;
         if (message.peer === "ingress") {
@@ -1497,7 +1589,7 @@ export class SignalService {
             version: 1,
             connectionId: null,
             resumeToken,
-            iceServers: this.#tokens.iceServers(claims),
+            iceServers: iceServers ?? [],
             ...this.#capabilities("ingress"),
           });
           if (webhookRoute.routes.length > 0) {
@@ -1515,6 +1607,7 @@ export class SignalService {
           const queueKey = message.queueKey && isIngressQueueKey(message.queueKey) ? message.queueKey : null;
           this.#queue.rememberKey(claims.hostId, queueKey);
           if (queueKey) this.#flushQueue(peer);
+          this.#schedulePeerExpiration(peer);
           return;
         }
         if (message.peer === "host") {
@@ -1543,39 +1636,20 @@ export class SignalService {
             version: 1,
             connectionId: null,
             resumeToken,
-            iceServers: this.#tokens.iceServers(claims),
+            iceServers: iceServers ?? [],
           });
+          this.#schedulePeerExpiration(peer);
           yield* this.#restoreWaitingClients(peer);
           return;
         }
-        const host = this.#currentHost(claims.hostId);
         // The client stays as a waiting peer. `#restoreWaitingClients` sends it `ready` when the host
         // says hello, so the client needs no new ticket for each check.
-        if (!host && message.waitForHost === true) {
+        if (!host) {
           // Only a resumed socket is the same client attempt, which still holds the released path.
           if (replaced && peer.resumed) peer.releasedConnectionId = replaced.releasedConnectionId;
           if (replaced && this.#peers.has(replaced.socket.id)) this.#replaceClientPeer(replaced);
           this.#send(socket, { type: "host-waiting", version: 1, resumeToken });
-          return;
-        }
-        if (!host) {
-          this.#peers.delete(socket.id);
-          this.#metrics.activeSockets = this.#sockets.size;
-          this.#fail(socket, "host_unavailable", "The host is offline.", 1013);
-          return;
-        }
-        // A desktop serves multiple devices. Only a reconnect of the SAME logical
-        // session replaces a socket; other sessions must retain their connections.
-        const existing = this.#connectionForSession(claims.hostId, claims.sessionId);
-        if (
-          !host.multiplex &&
-          [...this.#connections.values()].some(
-            (connection) => connection.hostId === claims.hostId && connection !== existing,
-          )
-        ) {
-          this.#peers.delete(socket.id);
-          this.#clearPeerExpiration(socket.id);
-          this.#fail(socket, "host_busy", "The host already has an active remote session.", 1013);
+          this.#schedulePeerExpiration(peer);
           return;
         }
         if (existing) this.#replaceClientSignal(existing);
@@ -1595,7 +1669,7 @@ export class SignalService {
           version: 1,
           connectionId,
           resumeToken,
-          iceServers: this.#tokens.iceServers(claims),
+          iceServers: iceServers ?? [],
         });
         this.#send(host.socket, {
           type: "peer-ready",
@@ -1608,6 +1682,7 @@ export class SignalService {
           sessionExpiresAt: claims.sessionExpiresAt,
           resumed: peer.resumed,
         });
+        this.#schedulePeerExpiration(peer);
       }),
   );
 
@@ -1648,11 +1723,20 @@ export class SignalService {
         (peer) => peer.peer === "client" && peer.claims.hostId === host.claims.hostId && peer.connectionId === null,
       );
       for (const client of clients) {
+        if (this.#peers.get(host.socket.id) !== host) return;
+        if (host.claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000)) {
+          this.#fail(host.socket, "authentication_required", "The remote session expired.", 1008);
+          return;
+        }
         if (
           !host.multiplex &&
           [...this.#connections.values()].some((connection) => connection.hostId === host.claims.hostId)
         )
           return;
+        if (client.claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000)) {
+          this.#expireWaitingClient(client);
+          continue;
+        }
         // The host gets `peer-ready` with `resumed: false` and makes a new peer connection, but a
         // client that is still online keeps its path on a `ready`. Only a `disconnect` makes the
         // client connect again; a resumed host keeps its peer, so a `ready` moves the client.
@@ -1665,6 +1749,11 @@ export class SignalService {
         const resumeToken = yield* tokens.issueResumeToken(client.claims);
         if (this.#peers.get(host.socket.id) !== host) return;
         if (this.#peers.get(client.socket.id) !== client || client.connectionId !== null) continue;
+        const iceServers = this.#iceServers(client.claims);
+        if (!iceServers) {
+          this.#expireWaitingClient(client);
+          continue;
+        }
         const connectionId = randomIdentifier();
         client.connectionId = connectionId;
         this.#connections.set(connectionId, {
@@ -1680,7 +1769,7 @@ export class SignalService {
           version: 1,
           connectionId,
           resumeToken,
-          iceServers: this.#tokens.iceServers(client.claims),
+          iceServers,
         });
         this.#send(host.socket, {
           type: "peer-ready",
@@ -1696,6 +1785,12 @@ export class SignalService {
       }
     }),
   );
+
+  #expireWaitingClient(client: AuthenticatedPeer): void {
+    this.#peers.delete(client.socket.id);
+    this.#clearPeerExpiration(client.socket.id);
+    this.#fail(client.socket, "authentication_required", "The remote session expired.", 1008);
+  }
 
   #replaceClientSignal(connection: ActiveConnection): void {
     this.#clearConnectionDrop(connection.id);
@@ -1845,6 +1940,25 @@ export class SignalService {
     for (const [key, window] of this.#rateWindows) {
       if (now - window.startedAt >= RATE_WINDOW_MILLISECONDS) this.#rateWindows.delete(key);
     }
+  }
+
+  #canSendBytes(socket: SignalSocket, bytes: number): boolean {
+    return (socket.bufferedAmount?.() ?? 0) + bytes <= SOCKET_BACKPRESSURE_HIGH_WATER_BYTES;
+  }
+
+  #iceServers(claims: RemoteTicketClaims): IceServer[] | null {
+    if (claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000)) return null;
+    try {
+      return this.#tokens.iceServers(claims);
+    } catch {
+      return null;
+    }
+  }
+
+  #sendRaw(socket: SignalSocket, message: string): number | undefined {
+    if (socket.sendWithStatus) return socket.sendWithStatus(message);
+    socket.send(message);
+    return undefined;
   }
 
   #send(socket: SignalSocket, message: SignalServerMessage): void {

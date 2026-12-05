@@ -115,6 +115,18 @@ function refuseWith(refusal: abstract new (...args: never) => { status: number; 
     );
 }
 
+function endPriorBrowserSession(remote: BrowserApiServices["remote"], userId: string, tokenHash: string) {
+  return remote
+    .endAccountSession(userId, tokenHash)
+    .pipe(
+      Effect.catch((error) =>
+        error instanceof RemoteControlPlaneError && error.code === "auth_session_revoked"
+          ? Effect.void
+          : Effect.fail(error),
+      ),
+    );
+}
+
 function browserSessionToken(request: Request): string | null {
   const values = (request.headers.get("Cookie") ?? "")
     .split(";")
@@ -191,7 +203,7 @@ const handleBrowserOperation = Effect.fn("BrowserApi.handleOperation")(function*
     const previous = browserSessionToken(request);
     if (previous) {
       const user = yield* services.auth.authenticate(previous);
-      if (user) yield* services.remote.endAccountSession(user.id, yield* sha256(previous));
+      if (user) yield* endPriorBrowserSession(services.remote, user.id, yield* sha256(previous));
     }
     const response = json({ user: result.user });
     response.headers.set(
@@ -215,7 +227,7 @@ const handleBrowserOperation = Effect.fn("BrowserApi.handleOperation")(function*
   const token = browserSessionToken(request);
   const user = token ? yield* services.auth.authenticate(token) : null;
   if (path === "logout" && request.method === "POST") {
-    if (token && user) yield* services.remote.endAccountSession(user.id, yield* sha256(token));
+    if (token && user) yield* endPriorBrowserSession(services.remote, user.id, yield* sha256(token));
     const response = json({ signedOut: true });
     response.headers.set("Set-Cookie", `${COOKIE}=; ${COOKIE_ATTRIBUTES}; Max-Age=0`);
     return response;

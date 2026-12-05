@@ -8,7 +8,7 @@ import { parseMobileConnectUrl } from "@openbot/contracts/mobile-connect";
 import { createPluginShareUrl, parsePluginUrl } from "@openbot/contracts/plugin-links";
 import { parseWorkspaceDeepLink, type WorkspaceLocationTarget } from "@openbot/team-client/workspace-location";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
-import { router } from "expo-router";
+import { type Href, router } from "expo-router";
 import {
   decodeDefaultServer,
   decodeServerOrder,
@@ -158,6 +158,57 @@ export function redirectIncomingLink(path: string): string {
   return `/incoming-link?request=${rememberIncomingLink(parseIncomingLink(path))}`;
 }
 
+export type PendingIncomingLinkAction =
+  | { kind: "push"; href: Href }
+  | { kind: "workspace"; target: WorkspaceLocationTarget };
+
+type IncomingLinkOpener = (action: PendingIncomingLinkAction) => void;
+
+let incomingLinkOpener: IncomingLinkOpener | null = null;
+let pendingIncomingLinkAction: PendingIncomingLinkAction | null = null;
+let warmStartTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Dismisses root `/incoming-link` to the chat tab and runs `action` inside the mounted `(app)` stack.
+ * - Cold start (`(app)` not mounted yet): queues `action` until `(app)/_layout.tsx` registers its opener.
+ * - Warm start (`(app)` already mounted): defers to the next tick after `dismissTo(HOME_TAB_ROUTE)`
+ *   so the push never races dismissal or mounts a second `(app)` workspace on the root stack.
+ */
+export function openIncomingLinkInApp(action: PendingIncomingLinkAction): void {
+  if (warmStartTimer !== null) {
+    clearTimeout(warmStartTimer);
+    warmStartTimer = null;
+  }
+  pendingIncomingLinkAction = null;
+  if (incomingLinkOpener) {
+    router.dismissTo(HOME_TAB_ROUTE);
+    warmStartTimer = setTimeout(() => {
+      warmStartTimer = null;
+      if (incomingLinkOpener) {
+        incomingLinkOpener(action);
+      } else {
+        pendingIncomingLinkAction = action;
+      }
+    }, 0);
+    return;
+  }
+  pendingIncomingLinkAction = action;
+  router.dismissTo(HOME_TAB_ROUTE);
+}
+
+/** Registers the mounted `(app)` stack handler for incoming links and drains any cold-start action. */
+export function setIncomingLinkOpener(next: IncomingLinkOpener): () => void {
+  incomingLinkOpener = next;
+  const queued = pendingIncomingLinkAction;
+  if (queued) {
+    pendingIncomingLinkAction = null;
+    next(queued);
+  }
+  return () => {
+    if (incomingLinkOpener === next) incomingLinkOpener = null;
+  };
+}
+
 /**
  * Live workspace reader registered by mounted `(app)` screens so root-level `/incoming-link`
  * can switch servers and spaces before navigating into the authenticated stack.
@@ -257,7 +308,7 @@ function recordTargetFrecency(target: WorkspaceLocationTarget): void {
 
 /**
  * Navigates to the native screen for a parsed `WorkspaceLocationTarget`.
- * - `"incoming"`: called from root `/incoming-link`; dismisses to `(app)` first so a second workspace never mounts.
+ * - `"incoming"`: called from the mounted `(app)` opener after `/incoming-link` has dismissed to `HOME_TAB_ROUTE`.
  * - `"in-app"`: called from inside `(app)` (e.g. markdown links); pushes stack screens so Back returns to the chat.
  */
 export function navigateToWorkspaceTarget(
@@ -268,13 +319,11 @@ export function navigateToWorkspaceTarget(
   recordTargetFrecency(target);
 
   const openTab = (href: Parameters<typeof router.navigate>[0]) => {
-    if (mode === "incoming") router.dismissTo(href);
-    else router.navigate(href);
+    router.navigate(href);
   };
 
   const openStack = (href: Parameters<typeof router.push>[0]) => {
     if (mode === "incoming") {
-      router.dismissTo(HOME_TAB_ROUTE);
       router.push(href);
       return;
     }

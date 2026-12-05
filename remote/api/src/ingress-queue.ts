@@ -231,17 +231,38 @@ export class IngressQueue {
   /**
    * The kept events, in order, that this socket of the host has not had yet and whose routes it holds.
    * They stay until the host acknowledges them. The later events of a route whose earlier event is
-   * still being sealed wait for it.
+   * still being sealed wait for it. When `accept` is provided, it runs for each frame before marking
+   * it sent: `"stop"` ends the flush without marking the frame, and `"backpressured"` marks the frame
+   * sent and pauses until the next drain.
    */
-  take(hostId: string, socketId: string, holds: (route: string) => boolean): QueuedFrame[] {
+  take(
+    hostId: string,
+    socketId: string,
+    holds: (route: string) => boolean,
+    accept?: (frame: QueuedFrame) => "sent" | "backpressured" | "stop",
+  ): QueuedFrame[] {
     this.#prune(hostId);
     const ready: QueuedFrame[] = [];
     const sealing = new Set<string>();
-    for (const entry of this.#queues.get(hostId) ?? []) {
+    for (const entry of [...(this.#queues.get(hostId) ?? [])]) {
       if (!entry.sealed) sealing.add(entry.route);
       if (!entry.sealed || sealing.has(entry.route) || entry.sentTo === socketId || !holds(entry.route)) continue;
+      const frame: QueuedFrame = {
+        id: entry.id,
+        route: entry.route,
+        sealed: entry.sealed,
+        telegramCallback: entry.telegramCallback,
+      };
+      if (accept) {
+        const outcome = accept(frame);
+        if (outcome === "stop") break;
+        entry.sentTo = socketId;
+        ready.push(frame);
+        if (outcome === "backpressured") break;
+        continue;
+      }
       entry.sentTo = socketId;
-      ready.push({ id: entry.id, route: entry.route, sealed: entry.sealed, telegramCallback: entry.telegramCallback });
+      ready.push(frame);
     }
     return ready;
   }

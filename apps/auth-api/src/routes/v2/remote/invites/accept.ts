@@ -7,8 +7,8 @@ import {
   apiError,
   json,
   remoteControlPlaneErrorResponse,
+  requestInteractiveUser,
   requestRemoteControlPlane,
-  requestUser,
 } from "../../../../server/request-auth";
 
 export const Route = createFileRoute("/v2/remote/invites/accept")({
@@ -17,7 +17,7 @@ export const Route = createFileRoute("/v2/remote/invites/accept")({
       POST: ({ request }) =>
         runApiResponse(
           Effect.gen(function* () {
-            const user = yield* requestUser(request);
+            const user = yield* requestInteractiveUser(request);
             if (!user) return apiError(401, "unauthorized", "Sign in is required.");
             const body = yield* readJsonObject(request);
             if (!isString(body.token))

@@ -71,6 +71,27 @@ export function SpaceMark(props: { name: string; icon: string | null; hue: Avata
  */
 export function SpaceRail(props: SpaceRailProps): JSX.Element {
   const { t } = useText();
+  let nav: HTMLElement | undefined;
+  const focusRailButton = (event: KeyboardEvent): boolean => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Home" && event.key !== "End") {
+      return false;
+    }
+    const buttons = Array.from(nav?.querySelectorAll<HTMLButtonElement>(".space-rail-button") ?? []);
+    const current = event.currentTarget instanceof HTMLButtonElement ? buttons.indexOf(event.currentTarget) : -1;
+    if (current < 0 || buttons.length === 0) return false;
+    event.preventDefault();
+    const nextIndex =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : event.key === "ArrowUp"
+            ? Math.max(0, current - 1)
+            : Math.min(buttons.length - 1, current + 1);
+    buttons[nextIndex]?.focus();
+    return true;
+  };
   const items = (space: SpaceRailItem, index: number): WorkspaceMenuItem[] => {
     const manage = props.manage;
     return [
@@ -128,7 +149,7 @@ export function SpaceRail(props: SpaceRailProps): JSX.Element {
     ];
   };
   return (
-    <nav class="space-rail" aria-label={t("workspace.spaces.label")}>
+    <nav ref={nav} class="space-rail" aria-label={t("workspace.spaces.label")}>
       <ul class="space-rail-list">
         <For each={props.spaces} keyed={(space) => space.id}>
           {(space, index) => (
@@ -153,10 +174,14 @@ export function SpaceRail(props: SpaceRailProps): JSX.Element {
                     aria-keyshortcuts={props.manage ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
                     onClick={() => props.onSelect(space().id)}
                     onKeyDown={(event: KeyboardEvent) => {
+                      if (focusRailButton(event)) return;
                       if (!props.manage || !event.altKey) return;
                       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
                       event.preventDefault();
-                      props.manage.onMove(space().id, event.key === "ArrowUp" ? -1 : 1);
+                      const direction = event.key === "ArrowUp" ? -1 : 1;
+                      const nextIndex = index() + direction;
+                      if (nextIndex < 0 || nextIndex >= props.spaces.length) return;
+                      props.manage.onMove(space().id, direction);
                     }}
                   >
                     <span class="space-rail-bar" aria-hidden="true" />
@@ -189,6 +214,9 @@ export function SpaceRail(props: SpaceRailProps): JSX.Element {
               class={buttonVariants({ variant: "ghost", class: "space-rail-button space-rail-add" })}
               aria-label={t("workspace.spaces.create")}
               onClick={() => manage().onCreate()}
+              onKeyDown={(event: KeyboardEvent) => {
+                focusRailButton(event);
+              }}
             >
               <span class="space-mark space-mark-add" aria-hidden="true">
                 <Plus />

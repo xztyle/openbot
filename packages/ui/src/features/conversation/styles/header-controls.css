@@ -553,6 +553,9 @@
 .provider-model-list {
   display: grid;
   gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .provider-model-effort {
@@ -682,7 +685,7 @@
   box-shadow: none;
 }
 
-.provider-model-effort-select .ui-select-trigger:is(:hover, [data-expanded]) {
+.provider-model-effort-select .ui-select-trigger:is(:hover, [data-expanded]):not(:disabled):not([data-disabled]) {
   background: color-mix(in srgb, var(--openbot-text-primary) 10%, transparent);
 }
 
@@ -711,6 +714,7 @@
 /* The check of the selected model is a filled circle on the left, as in the menus. */
 .provider-model-option {
   position: relative;
+  box-sizing: border-box;
   display: flex;
   width: 100%;
   align-items: center;
@@ -750,12 +754,14 @@
   background: var(--openbot-text-primary);
 }
 
-.provider-model-option:hover:not(:disabled),
-.provider-model-option:focus-visible {
+.provider-model-option:hover:not(:disabled):not([data-disabled]),
+.provider-model-option:focus-visible,
+.provider-model-option[data-highlighted]:not([data-disabled]) {
   background: var(--ui-menu-item-hover);
 }
 
-.provider-model-option:disabled {
+.provider-model-option:disabled,
+.provider-model-option[data-disabled] {
   color: var(--openbot-text-dim);
   cursor: not-allowed;
 }

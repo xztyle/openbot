@@ -97,6 +97,7 @@ import {
   TEAM_BROWSER_VIEW_VIEWPORT_CAPABILITY,
 } from "@openbot/contracts/team-protocol/browser-view-v1";
 import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
+import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import {
   TEAM_BROWSER_NAVIGATION_CAPABILITY,
   TEAM_TEXT_ATTACHMENTS_CAPABILITY,
@@ -124,7 +125,7 @@ import {
   WORKSPACE_SPACES_CAPABILITY,
   WORKSPACE_SPACES_ROUTES,
 } from "@openbot/contracts/team-protocol/workspace-spaces-v1";
-import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
+import { WORKSPACE_CAPABILITY, WORKSPACE_ROUTES } from "@openbot/contracts/team-protocol/workspace-v1";
 import { runTeamEffect } from "@openbot/team-client";
 import { bytesToBase64 } from "@openbot/team-client/base64";
 import { createRemoteBrowserView, type RemoteBrowserView } from "@openbot/team-client/browser-view";
@@ -617,9 +618,13 @@ export function createWebWorkspaceRuntime(
       draftCleanupRetryHosts.delete(hostId);
       return;
     }
+    if (disposed || !peerOnline) {
+      draftCleanupRetryHosts.add(hostId);
+      return;
+    }
     const held = keepHeld ? heldDrafts() : new Set<string>();
     for (const id of [...ids]) {
-      if (openedHostId !== hostId) {
+      if (disposed || !peerOnline || openedHostId !== hostId) {
         draftCleanupRetryHosts.add(hostId);
         return;
       }
@@ -693,7 +698,7 @@ export function createWebWorkspaceRuntime(
   async function request(method: string, path: string, body: TeamProtocolV2Json = {}, upload?: RemoteFileUpload) {
     const requestHostId = openedHostId;
     const closed = closedConnections;
-    const deadline = Date.now() + REQUEST_RECONNECT_WAIT_MS;
+    let deadline: number | null = null;
     let timeoutResent = false;
     for (;;) {
       try {
@@ -707,6 +712,7 @@ export function createWebWorkspaceRuntime(
           continue;
         }
         if (!error.resend) throw error;
+        deadline ??= Date.now() + REQUEST_RECONNECT_WAIT_MS;
         const waitMs = deadline - Date.now();
         if (waitMs <= 0 || !(await waitForConnection(requestHostId, closed, waitMs))) throw error;
       }
@@ -716,8 +722,7 @@ export function createWebWorkspaceRuntime(
     if (disposed) throw new Error(currentText().t("webClient.error.connectionClosed"));
     const current = hostGeneration;
     const requestHostId = openedHostId;
-    const timeoutMs =
-      method === "GET" && path === TEAM_API_ROUTES.me ? 15_000 : remoteWorkspaceReadTimeout(method, path);
+    const timeoutMs = webRequestReadTimeout(method, path);
     const result = await peer.execute({
       id: crypto.randomUUID(),
       type: "request",
@@ -728,7 +733,10 @@ export function createWebWorkspaceRuntime(
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
     const failure = remoteRequestFailure(result);
-    const read = isRemoteReadRequest(method, path);
+    const route = path.split("?")[0];
+    const read =
+      isRemoteReadRequest(method, path) ||
+      (method === "POST" && (route === CHANNEL_ROUTES.read || route === WORKSPACE_ROUTES.thread));
     // A request that the connection lost waits for the reconnect, so its failure is the connection's,
     // not a host change.
     const lost = failure?.kind === "unsent" || (read && failure?.kind === "connection");
@@ -737,7 +745,19 @@ export function createWebWorkspaceRuntime(
     const membershipRead = method === "GET" && path === TEAM_API_ROUTES.me;
     // An action can be forbidden while membership remains valid. Confirm access before clearing drafts.
     if (result.status === 403 && !membershipRead) {
-      await request("GET", TEAM_API_ROUTES.me);
+      try {
+        await request("GET", TEAM_API_ROUTES.me);
+      } catch (error) {
+        if (error instanceof WebHostConnectionError) throw error;
+        // Keep the original 403 refusal so an inner /v1/me error never retries a refused write.
+        throw new WebHostRequestError(
+          hostRefusal(result.status, result.body) ?? currentText().t("webClient.error.requestIncomplete"),
+          referenceFrom("http", result.status),
+          false,
+          false,
+          true,
+        );
+      }
       if (disposed || hostGeneration !== current) throw new Error(currentText().t("webClient.error.hostChanged"));
     }
     if (result.status === 401 || (result.status === 403 && membershipRead)) {
@@ -1254,6 +1274,7 @@ export function createWebWorkspaceRuntime(
     },
     async upload(file) {
       const uploadHostGeneration = generation;
+      const uploadHostId = openedHostId;
       const currentUpload = ++uploadGeneration;
       assertSupportedAttachmentName(file.name);
       const extension = attachmentFileExtension(file.name);
@@ -1274,14 +1295,23 @@ export function createWebWorkspaceRuntime(
           Effect.mapError((error) => error.cause),
         ),
       );
-      if (currentUpload !== uploadGeneration) {
-        if (uploadHostGeneration === generation)
-          await Effect.runPromise(
-            discardAttachmentDraft(teamApi, value.id).pipe(Effect.mapError((error) => error.cause)),
-          );
+      if (currentUpload !== uploadGeneration || uploadHostGeneration !== generation) {
+        if (uploadHostGeneration === generation) {
+          try {
+            await Effect.runPromise(
+              discardAttachmentDraft(teamApi, value.id).pipe(Effect.mapError((error) => error.cause)),
+            );
+          } catch {
+            trackCompletedDraft(value.id, uploadHostId);
+            if (uploadHostId) draftCleanupRetryHosts.add(uploadHostId);
+          }
+        } else {
+          trackCompletedDraft(value.id, uploadHostId);
+          if (uploadHostId) draftCleanupRetryHosts.add(uploadHostId);
+        }
         throw new Error(currentText().t("webClient.error.uploadCancelled"));
       }
-      trackCompletedDraft(value.id, uploadHostGeneration === generation ? openedHostId : null);
+      trackCompletedDraft(value.id, uploadHostId);
       // The host names the draft's preview with the desktop `openbot-attachment:` scheme.
       return { ...value, previewUrl: null };
     },
@@ -1505,6 +1535,19 @@ export function createWebWorkspaceRuntime(
       }
     },
   };
+}
+
+function webRequestReadTimeout(method: string, path: string): number | undefined {
+  const shared = remoteWorkspaceReadTimeout(method, path);
+  if (shared !== undefined) return shared;
+  const route = path.split("?")[0];
+  if (method === "GET") {
+    if (route === TEAM_API_ROUTES.me || route === CHANNEL_ROUTES.list || route === TEAM_API_ROUTES.messages.search)
+      return 15_000;
+    return undefined;
+  }
+  if (method === "POST" && (route === CHANNEL_ROUTES.read || route === WORKSPACE_ROUTES.thread)) return 30_000;
+  return undefined;
 }
 
 function decodeWebFile(value: unknown): WebFile {

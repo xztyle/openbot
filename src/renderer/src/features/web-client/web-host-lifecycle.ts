@@ -142,12 +142,14 @@ export function createWebHostLifecycle(options: {
     const availability = await runTeamEffect(hosted.unavailable(id, { wake: !expired }));
     if (!current(id, version) || options.status() === "online") return false;
     if (availability === "ended") {
+      clearStart();
       options.setHostedSleep(null);
       options.setIssue("plan_ended");
       options.suspend();
       return false;
     }
     if (availability === "sleeping") {
+      clearStart();
       options.setHostedSleep("sleeping");
       options.suspend();
       if (opened) {
@@ -159,7 +161,10 @@ export function createWebHostLifecycle(options: {
     }
     clearSleep();
     if (availability === "waking" && !expired) starting(id);
-    else if (!start) options.setHostedSleep(null);
+    else {
+      clearStart();
+      options.setHostedSleep(null);
+    }
     return true;
   }
   function retry(): Promise<void> {
@@ -184,8 +189,8 @@ export function createWebHostLifecycle(options: {
           if (availability === "ended") {
             options.setIssue("plan_ended");
             options.suspend();
-            return;
           }
+          return;
         }
         options.recover();
       })

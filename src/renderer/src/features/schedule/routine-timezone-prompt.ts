@@ -232,7 +232,7 @@ export function createRoutineTimezonePrompt(targets: () => RoutineZoneTarget[]):
     moving.add(target.id);
     try {
       const { moved, failed, settingFailed } = await moveRoutines(target, from, to);
-      writeAnswer(target.id, to, from);
+      if (failed === 0 || moved > 0) writeAnswer(target.id, to, from);
       if (settingFailed) actionToast.warning(text.t("routine.timezoneMove.settingFailed", { server: target.name }));
       if (failed > 0) {
         actionToast.warning(
@@ -243,6 +243,7 @@ export function createRoutineTimezonePrompt(targets: () => RoutineZoneTarget[]):
           text.t("routine.timezoneMove.moved", { count: moved, server: target.name, zone: zoneLabel(to) }),
         );
       }
+      if (moved === 0 && failed > 0) return;
     } catch (error) {
       actionToast.error(text.errorMessage(error, text.t("routine.timezoneMove.failed")));
     } finally {

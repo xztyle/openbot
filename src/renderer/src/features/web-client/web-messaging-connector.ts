@@ -64,6 +64,7 @@ export function webHostMessaging(
 } {
   /** The installs that this tab opened, by nonce: the server that waits for each grant. */
   const pending = new Map<string, { platform: WebMessagingInstallPlatform; serverId: string; expiresAt: number }>();
+  const inFlight = new Set<string>();
   let channel: BroadcastChannel | null = null;
 
   /** `request` can throw, so it runs inside the Effect and a failure rejects the promise. */
@@ -95,7 +96,7 @@ export function webHostMessaging(
   const receive = (event: MessageEvent) => {
     const install = decodeWebMessagingInstallGrant(event.data);
     const waiting = install ? pending.get(install.nonce) : undefined;
-    if (!install || waiting?.platform !== install.platform) return;
+    if (!install || waiting?.platform !== install.platform || inFlight.has(install.nonce)) return;
     // When this tab no longer reaches that server, it sends no answer, and the return page says to start again.
     let target: TeamApiRequest;
     try {
@@ -103,20 +104,28 @@ export function webHostMessaging(
     } catch {
       return;
     }
-    forget(install.nonce);
-    // The answer tells the return page that this tab took the grant.
-    channel?.postMessage(webMessagingInstallReceipt(install.nonce));
-    // The Connectors page reads the connections again by itself and shows a completed install.
-    void runTeamEffect(messagingConnectorComplete(target, install).pipe(Effect.mapError((error) => error.cause))).catch(
-      (error: unknown) => {
-        const { t, errorMessage } = currentText();
-        const title = t(`connector.${install.platform}.actionFailed`);
-        actionToast.error(title, {
-          description: errorMessage(error, title),
-          report: { operation: "other", source: "action", cause_code: classifyFailure(error) },
-        });
-      },
-    );
+    inFlight.add(install.nonce);
+    // Wait for the host call to succeed before forgetting the nonce and posting the receipt: `request()`
+    // can return an async rejecting function when the server is disconnected.
+    void runTeamEffect(messagingConnectorComplete(target, install).pipe(Effect.mapError((error) => error.cause)))
+      .then(
+        () => {
+          forget(install.nonce);
+          // The answer tells the return page that this tab took the grant.
+          channel?.postMessage(webMessagingInstallReceipt(install.nonce));
+        },
+        (error: unknown) => {
+          const { t, errorMessage } = currentText();
+          const title = t(`connector.${install.platform}.actionFailed`);
+          actionToast.error(title, {
+            description: errorMessage(error, title),
+            report: { operation: "other", source: "action", cause_code: classifyFailure(error) },
+          });
+        },
+      )
+      .finally(() => {
+        inFlight.delete(install.nonce);
+      });
   };
   const remember = (platform: WebMessagingInstallPlatform, nonce: string, serverId: string) => {
     const now = Date.now();

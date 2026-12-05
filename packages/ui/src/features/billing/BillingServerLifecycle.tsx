@@ -1,5 +1,7 @@
 import {
+  Badge,
   Button,
+  type badgeVariants,
   buttonVariants,
   CalendarClock,
   Check,
@@ -18,6 +20,9 @@ import {
 } from "@openbot/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import { useText } from "../../text";
+
+type BadgeVariant = NonNullable<Parameters<typeof badgeVariants>[0]>["variant"];
+
 import "./billing-server-lifecycle-preview.css";
 
 export type BillingServerLifecycleAction = "cancel" | "keep" | "delete";
@@ -28,6 +33,8 @@ export interface BillingServerLifecycleProps {
   price: string;
   running: boolean;
   statusLabel?: string;
+  statusBadgeVariant?: BadgeVariant | undefined;
+  planBadge?: { label: string; variant: BadgeVariant } | undefined;
   onChangePlan?: (() => void) | undefined;
   onWake?: (() => void) | undefined;
   cancelAtPeriodEnd: boolean;
@@ -104,16 +111,35 @@ export function BillingServerLifecycle(props: BillingServerLifecycleProps) {
                   <Server aria-hidden="true" />
                 </span>
                 {props.name}
+                <Show when={props.planBadge}>
+                  {(badge) => <Badge variant={badge().variant}>{badge().label}</Badge>}
+                </Show>
               </span>
             }
             description={props.planDescription}
           >
             <span class="billing-lifecycle-price">
               <Text variant="label">{props.price}</Text>
-              <Text variant="caption" tone="muted">
-                {props.statusLabel ??
-                  t(props.running ? "settings.hostedServers.state.running" : "settings.hostedServers.state.stopped")}
-              </Text>
+              <Show
+                when={props.statusBadgeVariant}
+                fallback={
+                  <Text variant="caption" tone="muted">
+                    {props.statusLabel ??
+                      t(
+                        props.running ? "settings.hostedServers.state.running" : "settings.hostedServers.state.stopped",
+                      )}
+                  </Text>
+                }
+              >
+                {(variant) => (
+                  <Badge variant={variant()}>
+                    {props.statusLabel ??
+                      t(
+                        props.running ? "settings.hostedServers.state.running" : "settings.hostedServers.state.stopped",
+                      )}
+                  </Badge>
+                )}
+              </Show>
             </span>
             <DropdownMenu.Root placement="bottom-end">
               <DropdownMenu.Trigger

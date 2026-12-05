@@ -72,6 +72,8 @@ interface NotificationModesState {
   loaded: boolean;
   loadError: string | null;
   saveError: string | null;
+  /** Local selection when switching to PushWard before an API key has been saved. */
+  draftMobileMode: MobileNotificationMode | null;
   keyDraft: string;
   testing: boolean;
   testResult: { ok: boolean; message: string } | null;
@@ -97,6 +99,7 @@ export function ServerNotificationModesSetting(
     loaded: false,
     loadError: null,
     saveError: null,
+    draftMobileMode: null,
     keyDraft: "",
     testing: false,
     testResult: null,
@@ -104,45 +107,50 @@ export function ServerNotificationModesSetting(
   /** Bumped for each server load and each write, so an earlier response cannot overwrite a newer one. */
   let generation = 0;
 
+  function load(serverId: string): void {
+    const current = ++generation;
+    setState((draft) => {
+      draft.settings = lastSettings.get(serverId) ?? null;
+      draft.loaded = false;
+      draft.loadError = null;
+      draft.saveError = null;
+      draft.draftMobileMode = null;
+      draft.keyDraft = "";
+      draft.testing = false;
+      draft.testResult = null;
+    });
+    untrack(calls)
+      .getNotificationModes(serverId)
+      .then(
+        (next) => {
+          if (current !== generation) return;
+          lastSettings.set(serverId, next);
+          setState((draft) => {
+            draft.settings = next;
+            draft.loaded = true;
+            draft.loadError = null;
+          });
+        },
+        (error: unknown) => {
+          if (current !== generation) return;
+          lastSettings.delete(serverId);
+          setState((draft) => {
+            draft.settings = null;
+            draft.loaded = false;
+            draft.loadError = errorMessage(error, t("server.settings.notificationModesLoadFailed"));
+          });
+        },
+      );
+  }
+
   createEffect(
     () => props.serverId,
-    (serverId) => {
-      const current = ++generation;
-      setState((draft) => {
-        draft.settings = lastSettings.get(serverId) ?? null;
-        draft.loaded = false;
-        draft.loadError = null;
-        draft.saveError = null;
-        draft.keyDraft = "";
-        draft.testing = false;
-        draft.testResult = null;
-      });
-      untrack(calls)
-        .getNotificationModes(serverId)
-        .then(
-          (next) => {
-            if (current !== generation) return;
-            lastSettings.set(serverId, next);
-            setState((draft) => {
-              draft.settings = next;
-              draft.loaded = true;
-              draft.loadError = null;
-            });
-          },
-          (error: unknown) => {
-            if (current !== generation) return;
-            lastSettings.delete(serverId);
-            setState((draft) => {
-              draft.settings = null;
-              draft.loaded = false;
-              draft.loadError = errorMessage(error, t("server.settings.notificationModesLoadFailed"));
-            });
-          },
-        );
-    },
+    (serverId) => load(serverId),
   );
 
   const controlsDisabled = () => props.disabled || !state.loaded || state.testing;
+  const effectiveMobileMode = (): MobileNotificationMode =>
+    state.draftMobileMode ?? state.settings?.mobileMode ?? "native";
 
   function save(input: UpdateNotificationModesInput): void {
     if (!state.settings || !state.loaded || props.disabled || state.testing) return;
@@ -159,6 +167,7 @@ export function ServerNotificationModesSetting(
           setState((draft) => {
             draft.settings = next;
             draft.saveError = null;
+            draft.draftMobileMode = null;
             if (input.pushwardApiKey !== undefined) {
               draft.keyDraft = "";
             }
@@ -172,7 +181,6 @@ export function ServerNotificationModesSetting(
             draft.saveError = message;
           });
         }
-        throw new Error(message);
       }
     });
   }
@@ -180,7 +188,8 @@ export function ServerNotificationModesSetting(
   function saveKey(): void {
     const trimmed = state.keyDraft.trim();
     if (!trimmed) return;
-    save({ pushwardApiKey: trimmed });
+    const promoteToPushward = state.draftMobileMode === "pushward" && state.settings?.mobileMode !== "pushward";
+    save(promoteToPushward ? { mobileMode: "pushward", pushwardApiKey: trimmed } : { pushwardApiKey: trimmed });
   }
 
   function clearKey(): void {
@@ -239,7 +248,24 @@ export function ServerNotificationModesSetting(
               {state.loadError ?? t("server.settings.notificationModesWebHint")}
             </ItemDescription>
           </ItemContent>
-          <Show when={state.settings}>
+          <Show
+            when={state.settings}
+            fallback={
+              <Show when={state.loadError}>
+                <ItemActions>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={props.disabled}
+                    onClick={() => load(props.serverId)}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </ItemActions>
+              </Show>
+            }
+          >
             {(current) => (
               <ItemActions>
                 <Select<WebNotificationMode>
@@ -279,11 +305,26 @@ export function ServerNotificationModesSetting(
                 <ItemActions>
                   <Select<MobileNotificationMode>
                     options={MOBILE_MODE_OPTIONS}
-                    value={current().mobileMode}
+                    value={effectiveMobileMode()}
                     disabled={controlsDisabled()}
                     placement="bottom-end"
                     onChange={(next) => {
-                      if (next && next !== current().mobileMode) save({ mobileMode: next });
+                      if (!next || next === effectiveMobileMode()) return;
+                      if (next === "pushward" && !current().pushward.configured) {
+                        setState((draft) => {
+                          draft.draftMobileMode = "pushward";
+                          draft.saveError = null;
+                        });
+                        return;
+                      }
+                      if (next === current().mobileMode) {
+                        setState((draft) => {
+                          draft.draftMobileMode = null;
+                          draft.saveError = null;
+                        });
+                        return;
+                      }
+                      save({ mobileMode: next });
                     }}
                     itemComponent={(item) => (
                       <SelectItem item={item.item}>{t(MOBILE_MODE_LABELS[item.item.rawValue])}</SelectItem>
@@ -291,7 +332,7 @@ export function ServerNotificationModesSetting(
                   >
                     <SelectTrigger size="sm" aria-labelledby="server-settings-notification-modes-mobile-label">
                       <SelectValue<MobileNotificationMode>>
-                        {(selected) => t(MOBILE_MODE_LABELS[selected.selectedOption() ?? current().mobileMode])}
+                        {(selected) => t(MOBILE_MODE_LABELS[selected.selectedOption() ?? effectiveMobileMode()])}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent mount={props.menuMount} />
@@ -299,7 +340,7 @@ export function ServerNotificationModesSetting(
                 </ItemActions>
               </Item>
 
-              <Show when={current().mobileMode === "pushward"}>
+              <Show when={effectiveMobileMode() === "pushward"}>
                 <Item class="server-settings-pushward-key-item">
                   <ItemContent>
                     <div class="server-settings-pushward-key-header">
@@ -374,7 +415,7 @@ export function ServerNotificationModesSetting(
                   class="server-settings-notification-mode-switch"
                   size="default"
                   checked={current().pushward.pushNotifications}
-                  disabled={controlsDisabled()}
+                  disabled={controlsDisabled() || !current().pushward.configured}
                   onChange={(value) => save({ pushwardPushNotifications: value })}
                   label={t("server.settings.pushwardPushToggle")}
                   description={t("server.settings.pushwardPushHint")}
@@ -384,7 +425,7 @@ export function ServerNotificationModesSetting(
                   class="server-settings-notification-mode-switch"
                   size="default"
                   checked={current().pushward.liveActivities}
-                  disabled={controlsDisabled()}
+                  disabled={controlsDisabled() || !current().pushward.configured}
                   onChange={(value) => save({ pushwardLiveActivities: value })}
                   label={t("server.settings.pushwardLiveActivitiesToggle")}
                   description={t("server.settings.pushwardLiveActivitiesHint")}
@@ -394,7 +435,7 @@ export function ServerNotificationModesSetting(
                   class="server-settings-notification-mode-switch"
                   size="default"
                   checked={current().pushward.reminders}
-                  disabled={controlsDisabled()}
+                  disabled={controlsDisabled() || !current().pushward.configured}
                   onChange={(value) => save({ pushwardReminders: value })}
                   label={t("server.settings.pushwardRemindersToggle")}
                   description={t("server.settings.pushwardRemindersHint")}

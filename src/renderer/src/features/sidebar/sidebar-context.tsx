@@ -1,6 +1,6 @@
 import type { ServerSummary, SidebarLayoutAction, SidebarLayoutSnapshot } from "@openbot/contracts/ipc";
 import { currentText } from "@openbot/ui/text";
-import { createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import { createSimpleContext } from "../../simple-context";
 import { serverSupportsCapability } from "../servers/server-capabilities";
 import { useServers } from "../servers/servers-context";
@@ -31,12 +31,91 @@ import { defaultSidebarLayout } from "./sidebar-sections";
  *
  * Ungated - see `app-providers.tsx`.
  */
+/** Applies an optimistic preview of a layout action while the host commits it, or null when the host assigns IDs. */
+function optimisticSidebarLayout(
+  current: SidebarLayoutSnapshot,
+  action: SidebarLayoutAction,
+): SidebarLayoutSnapshot | null {
+  switch (action.type) {
+    case "create":
+      return null;
+    case "rename": {
+      const name = action.name.trim();
+      if (!name) return null;
+      return {
+        ...current,
+        sections: current.sections.map((section) => (section.id === action.sectionId ? { ...section, name } : section)),
+      };
+    }
+    case "delete":
+      return {
+        ...current,
+        sections: current.sections.filter((section) => section.id !== action.sectionId),
+        order: current.order.filter((sectionId) => sectionId !== action.sectionId),
+        agentAssignments: Object.fromEntries(
+          Object.entries(current.agentAssignments).filter(([, sectionId]) => sectionId !== action.sectionId),
+        ),
+      };
+    case "move": {
+      const index = current.order.indexOf(action.sectionId);
+      if (index < 0) return null;
+      const targetIndex = index + (action.direction === "up" ? -1 : 1) * (action.steps ?? 1);
+      if (targetIndex < 0 || targetIndex >= current.order.length) return current;
+      const order = [...current.order];
+      const [movedSectionId] = order.splice(index, 1);
+      if (!movedSectionId) return null;
+      order.splice(targetIndex, 0, movedSectionId);
+      return { ...current, order };
+    }
+    case "assign": {
+      const agentAssignments = { ...current.agentAssignments };
+      if (action.sectionId === null) delete agentAssignments[action.agentId];
+      else agentAssignments[action.agentId] = action.sectionId;
+      return { ...current, agentAssignments };
+    }
+    case "move-agent": {
+      const agentOrder = current.agentOrder.filter((agentId) => agentId !== action.agentId);
+      let insertionIndex = agentOrder.length;
+      if (action.beforeAgentId !== null) {
+        const beforeIndex = agentOrder.indexOf(action.beforeAgentId);
+        if (beforeIndex >= 0) insertionIndex = beforeIndex;
+      } else {
+        for (const [index, agentId] of agentOrder.entries()) {
+          if ((current.agentAssignments[agentId] ?? null) === action.sectionId) insertionIndex = index + 1;
+        }
+      }
+      agentOrder.splice(insertionIndex, 0, action.agentId);
+      const agentAssignments = { ...current.agentAssignments };
+      if (action.sectionId === null) delete agentAssignments[action.agentId];
+      else agentAssignments[action.agentId] = action.sectionId;
+      return { ...current, agentAssignments, agentOrder };
+    }
+  }
+}
+
 const Sidebar = createSimpleContext({
   name: "Sidebar",
   init: () => {
     const { activeServerId, activeServerSupportsCapability } = useServers();
 
-    const [sidebarLayout, setSidebarLayout] = createSignal<SidebarLayoutSnapshot>(defaultSidebarLayout());
+    const [sidebarLayout, setSidebarLayoutRaw] = createSignal<SidebarLayoutSnapshot>(defaultSidebarLayout());
+    /** Monotonic mutation sequence and last host-confirmed layout for optimistic rollback and stale-response drops. */
+    let layoutMutationSeq = 0;
+    let lastConfirmedLayout: SidebarLayoutSnapshot | null = null;
+    const setSidebarLayout = (
+      next: SidebarLayoutSnapshot | ((current: SidebarLayoutSnapshot) => SidebarLayoutSnapshot),
+    ) => {
+      const applied = setSidebarLayoutRaw(next);
+      lastConfirmedLayout = applied;
+      return applied;
+    };
+    createEffect(
+      () => activeServerId(),
+      () => {
+        layoutMutationSeq += 1;
+        lastConfirmedLayout = null;
+      },
+    );
     const [sidebarPeopleOrderByServer, setSidebarPeopleOrderByServer] = createSignal<SidebarPeopleOrderByServer>(
       readSidebarPeopleOrder(),
     );
@@ -60,9 +139,24 @@ const Sidebar = createSimpleContext({
       if (!activeServerSupportsCapability("sidebar-layout")) {
         throw new Error(currentText().t("sidebar.section.layoutUnsupported"));
       }
-      const layout = await sidebarPort().agent.mutateSidebarLayout(action);
-      setSidebarLayout(layout);
-      return layout;
+      const serverId = activeServerId();
+      const seq = ++layoutMutationSeq;
+      const previous = sidebarLayout();
+      const optimistic = optimisticSidebarLayout(previous, action);
+      if (optimistic) setSidebarLayoutRaw(optimistic);
+      try {
+        const layout = await sidebarPort().agent.mutateSidebarLayout(action);
+        if (activeServerId() === serverId && seq === layoutMutationSeq) {
+          lastConfirmedLayout = layout;
+          setSidebarLayoutRaw(layout);
+        }
+        return layout;
+      } catch (error) {
+        if (activeServerId() === serverId && seq === layoutMutationSeq && optimistic) {
+          setSidebarLayoutRaw(lastConfirmedLayout ?? previous);
+        }
+        throw error;
+      }
     }
 
     async function mutateSidebarLayout(action: SidebarLayoutAction): Promise<void> {
@@ -70,7 +164,8 @@ const Sidebar = createSimpleContext({
     }
 
     function reorderSidebarPeople(memberIds: string[]): void {
-      const serverId = activeServerId();
+      const serverId = activeServerId().trim();
+      if (!serverId) return;
       setSidebarPeopleOrderByServer((current) => {
         const order = normalizeSidebarPeopleOrder(memberIds);
         const next = { ...current };

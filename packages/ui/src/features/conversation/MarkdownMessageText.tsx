@@ -5,7 +5,7 @@ import type { AttachmentSummary } from "@openbot/contracts/ipc";
 import { Button, Checkbox } from "@openbot/ui";
 import { Dynamic } from "@solidjs/web";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { useText } from "../../text";
 import { AttachmentReferenceVisual, attachmentReferenceTone } from "./AttachmentReference";
 import { CodeBlock } from "./CodeBlock";
@@ -117,6 +117,10 @@ const EXCERPT_BLOCK_LIMIT = 4;
 
 function tokenIs<K extends keyof MarkdownTokenByType>(token: Token, type: K): token is MarkdownTokenByType[K] {
   return token.type === type;
+}
+
+function tokenAs<K extends keyof MarkdownTokenByType>(token: Token, type: K): MarkdownTokenByType[K] | undefined {
+  return tokenIs(token, type) ? token : undefined;
 }
 
 function headingLevel(depth: number): 1 | 2 | 3 | 4 | 5 | 6 {
@@ -342,13 +346,13 @@ function MarkdownBlocks(props: {
     return { linkDefinitions, items };
   });
   return (
-    <For each={renderedTokens().items}>
+    <For each={renderedTokens().items} keyed={false}>
       {(item, index) => (
         <MarkdownBlock
-          token={item.token}
+          token={item().token}
           content={props.content}
-          streaming={item.streaming}
-          streamingTailAfter={tailAfter()[index()]}
+          streaming={item().streaming}
+          streamingTailAfter={tailAfter()[index]}
         />
       )}
     </For>
@@ -361,125 +365,141 @@ function MarkdownBlock(props: {
   streaming?: boolean;
   streamingTailAfter?: number | undefined;
 }) {
-  const token = props.token;
-  switch (token.type) {
-    case "space":
-    case "def":
-      return null;
-    case "heading": {
-      if (!tokenIs(token, "heading")) return token.raw;
-      const level = headingLevel(token.depth);
-      return (
-        <Dynamic component={`h${level}`} class="message-markdown-heading" data-level={level}>
-          <MarkdownInline
-            tokens={token.tokens}
+  return (
+    <Switch>
+      <Match when={tokenAs(props.token, "heading")}>
+        {(token) => {
+          const level = () => headingLevel(token().depth);
+          return (
+            <Dynamic component={`h${level()}`} class="message-markdown-heading" data-level={level()}>
+              <MarkdownInline
+                tokens={token().tokens}
+                content={props.content}
+                streaming={props.streaming}
+                streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+              />
+            </Dynamic>
+          );
+        }}
+      </Match>
+      <Match when={tokenAs(props.token, "paragraph")}>
+        {(token) => (
+          <p>
+            <MarkdownInline
+              tokens={token().tokens}
+              content={props.content}
+              streaming={props.streaming}
+              streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+            />
+          </p>
+        )}
+      </Match>
+      <Match when={tokenAs(props.token, "blockquote")}>
+        {(token) => (
+          <blockquote>
+            <MarkdownBlocks
+              tokens={token().tokens}
+              content={props.content}
+              streaming={props.streaming === true && !containerClosesFinalNestedTable(token())}
+              streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+            />
+          </blockquote>
+        )}
+      </Match>
+      <Match when={tokenAs(props.token, "list")}>
+        {(token) => (
+          <MarkdownList
+            token={token()}
             content={props.content}
-            streaming={props.streaming}
-            streamingTailAfter={tailInside(token, token.tokens, props.streamingTailAfter)}
+            streaming={props.streaming === true && !containerClosesFinalNestedTable(token())}
+            streamingTailAfter={props.streamingTailAfter}
           />
-        </Dynamic>
-      );
-    }
-    case "paragraph": {
-      if (!tokenIs(token, "paragraph")) return token.raw;
-      return (
-        <p>
-          <MarkdownInline
-            tokens={token.tokens}
-            content={props.content}
-            streaming={props.streaming}
-            streamingTailAfter={tailInside(token, token.tokens, props.streamingTailAfter)}
-          />
-        </p>
-      );
-    }
-    case "blockquote": {
-      if (!tokenIs(token, "blockquote")) return token.raw;
-      return (
-        <blockquote>
-          <MarkdownBlocks
-            tokens={token.tokens}
-            content={props.content}
-            streaming={props.streaming === true && !containerClosesFinalNestedTable(token)}
-            streamingTailAfter={tailInside(token, token.tokens, props.streamingTailAfter)}
-          />
-        </blockquote>
-      );
-    }
-    case "list": {
-      if (!tokenIs(token, "list")) return token.raw;
-      return (
-        <MarkdownList
-          token={token}
-          content={props.content}
-          streaming={props.streaming === true && !containerClosesFinalNestedTable(token)}
-          streamingTailAfter={props.streamingTailAfter}
-        />
-      );
-    }
-    case "blockMath": {
-      if (!tokenIs(token, "blockMath")) return token.raw;
-      return <MathFormula tex={token.text} raw={token.raw} display block />;
-    }
-    case "code": {
-      if (!tokenIs(token, "code")) return token.raw;
-      if (props.content.excerpt)
-        return (
-          <pre class="message-markdown-excerpt-code">
-            <code>{token.text}</code>
-          </pre>
-        );
-      const language = token.lang?.trim().split(/\s+/u)[0] ?? "";
-      if (language.toLowerCase() === "math") return <MathFormula tex={token.text} raw={token.raw} display block />;
-      const block: MessageCodeBlock = { type: "code", code: token.text, language };
-      const preview = chatPreviewKind(language);
-      if (preview)
-        return (
-          <CodePreview
-            block={block}
-            kind={preview}
-            streaming={props.streaming === true}
-            onOpenLink={props.content.onOpenLink}
-          />
-        );
-      return <CodeBlock block={block} streaming={props.streaming === true} />;
-    }
-    case "table": {
-      if (!tokenIs(token, "table")) return token.raw;
-      return <MarkdownTable token={token} content={props.content} streaming={props.streaming} />;
-    }
-    case "hr":
-      return <hr />;
-    case "html":
-      return <span class="message-markdown-raw-html">{token.raw}</span>;
-    case "text": {
-      if (!tokenIs(token, "text")) return token.raw;
-      return token.tokens ? (
-        <MarkdownInline
-          tokens={token.tokens}
-          content={props.content}
-          streaming={props.streaming}
-          streamingTailAfter={tailInside(token, token.tokens, props.streamingTailAfter)}
-        />
-      ) : (
+        )}
+      </Match>
+      <Match when={tokenAs(props.token, "blockMath")}>
+        {(token) => <MathFormula tex={token().text} raw={token().raw} display block />}
+      </Match>
+      <Match when={tokenAs(props.token, "code")}>
+        {(token) => {
+          const language = () => token().lang?.trim().split(/\s+/u)[0] ?? "";
+          const block = createMemo<MessageCodeBlock>(() => ({
+            type: "code",
+            code: token().text,
+            language: language(),
+          }));
+          const preview = () => chatPreviewKind(language());
+          return (
+            <Switch fallback={<CodeBlock block={block()} streaming={props.streaming === true} />}>
+              <Match when={props.content.excerpt}>
+                <pre class="message-markdown-excerpt-code">
+                  <code>{token().text}</code>
+                </pre>
+              </Match>
+              <Match when={language().toLowerCase() === "math"}>
+                <MathFormula tex={token().text} raw={token().raw} display block />
+              </Match>
+              <Match when={preview()}>
+                {(kind) => (
+                  <CodePreview
+                    block={block()}
+                    kind={kind()}
+                    streaming={props.streaming === true}
+                    onOpenLink={props.content.onOpenLink}
+                  />
+                )}
+              </Match>
+            </Switch>
+          );
+        }}
+      </Match>
+      <Match when={tokenAs(props.token, "table")}>
+        {(token) => <MarkdownTable token={token()} content={props.content} streaming={props.streaming} />}
+      </Match>
+      <Match when={props.token.type === "hr"}>
+        <hr />
+      </Match>
+      <Match when={props.token.type === "html"}>
+        <span class="message-markdown-raw-html">{props.token.raw}</span>
+      </Match>
+      <Match when={tokenAs(props.token, "text")}>
+        {(token) => (
+          <Show
+            when={token().tokens}
+            fallback={
+              <RichText
+                body={token().text}
+                content={props.content}
+                streaming={props.streaming}
+                streamingTailAfter={props.streamingTailAfter}
+              />
+            }
+          >
+            {(children) => (
+              <MarkdownInline
+                tokens={children()}
+                content={props.content}
+                streaming={props.streaming}
+                streamingTailAfter={tailInside(token(), children(), props.streamingTailAfter)}
+              />
+            )}
+          </Show>
+        )}
+      </Match>
+      <Match when={props.token.type !== "space" && props.token.type !== "def"}>
         <RichText
-          body={token.text}
+          body={props.token.raw}
           content={props.content}
           streaming={props.streaming}
           streamingTailAfter={props.streamingTailAfter}
         />
-      );
-    }
-    default:
-      return (
-        <RichText
-          body={token.raw}
-          content={props.content}
-          streaming={props.streaming}
-          streamingTailAfter={props.streamingTailAfter}
-        />
-      );
-  }
+      </Match>
+    </Switch>
+  );
+}
+
+interface RenderedListItem {
+  item: Tokens.ListItem;
+  streaming: boolean;
 }
 
 function MarkdownList(props: {
@@ -492,44 +512,45 @@ function MarkdownList(props: {
   const tailAfter = createTailOffsets(items, () =>
     streamingTailInside(props.token.raw, props.token.items, props.streamingTailAfter),
   );
-  const renderedItems = createMemo(() => {
+  const renderedItems = createMemo<RenderedListItem[]>((previous) => {
     const values = items();
-    return values.map((item, index) => ({
-      item,
-      streaming: props.streaming === true && index === values.length - 1,
-    }));
+    const earlierItems = previous ?? [];
+    return values.map((item, index) => {
+      const streaming = props.streaming === true && index === values.length - 1;
+      const earlier = earlierItems[index];
+      return earlier?.item.raw === item.raw && earlier.streaming === streaming ? earlier : { item, streaming };
+    });
   });
   const list = () => (
-    <For each={renderedItems()}>
-      {(renderedItem, index) => (
-        <li class={renderedItem.item.task ? "message-markdown-task" : undefined}>
-          <Show when={renderedItem.item.task}>
-            <Checkbox
-              class="message-markdown-checkbox"
-              checked={renderedItem.item.checked === true}
-              disabled
-              aria-label={renderedItem.item.text}
+    <For each={renderedItems()} keyed={false}>
+      {(renderedItem, index) => {
+        const childTokens = createMemo(() => renderedItem().item.tokens.filter((child) => child.type !== "checkbox"));
+        return (
+          <li class={renderedItem().item.task ? "message-markdown-task" : undefined}>
+            <Show when={renderedItem().item.task}>
+              <Checkbox
+                class="message-markdown-checkbox"
+                checked={renderedItem().item.checked === true}
+                disabled
+                aria-label={renderedItem().item.text}
+              />
+            </Show>
+            <MarkdownBlocks
+              tokens={childTokens()}
+              content={props.content}
+              streaming={renderedItem().streaming}
+              streamingTailAfter={tailInside(renderedItem().item, childTokens(), tailAfter()[index])}
             />
-          </Show>
-          <MarkdownBlocks
-            tokens={renderedItem.item.tokens.filter((child) => child.type !== "checkbox")}
-            content={props.content}
-            streaming={renderedItem.streaming}
-            streamingTailAfter={tailInside(
-              renderedItem.item,
-              renderedItem.item.tokens.filter((child) => child.type !== "checkbox"),
-              tailAfter()[index()],
-            )}
-          />
-        </li>
-      )}
+          </li>
+        );
+      }}
     </For>
   );
 
-  return props.token.ordered ? (
-    <ol start={props.token.start === "" ? undefined : props.token.start}>{list()}</ol>
-  ) : (
-    <ul>{list()}</ul>
+  return (
+    <Show when={props.token.ordered} fallback={<ul>{list()}</ul>}>
+      <ol start={props.token.start === "" ? undefined : props.token.start}>{list()}</ol>
+    </Show>
   );
 }
 
@@ -545,26 +566,26 @@ function MarkdownTable(props: { token: Tokens.Table; content: MarkdownContentPro
       <table class="message-markdown-table">
         <thead>
           <tr>
-            <For each={headers()}>
+            <For each={headers()} keyed={false}>
               {(cell) => (
-                <th scope="col" data-align={cell.align ?? "left"}>
-                  <MarkdownInline tokens={cell.tokens} content={props.content} />
+                <th scope="col" data-align={cell().align ?? "left"}>
+                  <MarkdownInline tokens={cell().tokens} content={props.content} />
                 </th>
               )}
             </For>
           </tr>
         </thead>
         <tbody>
-          <For each={rows()}>
+          <For each={rows()} keyed={false}>
             {(row, rowIndex) => (
               <tr>
-                <For each={row}>
+                <For each={row()} keyed={false}>
                   {(cell, cellIndex) => (
-                    <td data-align={cell.align ?? "left"}>
+                    <td data-align={cell().align ?? "left"}>
                       <MarkdownInline
-                        tokens={cell.tokens}
+                        tokens={cell().tokens}
                         content={props.content}
-                        streaming={rowIndex() === rows().length - 1 && cellIndex() === streamingCellIndex()}
+                        streaming={rowIndex === rows().length - 1 && cellIndex === streamingCellIndex()}
                       />
                     </td>
                   )}
@@ -578,220 +599,309 @@ function MarkdownTable(props: { token: Tokens.Table; content: MarkdownContentPro
   );
 }
 
+interface RenderedInlineToken {
+  token: Token;
+  streaming: boolean;
+  semanticTag: string | null;
+  precedesSemanticTag: boolean;
+}
+
 function MarkdownInline(props: {
   tokens: Token[];
   content: MarkdownContentProps;
   streaming?: boolean | undefined;
   streamingTailAfter?: number | undefined;
 }) {
-  const { t } = useText();
   const tokens = createMemo(() => repairEscapedLocalFileLinkTokens(props.tokens));
   const tailAfter = createTailOffsets(tokens, () => props.streamingTailAfter);
-  const renderedTokens = createMemo(() => {
+  const renderedTokens = createMemo<RenderedInlineToken[]>((previous) => {
     const values = tokens();
+    const earlierItems = previous ?? [];
     const markerTokenIndexes =
       props.streaming === true ? incompleteEmphasisMarkerTokenIndexes(values) : new Set<number>();
-    return values.map((token, index) => ({
-      token,
-      streaming: markerTokenIndexes.has(index),
-      semanticTag: index > 0 && textTokenEndsWithTagMarker(values[index - 1]) ? semanticChatTag(token) : null,
-      precedesSemanticTag: textTokenEndsWithTagMarker(token) && semanticChatTag(values[index + 1]) !== null,
-    }));
+    return values.map((token, index) => {
+      const streaming = markerTokenIndexes.has(index);
+      const semanticTag = index > 0 && textTokenEndsWithTagMarker(values[index - 1]) ? semanticChatTag(token) : null;
+      const precedesSemanticTag = textTokenEndsWithTagMarker(token) && semanticChatTag(values[index + 1]) !== null;
+      const earlier = earlierItems[index];
+      return earlier?.token.raw === token.raw &&
+        earlier.token.type === token.type &&
+        earlier.streaming === streaming &&
+        earlier.semanticTag === semanticTag &&
+        earlier.precedesSemanticTag === precedesSemanticTag
+        ? earlier
+        : { token, streaming, semanticTag, precedesSemanticTag };
+    });
   });
   return (
-    <For each={renderedTokens()}>
-      {(item, index) => {
-        const token = item.token;
-        const after = () => tailAfter()[index()];
-        switch (token.type) {
-          case "strong":
-            if (!tokenIs(token, "strong")) return token.raw;
-            return (
-              <strong>
-                <MarkdownInline
-                  tokens={token.tokens}
-                  content={props.content}
-                  streamingTailAfter={tailInside(token, token.tokens, after())}
-                />
-              </strong>
-            );
-          case "em":
-            if (!tokenIs(token, "em")) return token.raw;
-            return (
-              <em>
-                <MarkdownInline
-                  tokens={token.tokens}
-                  content={props.content}
-                  streamingTailAfter={tailInside(token, token.tokens, after())}
-                />
-              </em>
-            );
-          case "del":
-            if (!tokenIs(token, "del")) return token.raw;
-            return (
-              <del>
-                <MarkdownInline
-                  tokens={token.tokens}
-                  content={props.content}
-                  streamingTailAfter={tailInside(token, token.tokens, after())}
-                />
-              </del>
-            );
-          case "codespan": {
-            if (!tokenIs(token, "codespan")) return token.raw;
-            // A name of a file that the message carries opens that file, wherever the agent said it is.
-            const attached = attachmentNamed(token.text, props.content.attachments);
-            const onOpenAttachment = props.content.onOpenAttachment;
-            if (attached && onOpenAttachment)
-              return <AttachedFileLink attachment={attached} label={token.text} onOpen={onOpenAttachment} />;
-            const file = mentionedFileTarget(token.text, props.content.fileDirectory);
-            return file && file.kind === "shared" && props.content.onOpenSharedFile ? (
-              <LocalFileLink
-                path={file.path}
-                label={token.text}
-                kind="shared"
-                onOpen={props.content.onOpenSharedFile}
-              />
-            ) : file && file.kind === "workspace" && props.content.onOpenWorkspaceFile ? (
-              <LocalFileLink
-                path={file.path}
-                label={token.text}
-                kind="workspace"
-                onOpen={props.content.onOpenWorkspaceFile}
-              />
-            ) : (
-              <code>{token.text}</code>
-            );
-          }
-          case "br":
-            return <br />;
-          case "inlineMath":
-            if (!tokenIs(token, "inlineMath")) return token.raw;
-            return <MathFormula tex={token.text} raw={token.raw} display={token.display} />;
-          case "link": {
-            if (!tokenIs(token, "link")) return token.raw;
-            if (item.semanticTag) {
-              return <RichText body={item.semanticTag} content={props.content} streamingTailAfter={after()} />;
-            }
-            const url = safeBrowserUrl(token.href);
-            const fileUrl = fileUrlPath(token.href);
-            // The shared-file resolver does not decode, and the workspace resolver does.
-            const sharedPath = sharedFileTarget(fileUrl === null ? token.href : decodedFileUrlPath(fileUrl));
-            const workspacePath = workspaceFileTarget(fileUrl ?? token.href);
-            return url ? (
-              <MessageLink
-                url={url}
-                title={token.title || linkTitle(token.text, url)}
-                favicon={props.content.linkFavicons !== false}
-                onOpenLink={props.content.onOpenLink}
-              >
-                {token.text === token.href ? (
-                  token.text
-                ) : (
-                  <MarkdownInline
-                    tokens={token.tokens}
-                    content={{ ...props.content, onOpenImage: undefined }}
-                    streamingTailAfter={tailInside(token, token.tokens, after())}
+    <For each={renderedTokens()} keyed={false}>
+      {(item, index) => (
+        <MarkdownInlineToken item={item()} content={props.content} streamingTailAfter={tailAfter()[index]} />
+      )}
+    </For>
+  );
+}
+
+function MarkdownInlineToken(props: {
+  item: RenderedInlineToken;
+  content: MarkdownContentProps;
+  streamingTailAfter?: number | undefined;
+}) {
+  const { t } = useText();
+  const linkContent = createMemo<MarkdownContentProps>(() => ({ ...props.content, onOpenImage: undefined }));
+  return (
+    <Switch>
+      <Match when={tokenAs(props.item.token, "strong")}>
+        {(token) => (
+          <strong>
+            <MarkdownInline
+              tokens={token().tokens}
+              content={props.content}
+              streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+            />
+          </strong>
+        )}
+      </Match>
+      <Match when={tokenAs(props.item.token, "em")}>
+        {(token) => (
+          <em>
+            <MarkdownInline
+              tokens={token().tokens}
+              content={props.content}
+              streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+            />
+          </em>
+        )}
+      </Match>
+      <Match when={tokenAs(props.item.token, "del")}>
+        {(token) => (
+          <del>
+            <MarkdownInline
+              tokens={token().tokens}
+              content={props.content}
+              streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+            />
+          </del>
+        )}
+      </Match>
+      <Match when={tokenAs(props.item.token, "codespan")}>
+        {(token) => {
+          // A name of a file that the message carries opens that file, wherever the agent said it is.
+          const attached = () => attachmentNamed(token().text, props.content.attachments);
+          const file = () => mentionedFileTarget(token().text, props.content.fileDirectory);
+          return (
+            <Switch fallback={<code>{token().text}</code>}>
+              <Match when={attached() && props.content.onOpenAttachment ? attached() : undefined}>
+                {(attachment) => (
+                  <AttachedFileLink
+                    attachment={attachment()}
+                    label={token().text}
+                    onOpen={(target) => props.content.onOpenAttachment?.(target)}
                   />
                 )}
-              </MessageLink>
-            ) : sharedPath && props.content.onOpenSharedFile ? (
-              <LocalFileLink
-                path={sharedPath}
-                label={markdownInlinePlainText(token.tokens) || token.text}
-                kind="shared"
-                onOpen={props.content.onOpenSharedFile}
-              />
-            ) : workspacePath && props.content.onOpenWorkspaceFile ? (
-              <LocalFileLink
-                path={workspacePath}
-                label={markdownInlinePlainText(token.tokens) || token.text}
-                kind="workspace"
-                onOpen={props.content.onOpenWorkspaceFile}
-              />
-            ) : (
-              <RichText body={token.text} content={props.content} streamingTailAfter={after()} />
-            );
-          }
-          case "image": {
-            if (!tokenIs(token, "image")) return token.raw;
-            const url = safeBrowserUrl(token.href);
-            if (url && props.content.imagesAsLinks) {
-              return (
-                <MessageLink
-                  url={url}
-                  title={url}
-                  favicon={props.content.linkFavicons !== false}
-                  onOpenLink={props.content.onOpenLink}
-                >
-                  {token.text || t("chat.image.view")}
-                </MessageLink>
-              );
-            }
-            if (!url) {
-              return <RichText body={token.text || token.raw} content={props.content} streamingTailAfter={after()} />;
-            }
-            const image = (
-              <img
-                class="message-markdown-image"
-                src={url}
-                alt={token.text}
-                title={token.title ?? undefined}
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-              />
-            );
-            const onOpenImage = props.content.onOpenImage;
-            return onOpenImage ? (
-              <Button
-                variant="ghost"
-                type="button"
-                class="message-markdown-image-button"
-                aria-label={t("chat.image.preview", { name: markdownImageName(token.text, url) })}
-                data-cuelume-tap="open"
-                onClick={(event) => {
-                  const picture = event.currentTarget.querySelector("img");
-                  if (picture) onOpenImage(picture);
-                }}
-              >
-                {image}
-              </Button>
-            ) : (
-              image
-            );
-          }
-          case "html":
-            return token.raw;
-          case "escape": {
-            if (!tokenIs(token, "escape")) return token.raw;
-            return <RichText body={token.text} content={props.content} streamingTailAfter={after()} />;
-          }
-          case "text": {
-            if (!tokenIs(token, "text")) return token.raw;
-            return token.tokens ? (
-              <MarkdownInline
-                tokens={token.tokens}
-                content={props.content}
-                streaming={item.streaming}
-                streamingTailAfter={tailInside(token, token.tokens, after())}
-              />
-            ) : (
+              </Match>
+              <Match when={file()?.kind === "shared" && props.content.onOpenSharedFile ? file() : undefined}>
+                {(target) => (
+                  <LocalFileLink
+                    path={target().path}
+                    label={token().text}
+                    kind="shared"
+                    onOpen={(path) => props.content.onOpenSharedFile?.(path)}
+                  />
+                )}
+              </Match>
+              <Match when={file()?.kind === "workspace" && props.content.onOpenWorkspaceFile ? file() : undefined}>
+                {(target) => (
+                  <LocalFileLink
+                    path={target().path}
+                    label={token().text}
+                    kind="workspace"
+                    onOpen={(path) => props.content.onOpenWorkspaceFile?.(path)}
+                  />
+                )}
+              </Match>
+            </Switch>
+          );
+        }}
+      </Match>
+      <Match when={props.item.token.type === "br"}>
+        <br />
+      </Match>
+      <Match when={tokenAs(props.item.token, "inlineMath")}>
+        {(token) => <MathFormula tex={token().text} raw={token().raw} display={token().display} />}
+      </Match>
+      <Match when={tokenAs(props.item.token, "link")}>
+        {(token) => {
+          const url = () => safeBrowserUrl(token().href);
+          const fileUrl = () => fileUrlPath(token().href);
+          // The shared-file resolver does not decode, and the workspace resolver does.
+          const sharedPath = () => {
+            const path = fileUrl();
+            return sharedFileTarget(path === null ? token().href : decodedFileUrlPath(path));
+          };
+          const workspacePath = () => workspaceFileTarget(fileUrl() ?? token().href);
+          return (
+            <Switch
+              fallback={
+                <RichText body={token().text} content={props.content} streamingTailAfter={props.streamingTailAfter} />
+              }
+            >
+              <Match when={props.item.semanticTag}>
+                {(semanticTag) => (
+                  <RichText
+                    body={semanticTag()}
+                    content={props.content}
+                    streamingTailAfter={props.streamingTailAfter}
+                  />
+                )}
+              </Match>
+              <Match when={url()}>
+                {(safeUrl) => (
+                  <MessageLink
+                    url={safeUrl()}
+                    title={token().title || linkTitle(token().text, safeUrl())}
+                    favicon={props.content.linkFavicons !== false}
+                    onOpenLink={props.content.onOpenLink}
+                  >
+                    <Show when={token().text !== token().href} fallback={token().text}>
+                      <MarkdownInline
+                        tokens={token().tokens}
+                        content={linkContent()}
+                        streamingTailAfter={tailInside(token(), token().tokens, props.streamingTailAfter)}
+                      />
+                    </Show>
+                  </MessageLink>
+                )}
+              </Match>
+              <Match when={sharedPath() && props.content.onOpenSharedFile ? sharedPath() : undefined}>
+                {(path) => (
+                  <LocalFileLink
+                    path={path()}
+                    label={markdownInlinePlainText(token().tokens) || token().text}
+                    kind="shared"
+                    onOpen={(target) => props.content.onOpenSharedFile?.(target)}
+                  />
+                )}
+              </Match>
+              <Match when={workspacePath() && props.content.onOpenWorkspaceFile ? workspacePath() : undefined}>
+                {(path) => (
+                  <LocalFileLink
+                    path={path()}
+                    label={markdownInlinePlainText(token().tokens) || token().text}
+                    kind="workspace"
+                    onOpen={(target) => props.content.onOpenWorkspaceFile?.(target)}
+                  />
+                )}
+              </Match>
+            </Switch>
+          );
+        }}
+      </Match>
+      <Match when={tokenAs(props.item.token, "image")}>
+        {(token) => {
+          const url = () => safeBrowserUrl(token().href);
+          return (
+            <Switch
+              fallback={
+                <RichText
+                  body={token().text || token().raw}
+                  content={props.content}
+                  streamingTailAfter={props.streamingTailAfter}
+                />
+              }
+            >
+              <Match when={url() && props.content.imagesAsLinks ? url() : undefined}>
+                {(safeUrl) => (
+                  <MessageLink
+                    url={safeUrl()}
+                    title={safeUrl()}
+                    favicon={props.content.linkFavicons !== false}
+                    onOpenLink={props.content.onOpenLink}
+                  >
+                    {token().text || t("chat.image.view")}
+                  </MessageLink>
+                )}
+              </Match>
+              <Match when={url()}>
+                {(safeUrl) => (
+                  <Show
+                    when={props.content.onOpenImage}
+                    fallback={
+                      <img
+                        class="message-markdown-image"
+                        src={safeUrl()}
+                        alt={token().text}
+                        title={token().title ?? undefined}
+                        loading="lazy"
+                        decoding="async"
+                        referrerpolicy="no-referrer"
+                      />
+                    }
+                  >
+                    {(onOpenImage) => (
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        class="message-markdown-image-button"
+                        aria-label={t("chat.image.preview", { name: markdownImageName(token().text, safeUrl()) })}
+                        data-cuelume-tap="open"
+                        onClick={(event) => {
+                          const picture = event.currentTarget.querySelector("img");
+                          if (picture) onOpenImage()(picture);
+                        }}
+                      >
+                        <img
+                          class="message-markdown-image"
+                          src={safeUrl()}
+                          alt={token().text}
+                          title={token().title ?? undefined}
+                          loading="lazy"
+                          decoding="async"
+                          referrerpolicy="no-referrer"
+                        />
+                      </Button>
+                    )}
+                  </Show>
+                )}
+              </Match>
+            </Switch>
+          );
+        }}
+      </Match>
+      <Match when={props.item.token.type === "html"}>{props.item.token.raw}</Match>
+      <Match when={tokenAs(props.item.token, "escape")}>
+        {(token) => (
+          <RichText body={token().text} content={props.content} streamingTailAfter={props.streamingTailAfter} />
+        )}
+      </Match>
+      <Match when={tokenAs(props.item.token, "text")}>
+        {(token) => (
+          <Show
+            when={token().tokens}
+            fallback={
               <RichText
-                body={item.precedesSemanticTag ? token.text.slice(0, -1) : token.text}
+                body={props.item.precedesSemanticTag ? token().text.slice(0, -1) : token().text}
                 content={props.content}
-                streaming={item.streaming}
-                streamingTailAfter={after()}
+                streaming={props.item.streaming}
+                streamingTailAfter={props.streamingTailAfter}
               />
-            );
-          }
-          case "checkbox":
-            return null;
-          default:
-            return <RichText body={token.raw} content={props.content} streamingTailAfter={after()} />;
-        }
-      }}
-    </For>
+            }
+          >
+            {(children) => (
+              <MarkdownInline
+                tokens={children()}
+                content={props.content}
+                streaming={props.item.streaming}
+                streamingTailAfter={tailInside(token(), children(), props.streamingTailAfter)}
+              />
+            )}
+          </Show>
+        )}
+      </Match>
+      <Match when={props.item.token.type !== "checkbox"}>
+        <RichText body={props.item.token.raw} content={props.content} streamingTailAfter={props.streamingTailAfter} />
+      </Match>
+    </Switch>
   );
 }
 
@@ -1034,25 +1144,27 @@ function LocalFileLink(props: {
 }) {
   const { t } = useText();
   // A workspace path that ends with a separator is a folder chip, such as `research/eyeliner/`.
-  const folder = props.kind === "workspace" && /[/\\]$/u.test(props.path);
-  const name = fileReferenceName(folder ? props.path.replace(/[/\\]+$/u, "") : props.path);
+  const folder = () => props.kind === "workspace" && /[/\\]$/u.test(props.path);
+  const name = () => fileReferenceName(folder() ? props.path.replace(/[/\\]+$/u, "") : props.path);
   const label = () => {
-    if (props.kind === "shared") return t("chat.file.openShared", { name });
-    return folder ? t("chat.file.openWorkspaceFolder", { name }) : t("chat.file.openWorkspace", { name });
+    if (props.kind === "shared") return t("chat.file.openShared", { name: name() });
+    return folder()
+      ? t("chat.file.openWorkspaceFolder", { name: name() })
+      : t("chat.file.openWorkspace", { name: name() });
   };
   return (
     <Button
       variant="ghost"
       type="button"
       class="message-file-reference"
-      data-file-tone={attachmentReferenceTone(name)}
+      data-file-tone={attachmentReferenceTone(name())}
       aria-label={label()}
       title={props.path}
       data-cuelume-tap="open"
       onClick={() => props.onOpen(props.path)}
     >
-      <AttachmentReferenceVisual name={name} />
-      <span class="inline-file-reference-name">{props.label || name}</span>
+      <AttachmentReferenceVisual name={name()} />
+      <span class="inline-file-reference-name">{props.label || name()}</span>
     </Button>
   );
 }

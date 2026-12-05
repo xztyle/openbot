@@ -138,15 +138,19 @@ export function createWebServerSettings(options: {
     return { server, admin };
   }
 
+  function presenceSignature(presence: TeamPresenceSnapshot | null): string {
+    return presence
+      ? JSON.stringify(presence.members.map((member) => [member.id, member.role, member.disabled, member.online]))
+      : "";
+  }
+
   // Typing updates do not read the account service again. Membership and online changes are enough
   // to show an accepted invitation.
   createEffect(
     () => (state.open ? options.presence() : null),
     (presence) => {
       if (!presence) return;
-      const signature = untrack(() =>
-        JSON.stringify(presence.members.map((member) => [member.id, member.role, member.disabled, member.online])),
-      );
+      const signature = untrack(() => presenceSignature(presence));
       if (signature === previousPresence) return;
       previousPresence = signature;
       void untrack(refresh);
@@ -204,7 +208,8 @@ export function createWebServerSettings(options: {
     request += 1;
     mcpRequest += 1;
     restoreTarget = trigger;
-    previousPresence = "";
+    previousPresence = presenceSignature(untrack(options.presence));
+    previousState = untrack(() => options.server()?.state);
     setState((draft) => {
       draft.open = true;
       draft.members = [];

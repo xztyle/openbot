@@ -55,6 +55,8 @@ export interface InstanceTransferViewProps {
   onExport: (options: InstanceExportOptions) => void;
   onShowExport: () => void;
   onExportAgain: () => void;
+  /** Optional retry callback when loading the export summary fails. */
+  onRetrySummary?: (() => void) | undefined;
   importPhase: InstanceImportPhase;
   preview: InstanceTransferPreview | null;
   result: InstanceTransferResult | null;
@@ -169,7 +171,37 @@ function ExportScreen(props: InstanceTransferViewProps) {
       <Show when={props.exportError}>
         {(error) => <Alert title={t("settings.transfer.export.failed")} description={error()} />}
       </Show>
-      <Show when={props.summary} fallback={<p class="agent-import-lede">{t("settings.transfer.loading")}</p>}>
+      <Show
+        when={props.summary}
+        fallback={
+          <Show
+            when={!props.exportError}
+            fallback={
+              <div class="agent-import-actions instance-transfer-start">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (props.onRetrySummary) {
+                      props.onRetrySummary();
+                    } else {
+                      props.onScreenChange("home");
+                      queueMicrotask(() => props.onScreenChange("export"));
+                    }
+                  }}
+                >
+                  {t("common.retry")}
+                </Button>
+              </div>
+            }
+          >
+            <p class="agent-import-lede" role="status" aria-live="polite">
+              {t("settings.transfer.loading")}
+            </p>
+          </Show>
+        }
+      >
         <SetupSummary totals={totals()} label={t("settings.transfer.summary.label")} />
         <ItemGroup class="settings-modal-card">
           <SwitchField
@@ -238,6 +270,11 @@ function ExportScreen(props: InstanceTransferViewProps) {
             <Download class="files-button-icon" aria-hidden="true" />
             {t("settings.transfer.export.save")}
           </Button>
+          <Show when={busy()}>
+            <p class="storage-summary-caption" role="status" aria-live="polite">
+              {t("settings.transfer.export.saving")}
+            </p>
+          </Show>
         </div>
       </Show>
     </Show>
@@ -311,6 +348,11 @@ function ImportScreen(props: InstanceTransferViewProps) {
             <Upload class="files-button-icon" aria-hidden="true" />
             {t("settings.transfer.import.choose")}
           </Button>
+          <Show when={props.importPhase === "reading"}>
+            <p class="storage-summary-caption" role="status" aria-live="polite">
+              {t("settings.transfer.import.reading")}
+            </p>
+          </Show>
         </div>
       </Show>
       {/* Keyed, so a newly chosen file starts with every agent selected again. */}
@@ -421,6 +463,11 @@ function ImportReview(props: {
         <Button type="button" variant="ghost" disabled={props.importing} onClick={() => props.onCancel()}>
           {t("common.cancel")}
         </Button>
+        <Show when={props.importing}>
+          <p class="storage-summary-caption" role="status" aria-live="polite">
+            {t("settings.transfer.import.importing")}
+          </p>
+        </Show>
       </div>
     </>
   );
@@ -433,15 +480,20 @@ function ImportResult(props: {
 }) {
   const { t } = useText();
   const headingId = `instance-transfer-${createUniqueId()}`;
+  const settingsOnly = () => props.result.agents.length === 0 && props.result.skipped.length === 0;
   return (
     <>
       <p class="storage-summary-total agent-import-done" role="status">
-        <Show when={props.result.agents.length > 0}>
+        <Show when={props.result.agents.length > 0 || settingsOnly()}>
           <CircleCheck class="agent-import-done-icon" aria-hidden="true" />
         </Show>
-        {t("settings.transfer.result.imported", { count: props.result.agents.length })}
+        {settingsOnly()
+          ? t("settings.transfer.count.settings")
+          : t("settings.transfer.result.imported", { count: props.result.agents.length })}
       </p>
-      <p class="agent-import-lede">{t("settings.transfer.result.next")}</p>
+      <Show when={props.result.agents.length > 0}>
+        <p class="agent-import-lede">{t("settings.transfer.result.next")}</p>
+      </Show>
       <Show when={props.result.signIn.length > 0}>
         <section class="storage-section" aria-labelledby={`${headingId}-sign-in`}>
           <h3 id={`${headingId}-sign-in`} class="storage-section-heading">

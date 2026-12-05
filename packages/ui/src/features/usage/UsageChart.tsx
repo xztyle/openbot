@@ -1,5 +1,6 @@
 // Composition adapted from https://zaidan.carere.dev/r/kobalte/chart-area-interactive.json (MIT).
 import type { HostAnalytics } from "@openbot/contracts/ipc";
+import { Text } from "@openbot/ui";
 import {
   Area,
   AreaChart,
@@ -11,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from "@openbot/ui/chart";
-import { createMemo, For } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { useText } from "../../text";
 import { UsageProviderMark } from "./UsageProviderMark";
 import {
@@ -37,82 +38,113 @@ export function UsageChart(props: { result: HostAnalytics; metric: UsageMetric }
   // A host that reports totals but no split still draws one area, and naming it "Total"
   // twice - as its own row and as the sum - would say the same number to itself.
   const named = () => chart().series[0] !== usageTotalSeries;
+  const hasPlottedData = createMemo(() => {
+    const { rows, series } = chart();
+    if (rows.length === 0 || series.length === 0) return false;
+    return rows.some((row) =>
+      series.some((key) => {
+        const value = row[key];
+        return typeof value === "number" && Number.isFinite(value);
+      }),
+    );
+  });
+  const allZero = createMemo(() => {
+    const { rows, series } = chart();
+    return rows.every((row) =>
+      series.every((key) => {
+        const value = row[key];
+        return value == null || value === 0;
+      }),
+    );
+  });
   return (
     <ChartContainer
       label={props.metric === "cost" ? t("usage.chart.costDescription") : t("usage.chart.tokensDescription")}
     >
-      <AreaChart
-        data={chart().rows}
-        margin={{ top: 12, right: 12, bottom: 0, left: 0 }}
-        accessibilityLayer
-        role="img"
-        tabIndex={0}
-        aria-label={props.metric === "cost" ? t("usage.chart.costLabel") : t("usage.chart.tokensLabel")}
+      <Show
+        when={hasPlottedData()}
+        fallback={
+          <Text tone="muted" role="status">
+            {chart().rows.length === 0 ? t("usage.empty") : t("usage.unavailable")}
+          </Text>
+        }
       >
-        <CartesianGrid vertical={false} stroke="var(--openbot-border-strong)" />
-        <XAxis
-          dataKey="date"
-          tickLine={false}
-          axisLine={false}
-          minTickGap={48}
-          tickMargin={12}
-          stroke="var(--openbot-text-muted)"
-          // Uppercased here rather than in CSS: a .recharts-* rule is a class no component
-          // names, which the dead-class scan in check:ui reports.
-          tickFormatter={(value) => {
-            // The chart also formats values that are not days while it measures ticks. Intl throws on
-            // an invalid date, so such a value shows as it is.
-            const day = new Date(`${String(value)}T12:00:00Z`);
-            return Number.isNaN(day.getTime())
-              ? String(value)
-              : format.date(day, { month: "short", day: "numeric", timeZone: "UTC" }).toUpperCase();
-          }}
-        />
-        <YAxis
-          tickLine={false}
-          axisLine={false}
-          width={80}
-          tickCount={4}
-          // Every tick at its own grid line. The default fit moves the top label into the plot and then
-          // drops the zero label, which it finds too close.
-          interval={0}
-          stroke="var(--openbot-text-muted)"
-          tickFormatter={(value) =>
-            props.metric === "cost" ? usageCost(Number(value), text) : usageCompact(Number(value), text)
-          }
-        />
-        <ChartTooltip
-          cursor={{ stroke: "var(--openbot-text-muted)", strokeWidth: 1 }}
-          content={(contentProps: TooltipContentProps) => (
-            <ChartTooltipContent
-              {...contentProps}
-              formatValue={formatValue}
-              series={
-                named()
-                  ? (key: string) => ({ name: usageProviderName(key), mark: <UsageProviderMark provider={key} /> })
-                  : undefined
-              }
-              total={named()}
-            />
-          )}
-        />
-        {/* Overlaid, not stacked: each area is read against the shared baseline. The
-            largest is drawn first so the smaller ones paint on top and stay visible. */}
-        <For each={chart().series}>
-          {(provider) => (
-            <Area
-              dataKey={provider}
-              type="monotone"
-              stroke={usageSeriesColor(provider)}
-              fill={usageSeriesColor(provider)}
-              fillOpacity={0.12}
-              strokeWidth={2}
-              connectNulls={false}
-              isAnimationActive={false}
-            />
-          )}
-        </For>
-      </AreaChart>
+        <AreaChart
+          data={chart().rows}
+          margin={{ top: 12, right: 12, bottom: 0, left: 0 }}
+          accessibilityLayer
+          role="img"
+          tabIndex={0}
+          aria-label={props.metric === "cost" ? t("usage.chart.costLabel") : t("usage.chart.tokensLabel")}
+        >
+          <CartesianGrid vertical={false} stroke="var(--openbot-border-strong)" />
+          <XAxis
+            dataKey="date"
+            tickLine={false}
+            axisLine={false}
+            minTickGap={48}
+            tickMargin={12}
+            stroke="var(--openbot-text-muted)"
+            // Uppercased here rather than in CSS: a .recharts-* rule is a class no component
+            // names, which the dead-class scan in check:ui reports.
+            tickFormatter={(value) => {
+              // The chart also formats values that are not days while it measures ticks. Intl throws on
+              // an invalid date, so such a value shows as it is.
+              const day = new Date(`${String(value)}T12:00:00Z`);
+              return Number.isNaN(day.getTime())
+                ? String(value)
+                : format.date(day, { month: "short", day: "numeric", timeZone: "UTC" }).toUpperCase();
+            }}
+          />
+          <YAxis
+            tickLine={false}
+            axisLine={false}
+            width={80}
+            tickCount={4}
+            domain={allZero() ? [0, 1] : undefined}
+            // Every tick at its own grid line. The default fit moves the top label into the plot and then
+            // drops the zero label, which it finds too close.
+            interval={0}
+            stroke="var(--openbot-text-muted)"
+            tickFormatter={(value) => {
+              const numeric = Number(value);
+              if (!Number.isFinite(numeric)) return "";
+              return props.metric === "cost" ? usageCost(numeric, text) : usageCompact(numeric, text);
+            }}
+          />
+          <ChartTooltip
+            cursor={{ stroke: "var(--openbot-text-muted)", strokeWidth: 1 }}
+            content={(contentProps: TooltipContentProps) => (
+              <ChartTooltipContent
+                {...contentProps}
+                formatValue={formatValue}
+                series={
+                  named()
+                    ? (key: string) => ({ name: usageProviderName(key), mark: <UsageProviderMark provider={key} /> })
+                    : undefined
+                }
+                total={named()}
+              />
+            )}
+          />
+          {/* Overlaid, not stacked: each area is read against the shared baseline. The
+              largest is drawn first so the smaller ones paint on top and stay visible. */}
+          <For each={chart().series}>
+            {(provider) => (
+              <Area
+                dataKey={provider}
+                type="monotone"
+                stroke={usageSeriesColor(provider)}
+                fill={usageSeriesColor(provider)}
+                fillOpacity={0.12}
+                strokeWidth={2}
+                connectNulls={false}
+                isAnimationActive={false}
+              />
+            )}
+          </For>
+        </AreaChart>
+      </Show>
     </ChartContainer>
   );
 }

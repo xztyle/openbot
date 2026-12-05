@@ -1428,6 +1428,8 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     onHostEvent: env.onHostEvent,
     fallback: artifactsFallback.source,
     thumbnailUrl: env.artifactThumbnailUrl,
+    storageKey: env.storageKey,
+    connectionReady: env.connectionReady,
   });
   const artifacts: WorkspaceArtifactsSource = env.artifacts ?? hostArtifacts.source;
   const fleet: WorkspaceFleetSource =
@@ -1437,6 +1439,8 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
       directory,
       channels: summaries,
       onHostEvent: env.onHostEvent,
+      storageKey: env.storageKey,
+      connectionReady: env.connectionReady,
       fallback: createLocalFleetSource({
         agents: env.agents,
         agentStates: env.agentStates,
@@ -2799,6 +2803,9 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
       spaces.channelInCurrent(channel.id),
     order: conversationOrder,
     connectionReady: env.connectionReady,
+    storageKey: env.storageKey,
+    currentSpace: () => (spaces.available() ? spaces.current() : null),
+    active: () => route().kind === "view" && state.view === "unreads",
   });
   // Threads and Activity read again when a read position or a follow of the reader moves.
   onCleanup(
@@ -2885,6 +2892,10 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     summary,
     sidebarChannels: sidebarChannelRows,
     sidebarDirectMessages: sidebarDirectRows,
+    allChannels: allChannelRows,
+    allDirectMessages: allDirectRows,
+    everyChannel: everyChannelRow,
+    everyDirectMessage: everyDirectRow,
     sidebarSections: sidebarSectionList,
     archivedChannels: archivedChannelRows,
     showingArchivedChannels: () => channels.state.archived,

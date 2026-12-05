@@ -31,15 +31,34 @@ export function agentActivityTurns(
   messages: readonly AgentMessage[],
   options: BackgroundTurnOptions = {},
 ): Map<string, AgentActivitySource[]> {
+  // Only turns that have both an incoming report and an outgoing exchange inspect answer text
+  // (`sentOn` check in `backgroundTurns`). Avoid reading `message.body` for every row so streaming
+  // deltas do not invalidate the timeline projection.
+  const turnsWithReport = new Set<string>();
+  const turnsWithOutgoing = new Set<string>();
+  for (const message of messages) {
+    if (!message.turnId || message.itemType !== AGENT_EXCHANGE_ITEM_TYPE || !message.exchange) continue;
+    if (message.exchange.direction === "outgoing") turnsWithOutgoing.add(message.turnId);
+    else if (message.exchange.expectsReply === false) turnsWithReport.add(message.turnId);
+  }
   return backgroundTurns(
-    messages.map((message) => ({
-      turnId: message.turnId,
-      role: rowRole(message),
-      notice: storedNoticeKind(message.itemType),
-      exchange: message.exchange,
-      direction: message.exchange?.direction,
-      text: message.body,
-    })),
+    messages.map((message) => {
+      const role = rowRole(message);
+      const needsText =
+        (role === "exchange" && message.exchange?.direction === "outgoing") ||
+        (role === "answer" &&
+          message.turnId !== undefined &&
+          turnsWithReport.has(message.turnId) &&
+          turnsWithOutgoing.has(message.turnId));
+      return {
+        turnId: message.turnId,
+        role,
+        notice: storedNoticeKind(message.itemType),
+        exchange: message.exchange,
+        direction: message.exchange?.direction,
+        text: needsText ? message.body : "",
+      };
+    }),
     // By default only a turn with a sign of what woke the agent folds: the chat never hides a turn it
     // cannot explain. A count passes `wholeTurns`, as the host counts.
     options,

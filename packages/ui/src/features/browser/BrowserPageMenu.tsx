@@ -1,15 +1,21 @@
-import { buttonVariants, DropdownMenu, Ellipsis } from "@openbot/ui";
+import { buttonVariants, CircleDot, DropdownMenu, Ellipsis, TriangleAlert, UserRound } from "@openbot/ui";
 import { useText } from "@openbot/ui/text";
 import { createSignal, Show } from "solid-js";
+import { BrowserProfileDot } from "./BrowserProfileColor";
 import { BrowserShortcutHint } from "./BrowserTabIcon";
 import { BrowserTabListOptions } from "./BrowserTabMenu";
-import { type BrowserFullViewProps, browserTabStoppable } from "./browser-full-view-types";
+import { type BrowserFullViewProps, browserTabProfileLabel, browserTabStoppable } from "./browser-full-view-types";
 import { useBrowserPageCover } from "./browser-page-cover";
 
 /** The actions of the view in one menu: a new tab, reopen, Picture in Picture, a sign-in on this computer, hide. */
 export function BrowserPageMenu(props: { view: BrowserFullViewProps; narrow: boolean; onNewTab: () => void }) {
   const { t } = useText();
   const tab = () => props.view.activeTab;
+  const profile = () => {
+    const current = tab();
+    return current ? props.view.profileForTab?.(current) : undefined;
+  };
+  const hasNarrowStatus = () => Boolean(profile() || tab()?.recording || tab()?.diagnosticErrorCount);
   const [open, setOpen] = createSignal(false);
   useBrowserPageCover(open);
   return (
@@ -23,6 +29,33 @@ export function BrowserPageMenu(props: { view: BrowserFullViewProps; narrow: boo
       <DropdownMenu.Portal>
         <DropdownMenu.Content>
           <Show when={props.narrow}>
+            <Show when={hasNarrowStatus()}>
+              <Show when={profile()}>
+                {(current) => (
+                  <DropdownMenu.Item disabled>
+                    <Show when={current().hue} fallback={<UserRound aria-hidden="true" />}>
+                      {(hue) => <BrowserProfileDot hue={hue()} />}
+                    </Show>
+                    {current().name ?? browserTabProfileLabel(t, current())}
+                  </DropdownMenu.Item>
+                )}
+              </Show>
+              <Show when={tab()?.recording}>
+                <DropdownMenu.Item disabled>
+                  <CircleDot aria-hidden="true" />
+                  {t("browser.recording.label")}
+                </DropdownMenu.Item>
+              </Show>
+              <Show when={tab()?.diagnosticErrorCount}>
+                {(errorCount) => (
+                  <DropdownMenu.Item disabled>
+                    <TriangleAlert aria-hidden="true" />
+                    {t("browser.diagnosticErrors", { count: errorCount() })}
+                  </DropdownMenu.Item>
+                )}
+              </Show>
+              <DropdownMenu.Separator />
+            </Show>
             <DropdownMenu.Item
               disabled={!tab() || tab()?.canGoBack === false}
               onSelect={() => {

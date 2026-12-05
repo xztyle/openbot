@@ -18,7 +18,7 @@ import type { SidebarAgentState } from "@openbot/ui/features/sidebar/sidebar-typ
 import type { FleetAgent } from "@openbot/ui/features/workspace/FleetView";
 import type { WorkspaceArtifact } from "@openbot/ui/features/workspace/workspace-types";
 import { currentText } from "@openbot/ui/text";
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { ChannelsPort } from "../channels/channels-port";
 import { agentMember, memberById, messageArtifacts, type WorkspaceDirectory } from "./workspace-model";
 
@@ -134,25 +134,56 @@ export function createHostFleetSource(input: {
   channels: () => readonly ChannelSummary[];
   onHostEvent: (listener: (event: AgentEvent | TeamRealtimeEvent) => void) => () => void;
   fallback: WorkspaceFleetSource;
+  storageKey?: (() => string) | undefined;
+  connectionReady?: (() => boolean) | undefined;
 }): WorkspaceFleetSource {
   const [hosted, setHosted] = createSignal<readonly WorkspaceFleetAgent[] | null>(null);
   const [loading, setLoading] = createSignal(false);
   let failed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last = 0;
-  async function load() {
+  let generation = 0;
+  let currentKey = untrack(() => input.storageKey?.() ?? "");
+  if (input.storageKey || input.connectionReady) {
+    createEffect(
+      () => ({
+        key: input.storageKey?.() ?? "",
+        ready: input.connectionReady?.() ?? true,
+      }),
+      (next, previous) => {
+        if (previous !== undefined && next.key !== previous.key) {
+          currentKey = next.key;
+          generation += 1;
+          failed = false;
+          clearTimeout(timer);
+          setHosted(null);
+          setLoading(false);
+        } else if (previous !== undefined && next.ready && !previous.ready) {
+          failed = false;
+        }
+      },
+    );
+  }
+  async function load(explicit = false) {
+    if (input.connectionReady && !input.connectionReady()) return;
     const read = input.port().agent.workspaceFleet;
-    if (!read || failed) return;
+    if (!read) return;
+    if (explicit) failed = false;
+    else if (failed) return;
+    const gen = ++generation;
+    const keyAtStart = currentKey;
     last = Date.now();
     setLoading(hosted() === null);
     try {
       const fleet = await read({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      if (gen !== generation || keyAtStart !== currentKey) return;
+      failed = false;
       setHosted(fleet.agents);
     } catch {
-      // A host without the fleet route keeps the local fleet for this session.
-      failed = true;
+      // Suppress automatic event-driven polls until reconnect, server switch, or an explicit refresh.
+      if (gen === generation && keyAtStart === currentKey) failed = true;
     } finally {
-      setLoading(false);
+      if (gen === generation) setLoading(false);
     }
   }
   /** At most one read a second: the host sends its change event that often while agents work. */
@@ -209,7 +240,7 @@ export function createHostFleetSource(input: {
       };
     });
   });
-  return { agents, loading, refresh: () => void load() };
+  return { agents, loading, refresh: () => void load(true) };
 }
 
 /** The address of the image that the host drew of an artifact's page, or undefined while there is none. */
@@ -280,23 +311,57 @@ export function createHostArtifactsSource(input: {
   fallback: WorkspaceArtifactsSource;
   /** The image of an artifact page that the host drew. Absent, the cards keep their drawing. */
   thumbnailUrl?: ArtifactThumbnailUrl | undefined;
+  storageKey?: (() => string) | undefined;
+  connectionReady?: (() => boolean) | undefined;
 }) {
   const [records, setRecords] = createSignal<ReadonlyMap<string, readonly WorkspaceArtifactRecord[]>>(new Map());
   const [loading, setLoading] = createSignal(false);
   let failed = false;
+  let generation = 0;
+  let currentKey = untrack(() => input.storageKey?.() ?? "");
   const watched = new Set<string>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const scopeKey = (channelId?: string) => channelId ?? "*";
   /** The reads again that wait for the host's first image of a page, per scope. */
   const thumbnailRetries = new Map<string, number>();
-  async function load(channelId?: string) {
+  if (input.storageKey || input.connectionReady) {
+    createEffect(
+      () => ({
+        key: input.storageKey?.() ?? "",
+        ready: input.connectionReady?.() ?? true,
+      }),
+      (next, previous) => {
+        if (previous !== undefined && next.key !== previous.key) {
+          currentKey = next.key;
+          generation += 1;
+          failed = false;
+          watched.clear();
+          thumbnailRetries.clear();
+          for (const timer of timers.values()) clearTimeout(timer);
+          timers.clear();
+          setRecords(new Map());
+          setLoading(false);
+        } else if (previous !== undefined && next.ready && !previous.ready) {
+          failed = false;
+        }
+      },
+    );
+  }
+  async function load(channelId?: string, explicit = false) {
+    if (input.connectionReady && !input.connectionReady()) return;
     const read = input.port().agent.workspaceArtifacts;
-    if (!read || failed) return;
+    if (!read) return;
+    if (explicit) failed = false;
+    else if (failed) return;
+    const gen = generation;
+    const keyAtStart = currentKey;
     const key = scopeKey(channelId);
     watched.add(key);
     setLoading(!records().has(key));
     try {
       const result = await read({ ...(channelId ? { channelId } : {}), limit: 200 });
+      if (gen !== generation || keyAtStart !== currentKey) return;
+      failed = false;
       setRecords((current) => new Map(current).set(key, result.artifacts));
       // The host draws a new page after the list that asked for it: one read later shows its image.
       const waiting = result.artifacts.some(
@@ -312,9 +377,9 @@ export function createHostArtifactsSource(input: {
         );
       }
     } catch {
-      failed = true;
+      if (gen === generation && keyAtStart === currentKey) failed = true;
     } finally {
-      setLoading(false);
+      if (gen === generation) setLoading(false);
     }
   }
   const unsubscribe = input.onHostEvent((event) => {
@@ -341,7 +406,7 @@ export function createHostArtifactsSource(input: {
       return list.map((record) => artifactView(directory, channels, record, input.thumbnailUrl));
     },
     loading,
-    refresh: (scope) => void load(scope?.channelId),
+    refresh: (scope) => void load(scope?.channelId, true),
   };
   return {
     source,

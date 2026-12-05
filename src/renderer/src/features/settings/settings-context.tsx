@@ -7,7 +7,7 @@ import {
 } from "@openbot/contracts/ipc";
 import { DEFAULT_GENERAL_SETTINGS, type GeneralSettingsValue } from "@openbot/ui/features/settings/app-settings";
 import { currentText } from "@openbot/ui/text";
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createEffect, createSignal, onSettled, untrack } from "solid-js";
 import { isActionSoundEnabled, readActionSoundTheme, setActionSoundChoice } from "../../action-sounds";
 import { actionToast } from "../../action-toast";
 import { readShowAgentSteps, setShowAgentSteps, useShowAgentSteps } from "../../agent-steps-preference";
@@ -35,6 +35,31 @@ const ANALYTICS_APP_VERSION_STORAGE_KEY = "openbot:analytics-app-version";
 
 function sameExternalLinkTarget(left: ExternalLinkTarget, right: ExternalLinkTarget): boolean {
   return left.kind === right.kind && (left.kind !== "app" || right.kind !== "app" || left.path === right.path);
+}
+
+type DynamicIslandFields = Pick<
+  GeneralSettingsValue,
+  | "macBookNotch"
+  | "macBookNotchHaptics"
+  | "macBookNotchIdle"
+  | "macBookNotchAdditionalDisplays"
+  | "macBookNotchWidthPercent"
+  | "macBookNotchHeightPercent"
+  | "macBookNotchServers"
+  | "macBookNotchNewServers"
+>;
+
+function pickDynamicIslandFields(settings: GeneralSettingsValue): DynamicIslandFields {
+  return {
+    macBookNotch: settings.macBookNotch,
+    macBookNotchHaptics: settings.macBookNotchHaptics,
+    macBookNotchIdle: settings.macBookNotchIdle,
+    macBookNotchAdditionalDisplays: settings.macBookNotchAdditionalDisplays,
+    macBookNotchWidthPercent: settings.macBookNotchWidthPercent,
+    macBookNotchHeightPercent: settings.macBookNotchHeightPercent,
+    macBookNotchServers: settings.macBookNotchServers,
+    macBookNotchNewServers: settings.macBookNotchNewServers,
+  };
 }
 
 /** Tells the user why a switch went back to its previous value. */
@@ -157,20 +182,22 @@ const Settings = createSimpleContext({
     let appSettingsRestoreTarget: HTMLElement | null = null;
     let analyticsOpened = false;
     let analyticsVersionRecorded = false;
-    let autoDownloadUpdatesChanged = false;
-    let allowRemoteUpdatesChanged = false;
-    let autoInstallUpdatesChanged = false;
-    let notificationPreferenceChanged = false;
-    let busyMessageModeChanged = false;
-    let agentDefaultsChanged = false;
-    let agentMemoryLimitChanged = false;
-    let agentCreationLimitChanged = false;
-    let keepRemoteSessionsChanged = false;
-    let externalLinkTargetChanged = false;
-    let launchAtLoginChanged = false;
-    let keepRunningInBackgroundChanged = false;
-    let keepAwakeChanged = false;
-    let keepAwakeOnBatteryChanged = false;
+    const fieldSaveGeneration = new Map<keyof GeneralSettingsValue, number>();
+    const fieldBaselineGeneration = new Map<keyof GeneralSettingsValue, number>();
+    let fieldBaseline: GeneralSettingsValue = untrack(generalSettings);
+    let dynamicIslandSaveCount = 0;
+    let dynamicIslandBaseline: { generation: number; value: DynamicIslandFields } | null = null;
+    let preferencesLoadCount = 0;
+
+    function nextFieldSave(key: keyof GeneralSettingsValue): number {
+      const next = (fieldSaveGeneration.get(key) ?? 0) + 1;
+      fieldSaveGeneration.set(key, next);
+      return next;
+    }
+
+    function fieldChanged(key: keyof GeneralSettingsValue): boolean {
+      return (fieldSaveGeneration.get(key) ?? 0) > 0;
+    }
 
     createEffect(
       () => ({
@@ -208,8 +235,6 @@ const Settings = createSimpleContext({
       },
     );
 
-    let dynamicIslandSaveCount = 0;
-
     function updateGeneralSettings(value: GeneralSettingsValue): void {
       const previous = generalSettings();
       function persistField<Key extends keyof GeneralSettingsValue, Response>(
@@ -217,10 +242,31 @@ const Settings = createSimpleContext({
         request: Promise<Response>,
         read: (response: Response) => GeneralSettingsValue[Key],
       ): void {
+        const previousGeneration = fieldSaveGeneration.get(key) ?? 0;
+        const save = nextFieldSave(key);
+        if (!fieldBaselineGeneration.has(key)) {
+          fieldBaselineGeneration.set(key, previousGeneration);
+          fieldBaseline = { ...fieldBaseline, [key]: previous[key] };
+        }
         void request
-          .then((response) => setGeneralSettings((current) => ({ ...current, [key]: read(response) })))
+          .then((response) => {
+            const nextValue = read(response);
+            if (save !== fieldSaveGeneration.get(key)) {
+              const baselineGeneration = fieldBaselineGeneration.get(key);
+              if (baselineGeneration !== undefined && save > baselineGeneration) {
+                fieldBaselineGeneration.set(key, save);
+                fieldBaseline = { ...fieldBaseline, [key]: nextValue };
+              }
+              return;
+            }
+            fieldBaselineGeneration.delete(key);
+            setGeneralSettings((current) => ({ ...current, [key]: nextValue }));
+          })
           .catch((error: unknown) => {
-            setGeneralSettings((current) => ({ ...current, [key]: previous[key] }));
+            if (save !== fieldSaveGeneration.get(key)) return;
+            const fallback = fieldBaselineGeneration.has(key) ? fieldBaseline[key] : previous[key];
+            fieldBaselineGeneration.delete(key);
+            setGeneralSettings((current) => ({ ...current, [key]: fallback }));
             showSaveFailure(error);
           });
       }
@@ -248,24 +294,43 @@ const Settings = createSimpleContext({
         setActionSoundChoice(value.soundFeedback ? value.soundTheme : "off");
       }
       if (previous.productAnalytics !== value.productAnalytics) {
+        const previousGeneration = fieldSaveGeneration.get("productAnalytics") ?? 0;
+        const save = nextFieldSave("productAnalytics");
+        if (!fieldBaselineGeneration.has("productAnalytics")) {
+          fieldBaselineGeneration.set("productAnalytics", previousGeneration);
+          fieldBaseline = { ...fieldBaseline, productAnalytics: previous.productAnalytics };
+        }
         desktopAnalytics.setTrackingEnabled(value.productAnalytics, { recordOptOut: true });
         setAnalyticsPreferenceLoaded(value.productAnalytics);
         void settingsPort()
           .setAnalyticsPreference({ enabled: value.productAnalytics })
           .then((preference) => {
+            if (save !== fieldSaveGeneration.get("productAnalytics")) {
+              const baselineGeneration = fieldBaselineGeneration.get("productAnalytics");
+              if (baselineGeneration !== undefined && save > baselineGeneration) {
+                fieldBaselineGeneration.set("productAnalytics", save);
+                fieldBaseline = { ...fieldBaseline, productAnalytics: preference.enabled };
+              }
+              return;
+            }
+            fieldBaselineGeneration.delete("productAnalytics");
             desktopAnalytics.setTrackingEnabled(preference.enabled);
             setAnalyticsPreferenceLoaded(preference.enabled);
             setGeneralSettings((current) => ({ ...current, productAnalytics: preference.enabled }));
           })
           .catch((error: unknown) => {
-            desktopAnalytics.setTrackingEnabled(previous.productAnalytics);
-            setAnalyticsPreferenceLoaded(previous.productAnalytics);
-            setGeneralSettings((current) => ({ ...current, productAnalytics: previous.productAnalytics }));
+            if (save !== fieldSaveGeneration.get("productAnalytics")) return;
+            const fallback = fieldBaselineGeneration.has("productAnalytics")
+              ? fieldBaseline.productAnalytics
+              : previous.productAnalytics;
+            fieldBaselineGeneration.delete("productAnalytics");
+            desktopAnalytics.setTrackingEnabled(fallback);
+            setAnalyticsPreferenceLoaded(fallback);
+            setGeneralSettings((current) => ({ ...current, productAnalytics: fallback }));
             showSaveFailure(error);
           });
       }
       if (previous.autoDownloadUpdates !== value.autoDownloadUpdates) {
-        autoDownloadUpdatesChanged = true;
         persistField(
           "autoDownloadUpdates",
           settingsPort().update.setPreference({ autoDownload: value.autoDownloadUpdates }),
@@ -273,7 +338,6 @@ const Settings = createSimpleContext({
         );
       }
       if (previous.allowRemoteUpdates !== value.allowRemoteUpdates) {
-        allowRemoteUpdatesChanged = true;
         persistField(
           "allowRemoteUpdates",
           settingsPort().update.setPreference({ allowRemoteUpdates: value.allowRemoteUpdates }),
@@ -281,7 +345,6 @@ const Settings = createSimpleContext({
         );
       }
       if (previous.autoInstallUpdates !== value.autoInstallUpdates) {
-        autoInstallUpdatesChanged = true;
         persistField(
           "autoInstallUpdates",
           settingsPort().update.setPreference({ autoInstall: value.autoInstallUpdates }),
@@ -292,7 +355,6 @@ const Settings = createSimpleContext({
         previous.desktopNotifications !== value.desktopNotifications ||
         previous.notificationPreview !== value.notificationPreview
       ) {
-        notificationPreferenceChanged = true;
         const saved = settingsPort().notifications.setPreference({
           desktopNotifications: value.desktopNotifications,
           messagePreview: value.notificationPreview,
@@ -305,7 +367,6 @@ const Settings = createSimpleContext({
           persistField("notificationPreview", saved, (preference) => preference.messagePreview);
       }
       if (previous.busyMessageMode !== value.busyMessageMode) {
-        busyMessageModeChanged = true;
         persistField(
           "busyMessageMode",
           settingsPort().setBusyMessageModePreference({ mode: value.busyMessageMode }),
@@ -313,12 +374,10 @@ const Settings = createSimpleContext({
         );
       }
       if (AGENT_DEFAULT_KEYS.some((key) => previous.agentDefaults[key] !== value.agentDefaults[key])) {
-        agentDefaultsChanged = true;
         persistField("agentDefaults", settingsPort().setAgentDefaults({ ...value.agentDefaults }), (saved) => saved);
       }
       // A hidden switch is null and cannot change.
       if (value.launchAtLogin !== null && previous.launchAtLogin !== value.launchAtLogin) {
-        launchAtLoginChanged = true;
         persistField(
           "launchAtLogin",
           settingsPort().setAppBehaviorPreference({ launchAtLogin: value.launchAtLogin }),
@@ -329,7 +388,6 @@ const Settings = createSimpleContext({
         value.keepRunningInBackground !== null &&
         previous.keepRunningInBackground !== value.keepRunningInBackground
       ) {
-        keepRunningInBackgroundChanged = true;
         persistField(
           "keepRunningInBackground",
           settingsPort().setAppBehaviorPreference({ keepRunningInBackground: value.keepRunningInBackground }),
@@ -337,7 +395,6 @@ const Settings = createSimpleContext({
         );
       }
       if (value.keepAwake !== null && previous.keepAwake !== value.keepAwake) {
-        keepAwakeChanged = true;
         persistField(
           "keepAwake",
           settingsPort().setAppBehaviorPreference({ keepAwake: value.keepAwake }),
@@ -345,7 +402,6 @@ const Settings = createSimpleContext({
         );
       }
       if (value.keepAwakeOnBattery !== null && previous.keepAwakeOnBattery !== value.keepAwakeOnBattery) {
-        keepAwakeOnBatteryChanged = true;
         persistField(
           "keepAwakeOnBattery",
           settingsPort().setAppBehaviorPreference({ keepAwakeOnBattery: value.keepAwakeOnBattery }),
@@ -353,7 +409,6 @@ const Settings = createSimpleContext({
         );
       }
       if (!sameExternalLinkTarget(previous.externalLinkTarget, value.externalLinkTarget)) {
-        externalLinkTargetChanged = true;
         persistField(
           "externalLinkTarget",
           settingsPort().setExternalLinkPreference({ target: value.externalLinkTarget }),
@@ -361,7 +416,6 @@ const Settings = createSimpleContext({
         );
       }
       if (previous.agentCreationLimit !== value.agentCreationLimit) {
-        agentCreationLimitChanged = true;
         persistField(
           "agentCreationLimit",
           settingsPort().setAgentCreationLimitPreference({ limit: value.agentCreationLimit }),
@@ -369,7 +423,6 @@ const Settings = createSimpleContext({
         );
       }
       if (previous.keepRemoteSessions !== value.keepRemoteSessions) {
-        keepRemoteSessionsChanged = true;
         persistField(
           "keepRemoteSessions",
           settingsPort().setRemoteSessionReusePreference({ keepBetweenRuns: value.keepRemoteSessions }),
@@ -388,7 +441,11 @@ const Settings = createSimpleContext({
       ) {
         // A slider drag sends one save per step. Only the reply to the newest save may change the
         // form, or an older reply would move the slider back while the user drags.
+        const previousGeneration = dynamicIslandSaveCount;
         const save = ++dynamicIslandSaveCount;
+        if (!dynamicIslandBaseline) {
+          dynamicIslandBaseline = { generation: previousGeneration, value: pickDynamicIslandFields(previous) };
+        }
         void settingsPort()
           .dynamicIsland.setPreference({
             enabled: value.macBookNotch,
@@ -401,9 +458,7 @@ const Settings = createSimpleContext({
             newServersVisible: value.macBookNotchNewServers,
           })
           .then((preference) => {
-            if (save !== dynamicIslandSaveCount) return;
-            setGeneralSettings((current) => ({
-              ...current,
+            const savedFields: DynamicIslandFields = {
               macBookNotch: preference.enabled,
               macBookNotchHaptics: preference.hapticsEnabled,
               macBookNotchIdle: preference.idleVisible,
@@ -412,22 +467,22 @@ const Settings = createSimpleContext({
               macBookNotchHeightPercent: preference.heightPercent,
               macBookNotchServers: preference.serverVisibility,
               macBookNotchNewServers: preference.newServersVisible,
-            }));
+            };
+            if (save !== dynamicIslandSaveCount) {
+              if (dynamicIslandBaseline && save > dynamicIslandBaseline.generation) {
+                dynamicIslandBaseline = { generation: save, value: savedFields };
+              }
+              return;
+            }
+            dynamicIslandBaseline = null;
+            setGeneralSettings((current) => ({ ...current, ...savedFields }));
           })
           .catch((error: unknown) => {
             if (save !== dynamicIslandSaveCount) return;
+            const fallback = dynamicIslandBaseline?.value ?? pickDynamicIslandFields(previous);
+            dynamicIslandBaseline = null;
             showSaveFailure(error);
-            setGeneralSettings((current) => ({
-              ...current,
-              macBookNotch: previous.macBookNotch,
-              macBookNotchHaptics: previous.macBookNotchHaptics,
-              macBookNotchIdle: previous.macBookNotchIdle,
-              macBookNotchAdditionalDisplays: previous.macBookNotchAdditionalDisplays,
-              macBookNotchWidthPercent: previous.macBookNotchWidthPercent,
-              macBookNotchHeightPercent: previous.macBookNotchHeightPercent,
-              macBookNotchServers: previous.macBookNotchServers,
-              macBookNotchNewServers: previous.macBookNotchNewServers,
-            }));
+            setGeneralSettings((current) => ({ ...current, ...fallback }));
           });
       }
     }
@@ -439,8 +494,18 @@ const Settings = createSimpleContext({
 
     /** Remembers what to focus when the dialog closes; the dialog itself restores it. */
     function openAppSettings(trigger?: HTMLElement | null, tab?: SettingsTab): void {
-      const target = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-      appSettingsRestoreTarget = target;
+      const candidate = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      const insideSettingsPage = Boolean(
+        candidate?.closest(".settings-page") ||
+          (!trigger && (candidate === null || candidate === document.body) && document.querySelector(".settings-page")),
+      );
+      if (!untrack(appSettingsOpen) && !insideSettingsPage) {
+        appSettingsRestoreTarget = candidate;
+      } else if (trigger && !insideSettingsPage) {
+        appSettingsRestoreTarget = trigger;
+      } else if (appSettingsRestoreTarget && !appSettingsRestoreTarget.isConnected) {
+        appSettingsRestoreTarget = null;
+      }
       setAppSettingsTab(tab);
       setAppSettingsOpen(true);
       setAppSettingsOpenRequest((count) => count + 1);
@@ -466,13 +531,16 @@ const Settings = createSimpleContext({
       const unsubscribeApprovals = settingsPort().onApprovalAutomation(setApprovalAutomation);
       // An admin of a joined server can change how many memories each agent of this computer keeps.
       const unsubscribeMemoryLimit = settingsPort().onAgentMemoryLimitPreference(({ limit }) => {
-        agentMemoryLimitChanged = true;
+        nextFieldSave("agentMemoryLimit");
+        fieldBaselineGeneration.delete("agentMemoryLimit");
         setGeneralSettings((current) => ({ ...current, agentMemoryLimit: limit }));
       });
       // An admin of a joined server can change the update switches of this computer.
       const unsubscribeUpdates = settingsPort().update.onPreference((preference) => {
-        autoDownloadUpdatesChanged = true;
-        autoInstallUpdatesChanged = true;
+        nextFieldSave("autoDownloadUpdates");
+        fieldBaselineGeneration.delete("autoDownloadUpdates");
+        nextFieldSave("autoInstallUpdates");
+        fieldBaselineGeneration.delete("autoInstallUpdates");
         setGeneralSettings((current) => ({
           ...current,
           autoDownloadUpdates: preference.autoDownload,
@@ -502,19 +570,21 @@ const Settings = createSimpleContext({
      * load as failed so that the settings page can show the error and read again.
      */
     function loadPreferences(): void {
+      const load = ++preferencesLoadCount;
       setPreferencesLoad("loading");
       void Promise.allSettled([
         settingsPort()
           .getAnalyticsPreference()
           .then(
             (preference) => {
+              if (fieldChanged("productAnalytics")) return;
               setAnalyticsPreferenceLoaded(preference.enabled);
               setGeneralSettings((current) => ({ ...current, productAnalytics: preference.enabled }));
             },
             (error: unknown) => {
               // Analytics stays off until a read or the user turns it on. A retry that fails again
               // keeps the value that is already shown.
-              if (analyticsPreferenceLoaded() === null) {
+              if (!fieldChanged("productAnalytics") && analyticsPreferenceLoaded() === null) {
                 setAnalyticsPreferenceLoaded(false);
                 setGeneralSettings((current) => ({ ...current, productAnalytics: false }));
               }
@@ -528,35 +598,39 @@ const Settings = createSimpleContext({
             // must not be painted back over it.
             setGeneralSettings((current) => ({
               ...current,
-              autoDownloadUpdates: autoDownloadUpdatesChanged ? current.autoDownloadUpdates : preference.autoDownload,
-              allowRemoteUpdates: allowRemoteUpdatesChanged
+              autoDownloadUpdates: fieldChanged("autoDownloadUpdates")
+                ? current.autoDownloadUpdates
+                : preference.autoDownload,
+              allowRemoteUpdates: fieldChanged("allowRemoteUpdates")
                 ? current.allowRemoteUpdates
                 : preference.allowRemoteUpdates,
-              autoInstallUpdates: autoInstallUpdatesChanged ? current.autoInstallUpdates : preference.autoInstall,
+              autoInstallUpdates: fieldChanged("autoInstallUpdates")
+                ? current.autoInstallUpdates
+                : preference.autoInstall,
             }));
           }),
         settingsPort()
           .getBusyMessageModePreference()
           .then((preference) => {
-            if (busyMessageModeChanged) return;
+            if (fieldChanged("busyMessageMode")) return;
             setGeneralSettings((current) => ({ ...current, busyMessageMode: preference.mode }));
           }),
         settingsPort()
           .getAgentDefaults()
           .then((defaults) => {
-            if (agentDefaultsChanged) return;
+            if (fieldChanged("agentDefaults")) return;
             setGeneralSettings((current) => ({ ...current, agentDefaults: defaults }));
           }),
         settingsPort()
           .getAgentMemoryLimitPreference()
           .then((preference) => {
-            if (agentMemoryLimitChanged) return;
+            if (fieldChanged("agentMemoryLimit")) return;
             setGeneralSettings((current) => ({ ...current, agentMemoryLimit: preference.limit }));
           }),
         settingsPort()
           .getAgentCreationLimitPreference()
           .then((preference) => {
-            if (agentCreationLimitChanged) return;
+            if (fieldChanged("agentCreationLimit")) return;
             setGeneralSettings((current) => ({ ...current, agentCreationLimit: preference.limit }));
           }),
         settingsPort()
@@ -564,12 +638,12 @@ const Settings = createSimpleContext({
           .then((preference) => {
             setGeneralSettings((current) => ({
               ...current,
-              launchAtLogin: launchAtLoginChanged ? current.launchAtLogin : preference.launchAtLogin,
-              keepRunningInBackground: keepRunningInBackgroundChanged
+              launchAtLogin: fieldChanged("launchAtLogin") ? current.launchAtLogin : preference.launchAtLogin,
+              keepRunningInBackground: fieldChanged("keepRunningInBackground")
                 ? current.keepRunningInBackground
                 : preference.keepRunningInBackground,
-              keepAwake: keepAwakeChanged ? current.keepAwake : preference.keepAwake,
-              keepAwakeOnBattery: keepAwakeOnBatteryChanged
+              keepAwake: fieldChanged("keepAwake") ? current.keepAwake : preference.keepAwake,
+              keepAwakeOnBattery: fieldChanged("keepAwakeOnBattery")
                 ? current.keepAwakeOnBattery
                 : preference.keepAwakeOnBattery,
             }));
@@ -577,23 +651,26 @@ const Settings = createSimpleContext({
         settingsPort()
           .getExternalLinkPreference()
           .then((preference) => {
-            if (externalLinkTargetChanged) return;
+            if (fieldChanged("externalLinkTarget")) return;
             setGeneralSettings((current) => ({ ...current, externalLinkTarget: preference.target }));
           }),
         settingsPort()
           .getRemoteSessionReusePreference()
           .then((preference) => {
-            if (keepRemoteSessionsChanged) return;
+            if (fieldChanged("keepRemoteSessions")) return;
             setGeneralSettings((current) => ({ ...current, keepRemoteSessions: preference.keepBetweenRuns }));
           }),
         settingsPort()
           .notifications.getPreference()
           .then((preference) => {
-            if (notificationPreferenceChanged) return;
             setGeneralSettings((current) => ({
               ...current,
-              desktopNotifications: preference.desktopNotifications,
-              notificationPreview: preference.messagePreview,
+              desktopNotifications: fieldChanged("desktopNotifications")
+                ? current.desktopNotifications
+                : preference.desktopNotifications,
+              notificationPreview: fieldChanged("notificationPreview")
+                ? current.notificationPreview
+                : preference.messagePreview,
             }));
           }),
         // Main accepts island calls only from the main window, which owns the island.
@@ -601,7 +678,8 @@ const Settings = createSimpleContext({
           ? Promise.resolve()
           : settingsPort()
               .dynamicIsland.getPreference()
-              .then((preference) =>
+              .then((preference) => {
+                if (dynamicIslandSaveCount > 0) return;
                 setGeneralSettings((current) => ({
                   ...current,
                   macBookNotch: preference.enabled,
@@ -612,9 +690,10 @@ const Settings = createSimpleContext({
                   macBookNotchHeightPercent: preference.heightPercent,
                   macBookNotchServers: preference.serverVisibility,
                   macBookNotchNewServers: preference.newServersVisible,
-                })),
-              ),
+                }));
+              }),
       ]).then((results) => {
+        if (load !== preferencesLoadCount) return;
         setPreferencesLoad(results.some((result) => result.status === "rejected") ? "failed" : "loaded");
       });
     }

@@ -8,7 +8,7 @@ import { toast } from "@openbot/ui";
 import { type TodayStep, TodayView, type TodayWorker } from "@openbot/ui/features/workspace/TodayView";
 import { useText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, onSettled } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { openArtifact } from "./workspace-artifact-open";
 import { useWorkspace } from "./workspace-context";
 import { useDecisionQueue } from "./workspace-decisions";
@@ -99,15 +99,17 @@ export function WorkspaceTodayView(props: { actions?: JSX.Element; onBack?: (() 
   const working = useWorkingAgents(ws);
   const insight = useInsightReport(ws, () => 7);
   const files = createWorkspaceFileViewer();
-  onSettled(() => ws.artifacts.refresh?.());
-  // Today's spend and who works come from the host's fleet: read it as soon as the host answers.
+  // Today's spend, who works, and shipped artifacts come from the host: read them once connected.
   refreshOnReturn(
     ws,
     () => true,
-    () => ws.fleet.refresh?.(),
+    () => {
+      ws.fleet.refresh?.();
+      ws.artifacts.refresh?.();
+    },
   );
-  /** The host has not answered yet, such as while a reload connects: no list is known to be empty. */
-  const pending = () => !ws.env.connectionReady();
+  /** The host has not answered yet, or the initial decision/insight reads are still in flight. */
+  const pending = () => !ws.env.connectionReady() || queue.pending() || insight.loading();
   const shipped = createMemo(() =>
     ws.artifacts
       .artifacts()
@@ -169,7 +171,7 @@ export function WorkspaceTodayView(props: { actions?: JSX.Element; onBack?: (() 
         id: "channel",
         title: otherSpace ? t("workspace.app.welcome.createChannel") : t("workspace.today.guide.channel"),
         hint: t("workspace.today.guide.channelHint"),
-        done: ws.sidebarChannels().length > 0,
+        done: ws.allChannels().length > 0,
         // #general with the whole team and its agents, as the welcome's button makes it.
         onSelect: () => (otherSpace ? ws.openDialog({ kind: "create-channel" }) : void ws.ensureGeneral()),
       },

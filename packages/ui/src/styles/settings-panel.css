@@ -136,7 +136,7 @@
   border: 1px solid var(--openbot-border-strong);
   border-radius: var(--openbot-radius-md);
   outline: 0;
-  background: var(--openbot-shadow-popover-ambient);
+  background: var(--openbot-bg-control);
   padding: var(--openbot-space-2-5) var(--openbot-space-3);
   color: var(--openbot-text-primary);
   caret-color: var(--openbot-text-primary);
@@ -198,7 +198,7 @@
 .settings-field textarea:focus,
 .settings-field select:focus {
   border-color: var(--openbot-text-muted);
-  background: var(--openbot-shadow-popover-ambient);
+  background: var(--openbot-bg-control);
 }
 
 .settings-field input[aria-invalid="true"],

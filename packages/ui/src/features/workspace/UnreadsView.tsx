@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { Button, IconButton } from "../../button";
 import { CheckCheck, ChevronDown, ChevronRight, Hash, Inbox, Lock, RefreshCw } from "../../icons";
 import { SlidingTabs } from "../../sliding-tabs";
@@ -71,19 +71,29 @@ export function UnreadsView(props: UnreadsViewProps): JSX.Element {
   let list: HTMLDivElement | undefined;
   const [filter, setFilter] = createSignal<UnreadsFilter>("all");
   const [sort, setSort] = createSignal<UnreadsSort>("sidebar");
-  const latest = (group: UnreadGroup) => Math.max(0, ...group.messages.map((message) => message.at));
-  const earliest = (group: UnreadGroup) =>
-    Math.min(Number.MAX_SAFE_INTEGER, ...group.messages.map((message) => message.at));
   /** The groups that the filter keeps, in the chosen order. */
-  const shown = () => {
+  const shown = createMemo(() => {
+    const currentFilter = filter();
+    const currentSort = sort();
     const kept = props.groups.filter(
-      (group) => filter() === "all" || (filter() === "channels") === (group.kind === "channel"),
+      (group) => currentFilter === "all" || (currentFilter === "channels") === (group.kind === "channel"),
     );
-    if (sort() === "newest") return [...kept].sort((left, right) => latest(right) - latest(left));
-    if (sort() === "oldest") return [...kept].sort((left, right) => earliest(left) - earliest(right));
-    return kept;
-  };
-  const open = () => props.groups.filter((group) => !group.read);
+    if (currentSort === "sidebar") return kept;
+    const rank = new Map<string, number>();
+    for (const group of kept) {
+      let bound = currentSort === "newest" ? 0 : Number.MAX_SAFE_INTEGER;
+      for (const message of group.messages) {
+        bound = currentSort === "newest" ? Math.max(bound, message.at) : Math.min(bound, message.at);
+      }
+      rank.set(group.id, bound);
+    }
+    return [...kept].sort((left, right) =>
+      currentSort === "newest"
+        ? (rank.get(right.id) ?? 0) - (rank.get(left.id) ?? 0)
+        : (rank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+    );
+  });
+  const open = createMemo(() => props.groups.filter((group) => !group.read));
 
   /** The rows that the arrows move through: each group's header and its messages. */
   const rows = () => [...(list?.querySelectorAll<HTMLElement>("[data-unreads-row]") ?? [])];

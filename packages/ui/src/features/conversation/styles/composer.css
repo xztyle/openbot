@@ -123,6 +123,7 @@
   position: relative;
   z-index: 11;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-width: none;
   min-height: 96px;
   gap: var(--openbot-space-1);
@@ -503,6 +504,7 @@
 
 .composer-toolbar {
   display: flex;
+  min-width: 0;
   min-height: 28px;
   align-items: center;
   justify-content: space-between;
@@ -924,13 +926,19 @@
 .composer-attachments {
   position: relative;
   z-index: 11;
+  box-sizing: border-box;
   display: flex;
   width: 100%;
   min-width: 0;
+  max-height: min(144px, 28dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--openbot-space-2);
   margin: var(--openbot-space-0-5) 0 var(--openbot-space-1);
+  /* Leave room for the top-right remove badge so overflow clipping does not cut it off. */
+  padding: var(--openbot-space-2) var(--openbot-space-2) 0 0;
 }
 
 .composer-attachment {
@@ -951,6 +959,7 @@
 }
 
 .composer-attachment[data-kind="file"] {
+  box-sizing: border-box;
   width: 220px;
   max-width: 100%;
   height: 52px;
@@ -981,6 +990,7 @@
 .composer-attachment-copy {
   display: block;
   min-width: 0;
+  overflow: hidden;
   flex: 1;
 }
 

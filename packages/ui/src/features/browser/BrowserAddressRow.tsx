@@ -394,32 +394,34 @@ export function BrowserAddressRow(props: {
           />
         </Show>
       </form>
-      <Show when={profile()}>
-        {(current) => (
-          <span class="browser-profile-status" title={browserTabProfileLabel(t, current())}>
-            <Show when={current().hue} fallback={<UserRound aria-hidden="true" />}>
-              {(hue) => <BrowserProfileDot hue={hue()} />}
-            </Show>
-            <span class="browser-profile-status-name">{current().name ?? browserTabProfileLabel(t, current())}</span>
+      <Show when={!props.narrow}>
+        <Show when={profile()}>
+          {(current) => (
+            <span class="browser-profile-status" title={browserTabProfileLabel(t, current())}>
+              <Show when={current().hue} fallback={<UserRound aria-hidden="true" />}>
+                {(hue) => <BrowserProfileDot hue={hue()} />}
+              </Show>
+              <span class="browser-profile-status-name">{current().name ?? browserTabProfileLabel(t, current())}</span>
+            </span>
+          )}
+        </Show>
+        <Show when={tab()?.recording}>
+          <span class="browser-recording-status" role="status" aria-label={t("browser.recording.label")}>
+            <CircleDot /> {t("browser.recording.badge")}
           </span>
-        )}
-      </Show>
-      <Show when={tab()?.recording}>
-        <span class="browser-recording-status" role="status" aria-label={t("browser.recording.label")}>
-          <CircleDot /> {t("browser.recording.badge")}
-        </span>
-      </Show>
-      <Show when={tab()?.diagnosticErrorCount}>
-        {(errorCount) => (
-          <span
-            class="browser-diagnostic-status"
-            role="status"
-            title={t("browser.diagnosticErrors", { count: errorCount() })}
-            aria-label={t("browser.diagnosticErrors", { count: errorCount() })}
-          >
-            <TriangleAlert /> {errorCount()}
-          </span>
-        )}
+        </Show>
+        <Show when={tab()?.diagnosticErrorCount}>
+          {(errorCount) => (
+            <span
+              class="browser-diagnostic-status"
+              role="status"
+              title={t("browser.diagnosticErrors", { count: errorCount() })}
+              aria-label={t("browser.diagnosticErrors", { count: errorCount() })}
+            >
+              <TriangleAlert /> {errorCount()}
+            </span>
+          )}
+        </Show>
       </Show>
       <BrowserPageMenu view={props.view} narrow={props.narrow} onNewTab={props.onNewTab} />
       <Show when={tab()?.loading}>

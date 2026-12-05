@@ -107,9 +107,13 @@ export function SchedulePanel(props: SchedulePanelProps) {
   );
 }
 
+function currentTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
 /** The calendar of the routines of a server. The desktop and the web client give its source and actions. */
 export function ScheduleView(props: ScheduleViewProps) {
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [timeZone, setTimeZone] = createSignal(currentTimeZone());
   const [now, setNow] = createSignal(new Date());
   const [state, setState] = createStore<{ phase: "loading" | "ready" | "error"; calendar: HostCalendar | null }>({
     phase: "loading",
@@ -196,7 +200,21 @@ export function ScheduleView(props: ScheduleViewProps) {
   onSettled(() => {
     // A planned run that passes without a result keeps its place; the clock only moves "now".
     const clock = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(clock);
+    const refreshTimeZone = () => {
+      if (document.visibilityState === "hidden") return;
+      const next = currentTimeZone();
+      if (next !== timeZone()) {
+        setTimeZone(next);
+        setNow(new Date());
+      }
+    };
+    window.addEventListener("focus", refreshTimeZone);
+    document.addEventListener("visibilitychange", refreshTimeZone);
+    return () => {
+      window.clearInterval(clock);
+      window.removeEventListener("focus", refreshTimeZone);
+      document.removeEventListener("visibilitychange", refreshTimeZone);
+    };
   });
 
   return (
@@ -206,7 +224,7 @@ export function ScheduleView(props: ScheduleViewProps) {
         runs={runs()}
         agents={props.agents}
         now={now()}
-        timeZone={timeZone}
+        timeZone={timeZone()}
         hostName={props.hostName}
         state={state.phase}
         onRangeChange={(first, last) => {

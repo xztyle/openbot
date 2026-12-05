@@ -5,6 +5,7 @@ import {
 } from "@openbot/contracts/ipc";
 import {
   Alert,
+  AlertActions,
   AlertContent,
   AlertDescription,
   Button,
@@ -20,7 +21,7 @@ import {
 } from "@openbot/ui";
 import { useText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
-import { createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { StorageHygieneCalls } from "./storage-hygiene-port";
 
 type NumericSetting = keyof typeof STORAGE_HYGIENE_SETTING_RANGES;
@@ -31,59 +32,84 @@ type FlagSetting = "autoPrune" | "evidenceConvert" | "evidenceDelete";
  * thresholds of the cleanup plan. Owners and admins only. Changes wait for Save.
  */
 export function StorageHygieneRules(props: { calls: StorageHygieneCalls }): JSX.Element {
-  const { t } = useText();
+  const { t, errorMessage } = useText();
   const [saved, setSaved] = createSignal<StorageHygieneSettings | null>(null);
   const [draft, setDraft] = createSignal<StorageHygieneSettings | null>(null);
   const [webpTool, setWebpTool] = createSignal<StorageHygieneWebpTool | null | undefined>(undefined);
   const [status, setStatus] = createSignal<"idle" | "saving" | "saved" | "load-failed" | "save-failed">("idle");
+  const [errorDetail, setErrorDetail] = createSignal<string | null>(null);
+  let generation = 0;
+  onCleanup(() => {
+    generation += 1;
+  });
   const dirty = () => {
     const current = draft();
     const base = saved();
     return Boolean(current && base && JSON.stringify(current) !== JSON.stringify(base));
   };
 
-  onSettled(() => {
-    let current = true;
-    props.calls
+  function load(calls: StorageHygieneCalls): void {
+    const current = ++generation;
+    setSaved(null);
+    setDraft(null);
+    setWebpTool(undefined);
+    setStatus("idle");
+    setErrorDetail(null);
+    calls
       .getSettings()
       .then((settings) => {
-        if (!current) return;
+        if (generation !== current) return;
         setSaved(settings);
         setDraft(settings);
       })
-      .catch(() => {
-        if (current) setStatus("load-failed");
+      .catch((failure: unknown) => {
+        if (generation !== current) return;
+        setStatus("load-failed");
+        setErrorDetail(errorMessage(failure, t("storageHygiene.settings.loadFailed")));
       });
     // Only to say whether the WebP rule can convert; no scan starts.
-    props.calls
+    calls
       .getState({})
       .then((state) => {
-        if (current) setWebpTool(state?.webpTool ?? null);
+        if (generation === current) setWebpTool(state?.webpTool ?? null);
       })
       .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  });
+  }
+
+  createEffect(
+    () => props.calls,
+    (calls) => {
+      load(calls);
+      return () => {
+        generation += 1;
+      };
+    },
+  );
 
   function update<Key extends keyof StorageHygieneSettings>(key: Key, value: StorageHygieneSettings[Key]) {
     const current = draft();
     if (!current) return;
     setDraft({ ...current, [key]: value });
     setStatus("idle");
+    setErrorDetail(null);
   }
 
   async function save(): Promise<void> {
     const current = draft();
     if (!current) return;
+    const active = generation;
     setStatus("saving");
+    setErrorDetail(null);
     try {
       const next = await props.calls.setSettings(current);
+      if (generation !== active) return;
       setSaved(next);
       setDraft(next);
       setStatus("saved");
-    } catch {
+    } catch (failure) {
+      if (generation !== active) return;
       setStatus("save-failed");
+      setErrorDetail(errorMessage(failure, t("storageHygiene.settings.saveFailed")));
     }
   }
 
@@ -157,11 +183,19 @@ export function StorageHygieneRules(props: { calls: StorageHygieneCalls }): JSX.
         <Alert tone="danger" role="alert">
           <AlertContent>
             <AlertDescription>
-              {status() === "load-failed"
-                ? t("storageHygiene.settings.loadFailed")
-                : t("storageHygiene.settings.saveFailed")}
+              {errorDetail() ??
+                (status() === "load-failed"
+                  ? t("storageHygiene.settings.loadFailed")
+                  : t("storageHygiene.settings.saveFailed"))}
             </AlertDescription>
           </AlertContent>
+          <Show when={status() === "load-failed"}>
+            <AlertActions>
+              <Button type="button" size="sm" variant="secondary" onClick={() => load(props.calls)}>
+                {t("common.retry")}
+              </Button>
+            </AlertActions>
+          </Show>
         </Alert>
       </Show>
       <Show when={status() === "saved" && !dirty()}>

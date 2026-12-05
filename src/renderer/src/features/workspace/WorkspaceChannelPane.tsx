@@ -81,8 +81,9 @@ export function WorkspaceChannelPane(props: { channelId: string }) {
     const held = ws.channels.state.unread;
     if (!held || held.channelId !== props.channelId) return null;
     // "Mark unread" names its message; the divider goes right there.
-    if (held.messageId && entries().some((entry) => entry.id === held.messageId)) return held.messageId;
-    return firstUnreadChannelMessageId(entries(), held.count, ws.env.isReader);
+    if (held.messageId && entries().some((entry) => entry.id === held.messageId && !entry.deletedAt))
+      return held.messageId;
+    return firstUnreadChannelMessageId(entries(), held.count, ws.env.isReader, held.throughSequence);
   });
   // The reader's saved messages here, and their state in each thread of the page, for the marks on
   // the messages and the unread dot of each thread summary.

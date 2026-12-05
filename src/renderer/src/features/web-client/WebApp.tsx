@@ -7,12 +7,12 @@ import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { formatLocale, resolveLocale } from "@openbot/i18n";
 import { sourceText } from "@openbot/i18n/source";
 import { classifyFailure } from "@openbot/telemetry";
-import { NotificationObserver, Toaster, toast } from "@openbot/ui";
+import { Button, NotificationObserver, Toaster, toast } from "@openbot/ui";
 import { AccountLogin } from "@openbot/ui/features/account/AccountLogin";
 import { AppLoadingScreen } from "@openbot/ui/features/account/AppLoadingScreen";
 import { currentText } from "@openbot/ui/text";
 import { Dynamic } from "@solidjs/web";
-import { createEffect, createSignal, createStore, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createStore, onCleanup, onSettled, Show } from "solid-js";
 import type { DesktopAnalyticsProperties } from "../../analytics";
 import { configureWebReports, reportNotification } from "../../error-reports";
 import { StaticI18nProvider } from "../../i18n-context";
@@ -58,6 +58,9 @@ class SignInIssueShown extends Error {}
  * as a gateway error). The session can still be valid: only a 401 ends it.
  */
 class AccountServiceUnavailable extends Error {}
+
+/** The workspace code chunk failed to load (for example offline or after a deploy). */
+class WorkspaceLoadFailed extends Error {}
 
 /**
  * The shared agent a `/app?agent=<id>` link names. The query is removed after it is read, so a reload
@@ -178,11 +181,47 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     initialBillingReturn ??
     (initialHostingReturn ? { outcome: initialHostingReturn.paid ? "completed" : "cancelled", kind: "plan" } : null);
   const [workspace, setWorkspace] = createSignal<typeof WebWorkspace>();
-  /** Sets the account when the workspace code is ready to show it. */
+  const [workspaceError, setWorkspaceError] = createSignal<string | null>(null);
+  const [workspaceRetrying, setWorkspaceRetrying] = createSignal(false);
+  /** Loads the workspace chunk and surfaces chunk errors separately from account auth failures. */
   async function showAccount(account: CentralAuthUser) {
-    const view = await loadWorkspace();
+    if (workspace()) {
+      setWorkspaceError(null);
+      return account;
+    }
+    let view: typeof WebWorkspace;
+    try {
+      view = await loadWorkspace();
+    } catch (error) {
+      throw new WorkspaceLoadFailed(webNetworkFailureMessage(error) ?? text.t("webClient.notice.reloadHint"), {
+        cause: error,
+      });
+    }
+    setWorkspaceError(null);
     setWorkspace(() => view);
     return account;
+  }
+  async function retryWorkspaceLoad() {
+    if (workspaceRetrying()) return;
+    const account = state.account;
+    if (!account) {
+      await checkSession();
+      return;
+    }
+    setWorkspaceRetrying(true);
+    try {
+      await showAccount(account);
+    } catch (error) {
+      if (!disposed) {
+        setWorkspaceError(
+          error instanceof WorkspaceLoadFailed
+            ? error.message
+            : (webNetworkFailureMessage(error) ?? text.t("webClient.notice.reloadHint")),
+        );
+      }
+    } finally {
+      if (!disposed) setWorkspaceRetrying(false);
+    }
   }
   // The loading screen stays over the app until its exit ends.
   const [loadingShown, setLoadingShown] = createSignal(true);
@@ -199,6 +238,7 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     if (ended) clearWebWorkspaceCache(null);
     sessionEnded = ended;
     sessionGeneration += 1;
+    setWorkspaceError(null);
     setState((draft) => {
       draft.account = null;
       draft.login = { status: "signed_out" };
@@ -314,8 +354,10 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     const generation = sessionGeneration;
     // The workspace code loads beside the session check, not after it.
     void loadWorkspace().catch(() => undefined);
+    let resolvedAccount: CentralAuthUser | null = null;
     try {
-      const account = await showAccount(accountFrom(await request("session")));
+      resolvedAccount = accountFrom(await request("session"));
+      const account = await showAccount(resolvedAccount);
       if (!disposed && generation === sessionGeneration) {
         sessionEnded = false;
         setState((draft) => {
@@ -324,6 +366,14 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
       }
     } catch (error) {
       if (!disposed && generation === sessionGeneration) {
+        if (error instanceof WorkspaceLoadFailed && resolvedAccount) {
+          sessionEnded = false;
+          setWorkspaceError(error.message);
+          setState((draft) => {
+            draft.account = resolvedAccount;
+          });
+          return;
+        }
         // Signed in, the workspace stays usable. Signed out, the login screen offers a retry, as on desktop.
         // A check on a window focus runs often. A service that is down for a moment is not news: the
         // session stays, and the next check asks again.
@@ -379,13 +429,15 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     channel?.postMessage("session-changed");
     try {
       await showAccount(account);
-    } catch {
-      // The server has used the code and set the session, so the retry checks the session again.
+    } catch (error) {
+      // The server has used the code and set the session, so keep the authenticated session and offer chunk retry.
+      setWorkspaceError(
+        error instanceof WorkspaceLoadFailed
+          ? error.message
+          : (webNetworkFailureMessage(error) ?? text.t("webClient.notice.reloadHint")),
+      );
       setState((draft) => {
-        draft.login = {
-          status: "error",
-          issue: { code: "auth_api_unavailable", message: sourceText("error.auth.serviceUnavailable") },
-        };
+        draft.account = account;
       });
       return;
     }
@@ -398,13 +450,17 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
     clearSession();
     channel?.postMessage("session-changed");
   }
+  onCleanup(() => {
+    disposed = true;
+  });
+  // Start the session check and workspace chunk load during setup instead of waiting for onSettled.
+  void checkSession();
   onSettled(() => {
     channel = new BroadcastChannel("openbot.web.session");
     channel.onmessage = () => {
       clearSession();
       void checkSession();
     };
-    void checkSession();
     // A page restored from the back-forward cache still has its session; its connection ends normally.
     const restore = (event: PageTransitionEvent) => {
       // The first load also fires `pageshow`; only a page restored from the cache checks again.
@@ -451,34 +507,67 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
               }
             >
               {(accountId) => (
-                <Dynamic
-                  component={workspace()}
-                  accountId={accountId}
-                  accountEmail={state.account?.email ?? ""}
-                  accountName={state.account?.name ?? null}
-                  accountAvatarUrl={state.account?.avatarUrl ?? null}
-                  accountFetch={accountFetch}
-                  onSessionCheck={checkSession}
-                  accountSessionEnded={() => sessionEnded}
-                  onLogout={logout}
-                  createRuntime={props.createRuntime}
-                  agentTemplateId={agentTemplateId()}
-                  onAgentTemplateClose={() => setAgentTemplateId(null)}
-                  inviteUrl={inviteUrl()}
-                  onInviteClose={() => setInviteUrl(null)}
-                  pluginSlug={pluginSlug()}
-                  onPluginSlugConsumed={() => setPluginSlug(null)}
-                  chatLink={chatLink()}
-                  onChatLinkConsumed={() => setChatLink(null)}
-                  billingReturn={billingReturn()}
-                  onBillingReturnConsumed={() => setBillingReturn(false)}
-                  hostingReturn={hostingReturn()}
-                  onHostingReturnConsumed={() => setHostingReturn(null)}
-                  language={languagePreference.language()}
-                  onChangeLanguage={languagePreference.setLanguage}
-                  appearance={appearancePreference.appearance()}
-                  onChangeAppearance={appearancePreference.setAppearance}
-                />
+                <Show
+                  when={workspace()}
+                  fallback={
+                    <Show when={workspaceError()}>
+                      {(message) => (
+                        <AppLoadingScreen
+                          ready={false}
+                          mood="worried"
+                          label={text.t("webClient.loading")}
+                          title={text.t("webClient.loading")}
+                          detail={message()}
+                          actions={
+                            <>
+                              <Button
+                                variant="outline"
+                                disabled={workspaceRetrying()}
+                                onClick={() => void retryWorkspaceLoad()}
+                              >
+                                {text.t("common.tryAgain")}
+                              </Button>
+                              <Button variant="ghost" onClick={() => window.location.reload()}>
+                                {text.t("webClient.notice.reload")}
+                              </Button>
+                            </>
+                          }
+                        />
+                      )}
+                    </Show>
+                  }
+                >
+                  {(view) => (
+                    <Dynamic
+                      component={view()}
+                      accountId={accountId}
+                      accountEmail={state.account?.email ?? ""}
+                      accountName={state.account?.name ?? null}
+                      accountAvatarUrl={state.account?.avatarUrl ?? null}
+                      accountFetch={accountFetch}
+                      onSessionCheck={checkSession}
+                      accountSessionEnded={() => sessionEnded}
+                      onLogout={logout}
+                      createRuntime={props.createRuntime}
+                      agentTemplateId={agentTemplateId()}
+                      onAgentTemplateClose={() => setAgentTemplateId(null)}
+                      inviteUrl={inviteUrl()}
+                      onInviteClose={() => setInviteUrl(null)}
+                      pluginSlug={pluginSlug()}
+                      onPluginSlugConsumed={() => setPluginSlug(null)}
+                      chatLink={chatLink()}
+                      onChatLinkConsumed={() => setChatLink(null)}
+                      billingReturn={billingReturn()}
+                      onBillingReturnConsumed={() => setBillingReturn(false)}
+                      hostingReturn={hostingReturn()}
+                      onHostingReturnConsumed={() => setHostingReturn(null)}
+                      language={languagePreference.language()}
+                      onChangeLanguage={languagePreference.setLanguage}
+                      appearance={appearancePreference.appearance()}
+                      onChangeAppearance={appearancePreference.setAppearance}
+                    />
+                  )}
+                </Show>
               )}
             </Show>
           </Show>

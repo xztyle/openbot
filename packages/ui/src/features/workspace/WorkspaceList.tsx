@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { children, Show } from "solid-js";
 import { Button } from "../../button";
 import { cx } from "../../utils";
 import { WorkspaceContextMenu } from "./WorkspaceContextMenu";
@@ -57,28 +57,38 @@ export interface WorkspaceListRowProps {
  * (Space agents, Secrets).
  */
 export function WorkspaceListRow(props: WorkspaceListRowProps): JSX.Element {
+  const leading = children(() => props.leading);
+  const titleEnd = children(() => props.titleEnd);
+  const trailing = children(() => props.trailing);
+  const actions = children(() => props.actions);
+  const hasContent = (slot: ReturnType<typeof children>) =>
+    slot.toArray().some((item) => item !== false && item !== "");
+  const hasLeading = () => hasContent(leading);
+  const hasTitleEnd = () => hasContent(titleEnd);
+  const hasTrailing = () => hasContent(trailing);
+  const hasActions = () => hasContent(actions);
   const content = () => (
     <>
-      <Show when={props.leading}>
-        <span class="ws-row-leading">{props.leading}</span>
+      <Show when={hasLeading()}>
+        <span class="ws-row-leading">{leading()}</span>
       </Show>
       <span class="ws-row-copy">
         <span class="ws-row-heading">
           <span class="ws-row-title">{props.title}</span>
-          <Show when={props.titleEnd}>
-            <span class="ws-row-title-end">{props.titleEnd}</span>
+          <Show when={hasTitleEnd()}>
+            <span class="ws-row-title-end">{titleEnd()}</span>
           </Show>
         </span>
         {props.children}
       </span>
-      <Show when={props.trailing}>
-        <span class="ws-row-trailing">{props.trailing}</span>
+      <Show when={hasTrailing()}>
+        <span class="ws-row-trailing">{trailing()}</span>
       </Show>
     </>
   );
   const row = () => (
     <Show
-      when={!props.actions && props.onOpen}
+      when={!hasActions() && props.onOpen}
       fallback={
         <div
           class={cx("ws-row", props.class)}
@@ -86,8 +96,8 @@ export function WorkspaceListRow(props: WorkspaceListRowProps): JSX.Element {
           data-selected={props.selected ? "" : undefined}
         >
           {content()}
-          <Show when={props.actions}>
-            <span class="ws-row-actions">{props.actions}</span>
+          <Show when={hasActions()}>
+            <span class="ws-row-actions">{actions()}</span>
           </Show>
         </div>
       }

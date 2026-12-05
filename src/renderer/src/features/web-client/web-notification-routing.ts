@@ -14,6 +14,7 @@ import { channelReplyNotifications } from "@openbot/team-client/channel-notifica
 import type { TextValue } from "@openbot/ui/text";
 import { onCleanup, untrack } from "solid-js";
 import { startActionSounds } from "../../action-sounds";
+import { actionToast } from "../../action-toast";
 import { playAttentionSoundForAgentEvent } from "../../attention-sound";
 import { playCompletionSoundForAgentEvent, unlockCompletionSound } from "../../completion-sound";
 import { createAgentEventSounds } from "../agents/agent-event-sounds";
@@ -21,6 +22,7 @@ import type { WebWorkspace } from "./web-client-context";
 import { isWebHostNotice } from "./web-host-connections";
 import type { createWebServerNotifications } from "./web-notification-preferences";
 import {
+  claimWebNotificationSound,
   requestWebNotificationPermission,
   showWebAgentNotification,
   showWebChannelNotifications,
@@ -67,9 +69,11 @@ export function createWebNotificationRouting(options: {
     // A reply in a conversation set to Just mentions, Nothing or mute is quiet, as in Slack. The channel of
     // the agent's thread is unknown for a reply, so the DM's level decides.
     if (event.type === "turn-completed" && quietConversation(hostId, `agent:${event.agentId}`)) return;
-    if (event.type === "turn-completed" && level === "all") playCompletionSoundForAgentEvent(event, agents);
-    // A card that needs the owner has its own cue, also on a phone where the page shows no notification.
-    playAttentionSoundForAgentEvent(event, agents);
+    if (claimWebNotificationSound(hostId, event)) {
+      if (event.type === "turn-completed" && level === "all") playCompletionSoundForAgentEvent(event, agents);
+      // A card that needs the owner has its own cue, also on a phone where the page shows no notification.
+      playAttentionSoundForAgentEvent(event, agents);
+    }
     // The push message already tells the user, also on a phone where a page cannot show a notification.
     if (options.pushes?.(hostId)) return;
     const threadId = agentEventRequestThread(event);
@@ -111,12 +115,23 @@ export function createWebNotificationRouting(options: {
     });
     showWebChannelNotifications({ hostId, replies, onOpen: (channelId) => options.onOpenChannel(hostId, channelId) });
   }
+  function notifyPermissionDenied(): void {
+    actionToast.warning(options.t("webClient.settings.notifications.title"), {
+      description: options.t("webClient.push.denied"),
+    });
+  }
+  function requestPermissionWithFeedback(): void {
+    const permission = requestWebNotificationPermission(true, (result) => {
+      if (result === "denied") notifyPermissionDenied();
+    });
+    if (permission === "denied") notifyPermissionDenied();
+  }
   function setMuted(hostId: string, muted: boolean, durationMs?: number) {
-    if (!muted) requestWebNotificationPermission(true);
+    if (!muted) requestPermissionWithFeedback();
     notifications.setMuted(hostId, muted, durationMs);
   }
   function setNotificationLevel(hostId: string, level: ServerNotificationLevel) {
-    if (level !== "nothing") requestWebNotificationPermission(true);
+    if (level !== "nothing") requestPermissionWithFeedback();
     notifications.setLevel(hostId, level);
   }
   // Safari starts audio only from a user action, and can stop it again, so each action starts it.
@@ -145,7 +160,7 @@ export function createWebNotificationRouting(options: {
     workspace.onHostEvent((event) => {
       const hostId = workspace.state.host?.hostId;
       if (hostId && isWebHostNotice(event)) notify(hostId, event, workspace.state.agents);
-      playAgentEventSound(event);
+      if (hostId && claimWebNotificationSound(hostId, event)) playAgentEventSound(event);
     }),
   );
   return { setMuted, setNotificationLevel, notifyChannelReplies };

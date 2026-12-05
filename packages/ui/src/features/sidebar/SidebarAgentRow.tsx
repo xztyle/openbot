@@ -89,9 +89,7 @@ export function SidebarAgentRow(rowProps: {
   };
   const stateLabel = () => {
     const current = state();
-    return current?.kind === "routine" || current?.kind === "waiting" || current?.kind === "limited"
-      ? sidebarAgentStateLabel(current, t, format)
-      : "";
+    return current ? sidebarAgentStateLabel(current, t, format) : "";
   };
   const routineLabel = () => (state()?.kind === "routine" || limit() ? stateLabel() : "");
   // Only a waiting row has a tooltip, so the rows in the sections do not each carry one.
@@ -176,9 +174,6 @@ export function SidebarAgentRow(rowProps: {
           </span>
           <span class="agent-row-preview">{detail()}</span>
         </span>
-        <Show when={state()}>
-          {(state) => <span class="sr-only">{sidebarAgentStateLabel(state(), t, format)}</span>}
-        </Show>
       </ContextMenu.Trigger>
       <SidebarAgentContextMenu agent={rowProps.agent} pinned={false} userHidden={rowProps.userHidden === true} />
     </ContextMenu.Root>

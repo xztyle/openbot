@@ -173,6 +173,18 @@ export function CodeBlock(props: {
     },
   );
 
+  createEffect(
+    () => props.block.code,
+    () => {
+      if (!copied()) return;
+      setCopied(false);
+      if (copiedTimer) {
+        clearTimeout(copiedTimer);
+        copiedTimer = undefined;
+      }
+    },
+  );
+
   onCleanup(() => {
     highlightRun += 1;
     if (copiedTimer) clearTimeout(copiedTimer);
@@ -240,7 +252,14 @@ export function CodeBlock(props: {
                 <Check />
               </span>
             </span>
-            <span>{copied() ? t("common.copied") : t("common.copy")}</span>
+            <span class="message-code-copy-label">
+              <span data-visible={!copied() ? "true" : undefined} aria-hidden={copied() ? "true" : undefined}>
+                {t("common.copy")}
+              </span>
+              <span data-visible={copied() ? "true" : undefined} aria-hidden={!copied() ? "true" : undefined}>
+                {t("common.copied")}
+              </span>
+            </span>
           </Button>
           {props.trailingActions}
         </div>

@@ -20,7 +20,7 @@ import type {
 } from "@openbot/ui/features/settings/SlackIntegrationPanel";
 import type { TelegramChatPlace } from "@openbot/ui/features/settings/TelegramIntegrationPanel";
 import { currentText } from "@openbot/ui/text";
-import { createSignal, createStore, untrack } from "solid-js";
+import { createSignal, createStore, onCleanup, untrack } from "solid-js";
 import {
   type ConnectorAnalyticsAction,
   type ConnectorController,
@@ -160,6 +160,12 @@ export function createMessagingConnector(
   };
   const overview = () => current()?.overview ?? null;
   const actions = createConnectorActions(ACTION_FAILED[platform], platform);
+  /** Resolves an in-flight Telegram connect promise with `false` on disposal or superseding attempts. */
+  let finishPendingConnectChat: ((opened: boolean) => void) | null = null;
+  onCleanup(() => {
+    finishPendingConnectChat?.(false);
+    finishPendingConnectChat = null;
+  });
   /** Each read replaces the one before it, so a slow answer never overwrites a newer one. */
   let reads = 0;
 
@@ -291,20 +297,39 @@ export function createMessagingConnector(
             return current()?.error ?? null;
           },
           onRetry: reload,
-          onConnectChat: (place) =>
-            new Promise<boolean>((resolve) => {
+          onConnectChat: (place) => {
+            if (actions.disposed() || actions.busy()) return Promise.resolve(false);
+            return new Promise<boolean>((resolve) => {
+              let settled = false;
               let opened = false;
-              actions.run(() => api.connect({ platform, place }), {
-                track: "connect_started",
-                done: () => {
-                  opened = true;
+              let started = false;
+              const finish = (value: boolean) => {
+                if (settled) return;
+                settled = true;
+                if (finishPendingConnectChat === finish) finishPendingConnectChat = null;
+                resolve(value);
+              };
+              finishPendingConnectChat?.(false);
+              finishPendingConnectChat = finish;
+              actions.run(
+                () => {
+                  started = true;
+                  return api.connect({ platform, place });
                 },
-                settled: () => {
-                  reload();
-                  resolve(opened);
+                {
+                  track: "connect_started",
+                  done: () => {
+                    opened = true;
+                  },
+                  settled: () => {
+                    reload();
+                    finish(opened);
+                  },
                 },
-              });
-            }),
+              );
+              if (!started) finish(false);
+            });
+          },
           onDisconnectChat: shared.disconnect,
           onReconnect: shared.reconnect,
           onSetEnabled: shared.setEnabled,

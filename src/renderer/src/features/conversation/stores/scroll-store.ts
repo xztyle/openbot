@@ -1,4 +1,4 @@
-import { isBackgroundRow } from "@openbot/contracts/owner-conversation";
+import { type AgentActivitySource, isBackgroundRow } from "@openbot/contracts/owner-conversation";
 import { createScrollFades } from "@openbot/ui/components/createScrollFades";
 import type { AgentMessage } from "@openbot/ui/data";
 import type { RoutineRunToggleMarkerModel } from "@openbot/ui/features/conversation/ChatActionMarker";
@@ -20,7 +20,7 @@ import {
   unreadMessagesDividerIsVisible,
 } from "@openbot/ui/features/conversation/UnreadMessages";
 import { currentText } from "@openbot/ui/text";
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { eventCheckOrigins, eventCheckOriginsEqual, isEventCheckMarkerMessage } from "../../../app-message-projection";
 import { useShowAgentMessages, useShowAgentReasoning } from "../../../chat-visibility-preferences";
 import { groupAgentMessageMarkers, groupSkillInstallMarkers, markOpenAgentMessages } from "../agent-message-timeline";
@@ -67,11 +67,37 @@ function sameValue(left: unknown, right: unknown, depth: number): boolean {
   if (Object.is(left, right)) return true;
   if (depth === 0 || typeof left !== "object" || typeof right !== "object" || left === null || right === null)
     return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameValue(left[index], right[index], depth - 1)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(right)) return false;
   const leftEntries = Object.entries(left);
   const rightValues = new Map(Object.entries(right));
   if (leftEntries.length !== rightValues.size) return false;
   return leftEntries.every(([key, value]) => rightValues.has(key) && sameValue(value, rightValues.get(key), depth - 1));
+}
+
+function foldedTurnsEqual(
+  left: ReadonlyMap<string, readonly AgentActivitySource[]>,
+  right: ReadonlyMap<string, readonly AgentActivitySource[]>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [turnId, sources] of left) {
+    const other = right.get(turnId);
+    if (!other || other.length !== sources.length) return false;
+    for (let index = 0; index < sources.length; index += 1) {
+      const a = sources[index];
+      const b = other[index];
+      if (!a || !b || a.kind !== b.kind || (a.kind === "agent" && b.kind === "agent" && a.agentId !== b.agentId))
+        return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -84,7 +110,8 @@ function keepUnchangedMessages(next: AgentMessage[], previous: AgentMessage[] | 
   const byId = new Map(previous.map((message) => [message.id, message]));
   const kept = next.map((message) => {
     const before = byId.get(message.id);
-    return before && sameValue(before, message, 3) ? before : message;
+    // Folded agent-turns and grouped markers nest up to 6-7 levels deep.
+    return before && sameValue(before, message, 8) ? before : message;
   });
   return kept.length === previous.length && kept.every((message, index) => message === previous[index])
     ? previous
@@ -141,7 +168,7 @@ export function createScrollStore(deps: ScrollStoreDeps) {
    * from Atelier or a routine run started) folds into one "Agent activity" row for each burst. A
    * channel draws every turn.
    */
-  const foldedTurns = createMemo(() => agentActivityTurns(deps.props.messages));
+  const foldedTurns = createMemo(() => agentActivityTurns(deps.props.messages), { equals: foldedTurnsEqual });
   /* The keys of the folded rows that the person opened. */
   const [openAgentTurns, setOpenAgentTurns] = createSignal<ReadonlySet<string>>(new Set());
   function toggleAgentTurns(key: string): void {
@@ -377,10 +404,49 @@ export function createScrollStore(deps: ScrollStoreDeps) {
     }
   }
 
+  /** Expands any collapsed fold or grouped marker containing `messageId`. Returns true when state changed. */
+  function expandMessage(messageId: string): boolean {
+    let changed = false;
+    const rows = untrack(timelineMessages);
+    const turns = untrack(routineRunTurns);
+    for (const row of rows) {
+      if (row.agentTurns && !row.agentTurns.expanded && row.agentTurns.messageIds.includes(messageId)) {
+        toggleAgentTurns(row.agentTurns.key);
+        changed = true;
+      }
+      const marker = row.actionMarker;
+      if (marker?.kind === "routine-run-group" && marker.expanded !== true) {
+        if (
+          marker.runs.some(
+            (run) => run.id === messageId || turns.get(run.marker.runId)?.some((message) => message.id === messageId),
+          )
+        ) {
+          toggleRoutineRun(marker);
+          changed = true;
+        }
+      } else if (marker?.kind === "routine-run" && marker.expanded !== true) {
+        if (row.id === messageId || turns.get(marker.runId)?.some((message) => message.id === messageId)) {
+          toggleRoutineRun(marker);
+          changed = true;
+        }
+      } else if (marker?.kind === "agent-message-group") {
+        for (const item of marker.messages) {
+          if (item.id === messageId && item.marker.expanded === false) {
+            toggleAgentMessage(item.marker.messageId);
+            changed = true;
+          }
+        }
+      } else if (marker?.kind === "agent-message" && row.id === messageId && marker.expanded === false) {
+        toggleAgentMessage(marker.messageId);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   async function jumpToUnreadMessages(): Promise<void> {
-    const scrollElement = deps.elements.scrollElement();
-    const unreadMessagesDivider = deps.elements.unreadMessagesDivider();
-    if (!scrollElement) return;
+    if (!deps.elements.scrollElement()) return;
+    let unreadMessagesDivider = deps.elements.unreadMessagesDivider();
     const unreadBoundary = unreadBoundaryMessageId();
     if (!unreadBoundary) {
       // Every unread row is a silent answer: there is no row to scroll to, only read state to move.
@@ -390,18 +456,30 @@ export function createScrollStore(deps: ScrollStoreDeps) {
     if (!unreadMessagesDivider && deps.props.onOpenSearchMessage) {
       await deps.props.onOpenSearchMessage(unreadBoundary);
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      unreadMessagesDivider = deps.elements.unreadMessagesDivider();
     }
-    if (!unreadMessagesDivider) return;
+    if (!unreadMessagesDivider) {
+      const index = timelineIndexById().get(unreadBoundary);
+      if (index !== undefined) {
+        deps.sticky.setStickToLatest(false);
+        messageFlow.scrollToIndex(index);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        unreadMessagesDivider = deps.elements.unreadMessagesDivider();
+      }
+    }
+    const scrollElement = deps.elements.scrollElement();
+    if (!scrollElement || !unreadMessagesDivider) return;
     const divider = unreadMessagesDivider;
     const firstUnreadMessage = divider.nextElementSibling instanceof HTMLElement ? divider.nextElementSibling : divider;
     deps.sticky.setStickToLatest(false);
     scrollToUnreadBoundary(scrollElement, firstUnreadMessage);
     await markUnreadMessages();
     requestAnimationFrame(() => {
-      if (!scrollElement) return;
+      const currentScrollElement = deps.elements.scrollElement();
+      if (!currentScrollElement) return;
       const settledBoundary = divider.isConnected ? divider : firstUnreadMessage;
       if (settledBoundary.isConnected) {
-        scrollToUnreadBoundary(scrollElement, settledBoundary);
+        scrollToUnreadBoundary(currentScrollElement, settledBoundary);
       }
     });
   }
@@ -433,6 +511,7 @@ export function createScrollStore(deps: ScrollStoreDeps) {
     toggleRoutineRun,
     toggleAgentMessage,
     toggleAgentTurns,
+    expandMessage,
     timelineIndexById,
     eventCheckOriginById,
     unreadBoundaryMessageId,

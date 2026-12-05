@@ -201,6 +201,8 @@ export function SettingsDialogShell(props: SettingsDialogShellProps) {
   let restoreFrame: number | undefined;
   let scrollElement: HTMLDivElement | undefined;
   let scrollResizeObserver: ResizeObserver | undefined;
+  let scrollMutationObserver: MutationObserver | undefined;
+  const observedScrollChildren = new Set<Element>();
 
   /** Puts the focus back on the opener, unless the page that replaced this one took the focus. */
   function restoreFocus(): void {
@@ -221,11 +223,40 @@ export function SettingsDialogShell(props: SettingsDialogShellProps) {
     setCanScrollDown(scrollElement.scrollTop + scrollElement.clientHeight < scrollElement.scrollHeight - 1);
   }
 
+  function syncObservedScrollChildren(): void {
+    if (!scrollElement || !scrollResizeObserver) return;
+    const current = new Set(Array.from(scrollElement.children));
+    for (const child of observedScrollChildren) {
+      if (!current.has(child)) {
+        scrollResizeObserver.unobserve(child);
+        observedScrollChildren.delete(child);
+      }
+    }
+    for (const child of current) {
+      if (!observedScrollChildren.has(child)) {
+        scrollResizeObserver.observe(child);
+        observedScrollChildren.add(child);
+      }
+    }
+  }
+
   function registerScrollElement(element: HTMLDivElement): void {
     scrollResizeObserver?.disconnect();
+    scrollMutationObserver?.disconnect();
+    observedScrollChildren.clear();
     scrollElement = element;
-    scrollResizeObserver = new ResizeObserver(updateScrollFades);
-    scrollResizeObserver.observe(element);
+    if (typeof ResizeObserver !== "undefined") {
+      scrollResizeObserver = new ResizeObserver(updateScrollFades);
+      scrollResizeObserver.observe(element);
+      syncObservedScrollChildren();
+    }
+    if (typeof MutationObserver !== "undefined") {
+      scrollMutationObserver = new MutationObserver(() => {
+        syncObservedScrollChildren();
+        updateScrollFades();
+      });
+      scrollMutationObserver.observe(element, { childList: true });
+    }
     queueMicrotask(updateScrollFades);
   }
 
@@ -254,6 +285,8 @@ export function SettingsDialogShell(props: SettingsDialogShellProps) {
 
   onCleanup(() => {
     scrollResizeObserver?.disconnect();
+    scrollMutationObserver?.disconnect();
+    observedScrollChildren.clear();
     if (restoreFrame !== undefined) window.cancelAnimationFrame(restoreFrame);
   });
 

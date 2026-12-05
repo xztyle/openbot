@@ -110,6 +110,19 @@ function channelAction(input: ChannelCommand, creating: boolean, page: ChannelPa
   return input.draft.members.some((member) => !members.has(member.agentId)) ? "member_added" : null;
 }
 
+/** Whether the open page's task counts still match the channel summary from `listChannels`. */
+function pageTasksMatchSummary(page: ChannelPage, summary: ChannelSummary): boolean {
+  let running = 0;
+  let open = 0;
+  for (const task of page.tasks) {
+    if (task.state === "running") running += 1;
+    if (task.state === "queued" || task.state === "waiting" || task.state === "running") open += 1;
+  }
+  if (running !== summary.activeTasks) return false;
+  if (summary.openTasks !== undefined && open !== summary.openTasks) return false;
+  return true;
+}
+
 /** The least time between two list reads that `channels-changed` events ask for. */
 const LIST_REFRESH_SPACING_MS = 1_000;
 
@@ -214,12 +227,17 @@ export function createChannelsController(env: ChannelsEnvironment) {
     const selected = selectedOverride === undefined ? state.selectedId : selectedOverride;
     try {
       const channels = await env.port().agent.listChannels();
-      const selectedExists = selected !== null && channels.some((channel) => channel.id === selected);
-      // A list-only read keeps the page that the live events keep current.
-      const keepPage = listOnly && selectedExists && state.page?.channel.id === selected;
+      const selectedSummary = selected !== null ? channels.find((channel) => channel.id === selected) : undefined;
+      const selectedExists = selectedSummary !== undefined;
+      // A list-only read keeps the page that the live events keep current, unless task counts changed.
+      const keepPage =
+        listOnly &&
+        selectedExists &&
+        state.page?.channel.id === selected &&
+        pageTasksMatchSummary(state.page, selectedSummary);
       const page = keepPage
         ? state.page
-        : selectedExists
+        : selected !== null && selectedExists
           ? await env.port().agent.readChannel({ channelId: selected })
           : null;
       if (disposed || account !== env.scopeKey() || id !== refreshId || selected !== state.selectedId) return;
@@ -540,8 +558,8 @@ export function createChannelsController(env: ChannelsEnvironment) {
   function applyMessage(message: ChannelMessage, revision: number) {
     const page = state.page;
     if (!page || page.channel.id !== message.channelId) return;
-    liveRevisions.set(message.channelId, Math.max(revision, liveRevisions.get(message.channelId) ?? 0));
     if (isChannelThreadReply(message)) return;
+    liveRevisions.set(message.channelId, Math.max(revision, liveRevisions.get(message.channelId) ?? 0));
     setState((draft) => {
       const target = draft.page;
       if (!target) return;

@@ -15,7 +15,7 @@ import {
   REMOTE_PEER_PROTOCOLS,
   type RemoteTeamPeerActions,
 } from "@openbot/team-client/remote-peer";
-import { createRemoteConnectionRecovery } from "@openbot/team-client/remote-recovery";
+import { createRemoteConnectionRecovery, type RemoteRecoveryStatus } from "@openbot/team-client/remote-recovery";
 import { currentText } from "@openbot/ui/text";
 import { referenceFrom } from "@openbot/user-errors";
 import {
@@ -26,6 +26,9 @@ import {
 } from "./web-host-lock";
 
 type Peer = ReturnType<typeof createRemoteTeamPeer>;
+
+/** Minimum interval between focus-triggered background host refreshes. */
+const FOCUS_REFRESH_MS = 30_000;
 
 /**
  * A host request that failed. `reference` names the status or the transport failure. `resend` is true
@@ -50,6 +53,7 @@ export class WebHostRequestError extends Error {
 interface HostEntry {
   host: RemoteTeamHost;
   stop: AbortController;
+  acquiring: Promise<void>;
   releaseLock: (() => void) | null;
   peer: Peer | null;
   recovery: ReturnType<typeof createRemoteConnectionRecovery> | null;
@@ -57,7 +61,9 @@ interface HostEntry {
   connecting: Promise<unknown> | null;
   /** Session ends in progress. The peer starts some without waiting, for example after a protocol error. */
   endingSessions: Set<Promise<void>>;
+  phase: RemoteRecoveryStatus["phase"];
   incompatible: boolean;
+  sessionRevokedCount: number;
   /** The host's agents, for the name and the notification switch of an event's agent. */
   agents: ClientAgentSummary[];
   /** Counts `agents-changed` events, so a list read that started before one is dropped. */
@@ -123,9 +129,11 @@ export function createWebHostConnections(options: {
 }): WebHostConnections {
   const { channel } = options;
   const entries = new Map<string, HostEntry>();
+  const stopping = new Map<string, Promise<void>>();
   const states = new Map<string, WebHostState>();
   let hosts: readonly RemoteTeamHost[] = [];
   let selected: { hostId: string; state: WebHostState; held: boolean } | null = null;
+  let lastRefreshAt = 0;
   let disposed = false;
 
   function post(message: WebHostTabMessage): void {
@@ -149,17 +157,20 @@ export function createWebHostConnections(options: {
     const entry: HostEntry = {
       host,
       stop: new AbortController(),
+      acquiring: Promise.resolve(),
       releaseLock: null,
       peer: null,
       recovery: null,
       connecting: null,
       endingSessions: new Set(),
+      phase: "connecting",
       incompatible: false,
+      sessionRevokedCount: 0,
       agents: [],
       agentsRevision: 0,
     };
     entries.set(host.hostId, entry);
-    options.acquireHostLock(options.accountId, host.hostId, { wait: entry.stop.signal }).then(
+    entry.acquiring = options.acquireHostLock(options.accountId, host.hostId, { wait: entry.stop.signal }).then(
       (release) => {
         if (!release) return;
         if (entries.get(host.hostId) !== entry) {
@@ -191,12 +202,19 @@ export function createWebHostConnections(options: {
           return ending;
         },
         async onConnectionUpdate(update) {
-          if (entries.get(host.hostId) !== entry) return;
+          if (entries.get(host.hostId) !== entry || entry.incompatible) return;
+          if (update.state === "online") entry.sessionRevokedCount = 0;
           // A resync can follow lost events, an `agents-changed` among them.
-          if (update.state === "online" && update.resync && !entry.incompatible && options.onNotice)
-            void readAgents(entry);
+          if (update.state === "online" && update.resync && options.onNotice) void readAgents(entry);
           if (update.state !== "offline") return;
-          if (update.code === "session_revoked") options.onSessionRevoked();
+          if (update.code === "session_revoked") {
+            options.onSessionRevoked();
+            entry.sessionRevokedCount += 1;
+            if (entry.sessionRevokedCount > 1) {
+              entry.recovery?.suspend(failed(update.message, update.reference));
+              return;
+            }
+          }
           if (update.code === "protocol_error") entry.recovery?.suspend(failed(update.message, update.reference));
           else entry.recovery?.offline(failed(update.message, update.reference));
         },
@@ -246,11 +264,14 @@ export function createWebHostConnections(options: {
         if (teamProtocolUpdateDirection(REMOTE_PEER_PROTOCOLS, support.protocol)) {
           entry.incompatible = true;
           recovery.suspend();
+          void peer.execute({ id: crypto.randomUUID(), type: "disconnect" }).catch(() => undefined);
         } else if (options.onNotice) void readAgents(entry);
       },
       () => undefined,
       (status) => {
         if (entries.get(host.hostId) !== entry) return;
+        entry.phase = status.phase;
+        if (status.phase === "online") entry.sessionRevokedCount = 0;
         setState(
           host.hostId,
           status.phase === "online"
@@ -292,19 +313,38 @@ export function createWebHostConnections(options: {
 
   async function stop(hostId: string): Promise<void> {
     const entry = entries.get(hostId);
-    if (!entry) return;
+    if (!entry) {
+      await stopping.get(hostId);
+      return;
+    }
     entries.delete(hostId);
     entry.stop.abort();
     entry.recovery?.dispose();
-    try {
-      await entry.peer?.dispose();
-      // A bootstrap that was still pending ends its session when it returns. This tab reuses that
-      // session when it opens the host, so the open waits for it.
-      await entry.connecting?.catch(() => undefined);
-      await Promise.allSettled([...entry.endingSessions]);
-    } finally {
-      entry.releaseLock?.();
-    }
+    let cleanup: Promise<void> | undefined;
+    cleanup = (async () => {
+      try {
+        await entry.acquiring;
+        await entry.peer?.dispose();
+        // A bootstrap that was still pending ends its session when it returns. This tab reuses that
+        // session when it opens the host, so the open waits for it.
+        await entry.connecting?.catch(() => undefined);
+        await Promise.allSettled([...entry.endingSessions]);
+      } finally {
+        entry.releaseLock?.();
+        entry.releaseLock = null;
+        if (stopping.get(hostId) === cleanup) stopping.delete(hostId);
+      }
+    })();
+    stopping.set(hostId, cleanup);
+    await cleanup;
+  }
+
+  function hostChanged(host: RemoteTeamHost, entry: HostEntry): boolean {
+    return (
+      host.devicePublicKey !== entry.host.devicePublicKey ||
+      host.membershipId !== entry.host.membershipId ||
+      host.role !== entry.host.role
+    );
   }
 
   function sync(): void {
@@ -312,11 +352,20 @@ export function createWebHostConnections(options: {
     const listed = new Map(hosts.map((host) => [host.hostId, host]));
     for (const [hostId, entry] of entries) {
       const host = listed.get(hostId);
-      if (!host || hostId === selected?.hostId || host.devicePublicKey !== entry.host.devicePublicKey)
-        void stop(hostId);
+      if (!host || hostId === selected?.hostId || hostChanged(host, entry)) void stop(hostId);
     }
     for (const host of hosts) {
       if (host.hostId === selected?.hostId || entries.has(host.hostId)) continue;
+      const pending = stopping.get(host.hostId);
+      if (pending) {
+        void pending.then(() => {
+          if (disposed || entries.has(host.hostId) || stopping.has(host.hostId) || host.hostId === selected?.hostId)
+            return;
+          const current = hosts.find((candidate) => candidate.hostId === host.hostId);
+          if (current) start(current);
+        });
+        continue;
+      }
       start(host);
     }
   }
@@ -371,7 +420,19 @@ export function createWebHostConnections(options: {
       if (selected.held) post({ type: "state", hostId, state });
     },
     refresh() {
-      for (const entry of entries.values()) entry.recovery?.refresh();
+      const now = Date.now();
+      if (now - lastRefreshAt < FOCUS_REFRESH_MS) return;
+      lastRefreshAt = now;
+      for (const entry of entries.values()) {
+        if (
+          entry.incompatible ||
+          entry.phase === "online" ||
+          entry.phase === "connecting" ||
+          entry.phase === "suspended"
+        )
+          continue;
+        entry.recovery?.refresh();
+      }
     },
     networkRestored() {
       for (const entry of entries.values()) {
@@ -382,7 +443,8 @@ export function createWebHostConnections(options: {
     async dispose() {
       disposed = true;
       channel.removeEventListener("message", listen);
-      await Promise.all([...entries.keys()].map(stop));
+      const active = [...entries.keys()].map(stop);
+      await Promise.all([...active, ...stopping.values()]);
     },
   };
 }

@@ -113,11 +113,8 @@ export function createStorageUsage(target: () => StorageTarget | null, calls: ()
   async function clear(category: ClearableStorageCategory): Promise<void> {
     const current = target();
     if (!current) return;
-    try {
-      await calls().storage.clear({ category }, current.serverId);
-    } finally {
-      await refresh(true);
-    }
+    await calls().storage.clear({ category }, current.serverId);
+    void refresh(true);
   }
 
   async function fileAction(
@@ -128,11 +125,8 @@ export function createStorageUsage(target: () => StorageTarget | null, calls: ()
     const current = target();
     if (!current) return;
     if (action === "delete") {
-      try {
-        await calls().storage.deleteFile({ fileId: file.id }, current.serverId);
-      } finally {
-        await refresh(true);
-      }
+      await calls().storage.deleteFile({ fileId: file.id }, current.serverId);
+      void refresh(true);
       return;
     }
     if (action === "retry") return refresh(true);

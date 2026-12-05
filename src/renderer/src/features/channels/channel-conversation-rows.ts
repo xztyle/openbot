@@ -22,6 +22,7 @@ import { toAgentMessage, toAgentMessages } from "../../app-message-projection";
 
 /** A row with no text, no attachment and no question has nothing to draw. */
 export function channelMessageHasContent(entry: ChannelMessage): boolean {
+  if (entry.deletedAt) return false;
   return Boolean(entry.message.text.trim() || entry.message.attachments?.length || entry.message.questionPrompt);
 }
 
@@ -104,6 +105,7 @@ export function firstUnreadChannelMessageId(
   entries: readonly ChannelMessage[],
   unreadCount: number,
   isOwnSender: (memberId: string) => boolean,
+  maxSequence?: number,
 ): string | null {
   if (unreadCount <= 0) return null;
   // The walk goes back from the end and stops at the divider's row: it reads only the unread
@@ -112,7 +114,8 @@ export function firstUnreadChannelMessageId(
   let oldest: string | null = null;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (!entry || foldedEntry(entry)) continue;
+    if (!entry || entry.deletedAt || foldedEntry(entry)) continue;
+    if (maxSequence !== undefined && entry.sequence > maxSequence) continue;
     oldest = entry.id;
     const message = channelConversationMessage(entry);
     const own = message.author === "you" && (!message.senderMember || isOwnSender(message.senderMember.id));

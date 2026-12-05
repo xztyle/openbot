@@ -48,7 +48,7 @@ export function DataTable(props: { table: DataTableBlock; renderCell?: (text: st
     const text =
       format === "markdown"
         ? dataTableMarkdown(props.table)
-        : dataTableCsv([...(table?.rows ?? [])].map((row) => [...row.cells].map((cell) => cell.innerText.trim())));
+        : dataTableCsv([...(table?.rows ?? [])].map((row) => [...row.cells].map(visibleCellText)));
     try {
       await navigator.clipboard.writeText(text);
       setCopied(format);
@@ -70,7 +70,20 @@ export function DataTable(props: { table: DataTableBlock; renderCell?: (text: st
           <Check />
         </span>
       </span>
-      <span>{copied() === format ? t("common.copied") : label}</span>
+      <span class="message-code-copy-label">
+        <span
+          data-visible={copied() !== format ? "true" : undefined}
+          aria-hidden={copied() === format ? "true" : undefined}
+        >
+          {label}
+        </span>
+        <span
+          data-visible={copied() === format ? "true" : undefined}
+          aria-hidden={copied() !== format ? "true" : undefined}
+        >
+          {t("common.copied")}
+        </span>
+      </span>
     </Button>
   );
 
@@ -125,6 +138,16 @@ export function dataTableMarkdown(table: Pick<DataTableBlock, "headers" | "align
     return alignment === "center" ? ":---:" : alignment === "right" ? "---:" : "---";
   });
   return [row(table.headers), `| ${separator.join(" | ")} |`, ...table.rows.map(row)].join("\n");
+}
+
+/** Visible text of a table cell, excluding screen-reader-only annotations. */
+function visibleCellText(cell: HTMLTableCellElement): string {
+  if (!cell.querySelector(".sr-only")) return (cell.innerText ?? cell.textContent ?? "").trim();
+  const clone = cell.cloneNode(true);
+  if (!(clone instanceof HTMLElement)) return (cell.innerText ?? cell.textContent ?? "").trim();
+  for (const hidden of clone.querySelectorAll(".sr-only")) hidden.remove();
+  for (const br of clone.querySelectorAll("br")) br.replaceWith("\n");
+  return (clone.textContent ?? "").trim();
 }
 
 /** Rows as CSV (RFC 4180): a cell with a comma, a quote or a line break goes in quotes. */

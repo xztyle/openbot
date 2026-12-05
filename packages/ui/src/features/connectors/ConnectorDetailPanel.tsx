@@ -96,6 +96,14 @@ export function connectorSummary(detail: ConnectorDetail, t: TextValue["t"]): Co
     }
     case "bitwarden": {
       if (detail.props.statusError) return unknownSummary(t);
+      const status = detail.props.status;
+      if (!status.connecting && status.error) {
+        return {
+          status: "attention",
+          statusLabel: t("connector.googleFlow.problem"),
+          summary: status.error,
+        };
+      }
       const header = bitwardenStatus(detail.props);
       const host = detail.props.hostName;
       return {
@@ -117,19 +125,34 @@ export function connectorSummary(detail: ConnectorDetail, t: TextValue["t"]): Co
             ? status.credits === null
               ? status.account
               : t("connector.googleFlow.summaryConnected", { account: status.account, credits: status.credits })
-            : host
-              ? t("connector.googleFlow.descriptionHost", { host })
-              : t("connector.googleFlow.description"),
+            : status.state === "expired"
+              ? (status.error ?? t("connector.googleFlow.expired"))
+              : status.state === "error"
+                ? (status.error ?? t("connector.googleFlow.problemTitle"))
+                : host
+                  ? t("connector.googleFlow.descriptionHost", { host })
+                  : t("connector.googleFlow.description"),
       };
     }
     case "slack":
     case "discord": {
       if (messagingStateUnknown(detail.props)) return unknownSummary(t);
-      const { connections, agents } = detail.props;
+      const { connections, agents, loadError } = detail.props;
       const text = messagingPlatformText(detail.id);
-      const state = slackIntegrationState(connections, agents, detail.id);
+      const state = slackIntegrationState(connections, agents, detail.id, loadError);
+      const orchestrators = connections.flatMap((connection) => slackOrchestrator(connection, agents) ?? []);
+      const uniqueAgents = orchestrators.filter(
+        (agent, index) => orchestrators.findIndex((other) => other.id === agent.id) === index,
+      );
+      if (loadError) {
+        return {
+          status: "attention",
+          statusLabel: t(text.statusAttention),
+          summary: loadError,
+          agents: uniqueAgents,
+        };
+      }
       if (connections.length > 1) {
-        const orchestrators = connections.flatMap((connection) => slackOrchestrator(connection, agents) ?? []);
         return {
           status: state.status,
           statusLabel: t(state.label),
@@ -137,9 +160,7 @@ export function connectorSummary(detail: ConnectorDetail, t: TextValue["t"]): Co
             state.attention > 0
               ? t(text.attentionTitle, { count: state.attention })
               : t(text.summaryMany, { count: connections.length }),
-          agents: orchestrators.filter(
-            (agent, index) => orchestrators.findIndex((other) => other.id === agent.id) === index,
-          ),
+          agents: uniqueAgents,
         };
       }
       const [connection] = connections;
@@ -161,9 +182,17 @@ export function connectorSummary(detail: ConnectorDetail, t: TextValue["t"]): Co
     }
     case "telegram": {
       if (messagingStateUnknown(detail.props)) return unknownSummary(t);
-      const { connections, agents } = detail.props;
-      const state = telegramIntegrationState(connections, agents);
+      const { connections, agents, loadError } = detail.props;
+      const state = telegramIntegrationState(connections, agents, loadError);
       const orchestrator = telegramOrchestrator(connections, agents);
+      if (loadError) {
+        return {
+          status: "attention",
+          statusLabel: t("connector.telegram.statusAttention"),
+          summary: loadError,
+          agents: orchestrator ? [orchestrator] : [],
+        };
+      }
       const count = connections.length;
       return {
         status: state.status,

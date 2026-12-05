@@ -59,6 +59,7 @@ export async function signInWebMcp(
   let channel: BroadcastChannel | null = null;
   const callback: { value: McpOAuthReturn | null } = { value: null };
   let sent = false;
+  let navigated = false;
   let closedSince: number | null = null;
   try {
     const started = await request("POST", MCP_OAUTH_ROUTES.start, decodeMcpOAuthStart, {
@@ -83,6 +84,7 @@ export async function signInWebMcp(
           if (isMcpOAuthReturn(event.data, expected) && !callback.value) callback.value = event.data;
         };
         popup.location.href = address.href;
+        navigated = true;
       }
       const returned = callback.value;
       if (returned && !sent) {
@@ -95,9 +97,9 @@ export async function signInWebMcp(
         });
         callback.value = null;
       }
-      // A window that the user closed before the provider answered never answers: say so now, not
-      // after the host's attempt expires.
-      if (popup.closed && !callback.value && !sent) {
+      // Only poll popup.closed before navigating cross-origin: COOP same-origin severs WindowProxy
+      // and flips popup.closed to true while the provider sign-in window is still open.
+      if (!navigated && popup.closed && !callback.value && !sent) {
         closedSince ??= Date.now();
         if (Date.now() - closedSince >= CLOSED_WINDOW_GRACE_MS) throw windowClosed();
       } else closedSince = null;

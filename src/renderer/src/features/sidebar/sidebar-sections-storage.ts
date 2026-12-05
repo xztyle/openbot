@@ -5,21 +5,21 @@ const SIDEBAR_COLLAPSED_STORAGE_KEY = "openbot:sidebar-collapsed:v1";
 
 type SidebarCollapsedStorage = Pick<Storage, "getItem" | "setItem">;
 
-const collapsedSchema = z.record(
-  z.string().check(z.trim(), z.minLength(1)),
-  z.catch(z.array(z.catch(z.nullable(z.string().check(z.trim(), z.minLength(1))), null)), []),
-);
+const nonEmptyKeySchema = z.string().check(z.trim(), z.minLength(1));
+const rawCollapsedSchema = z.record(z.string(), z.catch(z.array(z.catch(z.nullable(nonEmptyKeySchema), null)), []));
 
 export function readSidebarCollapsed(storage: SidebarCollapsedStorage = window.localStorage): SidebarCollapsedByServer {
   try {
-    const parsed = collapsedSchema.safeParse(JSON.parse(storage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) ?? "{}"));
+    const parsed = rawCollapsedSchema.safeParse(JSON.parse(storage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) ?? "{}"));
     if (!parsed.success) return {};
-    return Object.fromEntries(
-      Object.entries(parsed.data).flatMap(([serverId, values]) => {
-        const sectionIds = [...new Set(values.flatMap((value) => (value ? [value] : [])))];
-        return sectionIds.length > 0 ? [[serverId, sectionIds]] : [];
-      }),
-    );
+    const result: SidebarCollapsedByServer = {};
+    for (const [key, values] of Object.entries(parsed.data)) {
+      const serverKey = nonEmptyKeySchema.safeParse(key);
+      if (!serverKey.success) continue;
+      const sectionIds = [...new Set(values.flatMap((item) => (item ? [item] : [])))];
+      if (sectionIds.length > 0) result[serverKey.data] = sectionIds;
+    }
+    return result;
   } catch {
     return {};
   }
@@ -30,7 +30,10 @@ export function writeSidebarCollapsed(
   storage: SidebarCollapsedStorage = window.localStorage,
 ): void {
   try {
-    storage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, JSON.stringify(collapsedByServer));
+    const cleaned = Object.fromEntries(
+      Object.entries(collapsedByServer).filter(([serverId]) => serverId.trim().length > 0),
+    );
+    storage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, JSON.stringify(cleaned));
   } catch {
     // A private display preference must not block shared sidebar navigation.
   }

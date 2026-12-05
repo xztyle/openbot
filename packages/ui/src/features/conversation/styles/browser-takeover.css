@@ -675,6 +675,7 @@
 
 .approval-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: var(--openbot-space-2);
@@ -716,6 +717,16 @@
   padding: var(--openbot-space-3);
   color: var(--openbot-text-secondary);
   font-family: var(--openbot-font-mono);
+  font-size: var(--openbot-text-sm);
+  line-height: var(--openbot-leading-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-command-block .approval-permissions-note {
+  margin: 0;
+  padding: var(--openbot-space-3);
+  color: var(--openbot-text-secondary);
   font-size: var(--openbot-text-sm);
   line-height: var(--openbot-leading-md);
   white-space: pre-wrap;

@@ -262,9 +262,10 @@ export function ProviderPicker(props: ProviderPickerProps) {
         "provider-picker-option-custom",
         {
           "provider-picker-option-selected": customSelectable() && Boolean(props.customSelected),
-          "provider-picker-option-unavailable": !customReady(),
+          "provider-picker-option-unavailable": !customReady() || Boolean(props.disabled),
         },
       ]}
+      data-disabled={props.disabled ? "" : undefined}
     >
       {/* Label targets radio when choosable, Add button otherwise. */}
       <label
@@ -495,13 +496,14 @@ export function ProviderPicker(props: ProviderPickerProps) {
                     "provider-picker-option",
                     {
                       "provider-picker-option-selected": checked(),
-                      "provider-picker-option-unavailable": !available() || off(),
-                      "provider-picker-option-runtime": Boolean(runtimeStatus()),
+                      "provider-picker-option-unavailable": !available() || off() || Boolean(props.disabled),
+                      "provider-picker-option-runtime": Boolean(runtimeStatus()) && !props.disabled,
                       "provider-picker-option-selectable-unavailable":
-                        !available() && !off() && Boolean(props.allowUnavailableSelection),
+                        !available() && !off() && Boolean(props.allowUnavailableSelection) && !props.disabled,
                       "provider-picker-option-with-callout": Boolean(option().callout),
                     },
                   ]}
+                  data-disabled={props.disabled ? "" : undefined}
                   title={!off() && option().message ? sourceText(option().message ?? "") : undefined}
                 >
                   <Show when={option().callout}>

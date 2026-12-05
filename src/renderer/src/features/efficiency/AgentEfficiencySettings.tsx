@@ -18,7 +18,7 @@ import {
 } from "@openbot/ui";
 import type { AgentProfile } from "@openbot/ui/data";
 import { useText } from "@openbot/ui/text";
-import { createEffect, createSignal, createStore, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, createStore, For, onCleanup, Show, untrack } from "solid-js";
 import type { EfficiencyCalls } from "./efficiency-port";
 import { ReviewCard } from "./ReviewCard";
 
@@ -256,11 +256,12 @@ export function AgentReviewSection(props: { agentId: string; calls: EfficiencyCa
             draft.loaded = true;
           });
         },
-        () => {
-          if (generation === current)
-            setState((draft) => {
-              draft.loaded = true;
-            });
+        (failure: unknown) => {
+          if (generation !== current) return;
+          setState((draft) => {
+            draft.error = errorMessage(failure, t("efficiency.view.loadFailed"));
+            draft.loaded = true;
+          });
         },
       );
     },
@@ -299,6 +300,7 @@ export function AgentReviewSection(props: { agentId: string; calls: EfficiencyCa
         grade: t(GRADE_TEXT[review.grade]),
         date: format.date(Date.parse(review.createdAt), { dateStyle: "medium" }),
       });
+    if (state.error) return "";
     return state.loaded ? (state.note ?? t("efficiency.review.none")) : "";
   };
 
@@ -317,21 +319,25 @@ export function AgentReviewSection(props: { agentId: string; calls: EfficiencyCa
             {state.running ? t("efficiency.review.running") : t("efficiency.review.run")}
           </Button>
         </SettingsRow>
-        <Show when={state.review}>
-          {(review) => (
-            <div class="agent-settings-review">
-              <ReviewCard
-                review={review()}
-                calls={props.calls}
-                onDecided={(next) =>
-                  setState((draft) => {
-                    draft.review = next;
-                  })
-                }
-              />
-            </div>
+        <For each={state.review ? [state.review.id] : []}>
+          {() => (
+            <Show when={state.review}>
+              {(review) => (
+                <div class="agent-settings-review">
+                  <ReviewCard
+                    review={review()}
+                    calls={props.calls}
+                    onDecided={(next) =>
+                      setState((draft) => {
+                        draft.review = next;
+                      })
+                    }
+                  />
+                </div>
+              )}
+            </Show>
           )}
-        </Show>
+        </For>
       </SettingsGroup>
     </SettingsSection>
   );

@@ -61,7 +61,7 @@ import {
 } from "@openbot/ui";
 import type { UserErrorDetails } from "@openbot/user-errors";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createStore, For, Match, Show, Switch, untrack } from "solid-js";
+import { createMemo, createSignal, createStore, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { useText } from "../../text";
 
 export interface VaultPanelProps {
@@ -73,6 +73,8 @@ export interface VaultPanelProps {
   onReveal: (request: VaultSecretRequest) => Promise<string>;
   /** Puts the saved value on the clipboard. The value does not come to this window. */
   onCopy: (request: VaultSecretRequest) => Promise<void>;
+  /** Optional host-backed clipboard clear callback invoked after copying a secret. */
+  onClearClipboard?: (() => Promise<void> | void) | undefined;
   /** Puts a username or an address on the clipboard. */
   onCopyText: (value: string) => Promise<void>;
   /** Opens the file dialog. Null when the user closes it. */
@@ -91,6 +93,20 @@ const FILTERS = [
   { value: "card", label: "vault.filter.card", empty: "vault.emptyCard" },
   { value: "contact", label: "vault.filter.contact", empty: "vault.emptyContact" },
 ] as const satisfies readonly { value: Filter; label: AppTextKey; empty: AppTextKey }[];
+
+const VAULT_CLIPBOARD_CLEAR_MS = 30_000;
+const VAULT_SECRET_REVEAL_MS = 10_000;
+let vaultClipboardClearTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleVaultClipboardClear(customClear?: () => Promise<void> | void): void {
+  if (vaultClipboardClearTimer) clearTimeout(vaultClipboardClearTimer);
+  vaultClipboardClearTimer = setTimeout(() => {
+    vaultClipboardClearTimer = undefined;
+    void Promise.resolve(
+      customClear ? customClear() : typeof navigator !== "undefined" ? navigator.clipboard?.writeText?.("") : undefined,
+    ).catch(() => undefined);
+  }, VAULT_CLIPBOARD_CLEAR_MS);
+}
 
 const isFilter = (value: string): value is Filter => FILTERS.some((item) => item.value === value);
 
@@ -554,7 +570,10 @@ export function VaultPanel(props: VaultPanelProps) {
                                     })
                                   }
                                   onCopySecret={(field) =>
-                                    void run(() => props.onCopy({ id: item.id, field }), "vault.copyFailed")
+                                    void run(async () => {
+                                      await props.onCopy({ id: item.id, field });
+                                      scheduleVaultClipboardClear(props.onClearClipboard);
+                                    }, "vault.copyFailed")
                                   }
                                   onCopyText={(value) => void run(() => props.onCopyText(value), "vault.copyFailed")}
                                 />
@@ -887,12 +906,32 @@ function SecretInput(props: {
   const { t } = useText();
   const [shown, setShown] = createSignal(false);
   const [revealing, setRevealing] = createSignal(false);
+  const [revealed, setRevealed] = createSignal<string | null>(null);
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function hide(): void {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = undefined;
+    setShown(false);
+    setRevealed(null);
+  }
+
+  onCleanup(hide);
+
+  function scheduleAutoHide(): void {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(hide, VAULT_SECRET_REVEAL_MS);
+  }
+
   async function toggle(): Promise<void> {
-    if (shown()) return void setShown(false);
+    if (shown()) {
+      hide();
+      return;
+    }
     if (props.saved && props.value === "") {
       setRevealing(true);
       try {
-        props.onChange(await props.onReveal());
+        setRevealed(await props.onReveal());
       } catch (error) {
         props.onRevealFailed(error);
         return;
@@ -901,6 +940,7 @@ function SecretInput(props: {
       }
     }
     setShown(true);
+    scheduleAutoHide();
   }
   return (
     <div class="vault-secret">
@@ -911,8 +951,11 @@ function SecretInput(props: {
         inputmode={props.inputMode}
         maxlength={props.maxlength}
         placeholder={props.saved ? t("vault.placeholder.saved") : props.placeholder}
-        value={props.value}
-        onValueChange={props.onChange}
+        value={props.value !== "" ? props.value : (revealed() ?? "")}
+        onValueChange={(next) => {
+          setRevealed(null);
+          props.onChange(next);
+        }}
       />
       <IconButton
         label={t(shown() ? SECRET_TEXT[props.field].hide : SECRET_TEXT[props.field].show)}

@@ -7,7 +7,7 @@
 
 import type { ChannelMessage, ChannelSummary } from "@openbot/contracts/ipc";
 import { currentText } from "@openbot/ui/text";
-import { createMemo, createStore } from "solid-js";
+import { createEffect, createMemo, createStore, untrack } from "solid-js";
 import { firstUnreadChannelMessageId } from "../channels/channel-conversation-rows";
 import type { ChannelsController } from "../channels/channels-controller";
 import { visibleEntry } from "./workspace-model";
@@ -43,6 +43,12 @@ export interface WorkspaceUnreadsDeps {
   /** The order of the sidebar, by conversation id. */
   order: () => readonly string[];
   connectionReady: () => boolean;
+  /** Per reader and server: a change resets loaded groups and snapshot. */
+  storageKey?: (() => string) | undefined;
+  /** Active space: a change resets loaded groups and reloads if Unreads is open. */
+  currentSpace?: (() => string | null) | undefined;
+  /** True while the Unreads view is open. */
+  active?: (() => boolean) | undefined;
 }
 
 /** The most unread messages one group shows; the conversation holds the rest. */
@@ -74,6 +80,17 @@ export function createWorkspaceUnreads(deps: WorkspaceUnreadsDeps) {
   );
 
   let run = 0;
+  function reset(): void {
+    run += 1;
+    setState((draft) => {
+      draft.groups = [];
+      draft.loading = false;
+      draft.loaded = false;
+      draft.failed = false;
+      draft.snapshot = {};
+    });
+  }
+
   async function load(): Promise<void> {
     if (!deps.connectionReady()) return;
     const current = ++run;
@@ -85,7 +102,12 @@ export function createWorkspaceUnreads(deps: WorkspaceUnreadsDeps) {
     const results = await Promise.allSettled(
       channels.map(async (channel): Promise<UnreadGroupState> => {
         const page = await deps.channels.port().agent.readChannel({ channelId: channel.id });
-        const firstUnreadId = firstUnreadChannelMessageId(page.messages, channel.unreadCount, deps.isReader);
+        const firstUnreadId = firstUnreadChannelMessageId(
+          page.messages,
+          channel.unreadCount,
+          deps.isReader,
+          page.throughSequence,
+        );
         const start = firstUnreadId ? page.messages.findIndex((message) => message.id === firstUnreadId) : -1;
         const unread = (start >= 0 ? page.messages.slice(start) : page.messages.slice(-channel.unreadCount)).filter(
           visibleEntry,
@@ -185,6 +207,25 @@ export function createWorkspaceUnreads(deps: WorkspaceUnreadsDeps) {
       draft.snapshot = {};
     });
   }
+
+  createEffect(
+    () => ({
+      scope: deps.storageKey?.() ?? "",
+      space: deps.currentSpace?.() ?? null,
+      ready: deps.connectionReady(),
+      listed: deps.channels.state.listed,
+      active: deps.active?.() ?? false,
+    }),
+    (current, previous) => {
+      const scopeChanged =
+        previous !== undefined && (current.scope !== previous.scope || current.space !== previous.space);
+      if (scopeChanged) reset();
+      if (!current.active || !current.ready) return;
+      const becameReady = previous !== undefined && !previous.ready;
+      const becameListed = previous !== undefined && !previous.listed && current.listed;
+      if (scopeChanged || becameReady || becameListed) void untrack(load);
+    },
+  );
 
   return {
     state,

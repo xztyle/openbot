@@ -177,11 +177,28 @@ export function ServerCloudBackupsPanel(props: {
 
   createEffect(
     () => props.serverId,
-    () => {
+    (serverId) => {
       generation += 1;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
       setOverview(null);
+      setLoadError(null);
+      setBusy(null);
+      setPlan(null);
       setPlanDirty(false);
+      setConnectOpenState(connectDraft(serverId).open);
+      setPassword(null);
+      setPasswordKept(false);
+      setDisconnecting(false);
       setSnapshots(null);
+      setSnapshotsError(null);
+      setRestoring(null);
+      setFolderOpen(false);
+      setApplying(null);
+      setApplyUnderstood(false);
+      setApplyError(null);
       void untrack(read);
     },
   );
@@ -192,19 +209,22 @@ export function ServerCloudBackupsPanel(props: {
 
   async function act(name: string, run: () => Promise<HostCloudBackupsOverview>, done?: string): Promise<void> {
     if (busy()) return;
+    const current = generation;
     setBusy(name);
     try {
       const next = await run();
+      if (current !== generation) return;
       accept(next);
       if (done) actionToast.success(done);
       // A job just started: read again soon.
       schedule(true);
     } catch (error) {
+      if (current !== generation) return;
       actionToast.error(t("backups.cloud.startFailed"), {
         description: errorMessage(error, t("backups.cloud.problem.other")),
       });
     } finally {
-      setBusy(null);
+      if (current === generation) setBusy(null);
     }
   }
 
@@ -252,23 +272,30 @@ export function ServerCloudBackupsPanel(props: {
     ) : undefined;
 
   async function loadSnapshots(): Promise<void> {
+    const current = generation;
+    const serverId = props.serverId;
     setSnapshotsError(null);
     setBusy("snapshots");
     try {
-      const result = await props.calls.snapshots(props.serverId);
+      const result = await props.calls.snapshots(serverId);
+      if (current !== generation) return;
       setSnapshots(result.snapshots);
       if (!result.ok) setSnapshotsError(t(PROBLEM_TEXT[result.problem]));
     } catch (error) {
+      if (current !== generation) return;
       setSnapshotsError(errorMessage(error, t("backups.cloud.copiesFailed")));
     } finally {
-      setBusy(null);
+      if (current === generation) setBusy(null);
     }
   }
 
   async function restore(pick: { groups?: CloudGroup[]; paths?: string[] }): Promise<void> {
     const snapshot = restoring();
     if (!snapshot) return;
-    accept(await props.calls.restore(snapshot.id, pick, props.serverId));
+    const current = generation;
+    const next = await props.calls.restore(snapshot.id, pick, props.serverId);
+    if (current !== generation) return;
+    accept(next);
     setRestoring(null);
     actionToast.success(t("backups.cloud.restoreStarted"));
     schedule(true);
@@ -277,13 +304,16 @@ export function ServerCloudBackupsPanel(props: {
   async function apply(): Promise<void> {
     const target = applying();
     if (!target || !applyUnderstood()) return;
+    const current = generation;
     setApplyError(null);
     try {
       await props.calls.apply(target.id, props.serverId);
+      if (current !== generation) return;
       setApplying(null);
       actionToast.success(t("backups.cloud.applyStarted"));
       props.onPrepared?.();
     } catch (error) {
+      if (current !== generation) return;
       setApplyError(errorMessage(error, t("backups.cloud.problem.other")));
     }
   }
@@ -691,17 +721,19 @@ export function ServerCloudBackupsPanel(props: {
                             setPlan(copyPlan(current.plan));
                             setPlanDirty(false);
                           }}
-                          onSave={() =>
+                          onSave={() => {
+                            const current = generation;
+                            const serverId = props.serverId;
                             void act(
                               "plan",
                               async () => {
-                                const next = await props.calls.savePlan(draft(), props.serverId);
-                                setPlanDirty(false);
+                                const next = await props.calls.savePlan(draft(), serverId);
+                                if (current === generation) setPlanDirty(false);
                                 return next;
                               },
                               t("backups.cloud.plan.saved"),
-                            )
-                          }
+                            );
+                          }}
                         />
                       </Show>
                     </SettingsGroup>
@@ -988,6 +1020,16 @@ function ProtonConnectDialog(props: {
   const ids = createUniqueId();
   const [form, setForm] = createStore<ConnectDraft>({ ...untrack(() => connectDraft(props.serverId)) });
   const [pending, setPending] = createSignal(false);
+  let submitGeneration = 0;
+
+  createEffect(
+    () => props.serverId,
+    (serverId) => {
+      submitGeneration += 1;
+      setPending(false);
+      setForm(() => ({ ...connectDraft(serverId) }));
+    },
+  );
   /** One field changed: the store redraws it, and the draft keeps it. */
   function set<K extends keyof ConnectDraft>(key: K, value: ConnectDraft[K]): void {
     setForm((state) => {
@@ -1032,6 +1074,8 @@ function ProtonConnectDialog(props: {
 
   async function submit(): Promise<void> {
     if (pending() || !email().trim() || !password()) return;
+    const current = submitGeneration;
+    const targetServerId = props.serverId;
     setPending(true);
     setProblem(null);
     try {
@@ -1044,6 +1088,10 @@ function ProtonConnectDialog(props: {
         ...(repository().trim() ? { repositoryPassword: repository().trim() } : {}),
         ...(form.folder.trim() ? { folder: form.folder.trim() } : {}),
       });
+      if (current !== submitGeneration || props.serverId !== targetServerId) {
+        if (result.ok) connectDrafts.delete(targetServerId);
+        return;
+      }
       if (result.ok) {
         clear();
         props.onConnected(result);
@@ -1053,9 +1101,10 @@ function ProtonConnectDialog(props: {
       if (result.problem === "repository-password") setAskRepository(true);
       setProblem(t(PROBLEM_TEXT[result.problem]));
     } catch (error) {
+      if (current !== submitGeneration || props.serverId !== targetServerId) return;
       setProblem(errorMessage(error, t("backups.cloud.problem.other")));
     } finally {
-      setPending(false);
+      if (current === submitGeneration) setPending(false);
     }
   }
 

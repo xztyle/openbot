@@ -1,3 +1,4 @@
+import { isDynamicRecord, isNumber } from "@openbot/contracts/runtime-values";
 import type { TextValue } from "@openbot/ui/text";
 import { createEffect, createMemo, onCleanup } from "solid-js";
 
@@ -9,23 +10,43 @@ export interface WebTitleBadge {
   unread: boolean;
 }
 
-/** The icon of the site. The badge draws on it, so the tab keeps the OpenBot mark. */
-const BASE_ICON = "/favicon-32x32.png";
+/** The icon of the web app. The badge draws on it, so the tab keeps the app mark. */
+const BASE_ICON = "/app-favicon-32x32.png";
 const ICON_SIZE = 64;
 /** The count shows up to this number; above it the badge reads "9+". */
 const MAX_SHOWN = 9;
+/** Shared localStorage key holding each live tab's app-badge count so tabs do not wipe each other. */
+const APP_BADGE_STORAGE_KEY = "openbot.web.app-badge-tabs";
+const APP_BADGE_TTL_MS = 60_000;
+const ICON_CACHE_LIMIT = 48;
+
+const COUNT_LABELS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const;
+type BadgeVisualState = "none" | "dot" | (typeof COUNT_LABELS)[number] | "9+";
+
+function badgeVisualState(badge: WebTitleBadge): BadgeVisualState {
+  if (badge.count > MAX_SHOWN) return "9+";
+  if (badge.count > 0) return COUNT_LABELS[Math.floor(badge.count) - 1] ?? "9+";
+  return badge.unread ? "dot" : "none";
+}
 
 let baseImage: Promise<HTMLImageElement | null> | null = null;
+let sharedCanvas: HTMLCanvasElement | null = null;
+const renderedIcons = new Map<string, string>();
 
 function loadBaseImage(): Promise<HTMLImageElement | null> {
-  baseImage ??= new Promise((resolve) => {
+  if (baseImage) return baseImage;
+  const loading = new Promise<HTMLImageElement | null>((resolve) => {
     const image = new Image();
     image.addEventListener("load", () => resolve(image));
-    // Without the icon (a preview has none), the badge shows alone.
-    image.addEventListener("error", () => resolve(null));
+    // Reset on error so a transient load failure does not stick forever.
+    image.addEventListener("error", () => {
+      if (baseImage === loading) baseImage = null;
+      resolve(null);
+    });
     image.src = BASE_ICON;
   });
-  return baseImage;
+  baseImage = loading;
+  return loading;
 }
 
 /**
@@ -34,14 +55,14 @@ function loadBaseImage(): Promise<HTMLImageElement | null> {
  * message while the tab is in the background.
  */
 let cachedColors: { key: string; colors: { fill: string; text: string; ring: string } } | undefined;
-function badgeColors(): { fill: string; text: string; ring: string } {
+function badgeTheme(): { key: string; colors: { fill: string; text: string; ring: string } } {
   const root = document.documentElement;
   const dark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
   const key = `${root.className}|${root.getAttribute("style") ?? ""}|${JSON.stringify(root.dataset)}|${dark}`;
-  if (cachedColors?.key === key) return cachedColors.colors;
+  if (cachedColors?.key === key) return cachedColors;
   const colors = readBadgeColors();
   cachedColors = { key, colors };
-  return colors;
+  return cachedColors;
 }
 function readBadgeColors(): { fill: string; text: string; ring: string } {
   const style = getComputedStyle(document.documentElement);
@@ -54,16 +75,20 @@ function readBadgeColors(): { fill: string; text: string; ring: string } {
 }
 
 /** The site icon with a count or a dot at its top right corner, as a data address. Null without a canvas. */
-async function drawIcon(badge: WebTitleBadge): Promise<string | null> {
-  const canvas = document.createElement("canvas");
-  canvas.width = ICON_SIZE;
-  canvas.height = ICON_SIZE;
-  const context = canvas.getContext("2d");
-  if (!context) return null;
+async function drawIcon(visual: Exclude<BadgeVisualState, "none">): Promise<string | null> {
   const image = await loadBaseImage();
+  const { key: themeKey, colors } = badgeTheme();
+  const cacheKey = `${themeKey}|${visual}|${image ? 1 : 0}`;
+  const cached = renderedIcons.get(cacheKey);
+  if (cached) return cached;
+  sharedCanvas ??= document.createElement("canvas");
+  sharedCanvas.width = ICON_SIZE;
+  sharedCanvas.height = ICON_SIZE;
+  const context = sharedCanvas.getContext("2d");
+  if (!context) return null;
+  context.clearRect(0, 0, ICON_SIZE, ICON_SIZE);
   if (image) context.drawImage(image, 0, 0, ICON_SIZE, ICON_SIZE);
-  const colors = badgeColors();
-  const counted = badge.count > 0;
+  const counted = visual !== "dot";
   const radius = counted ? ICON_SIZE * 0.3 : ICON_SIZE * 0.18;
   const x = ICON_SIZE - radius;
   const y = radius;
@@ -79,12 +104,17 @@ async function drawIcon(badge: WebTitleBadge): Promise<string | null> {
     context.fillStyle = colors.text;
     context.textAlign = "center";
     context.textBaseline = "middle";
-    const label = badge.count > MAX_SHOWN ? `${MAX_SHOWN}+` : String(badge.count);
-    context.font = `bold ${Math.round(radius * (label.length > 1 ? 1.15 : 1.5))}px system-ui, sans-serif`;
-    context.fillText(label, x, y + radius * 0.08);
+    context.font = `bold ${Math.round(radius * (visual.length > 1 ? 1.15 : 1.5))}px system-ui, sans-serif`;
+    context.fillText(visual, x, y + radius * 0.08);
   }
   try {
-    return canvas.toDataURL("image/png");
+    const url = sharedCanvas.toDataURL("image/png");
+    if (renderedIcons.size >= ICON_CACHE_LIMIT) {
+      const oldest = renderedIcons.keys().next().value;
+      if (oldest !== undefined) renderedIcons.delete(oldest);
+    }
+    renderedIcons.set(cacheKey, url);
+    return url;
   } catch {
     return null;
   }
@@ -105,6 +135,56 @@ function setAppIconBadge(count: number): void {
   }
 }
 
+interface StoredTabBadge {
+  count: number;
+  until: number;
+}
+
+function readLiveTabBadges(now: number): Record<string, StoredTabBadge> | null {
+  try {
+    const raw = window.localStorage.getItem(APP_BADGE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!isDynamicRecord(parsed)) return {};
+    const live: Record<string, StoredTabBadge> = {};
+    for (const [id, entry] of Object.entries(parsed)) {
+      if (!isDynamicRecord(entry) || !isNumber(entry.count) || !isNumber(entry.until)) continue;
+      if (entry.until > now) live[id] = { count: Math.max(0, Math.floor(entry.count)), until: entry.until };
+    }
+    return live;
+  } catch {
+    return null;
+  }
+}
+
+function writeAndApplyAppBadge(tabId: string, count: number | null): void {
+  const now = Date.now();
+  const live = readLiveTabBadges(now);
+  if (!live) {
+    setAppIconBadge(count ?? 0);
+    return;
+  }
+  if (count === null) delete live[tabId];
+  else live[tabId] = { count: Math.max(0, Math.floor(count)), until: now + APP_BADGE_TTL_MS };
+  try {
+    if (Object.keys(live).length === 0) window.localStorage.removeItem(APP_BADGE_STORAGE_KEY);
+    else window.localStorage.setItem(APP_BADGE_STORAGE_KEY, JSON.stringify(live));
+  } catch {
+    setAppIconBadge(count ?? 0);
+    return;
+  }
+  let aggregated = 0;
+  for (const entry of Object.values(live)) if (entry.count > aggregated) aggregated = entry.count;
+  setAppIconBadge(aggregated);
+}
+
+interface SavedIconLink {
+  link: HTMLLinkElement;
+  added: boolean;
+  href: string;
+  type: string | null;
+}
+
 /**
  * The browser tab tells what waits for the user, as Slack's does: the title starts with the count of
  * mentions, DM messages and waiting agents, and the icon gets a badge with that count. Unread messages
@@ -121,30 +201,51 @@ export function createWebTitleBadge(options: {
   place?: (() => { place: string; workspace: string } | null) | undefined;
 }): void {
   const baseTitle = document.title;
-  /** The icon link that this module added, or the page's own that it changed, with its address before. */
-  let icon: { link: HTMLLinkElement; added: boolean; href: string } | null = null;
+  const tabId = crypto.randomUUID();
+  let lastCount = 0;
+  /** Every icon link in `<head>` that this module updated (or the one it added), with its original attributes. */
+  let icons: SavedIconLink[] | null = null;
   /** The drawing that the newest badge asked for; an older one that ends later is dropped. */
   let drawing = 0;
 
-  function iconLink(): { link: HTMLLinkElement; added: boolean; href: string } {
-    if (icon) return icon;
-    const existing = document.head.querySelector<HTMLLinkElement>('link[rel~="icon"]');
-    if (existing) icon = { link: existing, added: false, href: existing.href };
-    else {
+  function iconLinks(): SavedIconLink[] {
+    if (icons) return icons;
+    const existing = Array.from(document.head.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'));
+    if (existing.length > 0) {
+      icons = existing.map((link) => ({
+        link,
+        added: false,
+        href: link.getAttribute("href") ?? link.href,
+        type: link.getAttribute("type"),
+      }));
+    } else {
       const link = document.createElement("link");
       link.rel = "icon";
       link.type = "image/png";
       document.head.append(link);
-      icon = { link, added: true, href: BASE_ICON };
+      icons = [{ link, added: true, href: BASE_ICON, type: "image/png" }];
     }
-    return icon;
+    return icons;
+  }
+
+  function applyIcon(href: string): void {
+    for (const entry of iconLinks()) {
+      entry.link.type = "image/png";
+      entry.link.href = href;
+    }
   }
 
   function restoreIcon(): void {
-    if (!icon) return;
-    if (icon.added) icon.link.remove();
-    else icon.link.href = icon.href;
-    icon = null;
+    if (!icons) return;
+    for (const entry of icons) {
+      if (entry.added) entry.link.remove();
+      else {
+        entry.link.href = entry.href;
+        if (entry.type === null) entry.link.removeAttribute("type");
+        else entry.link.type = entry.type;
+      }
+    }
+    icons = null;
   }
 
   // Memos in front of the effects: an effect runs again each time its source runs, also with the same
@@ -158,30 +259,40 @@ export function createWebTitleBadge(options: {
   createEffect(title, (title) => {
     document.title = title;
   });
-  // A change of place keeps the icon; only a change of the badge draws it again. A drawing reads the
-  // page's computed style, so an unchanged badge draws nothing.
-  const badgeKey = createMemo(() => {
-    const { count, unread } = options.badge();
-    return `${count}:${unread ? 1 : 0}`;
+  const badgeCount = createMemo(() => Math.max(0, Math.floor(options.badge().count)));
+  createEffect(badgeCount, (count) => {
+    lastCount = count;
+    writeAndApplyAppBadge(tabId, count);
   });
-  createEffect(badgeKey, (key) => {
-    const [count, unread] = key.split(":");
-    const badge = { count: Number(count), unread: unread === "1" };
-    setAppIconBadge(badge.count);
+  // Normalize to the rendered visual state so counts above 9 ("9+") or unread toggles while counted do not redraw.
+  const visualState = createMemo(() => badgeVisualState(options.badge()));
+  createEffect(visualState, (visual) => {
     const current = ++drawing;
-    if (badge.count === 0 && !badge.unread) {
+    if (visual === "none") {
       restoreIcon();
       return;
     }
-    void drawIcon(badge).then((href) => {
+    void drawIcon(visual).then((href) => {
       if (current !== drawing || !href) return;
-      iconLink().link.href = href;
+      applyIcon(href);
     });
   });
+
+  const onPageHide = () => writeAndApplyAppBadge(tabId, null);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== APP_BADGE_STORAGE_KEY) return;
+    writeAndApplyAppBadge(tabId, lastCount);
+  };
+  const renewal = setInterval(() => writeAndApplyAppBadge(tabId, lastCount), APP_BADGE_TTL_MS / 2);
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("storage", onStorage);
   onCleanup(() => {
+    clearInterval(renewal);
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("storage", onStorage);
     drawing++;
     document.title = baseTitle;
     restoreIcon();
-    setAppIconBadge(0);
+    writeAndApplyAppBadge(tabId, null);
   });
 }

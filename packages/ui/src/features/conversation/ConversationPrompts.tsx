@@ -384,15 +384,15 @@ export function ApprovalCard(props: {
                       </Show>
                       <Show when={props.approval.command}>
                         {(command) => (
-                          <code>
-                            {props.approval.kind === "permissions"
-                              ? // A trust card's lines are source text from the host, such as a money card's effect.
-                                command()
-                                  .split("\n")
-                                  .map((line) => sourceText(line))
-                                  .join("\n")
-                              : command()}
-                          </code>
+                          <Show when={props.approval.kind === "permissions"} fallback={<code>{command()}</code>}>
+                            {/* A non-trust permissions card's lines are translated host prose, not code. */}
+                            <p class="approval-permissions-note">
+                              {command()
+                                .split("\n")
+                                .map((line) => sourceText(line))
+                                .join("\n")}
+                            </p>
+                          </Show>
                         )}
                       </Show>
                     </div>

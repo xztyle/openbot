@@ -20,13 +20,16 @@ function currentAddress(): string {
 
 /** Whether a place that an address names is shown: the parts it leaves out may be anything. */
 export function reachesWebLocation(shown: WebLocation, wanted: WebLocation): boolean {
-  return sameWebPlace(shown, {
-    hostId: wanted.hostId ?? shown.hostId,
-    space: wanted.space ?? shown.space,
-    target: wanted.target ?? shown.target,
-    messageId: null,
-    page: wanted.page,
-  });
+  return (
+    shown.messageId === wanted.messageId &&
+    sameWebPlace(shown, {
+      hostId: wanted.hostId ?? shown.hostId,
+      space: wanted.space ?? shown.space,
+      target: wanted.space === null ? (wanted.target ?? shown.target) : wanted.target,
+      messageId: null,
+      page: wanted.page,
+    })
+  );
 }
 
 /**
@@ -63,6 +66,8 @@ export function createWebLocationHistory(options: {
 }) {
   /** The place of the address that waits until the client can show it. */
   let pending: WebLocation | null = options.initial;
+  /** Whether `pending` started from a user-initiated `go()` rather than an address/popstate restore. */
+  let pendingUser = false;
   /** The switch to the server of a pending place: the server it left, so a failed switch ends the wait. */
   let switching: { to: string; from: string | null } | null = null;
   /** The next place that matches gets a new entry. */
@@ -110,13 +115,14 @@ export function createWebLocationHistory(options: {
   function openPending(now: WebLocation, user = false): void {
     const target = pending;
     if (!target) return;
-    pushMatch = null;
     if (target.hostId && target.hostId !== now.hostId) {
       // The switch is still on its way while the client shows the server it left.
       if (switching?.to === target.hostId && now.hostId === switching.from) return;
+      pushMatch = null;
       if (switching?.to === target.hostId) {
         // The client shows another server than the one of the address.
         pending = null;
+        pendingUser = false;
         switching = null;
         options.unavailable(target);
         write(now, false);
@@ -126,13 +132,24 @@ export function createWebLocationHistory(options: {
       if (user) arm((location) => location.hostId === target.hostId, true);
       if (options.open(target)) return;
       pending = null;
+      pendingUser = false;
       switching = null;
       write(now, false);
       return;
     }
+    const switchedHost = switching !== null && now.hostId === switching.to;
+    pushMatch = null;
     pending = null;
+    pendingUser = false;
     switching = null;
-    if (user) arm((location) => !sameWebPlace(location, now), false);
+    if (user)
+      arm(
+        (location) =>
+          (switchedHost && location.hostId === target.hostId) ||
+          !sameWebPlace(location, now) ||
+          location.messageId !== now.messageId,
+        false,
+      );
     else {
       quiet = true;
       setTimeout(() => {
@@ -145,7 +162,10 @@ export function createWebLocationHistory(options: {
     setTimeout(() => {
       if (pending) return;
       const opened = untrack(options.current);
-      if (opened && options.href(opened) !== currentAddress()) write(opened, false);
+      if (opened && options.href(opened) !== currentAddress()) {
+        const push = user && switchedHost && opened.hostId === target.hostId && untrack(options.ownEntries);
+        write(opened, push);
+      }
     }, 0);
   }
 
@@ -153,7 +173,7 @@ export function createWebLocationHistory(options: {
     const location = options.current();
     if (!location) return;
     if (pending) {
-      openPending(location);
+      openPending(location, pendingUser);
       // The address keeps the place it names; the place that opens writes it.
       return;
     }
@@ -177,8 +197,11 @@ export function createWebLocationHistory(options: {
       if (options.href(location) !== currentAddress()) write(location, false);
       return;
     }
-    // A page that opens or closes is a step of its own, as a place is.
-    const pageMove = previous !== null && previous.page?.kind !== location.page?.kind;
+    // A page (or settings section) that opens or closes is a step of its own, as a place is.
+    const pageMove =
+      previous !== null &&
+      (previous.page?.kind !== location.page?.kind ||
+        (previous.page?.section ?? null) !== (location.page?.section ?? null));
     write(location, !quiet && (userMove || pageMove) && untrack(options.ownEntries));
   }
 
@@ -193,6 +216,7 @@ export function createWebLocationHistory(options: {
   const onPopState = () => {
     pushMatch = null;
     switching = null;
+    pendingUser = false;
     // On a phone the step was between the panes; the entry can hold the address of an older place.
     if (!untrack(options.ownEntries)) {
       const now = untrack(options.current);
@@ -220,6 +244,7 @@ export function createWebLocationHistory(options: {
     // A place of the address that opens calls the same actions as the user.
     if (quiet) return;
     pending = null;
+    pendingUser = false;
     switching = null;
     const now = untrack(options.current);
     if (now && match(now)) {
@@ -242,6 +267,7 @@ export function createWebLocationHistory(options: {
       const now = untrack(options.current);
       if (!now) return;
       pending = location;
+      pendingUser = true;
       switching = null;
       openPending(now, true);
     },

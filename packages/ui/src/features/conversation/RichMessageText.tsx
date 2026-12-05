@@ -60,9 +60,13 @@ type UnavailableTagKind = Exclude<ChatTagKind, "quote" | "member" | "channel">;
 export function RichMessageText(props: RichMessageTextProps) {
   const { t } = useText();
   const mentions = useMessageMentions();
-  const citationsByNumber = createMemo(
-    () => new Map((props.citations ?? []).map((citation) => [citation.number, citation])),
+  const citations = createMemo(() =>
+    (props.citations ?? []).flatMap((citation) => {
+      const url = safeBrowserUrl(citation.url);
+      return url ? [{ ...citation, url }] : [];
+    }),
   );
+  const citationsByNumber = createMemo(() => new Map(citations().map((citation) => [citation.number, citation])));
   const attachmentsById = createMemo(
     () => new Map((props.attachments ?? []).map((attachment) => [attachment.id, attachment])),
   );
@@ -87,7 +91,6 @@ export function RichMessageText(props: RichMessageTextProps) {
       ),
     { equals: sameStreamingTailOffsets },
   );
-  const citations = createMemo(() => (props.citations ?? []).filter((citation) => safeBrowserUrl(citation.url)));
   const tooltipId = `rich-message-tooltip-${createUniqueId()}`;
   const [tooltip, setTooltip] = createSignal<{
     anchor: HTMLElement;

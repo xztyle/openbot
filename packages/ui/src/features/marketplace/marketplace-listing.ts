@@ -28,6 +28,12 @@ export interface CatalogItem {
   creatorName: string;
   creatorAvatarUrl?: string | null;
   category?: SkillCategory;
+  installs?: number;
+  version?: string | number | null;
+  iconUrl?: string | null;
+  avatarSeed?: string | null;
+  avatarHue?: number | null;
+  avatarUrl?: string | null;
 }
 
 type CatalogPage<T> = { items: T[]; nextCursor: string | null };
@@ -82,7 +88,13 @@ function same(a: CatalogItem, b: CatalogItem) {
     a.description === b.description &&
     a.creatorName === b.creatorName &&
     a.creatorAvatarUrl === b.creatorAvatarUrl &&
-    a.category === b.category
+    a.category === b.category &&
+    a.installs === b.installs &&
+    a.version === b.version &&
+    a.iconUrl === b.iconUrl &&
+    a.avatarSeed === b.avatarSeed &&
+    a.avatarHue === b.avatarHue &&
+    a.avatarUrl === b.avatarUrl
   );
 }
 
@@ -190,7 +202,7 @@ export function createMarketplaceListing<T extends CatalogItem>(options: {
 
   /* A category change loads at once; typing waits for a pause before it reaches the network. */
   createEffect(
-    () => [options.category(), options.query()] as const,
+    () => [options.category(), options.query().trim()] as const,
     ([category, query], previous) => {
       clearTimeout(timer);
       if (previous && previous[0] === category) {

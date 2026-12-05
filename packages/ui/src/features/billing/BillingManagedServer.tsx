@@ -1,6 +1,11 @@
-import { BILLING_PLANS, type BillingServerPlan } from "@openbot/contracts/billing";
-import type { HostedServerSummary } from "@openbot/contracts/hosted-servers";
+import { BILLING_PLANS, type BillingServerPlan, type BillingSubscriptionStatus } from "@openbot/contracts/billing";
+import type { HostedServerState, HostedServerSummary } from "@openbot/contracts/hosted-servers";
+import type { AppTextKey } from "@openbot/i18n";
+import type { badgeVariants } from "@openbot/ui";
 import { createEffect, createStore } from "solid-js";
+
+type BadgeVariant = NonNullable<Parameters<typeof badgeVariants>[0]>["variant"];
+
 import { useText } from "../../text";
 import type { SettingsHostedServersStore } from "../settings/stores/hosted-servers-store";
 import { BillingServerLifecycle, type BillingServerLifecycleAction } from "./BillingServerLifecycle";
@@ -88,6 +93,27 @@ export function BillingManagedServer(props: {
     error: "settings.hostedServers.state.error",
     deleted: "settings.hostedServers.state.deleted",
   } as const;
+  const stateVariants: Record<HostedServerState, BadgeVariant> = {
+    awaiting_payment: "warning-light",
+    creating: "primary-light",
+    starting: "primary-light",
+    running: "success-light",
+    stopping: "secondary",
+    stopped: "secondary",
+    waking: "primary-light",
+    error: "destructive-light",
+    deleted: "secondary",
+  };
+  const planStatusBadges: Partial<Record<BillingSubscriptionStatus, { text: AppTextKey; variant: BadgeVariant }>> = {
+    trialing: { text: "billing.status.trialing", variant: "info-light" },
+    past_due: { text: "billing.status.paymentFailed", variant: "destructive-light" },
+    unpaid: { text: "billing.status.paymentFailed", variant: "destructive-light" },
+    paused: { text: "billing.status.paused", variant: "warning-light" },
+  };
+  const planBadge = () => {
+    const entry = planStatusBadges[props.plan.status];
+    return entry ? { label: t(entry.text), variant: entry.variant } : undefined;
+  };
   const price = () => {
     if (props.plan.amount === null)
       return t(props.plan.interval === "month" ? "billing.interval.month" : "billing.interval.year");
@@ -110,6 +136,8 @@ export function BillingManagedServer(props: {
       paidThrough={props.server.deletionScheduledAt ?? props.paidThrough}
       running={props.server.state === "running"}
       statusLabel={t(stateNames[props.server.state])}
+      statusBadgeVariant={stateVariants[props.server.state]}
+      planBadge={planBadge()}
       cancelAtPeriodEnd={props.plan.cancelAtPeriodEnd}
       scheduled={props.server.deletionScheduledAt != null}
       deleted={false}

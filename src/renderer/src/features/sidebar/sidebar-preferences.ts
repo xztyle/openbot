@@ -30,7 +30,8 @@ export function createSidebarPreferences(options: { scope: () => string }) {
   const collapsedSidebarSectionIds = createMemo(() => sidebarCollapsedByServer()[options.scope()] ?? []);
 
   function toggleSidebarSection(sectionId: string): void {
-    const serverId = options.scope();
+    const serverId = options.scope().trim();
+    if (!serverId) return;
     setSidebarCollapsedByServer((current) => {
       const values = new Set(current[serverId] ?? []);
       if (values.has(sectionId)) values.delete(sectionId);
@@ -45,12 +46,20 @@ export function createSidebarPreferences(options: { scope: () => string }) {
 
   /** Collapses one section of the active scope, such as the Integrations section OpenBot just made. */
   function collapseSidebarSection(sectionId: string): void {
-    if (collapsedSidebarSectionIds().includes(sectionId)) return;
-    toggleSidebarSection(sectionId);
+    const serverId = options.scope().trim();
+    if (!serverId) return;
+    setSidebarCollapsedByServer((current) => {
+      const existing = current[serverId] ?? [];
+      if (existing.includes(sectionId)) return current;
+      const next = { ...current, [serverId]: [...existing, sectionId] };
+      writeSidebarCollapsed(next);
+      return next;
+    });
   }
 
   function updateActiveServerPins(update: (items: SidebarPinnedItem[]) => SidebarPinnedItem[]): void {
-    const serverId = options.scope();
+    const serverId = options.scope().trim();
+    if (!serverId) return;
     setSidebarPinsByServer((current) => {
       const items = normalizeSidebarPinnedItems(update(current[serverId] ?? []));
       const next = { ...current };
@@ -67,7 +76,8 @@ export function createSidebarPreferences(options: { scope: () => string }) {
    */
   function reconcileActiveServerPins(agentIds: readonly string[]): void {
     const roster = new Set(agentIds);
-    const serverId = options.scope();
+    const serverId = options.scope().trim();
+    if (!serverId) return;
     setSidebarPinsByServer((current) => {
       const items = current[serverId];
       if (!items) return current;

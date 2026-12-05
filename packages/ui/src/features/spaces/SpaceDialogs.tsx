@@ -1,6 +1,6 @@
 import type { AvatarHue } from "@openbot/contracts/ipc";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createStore, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createSignal, createStore, createUniqueId, For, Show } from "solid-js";
 import { AVATAR_HUE_CHOICES, avatarHueSwatch } from "../../bloub-avatar";
 import { Button } from "../../button";
 import { Checkbox } from "../../checkbox";
@@ -227,12 +227,41 @@ export interface MoveToSpaceDialogProps {
   onMove: (spaceId: string) => Promise<void> | void;
 }
 
+function syncConfirmDisabled(button: HTMLButtonElement | undefined, disabled: boolean): void {
+  if (!button) return;
+  button.disabled = disabled;
+  if (disabled) button.setAttribute("data-disabled", "");
+  else button.removeAttribute("data-disabled");
+}
+
 /** Moves an agent, a channel or several agents to another space. */
 export function MoveToSpaceDialog(props: MoveToSpaceDialogProps): JSX.Element {
   const { t, errorMessage } = useText();
   const others = () => props.spaces.filter((space) => space.id !== props.currentId);
   const [state, setState] = createStore<ChoiceState>({ target: "", error: null });
-  const target = () => state.target || others()[0]?.id || "";
+  const [confirmButton, setConfirmButton] = createSignal<HTMLButtonElement | undefined>(undefined, {
+    ownedWrite: true,
+  });
+  const target = () => {
+    const list = others();
+    return list.some((space) => space.id === state.target) ? state.target : (list[0]?.id ?? "");
+  };
+  const confirmDisabled = () => !target();
+  const reset = () =>
+    setState((draft) => {
+      draft.error = null;
+      draft.target = "";
+    });
+  createEffect(
+    () => props.open,
+    (open, previous) => {
+      if (open && !previous) reset();
+    },
+  );
+  createEffect(
+    () => ({ open: props.open, button: confirmButton(), disabled: confirmDisabled() }),
+    ({ button, disabled }) => syncConfirmDisabled(button, disabled),
+  );
   return (
     <ConfirmDialog
       open={props.open}
@@ -241,27 +270,26 @@ export function MoveToSpaceDialog(props: MoveToSpaceDialogProps): JSX.Element {
       description={t("workspace.spaces.moveDescription")}
       confirmLabel={t("workspace.spaces.moveButton")}
       error={state.error ?? undefined}
+      initialFocus={confirmDisabled() ? "cancel" : "confirm"}
+      confirmRef={setConfirmButton}
       onCancel={() => {
-        setState((draft) => {
-          draft.error = null;
-          draft.target = "";
-        });
+        reset();
         props.onOpenChange(false);
       }}
-      onConfirm={async () => {
-        if (!target()) return;
-        try {
-          await props.onMove(target());
-          setState((draft) => {
-            draft.error = null;
-            draft.target = "";
-          });
-          props.onOpenChange(false);
-        } catch (error) {
-          setState((draft) => {
-            draft.error = errorMessage(error, t("workspace.spaces.moveFailed"));
-          });
-        }
+      onConfirm={() => {
+        const nextTarget = target();
+        if (!nextTarget) return;
+        return (async () => {
+          try {
+            await props.onMove(nextTarget);
+            reset();
+            props.onOpenChange(false);
+          } catch (error) {
+            setState((draft) => {
+              draft.error = errorMessage(error, t("workspace.spaces.moveFailed"));
+            });
+          }
+        })();
       }}
     >
       <Show when={others().length > 0} fallback={<p class="space-dialog-note">{t("workspace.spaces.noOther")}</p>}>
@@ -303,14 +331,32 @@ export function DeleteSpaceDialog(props: DeleteSpaceDialogProps): JSX.Element {
   const { t, errorMessage } = useText();
   const purgeId = `space-delete-purge-${createUniqueId()}`;
   const [state, setState] = createStore<DeleteSpaceState>({ target: "", deleteContents: false, error: null });
+  const [confirmButton, setConfirmButton] = createSignal<HTMLButtonElement | undefined>(undefined, {
+    ownedWrite: true,
+  });
   const empty = () => props.agentCount === 0 && props.channelCount === 0;
-  const target = () => state.target || props.spaces[0]?.id || "";
+  const target = () => {
+    const valid = props.spaces.some((space) => space.id === state.target);
+    return valid ? state.target : (props.spaces[0]?.id ?? "");
+  };
+  const needsTarget = () => !empty() && !state.deleteContents;
+  const confirmDisabled = () => needsTarget() && !target();
   const reset = () =>
     setState((draft) => {
       draft.error = null;
       draft.target = "";
       draft.deleteContents = false;
     });
+  createEffect(
+    () => props.open,
+    (open, previous) => {
+      if (open && !previous) reset();
+    },
+  );
+  createEffect(
+    () => ({ open: props.open, button: confirmButton(), disabled: confirmDisabled() }),
+    ({ button, disabled }) => syncConfirmDisabled(button, disabled),
+  );
   return (
     <ConfirmDialog
       open={props.open}
@@ -330,35 +376,47 @@ export function DeleteSpaceDialog(props: DeleteSpaceDialogProps): JSX.Element {
       confirmLabel={t(state.deleteContents ? "workspace.spaces.deletePurgeButton" : "workspace.spaces.deleteButton")}
       pendingLabel={t("common.deleting")}
       error={state.error ?? undefined}
+      initialFocus={confirmDisabled() ? "cancel" : "confirm"}
+      confirmRef={setConfirmButton}
       onCancel={() => {
         reset();
         props.onOpenChange(false);
       }}
-      onConfirm={async () => {
-        try {
-          await props.onDelete(state.deleteContents || empty() ? undefined : target(), state.deleteContents);
-          reset();
-          props.onOpenChange(false);
-        } catch (error) {
-          setState((draft) => {
-            draft.error = errorMessage(error, t("workspace.spaces.deleteFailed"));
-          });
-        }
+      onConfirm={() => {
+        const moveTo = needsTarget() ? target() : undefined;
+        if (needsTarget() && !moveTo) return;
+        const deleteContents = state.deleteContents;
+        return (async () => {
+          try {
+            await props.onDelete(moveTo, deleteContents);
+            reset();
+            props.onOpenChange(false);
+          } catch (error) {
+            setState((draft) => {
+              draft.error = errorMessage(error, t("workspace.spaces.deleteFailed"));
+            });
+          }
+        })();
       }}
     >
       <div class="space-dialog-delete-options">
-        <Show when={!empty() && !state.deleteContents}>
-          <WorkspaceSelect
-            label={t("workspace.spaces.moveTo")}
-            prefix={t("workspace.spaces.moveTo")}
-            value={target()}
-            options={props.spaces.map((space) => ({ value: space.id, label: space.name }))}
-            onChange={(value) =>
-              setState((draft) => {
-                draft.target = value;
-              })
-            }
-          />
+        <Show when={needsTarget()}>
+          <Show
+            when={props.spaces.length > 0}
+            fallback={<p class="space-dialog-note">{t("workspace.spaces.noOther")}</p>}
+          >
+            <WorkspaceSelect
+              label={t("workspace.spaces.moveTo")}
+              prefix={t("workspace.spaces.moveTo")}
+              value={target()}
+              options={props.spaces.map((space) => ({ value: space.id, label: space.name }))}
+              onChange={(value) =>
+                setState((draft) => {
+                  draft.target = value;
+                })
+              }
+            />
+          </Show>
         </Show>
         <label for={purgeId} class="space-dialog-purge-toggle" data-checked={state.deleteContents ? "true" : "false"}>
           <Checkbox

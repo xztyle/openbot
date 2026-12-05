@@ -2,7 +2,7 @@ import { SKILL_CATEGORIES, type SkillCategory } from "@openbot/contracts/ipc";
 import { Button, Input, Search, Skeleton, SlidingTabs, Text } from "@openbot/ui";
 import { useText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, createMemo, For, Show } from "solid-js";
 import { AgentGrid, AppCard, AppsReadNotice, SkillGrid } from "./MarketplaceCards";
 import { EventCheckGrid, EventCheckPanel, matchesTemplate } from "./MarketplaceEventChecks";
 import { type FilterGroup, MarketplaceFilter } from "./MarketplaceFilter";
@@ -187,25 +187,28 @@ export function MarketplaceBrowse(props: { scope: MarketplaceScope }) {
   const state = () => props.scope.nav.state;
   const searching = () => state().query.trim() !== "";
 
-  const agents = () =>
+  const agents = createMemo(() =>
     props.scope.agents
       .items()
-      .filter((listing) => owns(state().agentsOwned, (model().agentState(listing) ?? "add") !== "add"));
-  const skills = () =>
+      .filter((listing) => owns(state().agentsOwned, (model().agentState(listing) ?? "add") !== "add")),
+  );
+  const skills = createMemo(() =>
     props.scope.skills.items().filter((skill) => {
       const status = state().skillsOwned;
       if (status === "update") return outdatedAgentIds(props.scope, skill).length > 0;
       return owns(status, skillAgents(props.scope, skill).length > 0);
-    });
+    }),
+  );
   /** The category in the reader's language, which the search reads beside the name and the description. */
   const appCategoryLabel = (app: MarketplaceApp) =>
     t(app.kind === "custom" ? "marketplace.app.custom" : CATEGORY_LABELS[app.category]);
-  const apps = () =>
+  const apps = createMemo(() =>
     model()
       .apps()
       .filter((app) => matchesApp(app, state().query, appCategoryLabel(app)))
-      .filter((app) => state().appCategory === null || (app.kind !== "custom" && app.category === state().appCategory));
-  const eventChecks = () =>
+      .filter((app) => state().appCategory === null || (app.kind !== "custom" && app.category === state().appCategory)),
+  );
+  const eventChecks = createMemo(() =>
     model().eventChecks
       ? props.scope.eventChecks
           .templates()
@@ -213,16 +216,19 @@ export function MarketplaceBrowse(props: { scope: MarketplaceScope }) {
           .filter((template) =>
             owns(state().eventChecksOwned, props.scope.eventChecks.instances(template.slug).length > 0),
           )
-      : [];
+      : [],
+  );
   /** The Event checks tab exists only on a host that has the templates. */
-  const tabs = () => (model().eventChecks ? TABS : TABS.filter((tab) => tab !== "eventChecks"));
-  const activeTab = (): MarketplaceTab => (tabs().includes(state().tab) ? state().tab : "agents");
-  const counts = (): Record<MarketplaceTab, number> => ({
-    agents: agents().length,
-    apps: apps().length,
-    skills: skills().length,
-    eventChecks: eventChecks().length,
-  });
+  const tabs = createMemo(() => (model().eventChecks ? TABS : TABS.filter((tab) => tab !== "eventChecks")));
+  const activeTab = createMemo((): MarketplaceTab => (tabs().includes(state().tab) ? state().tab : "agents"));
+  const counts = createMemo(
+    (): Record<MarketplaceTab, number> => ({
+      agents: agents().length,
+      apps: apps().length,
+      skills: skills().length,
+      eventChecks: eventChecks().length,
+    }),
+  );
   /** A listing that pages shows "50+" while the server holds more rows than the loaded ones. */
   const countLabel = (tab: MarketplaceTab) => {
     const more =

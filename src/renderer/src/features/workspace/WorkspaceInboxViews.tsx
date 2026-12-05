@@ -126,7 +126,7 @@ export function WorkspaceUnreadsView() {
   return (
     <UnreadsView
       groups={groups()}
-      loading={ws.unreads.state.loading && !ws.unreads.state.loaded}
+      loading={(ws.unreads.state.loading || !ws.env.connectionReady()) && !ws.unreads.state.loaded}
       failed={ws.unreads.state.failed}
       onRetry={() => void ws.unreads.load()}
       stale={ws.unreads.stale()}
@@ -226,7 +226,7 @@ export function WorkspaceDmsView(props: { tab?: boolean }) {
   const text = useText();
   const conversationMenu = useConversationMenu();
   const items = createMemo((): DirectMessageItem[] => {
-    const rows = ws.sidebarDirectMessages().map((row) => {
+    const rows = ws.allDirectMessages().map((row) => {
       const agentId = row.id.startsWith(AGENT_DM_PREFIX) ? row.id.slice(AGENT_DM_PREFIX.length) : null;
       const channel = agentId ? undefined : ws.summary(row.id);
       const last = channel?.lastMessage;
@@ -492,7 +492,11 @@ export function WorkspaceSearchView() {
       invalid={search.state.invalid}
       noTerms={search.state.noTerms}
       filtered={filtered()}
-      onClearFilters={() => refine(parsed().text)}
+      onClearFilters={() => {
+        const text = parsed().text.trim();
+        if (!text) search.reset();
+        else refine(text);
+      }}
       filters={filters()}
       channels={channels()}
       people={people()}

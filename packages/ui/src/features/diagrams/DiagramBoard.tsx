@@ -108,7 +108,7 @@ export interface DiagramBoardProps {
 }
 
 export function DiagramBoard(props: DiagramBoardProps) {
-  const { t, format } = useText();
+  const { t, format, errorMessage } = useText();
   const editable = () => props.editable !== false;
   const connectable = () => editable() && props.connectable !== false;
   const nodeRemovable = (nodeId: string) => editable() && (props.canRemoveNode?.(nodeId) ?? true);
@@ -255,9 +255,13 @@ export function DiagramBoard(props: DiagramBoardProps) {
     }
     const done = () =>
       announce(t("diagram.connect.done", { from: nodeName(nodeById().get(from)), to: nodeName(nodeById().get(to)) }));
-    void Promise.resolve(props.onConnect(from, to)).then((saved) => {
-      if (saved) done();
-    });
+    void Promise.resolve(props.onConnect(from, to))
+      .then((saved) => {
+        if (saved) done();
+      })
+      .catch((error) => {
+        announce(errorMessage(error, t("diagram.flows.saveFailed")), "danger");
+      });
   };
   const startConnection = (from: string) => {
     setInteraction((state) => {
@@ -463,6 +467,7 @@ export function DiagramBoard(props: DiagramBoardProps) {
             aria-label={t("diagram.board.label", { name: props.diagram.name })}
             tabindex="0"
             onKeyDown={(event: KeyboardEvent) => {
+              if (event.metaKey || event.ctrlKey || event.altKey) return;
               if (event.target instanceof HTMLElement && event.target.closest("[data-diagram-overlay]")) return;
               const step = {
                 ArrowLeft: [KEY_STEP, 0],

@@ -242,13 +242,14 @@ export function parseLegacyWebMessageHash(hash: string): WebLocation | null {
   return { ...emptyWebLocation(), hostId, target: { kind: "channel", channelId, threadRootId: messageId } };
 }
 
-/** The same place: server, space, target and page. The message to show does not count. */
+/** The same place: server, space, target and page (including section). The message to show does not count. */
 export function sameWebPlace(left: WebLocation, right: WebLocation): boolean {
   return (
     left.hostId === right.hostId &&
     left.space === right.space &&
     sameTarget(left.target, right.target) &&
-    left.page?.kind === right.page?.kind
+    left.page?.kind === right.page?.kind &&
+    (left.page?.section ?? null) === (right.page?.section ?? null)
   );
 }
 

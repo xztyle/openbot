@@ -46,16 +46,26 @@ export function desktopTasksSource(): TasksSource {
     close: (input, serverId) => window.openbot.agent.closeTask(input, serverId),
     reopen: (input, serverId) => window.openbot.agent.reopenTask(input, serverId),
     onEvent(serverId, apply, reload) {
-      const unsubscribe = window.openbot.agent.onScopedEvent((scoped) => {
+      const api = window.openbot;
+      const unsubscribe = api.agent.onScopedEvent((scoped) => {
         if (scoped.serverId === serverId && isTaskEvent(scoped.event)) apply(scoped.event);
       });
-      let online = true;
-      const reconnect = window.openbot.servers.onEvent((servers) => {
+      let online: boolean | null = null;
+      let active = true;
+      void api.servers
+        .list?.()
+        .then((servers) => {
+          if (!active || online !== null) return;
+          online = servers.some((server) => server.id === serverId && server.state === "online");
+        })
+        .catch(() => undefined);
+      const reconnect = api.servers.onEvent((servers) => {
         const now = servers.some((server) => server.id === serverId && server.state === "online");
-        if (now && !online) reload();
+        if (now && online !== true) reload();
         online = now;
       });
       return () => {
+        active = false;
         unsubscribe();
         reconnect();
       };

@@ -1,3 +1,4 @@
+import { base64ToBytes } from "@openbot/team-client/base64";
 import { onCleanup } from "solid-js";
 
 /**
@@ -21,7 +22,7 @@ export function createWebFileSaver(): (file: { name: string; base64: string }) =
     urls.clear();
   });
   return (file) => {
-    const bytes = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0));
+    const bytes = base64ToBytes(file.base64);
     const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
     urls.set(
       url,
@@ -33,6 +34,9 @@ export function createWebFileSaver(): (file: { name: string; base64: string }) =
     const link = document.createElement("a");
     link.href = url;
     link.download = file.name;
+    link.style.display = "none";
+    document.body?.append(link);
     link.click();
+    link.remove();
   };
 }

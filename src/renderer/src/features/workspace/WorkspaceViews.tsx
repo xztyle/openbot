@@ -214,7 +214,13 @@ function WorkspaceActivityView() {
   return (
     <ActivityView
       items={items()}
-      loading={ws.state.activity.data === null && ws.state.activity.loading}
+      loading={
+        ws.state.activity.data === null &&
+        !ws.state.activity.failed &&
+        (ws.state.activity.loading ||
+          !ws.env.connectionReady() ||
+          (ws.channels.supported() && Boolean(ws.channels.port().agent.workspaceActivity)))
+      }
       failed={ws.state.activity.data === null && ws.state.activity.failed}
       onRetry={() => void ws.refreshActivity()}
       onOpen={(id) => {
@@ -273,7 +279,13 @@ function WorkspaceThreadsView() {
   return (
     <ThreadsView
       threads={threads()}
-      loading={ws.state.activity.data === null && ws.state.activity.loading}
+      loading={
+        ws.state.activity.data === null &&
+        !ws.state.activity.failed &&
+        (ws.state.activity.loading ||
+          !ws.env.connectionReady() ||
+          (ws.channels.supported() && Boolean(ws.channels.port().agent.workspaceActivity)))
+      }
       failed={ws.state.activity.data === null && ws.state.activity.failed}
       onRetry={() => void ws.refreshActivity()}
       onOpen={(id) => {

@@ -191,13 +191,20 @@ export function createSidebarDataStore(deps: {
   // one ever reaches the sidebar another way.
   const filteredChatsBySection = createMemo(() => {
     const groups = new Map<string, SidebarChatItem[]>();
+    const customSections = customSectionById();
+    const orderedSections = orderedSectionIds();
     for (const item of filteredChats()) {
       const assigned = props.layout.agentAssignments[item.id];
       const sectionId =
-        assigned && customSectionById().has(assigned) && orderedSectionIds().has(assigned)
+        assigned && customSections.has(assigned) && orderedSections.has(assigned)
           ? assigned
           : SIDEBAR_UNASSIGNED_SECTION_ID;
-      groups.set(sectionId, [...(groups.get(sectionId) ?? []), item]);
+      let list = groups.get(sectionId);
+      if (!list) {
+        list = [];
+        groups.set(sectionId, list);
+      }
+      list.push(item);
     }
     return groups;
   });

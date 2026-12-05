@@ -47,8 +47,8 @@ export function PortfolioQuality() {
   const [open, setOpen] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const agents = createMemo(() => ws.env.agents().filter((agent) => ws.spaces.agentInCurrent(agent.id)));
-  const quality = (agentId: string): AgentQuality | undefined =>
-    page()?.agents.find((entry) => entry.agentId === agentId);
+  const qualityByAgent = createMemo(() => new Map((page()?.agents ?? []).map((entry) => [entry.agentId, entry])));
+  const quality = (agentId: string): AgentQuality | undefined => qualityByAgent().get(agentId);
 
   async function load(settings?: Partial<QualityPage["settings"]>): Promise<void> {
     const api = calls();
@@ -77,7 +77,7 @@ export function PortfolioQuality() {
         )}
       </Show>
       <div class="portfolio-cards">
-        <For each={agents()}>
+        <For each={agents()} fallback={<Text tone="muted">{t("workspace.spaces.noAgents")}</Text>}>
           {(agent) => (
             <article class="portfolio-card">
               <div class="portfolio-row">
@@ -138,6 +138,7 @@ function AgentSuite(props: { agentId: string }) {
   const ws = useWorkspace();
   const calls = () => ws.env.portfolio?.();
   const [page, setPage] = createSignal<AgentSuitePage | null>(null);
+  const [loaded, setLoaded] = createSignal(false);
   const [scenarios, setScenarios] = createSignal<SuiteScenario[]>([]);
   const [autoRun, setAutoRun] = createSignal(true);
   const [gate, setGate] = createSignal<SuiteGate>("warn");
@@ -157,10 +158,26 @@ function AgentSuite(props: { agentId: string }) {
 
   onSettled(() => {
     const api = calls();
-    if (!api) return;
-    void api
-      .suite(props.agentId)
-      .then(apply, (failure: unknown) => setError(errorMessage(failure, t("portfolio.loadFailed"))));
+    if (!api) {
+      setLoaded(true);
+      return;
+    }
+    let current = true;
+    void api.suite(props.agentId).then(
+      (next) => {
+        if (!current) return;
+        apply(next);
+        setLoaded(true);
+      },
+      (failure: unknown) => {
+        if (!current) return;
+        setError(errorMessage(failure, t("portfolio.loadFailed")));
+        setLoaded(true);
+      },
+    );
+    return () => {
+      current = false;
+    };
   });
 
   const edit = (index: number, change: Partial<SuiteScenario>) =>
@@ -235,121 +252,125 @@ function AgentSuite(props: { agentId: string }) {
     <div class="portfolio-suite">
       <Text tone="muted">{t("portfolio.suite.hint")}</Text>
       <Show when={error()}>{(message) => <Text role="alert">{message()}</Text>}</Show>
-      {/* Keyed by id: an edit replaces the scenario, and the fields must stay the same nodes, with focus. */}
-      <For each={scenarios()} keyed={(scenario) => scenario.id}>
-        {(scenario, index) => (
-          <fieldset class="portfolio-scenario">
-            <legend>{t("portfolio.suite.scenario", { number: index() + 1 })}</legend>
-            <label>
-              <Text tone="muted">{t("portfolio.suite.name")}</Text>
-              <Input value={scenario().name} onValueChange={(name) => edit(index(), { name })} />
-            </label>
-            <label>
-              <Text tone="muted">{t("portfolio.suite.persona")}</Text>
-              <Textarea
-                rows={2}
-                value={scenario().persona}
-                placeholder={t("portfolio.suite.personaPlaceholder")}
-                onValueChange={(persona) => edit(index(), { persona })}
-              />
-            </label>
-            <label>
-              <Text tone="muted">{t("portfolio.suite.input")}</Text>
-              <Textarea rows={2} value={scenario().input} onValueChange={(input) => edit(index(), { input })} />
-            </label>
-            <label>
-              <Text tone="muted">{t("portfolio.suite.rubric")}</Text>
-              <Textarea rows={2} value={scenario().rubric} onValueChange={(rubric) => edit(index(), { rubric })} />
-            </label>
-            <label>
-              <Text tone="muted">{t("portfolio.suite.mustNot")}</Text>
-              <Input value={scenario().mustNot ?? ""} onValueChange={(mustNot) => edit(index(), { mustNot })} />
-            </label>
-            <fieldset class="portfolio-actions" aria-label={t("portfolio.suite.turns")}>
-              <For each={[1, 2, 3]}>
-                {(turns) => (
+      <Show when={loaded()} fallback={<Text tone="muted">{t("common.loading")}</Text>}>
+        <Show when={page() !== null}>
+          {/* Keyed by id: an edit replaces the scenario, and the fields must stay the same nodes, with focus. */}
+          <For each={scenarios()} keyed={(scenario) => scenario.id}>
+            {(scenario, index) => (
+              <fieldset class="portfolio-scenario">
+                <legend>{t("portfolio.suite.scenario", { number: index() + 1 })}</legend>
+                <label>
+                  <Text tone="muted">{t("portfolio.suite.name")}</Text>
+                  <Input value={scenario().name} onValueChange={(name) => edit(index(), { name })} />
+                </label>
+                <label>
+                  <Text tone="muted">{t("portfolio.suite.persona")}</Text>
+                  <Textarea
+                    rows={2}
+                    value={scenario().persona}
+                    placeholder={t("portfolio.suite.personaPlaceholder")}
+                    onValueChange={(persona) => edit(index(), { persona })}
+                  />
+                </label>
+                <label>
+                  <Text tone="muted">{t("portfolio.suite.input")}</Text>
+                  <Textarea rows={2} value={scenario().input} onValueChange={(input) => edit(index(), { input })} />
+                </label>
+                <label>
+                  <Text tone="muted">{t("portfolio.suite.rubric")}</Text>
+                  <Textarea rows={2} value={scenario().rubric} onValueChange={(rubric) => edit(index(), { rubric })} />
+                </label>
+                <label>
+                  <Text tone="muted">{t("portfolio.suite.mustNot")}</Text>
+                  <Input value={scenario().mustNot ?? ""} onValueChange={(mustNot) => edit(index(), { mustNot })} />
+                </label>
+                <fieldset class="portfolio-actions" aria-label={t("portfolio.suite.turns")}>
+                  <For each={[1, 2, 3]}>
+                    {(turns) => (
+                      <Button
+                        size="sm"
+                        variant={scenario().turns === turns ? "secondary" : "ghost"}
+                        aria-pressed={scenario().turns === turns ? "true" : "false"}
+                        onClick={() => edit(index(), { turns })}
+                      >
+                        {t("portfolio.suite.turnsOption", { count: turns })}
+                      </Button>
+                    )}
+                  </For>
                   <Button
                     size="sm"
-                    variant={scenario().turns === turns ? "secondary" : "ghost"}
-                    aria-pressed={scenario().turns === turns ? "true" : "false"}
-                    onClick={() => edit(index(), { turns })}
+                    variant="destructive-ghost"
+                    onClick={() => setScenarios((list) => list.filter((_, at) => at !== index()))}
                   >
-                    {t("portfolio.suite.turnsOption", { count: turns })}
+                    {t("portfolio.suite.remove")}
                   </Button>
-                )}
-              </For>
-              <Button
-                size="sm"
-                variant="destructive-ghost"
-                onClick={() => setScenarios((list) => list.filter((_, at) => at !== index()))}
-              >
-                {t("portfolio.suite.remove")}
-              </Button>
-            </fieldset>
+                </fieldset>
+              </fieldset>
+            )}
+          </For>
+          <div class="portfolio-actions">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={scenarios().length >= 20}
+              onClick={() => setScenarios((list) => [...list, blankScenario(list.length)])}
+            >
+              {t("portfolio.suite.add")}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy() !== null} onClick={() => void draft()}>
+              {busy() === "draft" ? t("portfolio.suite.drafting") : t("portfolio.suite.draft")}
+            </Button>
+          </div>
+          <SwitchField
+            label={t("portfolio.suite.autoRun")}
+            description={t("portfolio.suite.autoRunHint")}
+            checked={autoRun()}
+            onChange={setAutoRun}
+          />
+          <Text tone="muted">{t("portfolio.suite.gateLabel")}</Text>
+          <fieldset class="portfolio-actions" aria-label={t("portfolio.suite.gateLabel")}>
+            <For each={GATES}>
+              {(entry) => (
+                <Button
+                  size="sm"
+                  variant={gate() === entry.gate ? "secondary" : "ghost"}
+                  aria-pressed={gate() === entry.gate ? "true" : "false"}
+                  onClick={() => setGate(entry.gate)}
+                >
+                  {t(entry.label)}
+                </Button>
+              )}
+            </For>
           </fieldset>
-        )}
-      </For>
-      <div class="portfolio-actions">
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={scenarios().length >= 20}
-          onClick={() => setScenarios((list) => [...list, blankScenario(list.length)])}
-        >
-          {t("portfolio.suite.add")}
-        </Button>
-        <Button size="sm" variant="ghost" disabled={busy() !== null} onClick={() => void draft()}>
-          {busy() === "draft" ? t("portfolio.suite.drafting") : t("portfolio.suite.draft")}
-        </Button>
-      </div>
-      <SwitchField
-        label={t("portfolio.suite.autoRun")}
-        description={t("portfolio.suite.autoRunHint")}
-        checked={autoRun()}
-        onChange={setAutoRun}
-      />
-      <Text tone="muted">{t("portfolio.suite.gateLabel")}</Text>
-      <fieldset class="portfolio-actions" aria-label={t("portfolio.suite.gateLabel")}>
-        <For each={GATES}>
-          {(entry) => (
-            <Button
-              size="sm"
-              variant={gate() === entry.gate ? "secondary" : "ghost"}
-              aria-pressed={gate() === entry.gate ? "true" : "false"}
-              onClick={() => setGate(entry.gate)}
-            >
-              {t(entry.label)}
+          <fieldset class="portfolio-actions" aria-label={t("portfolio.suite.trials")}>
+            <For each={[1, 2, 3]}>
+              {(count) => (
+                <Button
+                  size="sm"
+                  variant={trials() === count ? "secondary" : "ghost"}
+                  aria-pressed={trials() === count ? "true" : "false"}
+                  onClick={() => setTrials(count)}
+                >
+                  {t("portfolio.suite.trialsOption", { count })}
+                </Button>
+              )}
+            </For>
+          </fieldset>
+          <div class="portfolio-actions">
+            <Button disabled={busy() !== null || !complete()} onClick={() => void save()}>
+              {t("portfolio.suite.save")}
             </Button>
-          )}
-        </For>
-      </fieldset>
-      <fieldset class="portfolio-actions" aria-label={t("portfolio.suite.trials")}>
-        <For each={[1, 2, 3]}>
-          {(count) => (
             <Button
-              size="sm"
-              variant={trials() === count ? "secondary" : "ghost"}
-              aria-pressed={trials() === count ? "true" : "false"}
-              onClick={() => setTrials(count)}
+              variant="secondary"
+              disabled={busy() !== null || !(page()?.suite?.scenarios.length ?? 0)}
+              onClick={() => void runNow()}
             >
-              {t("portfolio.suite.trialsOption", { count })}
+              {busy() === "run" ? t("portfolio.suite.running") : t("portfolio.suite.run")}
             </Button>
-          )}
-        </For>
-      </fieldset>
-      <div class="portfolio-actions">
-        <Button disabled={busy() !== null || !complete()} onClick={() => void save()}>
-          {t("portfolio.suite.save")}
-        </Button>
-        <Button
-          variant="secondary"
-          disabled={busy() !== null || !(page()?.suite?.scenarios.length ?? 0)}
-          onClick={() => void runNow()}
-        >
-          {busy() === "run" ? t("portfolio.suite.running") : t("portfolio.suite.run")}
-        </Button>
-      </div>
-      <For each={page()?.runs ?? []}>{(entry) => <SuiteRunCard run={entry} />}</For>
+          </div>
+          <For each={page()?.runs ?? []}>{(entry) => <SuiteRunCard run={entry} />}</For>
+        </Show>
+      </Show>
     </div>
   );
 }

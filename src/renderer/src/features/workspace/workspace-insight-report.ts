@@ -28,28 +28,46 @@ export function useInsightReport(ws: Workspace, days: () => number) {
   const { format } = useText();
   const [report, setReport] = createSignal<WorkspaceInsight | null>(null);
   const [failed, setFailed] = createSignal(false);
+  const [settled, setSettled] = createSignal(false);
+  let run = 0;
   async function refresh() {
     const read = ws.channels.port().agent.workspaceInsight;
-    if (!read || !ws.viewAvailable("insights")) return;
+    if (!read || !ws.viewAvailable("insights")) {
+      setSettled(true);
+      return;
+    }
+    const current = ++run;
     try {
-      setReport(await read({ days: days(), timeZone: readerZone(), language: format.locale }));
+      const next = await read({ days: days(), timeZone: readerZone(), language: format.locale });
+      if (current !== run) return;
+      setReport(next);
       setFailed(false);
     } catch {
+      if (current !== run) return;
       setFailed(true);
+    } finally {
+      if (current === run) setSettled(true);
     }
   }
+  const available = () => Boolean(ws.channels.port().agent.workspaceInsight) && ws.viewAvailable("insights");
   // The host says the reader's role only after it connects: the first read waits for it.
   refreshOnReturn(
     ws,
-    () => Boolean(ws.channels.port().agent.workspaceInsight) && ws.viewAvailable("insights"),
+    available,
     () => void untrack(refresh),
+    () => {
+      run += 1;
+      setReport(null);
+      setFailed(false);
+      setSettled(false);
+    },
   );
   // Only while the page shows: a hidden page has nobody to read it, and coming back reads it at once.
   const timer = setInterval(() => {
     if (document.visibilityState === "visible") void refresh();
   }, 120_000);
   onCleanup(() => clearInterval(timer));
-  return { report, failed, refresh };
+  return { report, failed, settled, loading: () => available() && !settled(), refresh };
 }
 
 /** Opens Insights on one of its tabs: the view starts on the tab it saved last. */

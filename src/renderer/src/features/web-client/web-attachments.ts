@@ -1,6 +1,7 @@
 import { attachmentMimeTypeForName } from "@openbot/contracts/attachment-files";
 import { CHAT_VISUAL_PAGE_LIMIT, isChatVisualMimeType } from "@openbot/contracts/chat-visual";
 import { type AttachmentSummary, type FilePreview, filePreviewKindForFile } from "@openbot/contracts/ipc";
+import { base64ToBytes } from "@openbot/team-client/base64";
 import { currentText } from "@openbot/ui/text";
 import { createWebFileSaver } from "./web-file-download";
 import type { WebFile, WebWorkspaceRuntime } from "./web-runtime";
@@ -24,8 +25,12 @@ export function createWebAttachmentFiles(
     const link = document.createElement("a");
     link.href = ticket.url;
     link.download = ticket.name;
-    link.rel = "noopener";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.style.display = "none";
+    document.body?.append(link);
     link.click();
+    link.remove();
   };
   return {
     async download(id: string): Promise<void> {
@@ -89,7 +94,7 @@ async function readVisualPage(
 }
 
 function filePreview(file: WebFile): FilePreview {
-  const bytes = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0));
+  const bytes = base64ToBytes(file.base64);
   return {
     name: file.name,
     size: bytes.byteLength,

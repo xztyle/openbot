@@ -745,6 +745,20 @@
   stroke-width: var(--openbot-icon-stroke);
 }
 
+.message-code-copy-label {
+  display: grid;
+  place-items: center;
+}
+
+.message-code-copy-label > span {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.message-code-copy-label > span[data-visible="true"] {
+  visibility: visible;
+}
+
 .message-code-scroll {
   width: 100%;
   max-height: 420px;
@@ -1384,6 +1398,10 @@
   transition:
     background-color var(--openbot-duration-hover) ease,
     color var(--openbot-duration-hover) ease;
+}
+
+.composer-file-reference {
+  overflow: hidden;
 }
 
 /* Keep message references in inline flow. Flex/grid children make Chromium add line breaks to

@@ -13,6 +13,29 @@ import { browserDockPort } from "./browser-dock-port";
 /** The space above the dock for its shadow, in CSS pixels. */
 const SHADOW_ROOM = 24;
 const BLUR_PATTERN = /blur\(([\d.]+)px\)/;
+const OVERLAY_ROLES = new Set(["menu", "listbox", "dialog"]);
+const GLASS_SELECTOR = [
+  ".browser-dock-glass",
+  ".browser-dock-island",
+  ".browser-dock-morph",
+  ".browser-secret-card",
+  '.agent-queue-panel[data-variant="floating"]',
+  '.agent-queue-panel[data-variant="floating"] .agent-queue-steer',
+  '.agent-queue-panel[data-variant="floating"] .agent-queue-icon-button',
+  ".ui-dialog-overlay",
+  "[role]",
+].join(", ");
+
+function isGlassCandidate(element: HTMLElement): boolean {
+  const role = element.getAttribute("role");
+  return (
+    role === null ||
+    OVERLAY_ROLES.has(role) ||
+    element.matches(
+      '.browser-dock-glass, .browser-dock-island, .browser-dock-morph, .browser-secret-card, .agent-queue-panel[data-variant="floating"], .agent-queue-panel[data-variant="floating"] .agent-queue-steer, .agent-queue-panel[data-variant="floating"] .agent-queue-icon-button, .ui-dialog-overlay',
+    )
+  );
+}
 
 /**
  * The browser dock in the overlay view above a local page. The main renderer owns the conversation: this
@@ -32,7 +55,10 @@ export function BrowserDockSurface() {
 
   function apply(next: BrowserDockPresentation | null) {
     received = true;
-    if (next && next.draft.revision !== revision) {
+    if (!next) {
+      revision = -1;
+      setText("");
+    } else if (next.draft.revision !== revision) {
       revision = next.draft.revision;
       setText(next.draft.text);
     }
@@ -72,7 +98,13 @@ export function BrowserDockSurface() {
     const open = portals();
     const glass: BrowserDockGlass[] = [];
     for (const root of [dock, ...open]) {
-      for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+      if (glass.length >= BROWSER_DOCK_LIMITS.glass) break;
+      const candidates: HTMLElement[] = [];
+      if (root !== dock || (root.matches(GLASS_SELECTOR) && isGlassCandidate(root))) candidates.push(root);
+      for (const el of root.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
+        if (isGlassCandidate(el)) candidates.push(el);
+      }
+      for (const element of candidates) {
         if (glass.length >= BROWSER_DOCK_LIMITS.glass) break;
         const shape = glassOf(element, viewport);
         if (shape) glass.push(shape);
@@ -98,7 +130,10 @@ export function BrowserDockSurface() {
     // that never ends does not move the glass.
     const moving = document
       .getAnimations()
-      .some((animation) => animation.effect?.getTiming().iterations !== Number.POSITIVE_INFINITY);
+      .some(
+        (animation) =>
+          animation.playState === "running" && animation.effect?.getTiming().iterations !== Number.POSITIVE_INFINITY,
+      );
     if (moving) schedule();
   }
 
@@ -116,15 +151,25 @@ export function BrowserDockSurface() {
       })
       .catch(() => undefined);
     const resize = new ResizeObserver(schedule);
-    const mutation = new MutationObserver(schedule);
-    if (surface) resize.observe(surface);
-    mutation.observe(document.body, { childList: true, subtree: true, attributes: true });
+    const surfaceMutation = new MutationObserver(schedule);
+    const portalMutation = new MutationObserver(schedule);
+    if (surface) {
+      resize.observe(surface);
+      surfaceMutation.observe(surface, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "style", "data-mode", "data-budding", "data-state", "hidden"],
+      });
+    }
+    portalMutation.observe(document.body, { childList: true });
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
       stop();
       resize.disconnect();
-      mutation.disconnect();
+      surfaceMutation.disconnect();
+      portalMutation.disconnect();
       window.removeEventListener("resize", schedule);
       if (frameRequest !== 0) cancelAnimationFrame(frameRequest);
     };

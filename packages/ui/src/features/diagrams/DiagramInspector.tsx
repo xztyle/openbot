@@ -6,7 +6,7 @@
  */
 
 import { Badge, Button, ChevronLeft, CopyButton, Textarea } from "@openbot/ui";
-import { createEffect, createMemo, createSignal, For, flush, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, flush, Show, untrack } from "solid-js";
 import type { AgentProfile } from "../../data";
 import { useText } from "../../text";
 import { AgentAvatar } from "../agents/AgentAvatar";
@@ -289,21 +289,31 @@ function AgentStepDetail(props: {
       ? routineId
       : null;
   };
+  const editableKey = () => {
+    const routineId = editableIn();
+    return routineId ? `${props.node.id}\0${routineId}` : null;
+  };
   return (
     <>
       <section class="diagram-inspector-section">
         <h3 class="diagram-inspector-section-title" id={`diagram-task-${props.node.id}`}>
           {t("diagram.inspector.task")}
         </h3>
-        <Show when={editableIn()} keyed fallback={<p>{task()}</p>}>
-          {(routineId) => (
-            <TaskEditor
-              value={task()}
-              labelledBy={`diagram-task-${props.node.id}`}
-              onSave={(next) => props.onEditTask?.(props.node.id, routineId, next)}
-            />
-          )}
-        </Show>
+        <For each={editableKey() ? [editableKey()] : []} fallback={<p>{task()}</p>}>
+          {() => {
+            const nodeId = untrack(() => props.node.id);
+            const routineId = untrack(() => editableIn());
+            return (
+              <TaskEditor
+                value={task()}
+                labelledBy={`diagram-task-${nodeId}`}
+                onSave={(next) => {
+                  if (routineId) props.onEditTask?.(nodeId, routineId, next);
+                }}
+              />
+            );
+          }}
+        </For>
       </section>
       {/* Each routine that starts this agent, with how the agent's step went in its last run. The
           one picked is the run the input and output below come from. */}

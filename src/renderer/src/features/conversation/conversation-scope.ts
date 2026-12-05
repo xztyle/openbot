@@ -585,6 +585,7 @@ export function createConversationViewScope(props: ConversationProps) {
     toggleRoutineRun,
     toggleAgentMessage,
     toggleAgentTurns,
+    expandMessage,
     timelineIndexById,
     eventCheckOriginById,
     unreadBoundaryMessageId,
@@ -614,6 +615,7 @@ export function createConversationViewScope(props: ConversationProps) {
     activeChatSearchIndex,
     scrollElement: () => scrollElement,
     revealMatch: () => setStickToLatest(false),
+    expandMessage,
     setChatSearchOpen,
     setChatSearchQuery,
     chatSearchMatches,
@@ -855,9 +857,15 @@ export function createConversationViewScope(props: ConversationProps) {
    */
   let lastPressInChat = false;
   let currentUnreadCount = 0;
-  let unreadOpening: { identity: string | undefined; pending: boolean; boundaryId: string | null | undefined } = {
+  let unreadOpening: {
+    identity: string | undefined;
+    pending: boolean;
+    settling: boolean;
+    boundaryId: string | null | undefined;
+  } = {
     identity: undefined,
     pending: false,
+    settling: false,
     boundaryId: undefined,
   };
   let conversationPanel: HTMLElement | undefined;
@@ -960,18 +968,22 @@ export function createConversationViewScope(props: ConversationProps) {
       // An input method ends its candidate list with Escape. That key is not for the page, and a
       // composing person who loses a queued edit to it loses the text they were still writing.
       if (event.isComposing || event.keyCode === 229) return;
-      // An open popover or menu, such as a routine chip, the model picker or the side panel's add
+      if (props.globalOverlayOpen || keyboardTarget.querySelector('[aria-modal="true"]')) return;
+      // An open popover, listbox, or menu, such as a routine chip, the model picker or the side panel's add
       // menu, closes on this key from a document listener that runs after this one. Closing the
       // panel under it too discards the edit the person was making.
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')
-      )
-        return;
+      if (event.target instanceof Element) {
+        let node: Element | null = event.target;
+        while (node) {
+          const role = node.getAttribute("role");
+          if (role === "dialog" || role === "alertdialog" || role === "menu" || role === "listbox") return;
+          node = node.parentElement;
+        }
+      }
       // Escape in the settings side panel belongs to the field that has focus. Closing the whole
       // panel under it drops the draft of an event check or a routine that is open there.
       if (event.target instanceof Element && event.target.closest(".settings-panel")) return;
-      if (browserExpandedOpen() && !props.globalOverlayOpen) {
+      if (browserExpandedOpen()) {
         event.preventDefault();
         setActiveRightPanel("browser");
         return;
@@ -1162,7 +1174,7 @@ export function createConversationViewScope(props: ConversationProps) {
         }
         lastHandledMessageFocusNonce = request.nonce;
         // The message the user picked replaces the opening at the unread divider.
-        unreadOpening = { ...unreadOpening, pending: false };
+        unreadOpening = { ...unreadOpening, pending: false, settling: false };
         // A page that loaded just before the request queued a scroll to the latest message. That scroll
         // must not move the transcript away from the message the user picked, so it is cancelled and
         // its other updates run here. The chat holds as after a scroll up: in a short chat the message
@@ -1232,7 +1244,7 @@ export function createConversationViewScope(props: ConversationProps) {
     const blocks = scrollElement ? messageTextBlocks(scrollElement, messageId) : [];
     const firstBlock = blocks[0];
     if (!firstBlock) return false;
-    stickToLatest = false;
+    setStickToLatest(false);
     const range = highlightQuotedText(blocks, text);
     (range?.startContainer.parentElement ?? firstBlock).scrollIntoView({
       behavior: "auto",
@@ -1311,7 +1323,7 @@ export function createConversationViewScope(props: ConversationProps) {
     },
     ({ identity, loaded, boundaryId, boundaryIndex }) => {
       if (identity !== unreadOpening.identity) {
-        unreadOpening = { identity, pending: true, boundaryId: undefined };
+        unreadOpening = { identity, pending: true, settling: false, boundaryId: undefined };
       }
       if (!unreadOpening.pending || !loaded) return;
       unreadOpening.boundaryId ??= boundaryId;
@@ -1321,17 +1333,17 @@ export function createConversationViewScope(props: ConversationProps) {
       }
       if (boundaryIndex === undefined) return;
       unreadOpening.pending = false;
-      stickToLatest = false;
-      if (latestScrollFrame !== undefined) cancelAnimationFrame(latestScrollFrame);
-      if (latestScrollSettleFrame !== undefined) cancelAnimationFrame(latestScrollSettleFrame);
-      latestScrollFrame = undefined;
-      latestScrollSettleFrame = undefined;
+      unreadOpening.settling = true;
+      stopFollowingLatest();
       // The divider row may not be in the page yet; open its row first.
       if (!unreadMessagesDivider?.isConnected) messageFlow.scrollToIndex(boundaryIndex);
       const opening = unreadOpening;
       const openAtDivider = (settle: boolean) =>
         requestAnimationFrame(() => {
-          if (unreadOpening !== opening || readerLeftLatest || !scrollElement) return;
+          if (unreadOpening !== opening || !opening.settling || readerLeftLatest || !scrollElement) {
+            if (unreadOpening === opening) opening.settling = false;
+            return;
+          }
           // A scroll event that an earlier follow queued can land at the bottom before this frame.
           stickToLatest = false;
           const divider = unreadMessagesDivider;
@@ -1345,7 +1357,13 @@ export function createConversationViewScope(props: ConversationProps) {
           }
           updateScrollFade(scrollElement);
           updateUnreadDividerVisibility();
-          if (!settle) openAtDivider(true);
+          if (!settle) {
+            openAtDivider(true);
+            return;
+          }
+          opening.settling = false;
+          readerLeftLatest = true;
+          stickToLatest = false;
         });
       openAtDivider(false);
     },
@@ -1667,6 +1685,7 @@ export function createConversationViewScope(props: ConversationProps) {
       leaveLatest();
       return;
     }
+    unreadOpening.settling = false;
     stickToLatest = true;
     readerLeftLatest = false;
   }
@@ -1709,11 +1728,21 @@ export function createConversationViewScope(props: ConversationProps) {
     const moved = element.scrollTop - lastScrollTop;
     lastScrollTop = element.scrollTop;
     const intent = readerIntent && performance.now() - readerIntent.at < READER_INPUT_WINDOW_MS ? readerIntent : null;
-    if (moved < 0 && (readerDragging || intent?.up === true)) leaveLatest();
-    else if (moved > 0 && (readerDragging || intent?.up === false)) readerLeftLatest = false;
+    if (moved < 0 && (readerDragging || intent?.up === true)) {
+      unreadOpening.settling = false;
+      leaveLatest();
+    } else if (moved > 0 && (readerDragging || intent?.up === false)) {
+      unreadOpening.settling = false;
+      readerLeftLatest = false;
+    }
     // Distance only rejoins. A follow that has not yet landed, or a correction to the last row
     // above the activity line, can sit more than 80px from the real bottom while a turn runs.
-    if (!readerLeftLatest && element.scrollHeight - element.scrollTop - element.clientHeight <= 80) {
+    if (
+      !readerLeftLatest &&
+      !unreadOpening.pending &&
+      !unreadOpening.settling &&
+      element.scrollHeight - element.scrollTop - element.clientHeight <= 80
+    ) {
       stickToLatest = true;
     }
   };
@@ -1929,6 +1958,7 @@ export function createConversationViewScope(props: ConversationProps) {
     toggleRoutineRun,
     toggleAgentMessage,
     toggleAgentTurns,
+    expandMessage,
     timelineIndexById,
     eventCheckOriginById,
     eventCheckIconUrl,

@@ -527,6 +527,18 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
       touches.set(event.pointerId, at);
       const pinch = touches.size === 2 ? pinchOf() : undefined;
       if (pinch) {
+        if (gesture && gesture.kind !== "pinch") {
+          if (viewport.hasPointerCapture(gesture.pointerId)) viewport.releasePointerCapture(gesture.pointerId);
+          if (gesture.kind === "pan") {
+            setUi((draft) => {
+              draft.panning = false;
+            });
+          } else if (gesture.kind === "card" && gesture.dragging) {
+            setUi((draft) => {
+              draft.drag = null;
+            });
+          }
+        }
         gesture = { kind: "pinch", ...pinch };
         return;
       }
@@ -611,7 +623,15 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
     touches.delete(event.pointerId);
     const current = gesture;
     if (current?.kind === "pinch") {
-      if (touches.size < 2) gesture = undefined;
+      if (viewport?.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
+      if (touches.size < 2) {
+        gesture = undefined;
+        if (ui.panning) {
+          setUi((draft) => {
+            draft.panning = false;
+          });
+        }
+      }
       return;
     }
     if (!current || current.pointerId !== event.pointerId) return;

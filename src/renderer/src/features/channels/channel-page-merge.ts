@@ -28,7 +28,9 @@ export function mergeChannelPage(loaded: ChannelMessage[], fetched: ChannelMessa
   const first = fetched[0]?.sequence ?? 0;
   const older = loaded.filter((message) => message.sequence < first);
   if (!older.length) return { messages: fetched, takeFetchedCursor: true };
-  const joins = (older.at(-1)?.sequence ?? 0) + 1 >= first;
+  // Top-level sequences can have gaps from thread replies and deleted messages, so overlap with the
+  // already-loaded transcript confirms contiguity when adjacency alone does not.
+  const joins = (older.at(-1)?.sequence ?? 0) + 1 >= first || loaded.some((message) => message.sequence >= first);
   return joins
     ? { messages: [...older, ...fetched], takeFetchedCursor: false }
     : { messages: fetched, takeFetchedCursor: true };

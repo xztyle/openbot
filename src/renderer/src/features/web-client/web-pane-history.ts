@@ -82,6 +82,8 @@ export function createWebPaneHistory(options: {
   let overlayShown = false;
   /** The overlay's entry waits for the screen that it opened with. */
   let overlayPending = false;
+  /** Programmatic `history.back()` / `history.go(-n)` transitions whose `popstate` has not fired yet. */
+  let pendingSteps = 0;
   /**
    * The screen of the entry that a reload restored, and the screen under it that shows until it
    * can, such as the conversation of a thread that loads. Kept until it shows or `settle` gives it up.
@@ -89,8 +91,18 @@ export function createWebPaneHistory(options: {
   let restoring: { level: WebPhoneLevel; shows: WebPhoneLevel } | null = null;
 
   const shown = (): WebPhoneLevel | null => stack.at(-1) ?? null;
+  function stepBack(steps: number, useBack = false): void {
+    pendingSteps += 1;
+    if (useBack) window.history.back();
+    else window.history.go(-steps);
+  }
 
   function onPopState(event: PopStateEvent): void {
+    if (pendingSteps > 0) {
+      pendingSteps -= 1;
+      // Another programmatic step back is still in flight; do not snap the UI back to an intermediate entry.
+      if (pendingSteps > 0) return;
+    }
     const overlay = isOverlayEntry(event.state);
     if (overlayShown && !overlay) {
       overlayShown = false;
@@ -101,7 +113,7 @@ export function createWebPaneHistory(options: {
       }, 0);
     } else if (!overlayShown && overlay) {
       // The overlay is closed already, so this entry shows nothing of its own.
-      window.history.back();
+      stepBack(1, true);
       return;
     }
     const pane = paneOf(event.state);
@@ -136,7 +148,7 @@ export function createWebPaneHistory(options: {
       return;
     }
     // The entry is gone when a pane change pushed another one over it. That entry is stepped over later.
-    if (isOverlayEntry(window.history.state)) window.history.back();
+    if (isOverlayEntry(window.history.state)) stepBack(1, true);
   }
 
   function sync(pane: WebPhoneLevel): void {
@@ -155,10 +167,10 @@ export function createWebPaneHistory(options: {
     }
     // A screen below: the history's own steps go back to it, when it has an entry.
     const below = stack.findLastIndex((level) => LEVEL_DEPTH[level] <= LEVEL_DEPTH[pane]);
-    if (below >= 0 && stack[below] === pane && paneOf(window.history.state) === top) {
+    if (below >= 0 && stack[below] === pane && (pendingSteps > 0 || paneOf(window.history.state) === top)) {
       const steps = stack.length - 1 - below;
       stack.length = below + 1;
-      window.history.go(-steps);
+      stepBack(steps);
       return;
     }
     // No entry has it, such as the conversation under a thread that opened from the list.
@@ -195,7 +207,7 @@ export function createWebPaneHistory(options: {
       }
       window.addEventListener("popstate", onPopState);
       // A reload on the entry of an overlay shows no overlay, so the entry is stepped over.
-      if (isOverlayEntry(window.history.state)) window.history.back();
+      if (isOverlayEntry(window.history.state)) stepBack(1, true);
     },
     syncOverlay,
     sync,
@@ -210,6 +222,7 @@ export function createWebPaneHistory(options: {
       stack = [];
       overlayShown = false;
       overlayPending = false;
+      pendingSteps = 0;
       restoring = null;
       window.removeEventListener("popstate", onPopState);
     },

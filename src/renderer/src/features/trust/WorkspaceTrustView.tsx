@@ -830,16 +830,17 @@ export function TrustAuditPanel(props: {
   const [more, setMore] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const query = (before?: string) => ({
-    limit: AUDIT_PAGE,
-    ...(before ? { before } : {}),
+  const currentFilters = () => ({
     ...(category() ? { category: category() || undefined } : {}),
     ...(outcome() ? { outcome: outcome() || undefined } : {}),
     ...(agentId() ? { agentId: agentId() } : {}),
     ...(text().trim() ? { text: text().trim() } : {}),
     ...(since() ? { since: new Date(`${since()}T00:00:00`).toISOString() } : {}),
   });
+  /** The filter snapshot of the list currently shown, so pagination and CSV export stay in sync with it. */
+  let appliedFilters = currentFilters();
 
   /*
    * Each new list counts one, and only its own answers show: a slow answer of the filter before, or
@@ -849,17 +850,34 @@ export function TrustAuditPanel(props: {
   async function load(append = false) {
     const trust = props.calls();
     if (!trust) return;
+    if (!append && searchTimer !== undefined) {
+      clearTimeout(searchTimer);
+      searchTimer = undefined;
+    }
     const mine = append ? run : ++run;
+    const filters = append ? appliedFilters : currentFilters();
+    if (!append) {
+      appliedFilters = filters;
+      setEntries(null);
+      setMore(false);
+      setError(null);
+    }
     setLoading(true);
     try {
       const before = append ? entries()?.at(-1)?.at : undefined;
-      const page = await trust.audit(query(before));
+      const page = await trust.audit({ limit: AUDIT_PAGE, ...(before ? { before } : {}), ...filters });
       if (mine !== run) return;
       setEntries(append ? [...(entries() ?? []), ...page] : page);
       setMore(page.length === AUDIT_PAGE);
       setError(null);
     } catch (failure) {
-      if (mine === run) setError(errorMessage(failure, t("trust.audit.loadFailed")));
+      if (mine === run) {
+        if (!append) {
+          setEntries(null);
+          setMore(false);
+        }
+        setError(errorMessage(failure, t("trust.audit.loadFailed")));
+      }
     } finally {
       if (mine === run) setLoading(false);
     }
@@ -869,13 +887,18 @@ export function TrustAuditPanel(props: {
     flush(change);
     void load();
   };
-  onSettled(() => void load());
+  onSettled(() => {
+    void load();
+    return () => {
+      if (searchTimer !== undefined) clearTimeout(searchTimer);
+    };
+  });
 
   async function exportCsv() {
     const trust = props.calls();
     if (!trust) return;
     try {
-      const rows = await trust.audit({ ...query(), limit: 2_000 });
+      const rows = await trust.audit({ ...appliedFilters, limit: 2_000 });
       downloadText(`atelier-audit-${zoneDay(Date.now())}.csv`, trustAuditCsv(rows), "text/csv");
     } catch (failure) {
       toast.error(t("trust.audit.loadFailed"), { error: failure, fallback: t("trust.audit.loadFailed") });
@@ -952,7 +975,22 @@ export function TrustAuditPanel(props: {
             aria-label={t("trust.audit.search")}
             placeholder={t("trust.audit.search")}
             value={text()}
-            onValueChange={setText}
+            onValueChange={(value) => {
+              setText(value);
+              if (searchTimer !== undefined) {
+                clearTimeout(searchTimer);
+                searchTimer = undefined;
+              }
+              if (value.trim() === "") {
+                flush(() => setText(value));
+                if (appliedFilters.text) void load();
+                return;
+              }
+              searchTimer = setTimeout(() => {
+                searchTimer = undefined;
+                void load();
+              }, 300);
+            }}
           />
         </form>
       </div>
@@ -963,7 +1001,14 @@ export function TrustAuditPanel(props: {
           </p>
         )}
       </Show>
-      <Show when={entries()} fallback={<SettingsHelp>{t("trust.audit.loading")}</SettingsHelp>}>
+      <Show
+        when={entries()}
+        fallback={
+          <Show when={loading()}>
+            <SettingsHelp>{t("trust.audit.loading")}</SettingsHelp>
+          </Show>
+        }
+      >
         {(list) => (
           <SettingsGroup label={t("trust.tab.audit")}>
             <ul class="trust-audit">

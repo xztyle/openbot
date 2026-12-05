@@ -375,9 +375,14 @@ export function QuestionPromptBubble(props: QuestionPromptBubbleProps) {
   }
 
   function handleShortcut(event: KeyboardEvent, question: AgentPromptQuestion, questionIndex: number): void {
-    if (busy() || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (busy() || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return;
     const target = event.target;
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    if (
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement && target.type !== "radio" && target.type !== "checkbox")
+    ) {
+      return;
+    }
     const optionIndex = event.key.toUpperCase().charCodeAt(0) - 65;
     const option = question.options?.[optionIndex];
     if (!option || event.key.length !== 1) return;

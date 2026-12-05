@@ -703,7 +703,13 @@ function Requests(props: {
                   <Show
                     when={filling() === request().requestId}
                     fallback={
-                      <Button size="sm" onClick={() => setFilling(request().requestId)}>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setValue("");
+                          setFilling(request().requestId);
+                        }}
+                      >
                         {t("secrets.requests.fillAction")}
                       </Button>
                     }

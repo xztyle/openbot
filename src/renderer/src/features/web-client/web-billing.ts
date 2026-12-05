@@ -8,19 +8,45 @@ import { currentText } from "@openbot/ui/text";
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /**
+ * Navigates the active tab to Stripe and holds resolution until the browser actually leaves the page
+ * (`pagehide`), or until `pageshow` if the page returns from bfcache, so pending UI state stays locked
+ * and no doomed pre-unload reload fires.
+ */
+function navigateAndHold(url: string): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const cleanup = () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      cleanup();
+      resolve();
+    };
+    const onPageShow = () => {
+      cleanup();
+      resolve();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow, { once: true });
+    window.location.assign(url);
+  });
+}
+
+/**
  * The Billing dialog calls for a signed-in browser. They use the `/api/browser/v1/me/billing...`
  * operations. The page goes only to a Stripe Customer Portal URL.
  */
 export function createWebBillingCalls(
   accountFetch: typeof fetch,
-  navigate: (url: string) => void = (url) => window.location.assign(url),
+  navigate: (url: string) => void | Promise<void> = navigateAndHold,
 ): BillingCalls {
   const request = browserRequest(accountFetch);
 
   async function openStripe(path: string, body: string): Promise<void> {
     const url = await request(path, parseBillingSessionUrl, body);
     if (!url) throw new Error(currentText().sourceText("error.billing.notStripePage"));
-    navigate(url);
+    await navigate(url);
   }
 
   return {
@@ -39,7 +65,7 @@ export function createWebBillingCalls(
  */
 export function createWebLicenseCalls(
   accountFetch: typeof fetch,
-  navigate: (url: string) => void = (url) => window.location.assign(url),
+  navigate: (url: string) => void | Promise<void> = navigateAndHold,
 ): LicenseCalls {
   const request = browserRequest(accountFetch);
 
@@ -54,7 +80,7 @@ export function createWebLicenseCalls(
     async openCheckout(checkout) {
       const url = await request("v1/me/license/checkout", parseLicenseCheckoutUrl, JSON.stringify(checkout));
       if (!url) throw new Error(currentText().sourceText("error.billing.notStripePage"));
-      navigate(url);
+      await navigate(url);
     },
     setUsers: (users) => state("v1/me/license/users", JSON.stringify(users)),
     setRenewal: (renewal) => state("v1/me/license/renewal", JSON.stringify(renewal)),

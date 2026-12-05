@@ -100,8 +100,8 @@ export function createWebAttachmentMedia(
   let disposed = false;
 
   const publish = () => setShown(new Map([...entries].map(([key, entry]) => [key, entry.url])));
-  // No publish here: a card row calls `load` while it renders, and Solid refuses a write there.
-  // `url` reads only keys of the current host, so the old host's URLs are never shown.
+  // No synchronous publish here: a card row calls `load` while it renders, and Solid refuses a write there.
+  // Clear `shown` asynchronously after host switch, and gate `url`/`fullUrl` on `entries.has(key)`.
   const clear = () => {
     for (const entry of entries.values()) if (entry.url.startsWith("blob:")) urls.revoke(entry.url);
     entries.clear();
@@ -109,6 +109,10 @@ export function createWebAttachmentMedia(
     originals.clear();
     total = 0;
     generation += 1;
+    const clearedAt = generation;
+    queueMicrotask(() => {
+      if (generation === clearedAt && entries.size === 0) setShown(new Map());
+    });
   };
   /** The files of another host are not shown here, so a host switch drops them. */
   const currentHost = () => {
@@ -177,9 +181,9 @@ export function createWebAttachmentMedia(
     const started = generation;
     await slot();
     try {
-      if (generation !== started) return false;
+      if (disposed || generation !== started) return false;
       const file = await fetchFile(attachment, variant);
-      if (generation !== started) return false;
+      if (disposed || generation !== started) return false;
       const url = file && file.bytes.byteLength <= limit ? urlOf(file.bytes, file.type) : null;
       if (!file || !url) {
         fail(key);
@@ -190,7 +194,7 @@ export function createWebAttachmentMedia(
       return true;
     } catch {
       // The card keeps its icon and its download button, until the connection comes back.
-      if (generation === started) {
+      if (!disposed && generation === started) {
         cut.add(key);
         fail(key);
       }
@@ -237,19 +241,26 @@ export function createWebAttachmentMedia(
   return {
     thumbnailLimit: WEB_THUMBNAIL_BYTES,
     mediaLimit: WEB_MEDIA_BYTES,
-    url: (id) => (disposed ? undefined : shown().get(`${hostId()}:${id}`)),
+    url: (id) => {
+      if (disposed) return undefined;
+      const key = `${hostId()}:${id}`;
+      const url = shown().get(key);
+      return url && entries.has(key) ? url : undefined;
+    },
     fullUrl: (id) => {
       if (disposed) return undefined;
       const host = hostId();
       const urlsShown = shown();
-      return (
-        urlsShown.get(`${host}:${id}:full`) ??
-        (originals.has(`${host}:${id}`) ? urlsShown.get(`${host}:${id}`) : undefined)
-      );
+      const fullKey = `${host}:${id}:full`;
+      const full = urlsShown.get(fullKey);
+      if (full && entries.has(fullKey)) return full;
+      const inlineKey = `${host}:${id}`;
+      return originals.has(inlineKey) && entries.has(inlineKey) ? urlsShown.get(inlineKey) : undefined;
     },
     failed: (id) => failures().has(`${hostId()}:${id}`),
     inlineImage,
     load(attachment) {
+      if (disposed) return Promise.resolve(false);
       const host = currentHost();
       const key = `${host}:${attachment.id}`;
       return begin(key, () => {
@@ -264,6 +275,7 @@ export function createWebAttachmentMedia(
       });
     },
     loadFull(attachment) {
+      if (disposed) return Promise.resolve(false);
       const host = currentHost();
       const key = `${host}:${attachment.id}`;
       if (originals.has(key) && entries.has(key)) return Promise.resolve(true);
@@ -286,6 +298,7 @@ export function createWebAttachmentMedia(
     dispose() {
       disposed = true;
       clear();
+      setShown(new Map());
     },
   };
 }

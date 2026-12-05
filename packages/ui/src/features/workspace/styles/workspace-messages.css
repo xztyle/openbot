@@ -1,11 +1,14 @@
 /* Channel header ------------------------------------------------------------------------------- */
 
 .ws-channel-header {
+  container: ws-channel-header / inline-size;
   display: flex;
+  width: 100%;
   flex: 0 0 auto;
   min-height: 49px;
   align-items: center;
   gap: var(--openbot-space-2);
+  overflow: hidden;
   border-bottom: 1px solid var(--ws-line);
   padding: var(--openbot-space-1-5) var(--openbot-space-3) var(--openbot-space-1-5) var(--openbot-space-3);
 }
@@ -18,17 +21,18 @@
   gap: var(--openbot-space-2);
 }
 
-/* The name keeps its width and the topic gives way, as in Slack; a name too long for the row ends in "…". */
+/* The topic gives way first and the name shrinks when needed, as in Slack; a name too long for the row ends in "…". */
 .ws-channel-header-heading {
   /* A flex box: as a line box, a DM's face and AI badge set a taller line and lifted the name. */
   display: flex;
   min-width: 0;
   max-width: 100%;
   margin: 0;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
 }
 
 .ws-channel-header-name.ui-button {
+  min-width: 0;
   max-width: 100%;
   height: var(--openbot-control-md);
   gap: var(--openbot-space-1-5);
@@ -58,6 +62,7 @@
 
 .ws-channel-header-topic {
   min-width: 0;
+  flex: 0 10 auto;
   overflow: hidden;
   color: var(--openbot-text-muted);
   font-size: var(--openbot-text-md);
@@ -66,7 +71,7 @@
 }
 
 .ws-channel-header-topic-button.ui-button {
-  flex: 0 1 auto;
+  flex: 0 10 auto;
   justify-content: flex-start;
   color: var(--openbot-text-muted);
   font-size: var(--openbot-text-md);
@@ -110,6 +115,16 @@
   }
 }
 
+/* Yield secondary header items when the main pane narrows on desktop (for example beside an open right panel). */
+@container ws-channel-header (max-width: 560px) {
+  .ws-channel-header-topic,
+  .ws-channel-header-search,
+  .ws-face-pile.ui-button,
+  .ws-channel-header-ticket .ws-ticket-chip-title {
+    display: none;
+  }
+}
+
 /*
  * A phone's header, as Slack's app: Back at the left edge, then the name, which takes the free room,
  * and the buttons at the right. Back and the buttons are as large as a finger.
@@ -130,10 +145,6 @@
   .ws-channel-header-back.ui-button > svg {
     width: var(--openbot-icon-lg);
     height: var(--openbot-icon-lg);
-  }
-
-  .ws-channel-header-heading {
-    flex: 0 1 auto;
   }
 
   .ws-channel-header-name.ui-button {

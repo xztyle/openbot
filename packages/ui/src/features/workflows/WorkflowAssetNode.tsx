@@ -49,7 +49,7 @@ function AssetThumb(props: { file: StoredFileRow }) {
         </span>
       }
     >
-      {(url) => <img class="wfn-media" src={url()} alt="" />}
+      {(url) => <img class="wfn-media" draggable={false} src={url()} alt="" />}
     </Show>
   );
 }

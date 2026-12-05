@@ -6,7 +6,7 @@ import {
 } from "@openbot/contracts/ipc";
 import type { AppTextKey } from "@openbot/i18n";
 import { Badge, buttonVariants, DropdownMenu, Ellipsis, Input, LogIn, Pencil, Trash2, X } from "@openbot/ui";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import { useText } from "../text";
 import { type ProviderAccountActions, type ProviderPickerAccount, providerAccountName } from "./provider-accounts";
 
@@ -74,6 +74,7 @@ export function ProviderAccountList(props: ProviderAccountListProps) {
               Object.hasOwn(ACCOUNT_STATE_TEXT, account().state) ? account().state : "error";
             const signInOffered = () => !own() && (state() === "signed-out" || state() === "error");
             const connecting = () => !own() && state() === "connecting";
+            let menuTrigger: HTMLButtonElement | undefined;
             return (
               <li class="provider-picker-account">
                 <span class="provider-picker-account-copy">
@@ -85,8 +86,9 @@ export function ProviderAccountList(props: ProviderAccountListProps) {
                       value={account().label ?? ""}
                       placeholder={name()}
                       label={t("provider.account.renameLabel", { name: name() })}
-                      onDone={(value) => {
+                      onDone={(value, restoreFocus) => {
                         setRenaming(null);
+                        if (restoreFocus) queueMicrotask(() => menuTrigger?.focus());
                         if (value === null || value === (account().label ?? "")) return;
                         run(name(), () => props.actions.rename(props.provider, account().id, value || null));
                       }}
@@ -105,6 +107,9 @@ export function ProviderAccountList(props: ProviderAccountListProps) {
                 </Badge>
                 <DropdownMenu.Root placement="bottom-end" gutter={4} modal={false}>
                   <DropdownMenu.Trigger
+                    ref={(element: HTMLButtonElement) => {
+                      menuTrigger = element;
+                    }}
                     class={`${buttonVariants({ variant: "ghost", size: "icon-sm" })} ui-icon-button`}
                     aria-label={t("provider.account.moreActions", { name: name() })}
                     disabled={props.disabled}
@@ -112,8 +117,12 @@ export function ProviderAccountList(props: ProviderAccountListProps) {
                     <Ellipsis aria-hidden="true" />
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Portal mount={props.menuMount ?? document.body}>
-                    <DropdownMenu.Content>
-                      <DropdownMenu.Item onSelect={() => setRenaming(account().id)}>
+                    <DropdownMenu.Content
+                      onCloseAutoFocus={(event) => {
+                        if (renaming() === account().id) event.preventDefault();
+                      }}
+                    >
+                      <DropdownMenu.Item onSelectAfterClose={() => setRenaming(account().id)}>
                         <Pencil aria-hidden="true" />
                         {t("common.rename")}
                       </DropdownMenu.Item>
@@ -167,29 +176,40 @@ export function ProviderAccountRenameField(props: {
   value: string;
   placeholder: string;
   label: string;
-  onDone: (value: string | null) => void;
+  onDone: (value: string | null, restoreFocus?: boolean) => void;
 }) {
   // Enter and Escape remove the field, and the removal blurs it. Finish only once.
   let done = false;
-  const finish = (value: string | null) => {
+  const initialValue = untrack(() => props.value);
+  const finish = (value: string | null, restoreFocus = false) => {
     if (done) return;
     done = true;
-    props.onDone(value === null ? null : value.trim());
+    props.onDone(value === null ? null : value.trim(), restoreFocus);
   };
   return (
     <Input
       class="provider-picker-account-rename"
       aria-label={props.label}
-      value={props.value}
+      defaultValue={initialValue}
       placeholder={props.placeholder}
       maxlength={PROVIDER_ACCOUNT_LABEL_MAX_LENGTH}
       size="sm"
-      ref={(element) => queueMicrotask(() => element.select())}
+      ref={(element) =>
+        queueMicrotask(() => {
+          element.focus();
+          element.select();
+        })
+      }
       onKeyDown={(event) => {
-        if (event.key === "Enter") finish(event.currentTarget.value);
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          finish(event.currentTarget.value, true);
+        }
         if (event.key === "Escape") {
+          event.preventDefault();
           event.stopPropagation();
-          finish(null);
+          finish(null, true);
         }
       }}
       onBlur={(event) => finish(event.currentTarget.value)}

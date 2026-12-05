@@ -551,9 +551,16 @@ export function useDecisionQueue() {
   const rows = createMemo((): NeedsYouRow[] => queue().map(row));
   const hereRows = createMemo((): NeedsYouRow[] => here().map(row));
   const elsewhereRows = createMemo((): NeedsYouRow[] => elsewhere().map(row));
+  const pending = createMemo(
+    () =>
+      !ws.env.connectionReady() ||
+      (Boolean(ws.channels.port().agent.workspaceLoops) && !loops.settled()) ||
+      (Boolean(ws.env.efficiency?.()) && !learning.settled()) ||
+      (Boolean(ws.env.trust?.()) && !guardrails.settled()),
+  );
   const open = (key: string) =>
     queue()
       .find((decision) => decision.key === key)
       ?.open();
-  return { queue, rows, here, hereRows, elsewhereRows, open };
+  return { queue, rows, here, hereRows, elsewhereRows, open, pending };
 }

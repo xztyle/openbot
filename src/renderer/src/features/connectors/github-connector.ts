@@ -32,13 +32,31 @@ export function createGitHubConnector(
   const [status, setStatus] = createSignal<GitHubConnectorStatus>(DISCONNECTED_GITHUB_CONNECTOR);
   const [repositories, setRepositories] = createSignal<GitHubConnectorRepositories | null>(null);
   const [repositoriesError, setRepositoriesError] = createSignal<string | null>(null);
-  /** False until the first status read ends. Until then, `available` is not known. */
+  /** False until a status read succeeds. A failed initial read keeps availability unknown instead of unsupported. */
   const [read, setRead] = createSignal(false);
+  const [statusError, setStatusError] = createSignal<string | null>(null);
   const actions = createConnectorActions("connector.github.actionFailed", "github");
+  /** Each status update or read replaces the one before it, so a slow answer never overwrites a newer one. */
+  let statusReads = 0;
   /** Each read replaces the one before it, so a slow answer never overwrites a newer one. */
   let repositoriesRead = 0;
   /** Set when GitHub opened to change the repositories. The next window focus reads them again. */
   let awaitingInstall = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempts = 0;
+
+  const stopRetry = () => {
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    retryTimer = null;
+  };
+  const show = (next: GitHubConnectorStatus) => {
+    statusReads += 1;
+    retryAttempts = 0;
+    stopRetry();
+    setStatus(next);
+    setStatusError(null);
+    setRead(true);
+  };
 
   const readRepositories = () => {
     const read = ++repositoriesRead;
@@ -68,6 +86,11 @@ export function createGitHubConnector(
     },
   );
   const onFocus = () => {
+    if (statusError() !== null) {
+      retryAttempts = 0;
+      reload();
+      return;
+    }
     if (!awaitingInstall || status().state !== "connected") return;
     awaitingInstall = false;
     readRepositories();
@@ -75,23 +98,39 @@ export function createGitHubConnector(
   window.addEventListener("focus", onFocus);
 
   const unsubscribe = port().onChanged((next) => {
-    if (!actions.disposed()) setStatus(next);
+    if (!actions.disposed()) show(next);
   });
-  // A failed read keeps the last status. The next `reload` or `changed` event replaces it.
+  const scheduleRetry = () => {
+    if (actions.disposed() || retryTimer !== null || retryAttempts >= 4) return;
+    const delay = 2_000 * 2 ** retryAttempts;
+    retryAttempts += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!actions.disposed() && statusError() !== null) reload();
+    }, delay);
+  };
+  // A failed read keeps the last status (and leaves initial availability unknown so it is not hidden
+  // as unsupported) and retries with backoff and on window focus.
   const reload = () => {
-    if (status().state === "connected") readRepositories();
+    stopRetry();
+    if (read() && status().state === "connected") readRepositories();
+    const attempt = ++statusReads;
     void port()
       .status()
       .then((next) => {
-        if (!actions.disposed()) setStatus(next);
+        if (actions.disposed() || attempt !== statusReads) return;
+        show(next);
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!actions.disposed()) setRead(true);
+      .catch((error: unknown) => {
+        if (actions.disposed() || attempt !== statusReads) return;
+        const { t, errorMessage } = currentText();
+        setStatusError(errorMessage(error, t("connector.readFailed")));
+        scheduleRetry();
       });
   };
   onSettled(reload);
   onCleanup(() => {
+    stopRetry();
     unsubscribe();
     window.removeEventListener("focus", onFocus);
   });
@@ -105,7 +144,7 @@ export function createGitHubConnector(
       waits,
       ...(track ? { track } : {}),
       done: (next) => {
-        if (next) setStatus(next);
+        if (next) show(next);
       },
     });
   const connect = () => run(() => port().connect(), true, "connect_started");

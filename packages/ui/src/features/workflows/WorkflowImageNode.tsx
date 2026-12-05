@@ -220,6 +220,7 @@ export function ImageNode(props: { id: string; image?: string | undefined; promp
                 media = element;
               }}
               class="wfn-media"
+              draggable={false}
               src={file().previewUrl ?? ""}
               alt={prompt() || file().name}
             />

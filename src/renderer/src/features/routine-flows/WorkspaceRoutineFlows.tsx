@@ -59,10 +59,13 @@ export function WorkspaceRoutineFlows(props: { onOpenAgent?: ((agentId: string) 
       : undefined;
   });
   /** The server whose flows the canvas shows, or null when it cannot serve them. */
-  const serverId = createMemo(() => {
+  const serverId = createMemo<string | null>((previous) => {
     const server = activeServer();
     if (!server) return "local";
-    return server.kind === "local" || serverSupportsCapability(server, ROUTINE_FLOWS_CAPABILITY) ? server.id : null;
+    if (server.kind === "local" || serverSupportsCapability(server, ROUTINE_FLOWS_CAPABILITY)) return server.id;
+    // Keep the last confirmed server mounted during compatibility re-checks so zoom/pan state survives.
+    if (!server.compatibility?.hostAppVersion && previous === server.id) return previous;
+    return null;
   });
   /**
    * A joined server that has not answered the compatibility check yet. Each start, reconnect and wake

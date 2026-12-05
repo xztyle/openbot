@@ -419,8 +419,16 @@ async function play(own: Reading, audio: SpeechAudio): Promise<void> {
 async function playBuffer(own: Reading, buffer: AudioBuffer, offset = 0): Promise<void> {
   audioContext ??= new AudioContext();
   const context = audioContext;
-  if (context.state === "suspended" && !own.paused) await context.resume();
-  // A seek while the clock resumed plays from the new position instead.
+  if (own.paused) {
+    if (context.state !== "suspended") await context.suspend();
+  } else if (context.state === "suspended") {
+    await context.resume();
+  }
+  // A seek or stop while the clock changed state skips starting this buffer.
+  if (own.stopped || own.seekTo !== undefined) return;
+  // Re-check paused state after the await in case pauseSpeech/resumeSpeech raced with suspend/resume.
+  if (own.paused && context.state !== "suspended") await context.suspend();
+  else if (!own.paused && context.state === "suspended") await context.resume();
   if (own.stopped || own.seekTo !== undefined) return;
   if (!analyser) {
     analyser = context.createAnalyser();

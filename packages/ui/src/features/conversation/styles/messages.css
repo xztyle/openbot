@@ -833,7 +833,9 @@
 }
 
 .chat-action-marker[data-openable] button.chat-action-target,
-.chat-action-marker[data-openable] .chat-action-agent-menu-trigger {
+.chat-action-marker[data-openable] .chat-action-agent-menu-trigger,
+.chat-action-marker[data-openable] .chat-action-history-toggle,
+.chat-action-marker[data-openable] .chat-action-message-text {
   position: relative;
   z-index: 1;
 }

@@ -118,7 +118,30 @@ const ServerSettings = createSimpleContext({
      * so one counter would let either one discard the other's reply and its cleanup.
      */
     let serverSettingsMcpRequest = 0;
+    /** Bumped when switching target servers or closing so active MCP sign-in pollers stop immediately. */
+    let mcpSignInPollGeneration = 0;
+    const mcpSignInPollWakers = new Set<() => void>();
     let serverSettingsRestoreTarget: HTMLElement | null = null;
+
+    function stopMcpSignInPollers(): void {
+      mcpSignInPollGeneration += 1;
+      for (const wake of mcpSignInPollWakers) wake();
+      mcpSignInPollWakers.clear();
+      setServerSettingsMcpSignInPages({});
+      setServerSettingsMcpSignInRelays({});
+    }
+
+    function waitMcpSignInPoll(ms: number): Promise<void> {
+      return new Promise((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          mcpSignInPollWakers.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, ms);
+        mcpSignInPollWakers.add(wake);
+      });
+    }
 
     const serverSettingsTarget = createMemo(() => servers().find((server) => server.id === serverSettingsTargetId()));
     /** The server that the leave confirmation from the server menu asks about, and the element that asked. */
@@ -224,6 +247,7 @@ const ServerSettings = createSimpleContext({
       serverSettingsRequest += 1;
       setServerSettingsSection(section);
       serverSettingsMcpRequest += 1;
+      stopMcpSignInPollers();
       serverSettingsRestoreTarget = trigger;
       setServerSettingsTargetId(serverId);
       setServerSettingsOpen(true);
@@ -546,11 +570,14 @@ const ServerSettings = createSimpleContext({
       const server = serverSettingsTarget();
       if (!server) throw new Error(currentText().t("server.settings.unavailable"));
       let waiting = true;
+      const pollGeneration = mcpSignInPollGeneration;
+      const pollActive = () =>
+        waiting && pollGeneration === mcpSignInPollGeneration && serverSettingsTargetId() === server.id;
       const signIn = serversPort().agent.signInMcpServer({ config }, server.id);
       if (server.kind === "remote") {
         if (serverSupportsCapability(server, "sign-in-relay-v1"))
-          void followMcpSignInRelay(server.id, config.url, () => waiting);
-        else void followMcpSignInPage(server.id, config.url, () => waiting);
+          void followMcpSignInRelay(server.id, config.url, pollGeneration, pollActive);
+        else void followMcpSignInPage(server.id, config.url, pollGeneration, pollActive);
       }
       const result = await signIn.finally(() => {
         waiting = false;
@@ -561,7 +588,13 @@ const ServerSettings = createSimpleContext({
     }
 
     /** Reads which host tab shows the sign-in page until the sign-in ends; the host opens it a moment after start. */
-    async function followMcpSignInPage(serverId: string, url: string, waiting: () => boolean): Promise<void> {
+    async function followMcpSignInPage(
+      serverId: string,
+      url: string,
+      pollGeneration: number,
+      waiting: () => boolean,
+    ): Promise<void> {
+      const ownsState = () => pollGeneration === mcpSignInPollGeneration && serverSettingsTargetId() === serverId;
       try {
         while (waiting()) {
           const tabId = await serversPort()
@@ -569,15 +602,21 @@ const ServerSettings = createSimpleContext({
             .catch(() => null);
           if (!waiting()) return;
           setServerSettingsMcpSignInPages((pages) => withMcpSignInPage(pages, url, tabId));
-          await new Promise((resolve) => setTimeout(resolve, MCP_SIGN_IN_PAGE_POLL_MS));
+          await waitMcpSignInPoll(MCP_SIGN_IN_PAGE_POLL_MS);
         }
       } finally {
-        setServerSettingsMcpSignInPages((pages) => withMcpSignInPage(pages, url, null));
+        if (ownsState()) setServerSettingsMcpSignInPages((pages) => withMcpSignInPage(pages, url, null));
       }
     }
 
     /** Reads the relayed page of a sign-in until it ends. The page opens when the user asks. */
-    async function followMcpSignInRelay(serverId: string, url: string, waiting: () => boolean): Promise<void> {
+    async function followMcpSignInRelay(
+      serverId: string,
+      url: string,
+      pollGeneration: number,
+      waiting: () => boolean,
+    ): Promise<void> {
+      const ownsState = () => pollGeneration === mcpSignInPollGeneration && serverSettingsTargetId() === serverId;
       const set = (page: McpSignInRelayPage | null) =>
         setServerSettingsMcpSignInRelays((pages) => {
           const { [url]: _previous, ...rest } = pages;
@@ -591,10 +630,10 @@ const ServerSettings = createSimpleContext({
           if (!waiting()) return;
           const current = serverSettingsMcpSignInRelays()[url];
           if (current?.authorizeHost !== page?.authorizeHost || current?.listening !== page?.listening) set(page);
-          await new Promise((resolve) => setTimeout(resolve, MCP_SIGN_IN_PAGE_POLL_MS));
+          await waitMcpSignInPoll(MCP_SIGN_IN_PAGE_POLL_MS);
         }
       } finally {
-        set(null);
+        if (ownsState()) set(null);
       }
     }
 
@@ -710,8 +749,15 @@ const ServerSettings = createSimpleContext({
         throw error;
       }
     }
+    createEffect(
+      () => serverSettingsTargetId(),
+      () => () => stopMcpSignInPollers(),
+    );
     setHostUpdateOpener((serverId) => openServerSettings(serverId, null, "updates"));
-    onCleanup(() => setHostUpdateOpener(undefined));
+    onCleanup(() => {
+      stopMcpSignInPollers();
+      setHostUpdateOpener(undefined);
+    });
 
     return {
       serverSettingsTarget,

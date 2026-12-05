@@ -120,6 +120,9 @@ export function createProviderDetectionStore(options: ProviderDetectionStoreOpti
   let lastSaved: ProviderDetectionSettings | null = null;
   /** One write at a time, so the reply to an older write cannot replace what a newer one saved. */
   let writes: Promise<void> = Promise.resolve();
+  /** Monotonic sequence for settings/hidden edits so stale write replies cannot overwrite newer edits. */
+  let writeSequence = 0;
+  let hiddenSequence = 0;
 
   function settings(): ProviderDetectionSettings {
     return state.settings ?? DEFAULT_PROVIDER_DETECTION_SETTINGS;
@@ -204,6 +207,8 @@ export function createProviderDetectionStore(options: ProviderDetectionStoreOpti
   function writeSettings(payload: () => ProviderDetectionSettings, listsChanged: boolean, rescan: boolean): void {
     const group = options.api();
     if (!group) return;
+    const sequence = ++writeSequence;
+    const hiddenAttempt = listsChanged ? hiddenSequence : ++hiddenSequence;
     setState((draft) => {
       draft.settingsError = null;
     });
@@ -212,9 +217,13 @@ export function createProviderDetectionStore(options: ProviderDetectionStoreOpti
         const saved = await group.setSettings(payload());
         lastSaved = saved;
         // An edit made while this save ran is newer than its reply, and its own save follows.
-        if (listsChanged && saveTimer === undefined) {
+        if (listsChanged && sequence === writeSequence) {
           setState((draft) => {
             draft.settings = saved;
+          });
+        } else if (!listsChanged && hiddenAttempt === hiddenSequence) {
+          setState((draft) => {
+            if (draft.settings) draft.settings = { ...draft.settings, hiddenIds: [...saved.hiddenIds] };
           });
         }
         if (rescan) void scan();
@@ -222,6 +231,12 @@ export function createProviderDetectionStore(options: ProviderDetectionStoreOpti
         setState((draft) => {
           const text = currentText();
           draft.settingsError = text.errorMessage(error, text.t("customProvider.detection.saveFailed"));
+          if (!listsChanged && hiddenAttempt === hiddenSequence && draft.settings) {
+            draft.settings = {
+              ...draft.settings,
+              hiddenIds: [...(lastSaved?.hiddenIds ?? DEFAULT_PROVIDER_DETECTION_SETTINGS.hiddenIds)],
+            };
+          }
         });
       }
     });
@@ -241,6 +256,7 @@ export function createProviderDetectionStore(options: ProviderDetectionStoreOpti
       before.enabled !== next.enabled ||
       before.addresses.join("\n") !== next.addresses.join("\n") ||
       before.folders.join("\n") !== next.folders.join("\n");
+    writeSequence += 1;
     setState((draft) => {
       draft.settings = next;
     });

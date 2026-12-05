@@ -18,7 +18,7 @@ import {
   searchHasTerms,
 } from "@openbot/ui/features/workspace/workspace-search-query";
 import { currentText } from "@openbot/ui/text";
-import { createEffect, createStore } from "solid-js";
+import { createEffect, createStore, untrack } from "solid-js";
 import type { ChannelsController } from "../channels/channels-controller";
 import { conversationName, otherMembers, readerJoined, type WorkspaceDirectory } from "./workspace-model";
 
@@ -117,10 +117,42 @@ export function createWorkspaceSearch(deps: WorkspaceSearchDeps) {
     noTerms: false,
     recent: [],
   });
-  createEffect(deps.storageKey, (key) =>
+  let run = 0;
+
+  /** Forgets the results, as when the reader leaves the server or clears filters. */
+  function reset() {
+    run += 1;
+    setState((draft) => {
+      draft.query = "";
+      draft.hits = [];
+      draft.total = 0;
+      draft.nextCursor = null;
+      draft.loading = false;
+      draft.loadingMore = false;
+      draft.error = null;
+      draft.unknown = [];
+      draft.invalid = [];
+      draft.noTerms = false;
+    });
+  }
+
+  createEffect(deps.storageKey, (key, previous) => {
+    if (previous !== undefined && key !== previous) reset();
     setState((draft) => {
       draft.recent = readRecent(key);
-    }),
+    });
+  });
+
+  createEffect(
+    () => deps.currentSpace(),
+    (space, previous) => {
+      if (previous === undefined || space === previous) return;
+      const query = untrack(() => state.query);
+      if (!query || untrack(() => state.everywhere)) return;
+      if (parseSearchQuery(query).in.length > 0) return;
+      if (untrack(deps.connectionReady)) void load(query);
+      else reset();
+    },
   );
 
   const supported = () => Boolean(deps.channels.port().agent.workspaceSearch);
@@ -204,7 +236,6 @@ export function createWorkspaceSearch(deps: WorkspaceSearchDeps) {
   /** The top bar's field, while one shows. */
   let bar: { focus: (text?: string) => void; visible: () => boolean } | null = null;
 
-  let run = 0;
   async function load(query: string) {
     const search = deps.channels.port().agent.workspaceSearch;
     const parsed = parseSearchQuery(query);
@@ -333,18 +364,7 @@ export function createWorkspaceSearch(deps: WorkspaceSearchDeps) {
       writeRecent(deps.storageKey(), []);
     },
     /** Forgets the results, as when the reader leaves the server. */
-    reset() {
-      run += 1;
-      setState((draft) => {
-        draft.query = "";
-        draft.hits = [];
-        draft.total = 0;
-        draft.nextCursor = null;
-        draft.loading = false;
-        draft.loadingMore = false;
-        draft.error = null;
-      });
-    },
+    reset,
   };
 }
 

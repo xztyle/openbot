@@ -50,6 +50,7 @@ export function AgentMemoriesModal(props: AgentMemoriesModalProps) {
   const [clearConfirmation, setClearConfirmation] = createSignal(false);
   const scrollFades = createScrollFades();
   let modalContent: HTMLDivElement | undefined;
+  let addMemoryButton: HTMLElement | undefined;
   let newMemoryInput: HTMLTextAreaElement | undefined;
   let editingInput: HTMLTextAreaElement | undefined;
   let confirmationTrigger: HTMLButtonElement | undefined;
@@ -207,9 +208,31 @@ export function AgentMemoriesModal(props: AgentMemoriesModalProps) {
     });
   }
 
+  function restoreComposerFocus(target?: HTMLElement): void {
+    queueMicrotask(() => {
+      if (target?.isConnected && !(target instanceof HTMLButtonElement && target.disabled)) {
+        target.focus({ preventScroll: true });
+      } else if (
+        addMemoryButton?.isConnected &&
+        !(addMemoryButton instanceof HTMLButtonElement && addMemoryButton.disabled)
+      ) {
+        addMemoryButton.focus({ preventScroll: true });
+      } else {
+        modalContent?.focus({ preventScroll: true });
+      }
+    });
+  }
+
   function cancelAddComposer(): void {
     setAddOpen(false);
     setNewText("");
+    restoreComposerFocus(addMemoryButton);
+  }
+
+  function cancelEditComposer(): void {
+    setEditingId(null);
+    setEditingText("");
+    restoreComposerFocus();
   }
 
   async function updateMemory(memory: MemoryEntry): Promise<void> {
@@ -364,6 +387,7 @@ export function AgentMemoriesModal(props: AgentMemoriesModalProps) {
               </div>
               <div class="agent-memories-header-actions">
                 <IconButton
+                  ref={(element) => (addMemoryButton = element)}
                   label={t("memory.add")}
                   class="agent-memories-add-button"
                   variant="ghost"
@@ -418,7 +442,7 @@ export function AgentMemoriesModal(props: AgentMemoriesModalProps) {
                     }}
                   />
                   <div class="agent-memory-composer-actions">
-                    <Button size="sm" variant="ghost" onClick={cancelAddComposer}>
+                    <Button size="sm" variant="ghost" onClick={() => guard.request(cancelAddComposer)}>
                       {t("common.cancel")}
                     </Button>
                     <Button
@@ -601,11 +625,11 @@ export function AgentMemoriesModal(props: AgentMemoriesModalProps) {
                                   if (event.key !== "Escape") return;
                                   event.preventDefault();
                                   event.stopPropagation();
-                                  guard.request(() => setEditingId(null));
+                                  guard.request(cancelEditComposer);
                                 }}
                               />
                               <div class="agent-memory-editor-actions">
-                                <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>
+                                <Button size="sm" variant="ghost" onClick={() => guard.request(cancelEditComposer)}>
                                   {t("common.cancel")}
                                 </Button>
                                 <Button

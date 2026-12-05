@@ -338,6 +338,7 @@ function AgentMessageGroupMarker(
               </For>
             </span>
             <span>{agentsLabel()}</span>
+            <ChevronDown class="chat-action-agent-turns-chevron" aria-hidden="true" />
           </Button>
           <time class="chat-action-marker-time" datetime={props.group.timestamp}>
             {formatMarkerTimeRange(props.group.messages[0]?.marker.timestamp, props.group.timestamp, t, format)}

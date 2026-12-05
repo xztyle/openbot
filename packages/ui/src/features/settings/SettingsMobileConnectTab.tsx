@@ -101,6 +101,7 @@ function devicePlatformLabel(platform: MobileConnectedDevice["platform"], t: App
 export function SettingsMobileConnectTab(props: SettingsMobileConnectTabProps) {
   const { t, format } = useText();
   const [platform, setPlatform] = createSignal<MobilePlatformLogoVariant>("ios");
+  const [disconnectTarget, setDisconnectTarget] = createSignal<MobileConnectedDevice | null>(null);
   return (
     <SettingsSection title={t("settings.mobileConnect.title")} description={t("settings.mobileConnect.description")}>
       {/* Always here, so the install steps stay available after the sidebar announcement is closed. */}
@@ -481,7 +482,7 @@ export function SettingsMobileConnectTab(props: SettingsMobileConnectTabProps) {
                               data-cuelume-tap="close"
                               data-cuelume-emphasis="strong"
                               aria-label={t("settings.mobileConnect.devices.disconnectLabel", { name: device.name })}
-                              onClick={() => void props.store.revokeDevice(device)}
+                              onClick={() => setDisconnectTarget(device)}
                             >
                               {t("settings.disconnect.action")}
                             </Button>
@@ -505,6 +506,24 @@ export function SettingsMobileConnectTab(props: SettingsMobileConnectTabProps) {
             </div>
           </div>
         </div>
+        <ConfirmDialog
+          open={disconnectTarget() !== null}
+          initialFocus="cancel"
+          pending={props.store.state.devices.revokingSessionId !== null}
+          pendingLabel={t("settings.disconnect.pending")}
+          onCancel={() => {
+            if (props.store.state.devices.revokingSessionId === null) setDisconnectTarget(null);
+          }}
+          onConfirm={async () => {
+            const target = disconnectTarget();
+            if (!target) return;
+            await props.store.revokeDevice(target);
+            setDisconnectTarget(null);
+          }}
+          title={t("settings.mobileConnect.devices.disconnectLabel", { name: disconnectTarget()?.name ?? "" })}
+          description={t("settings.mobileConnect.disconnectInfo.description")}
+          confirmLabel={t("settings.disconnect.action")}
+        />
       </SettingsSection>
 
       <Show when={props.store.state.route.current || props.store.state.route.error}>

@@ -44,6 +44,7 @@ export function AgentMediaAllowanceSection(props: { agent: AgentProfile; calls: 
       const current = ++generation;
       setView(null);
       setError(null);
+      setSaving(false);
       calls.get(agentId).then(
         (loaded) => {
           if (generation === current) setView(loaded);
@@ -60,14 +61,16 @@ export function AgentMediaAllowanceSection(props: { agent: AgentProfile; calls: 
   async function save(change: Partial<MediaAllowanceSettings>): Promise<void> {
     const current = view();
     if (!current) return;
+    const active = generation;
     setSaving(true);
     setError(null);
     try {
-      setView(await props.calls.save({ ...current.settings, ...change }));
+      const saved = await props.calls.save({ ...current.settings, ...change });
+      if (generation === active) setView(saved);
     } catch (failure) {
-      setError(errorMessage(failure, t("agentSettings.media.saveFailed")));
+      if (generation === active) setError(errorMessage(failure, t("agentSettings.media.saveFailed")));
     } finally {
-      setSaving(false);
+      if (generation === active) setSaving(false);
     }
   }
 

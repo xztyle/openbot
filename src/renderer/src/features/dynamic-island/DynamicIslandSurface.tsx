@@ -65,6 +65,7 @@ export function DynamicIslandSurface() {
   }
 
   function commitPresentation(next: DynamicIslandPresentation): void {
+    queuedPresentation = undefined;
     if (presentationIdentity(next) !== presentationIdentity(presentation())) clearActionError();
     setPresentation(next);
     if (next.mode === "idle") {

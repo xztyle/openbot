@@ -8,6 +8,8 @@
   flex: 1;
   flex-direction: column;
   background: var(--openbot-bg-canvas);
+  container-type: inline-size;
+  container-name: diagram-view;
 }
 
 /* What the Routines view says instead of a canvas: it is loading, it failed, or the server is remote. */
@@ -291,7 +293,7 @@
   top: calc(var(--openbot-space-4) + var(--openbot-control-sm) + var(--openbot-space-2));
   left: 50%;
   z-index: 2;
-  max-width: min(420px, calc(100% - 320px));
+  max-width: min(420px, max(160px, calc(100% - 320px)), calc(100% - var(--openbot-space-8)));
   margin: 0;
   translate: -50% 0;
   border-radius: var(--openbot-radius-pill);
@@ -1001,6 +1003,22 @@
   flex-direction: column;
   border-left: 1px solid var(--openbot-border);
   background: var(--openbot-bg-surface);
+}
+
+@container diagram-view (max-width: 720px) {
+  .diagram-view-body[data-inspector="open"] {
+    padding-right: 0;
+  }
+
+  .diagram-inspector {
+    z-index: 4;
+    width: 100%;
+    border-left: 0;
+  }
+
+  .diagram-board-status {
+    max-width: min(420px, calc(100% - var(--openbot-space-8)));
+  }
 }
 
 .diagram-inspector-header {

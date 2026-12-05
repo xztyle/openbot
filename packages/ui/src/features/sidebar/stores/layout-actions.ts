@@ -267,12 +267,16 @@ export function createSidebarLayoutActions(deps: {
     const sourceIndex = items.findIndex((item) => sidebarPinnedItemKey(item) === sourceKey);
     const targetIndex = items.findIndex((item) => sidebarPinnedItemKey(item) === targetKey);
     if (sourceIndex < 0 || targetIndex < 0) return;
+    const visibleKeys = new Set(visiblePinnedKeys());
     const [source] = items.splice(sourceIndex, 1);
     if (!source) return;
     items.splice(targetIndex, 0, source);
     props.onReorderPinned(items);
-    const position = visiblePinnedKeys().indexOf(targetKey) + 1;
-    announce(t("sidebar.announce.movedPinned", { position, total: visiblePinnedKeys().length }));
+    const reorderedVisibleKeys = items.map(sidebarPinnedItemKey).filter((key) => visibleKeys.has(key));
+    const position = reorderedVisibleKeys.indexOf(sourceKey) + 1;
+    if (position > 0) {
+      announce(t("sidebar.announce.movedPinned", { position, total: reorderedVisibleKeys.length }));
+    }
   }
 
   function movePinnedItem(key: string, direction: -1 | 1): void {

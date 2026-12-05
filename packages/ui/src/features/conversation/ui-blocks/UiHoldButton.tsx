@@ -30,10 +30,12 @@ export function UiHoldButton(props: UiHoldButtonProps) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The click that ends a full hold is not a click without a hold.
   let completed = false;
+  let keyboardHolding = false;
 
   function cancel(): void {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
+    keyboardHolding = false;
     setHolding(false);
   }
 
@@ -43,6 +45,7 @@ export function UiHoldButton(props: UiHoldButtonProps) {
     timer = setTimeout(() => {
       timer = undefined;
       completed = true;
+      keyboardHolding = false;
       setHolding(false);
       props.onComplete();
     }, props.holdMs);
@@ -82,13 +85,17 @@ export function UiHoldButton(props: UiHoldButtonProps) {
       onKeyDown={(event: KeyboardEvent) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        if (!event.repeat) {
+        if (!event.repeat && !props.disabled) {
           completed = false;
+          keyboardHolding = true;
           start();
         }
       }}
       onKeyUp={(event: KeyboardEvent) => {
-        if (event.key === "Enter" || event.key === " ") cancel();
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const tappedBeforeHold = keyboardHolding && timer !== undefined && !completed;
+        cancel();
+        if (tappedBeforeHold && !props.disabled) props.onClickWithoutHold();
       }}
     >
       <span class="ui-block-hold-fill" aria-hidden="true" />

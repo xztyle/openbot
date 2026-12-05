@@ -49,6 +49,15 @@ const RemoteDesktop = createSimpleContext({
     let remoteDesktopConnectPromise: Promise<RemoteDesktopSession | undefined> | null = null;
     /** Bumped by every open, retry and disconnect, so a late connect cannot revive a closed workspace. */
     let remoteDesktopConnectionRequest = 0;
+    /** Bumped by every session event or local mutation so a slow initial `list()` cannot overwrite newer state. */
+    let remoteDesktopSessionsRevision = 0;
+
+    function updateRemoteDesktopSessions(
+      next: RemoteDesktopSession[] | ((current: RemoteDesktopSession[]) => RemoteDesktopSession[]),
+    ): void {
+      remoteDesktopSessionsRevision += 1;
+      setRemoteDesktopSessions(next);
+    }
 
     function clearRemoteDesktopConnectionError(): void {
       setRemoteDesktopConnectionError(null);
@@ -68,7 +77,7 @@ const RemoteDesktop = createSimpleContext({
           return result;
         }
         const session = result.session;
-        setRemoteDesktopSessions((current) => [...current.filter((item) => item.id !== session.id), session]);
+        updateRemoteDesktopSessions((current) => [...current.filter((item) => item.id !== session.id), session]);
         analytics.track("remote_desktop_action", {
           action: "connect",
           result: "succeeded",
@@ -89,7 +98,7 @@ const RemoteDesktop = createSimpleContext({
       const analytics = desktopAnalytics.scope();
       try {
         await remoteDesktopPort().remoteDesktop.disconnect(sessionId);
-        setRemoteDesktopSessions((current) => current.filter((session) => session.id !== sessionId));
+        updateRemoteDesktopSessions((current) => current.filter((session) => session.id !== sessionId));
         analytics.track("remote_desktop_action", { action: "disconnect", result: "succeeded" });
       } catch (error) {
         analytics.track("remote_desktop_action", {
@@ -105,7 +114,7 @@ const RemoteDesktop = createSimpleContext({
       const analytics = desktopAnalytics.scope();
       try {
         await remoteDesktopPort().remoteDesktop.selectDisplay({ serverId, displayId });
-        setRemoteDesktopSessions((current) =>
+        updateRemoteDesktopSessions((current) =>
           current.map((session) =>
             session.serverId === serverId ? { ...session, selectedDisplayId: displayId } : session,
           ),
@@ -184,10 +193,49 @@ const RemoteDesktop = createSimpleContext({
         return;
       }
 
+      const previousServerId = remoteDesktopWorkspaceServerId();
+      const switchingServer = Boolean(previousServerId && previousServerId !== serverId);
+      const previousSession =
+        switchingServer && previousServerId ? latestRemoteDesktopSession(previousServerId) : undefined;
+      const previousConnect = switchingServer ? remoteDesktopConnectPromise : null;
+
       remoteDesktopRestoreTarget = trigger;
       setRemoteDesktopWorkspaceServerId(serverId);
       setRemoteDesktopWorkspaceVisible(true);
       clearRemoteDesktopConnectionError();
+
+      if (switchingServer) {
+        const request = ++remoteDesktopConnectionRequest;
+        if (remoteDesktopConnectPromise === previousConnect) remoteDesktopConnectPromise = null;
+        setRemoteDesktopSessionEstablished(Boolean(existingSession));
+        setRemoteDesktopConnectingServerId(existingSession ? null : serverId);
+        try {
+          if (previousSession) {
+            await disconnectRemoteDesktop(previousSession.id).catch(() => undefined);
+          } else if (previousConnect) {
+            await previousConnect.catch(() => undefined);
+            const lingeringSession = previousServerId ? latestRemoteDesktopSession(previousServerId) : undefined;
+            if (lingeringSession) {
+              await disconnectRemoteDesktop(lingeringSession.id).catch(() => undefined);
+            }
+          }
+          if (request !== remoteDesktopConnectionRequest || remoteDesktopWorkspaceServerId() !== serverId) return;
+          if (latestRemoteDesktopSession(serverId)) {
+            setRemoteDesktopSessionEstablished(true);
+            return;
+          }
+          setRemoteDesktopSessionEstablished(false);
+          setRemoteDesktopConnectingServerId(serverId);
+          const connection = startRemoteDesktopConnection(serverId, request);
+          remoteDesktopConnectPromise = connection;
+          await connection;
+          if (remoteDesktopConnectPromise === connection) remoteDesktopConnectPromise = null;
+        } finally {
+          if (request === remoteDesktopConnectionRequest) setRemoteDesktopConnectingServerId(null);
+        }
+        return;
+      }
+
       if (existingSession) {
         setRemoteDesktopSessionEstablished(true);
         return;
@@ -214,11 +262,24 @@ const RemoteDesktop = createSimpleContext({
       clearRemoteDesktopConnectionError();
       setRemoteDesktopSessionEstablished(false);
       setRemoteDesktopConnectingServerId(serverId);
-      if (existingSession) await disconnectRemoteDesktop(existingSession.id);
-      const connection = startRemoteDesktopConnection(serverId, request);
-      remoteDesktopConnectPromise = connection;
-      await connection;
-      if (remoteDesktopConnectPromise === connection) remoteDesktopConnectPromise = null;
+      try {
+        if (existingSession) {
+          await disconnectRemoteDesktop(existingSession.id);
+          if (request !== remoteDesktopConnectionRequest || remoteDesktopWorkspaceServerId() !== serverId) return;
+        }
+        const connection = startRemoteDesktopConnection(serverId, request);
+        remoteDesktopConnectPromise = connection;
+        await connection;
+        if (remoteDesktopConnectPromise === connection) remoteDesktopConnectPromise = null;
+      } catch (error) {
+        if (request === remoteDesktopConnectionRequest && remoteDesktopWorkspaceServerId() === serverId) {
+          const text = currentText();
+          setRemoteDesktopConnectionError(text.errorMessage(error, text.t("remoteDesktop.startFailed")));
+          setRemoteDesktopConnectionErrorCode(null);
+        }
+      } finally {
+        if (request === remoteDesktopConnectionRequest) setRemoteDesktopConnectingServerId(null);
+      }
     }
 
     async function disconnectRemoteDesktopWorkspace(restoreFocus = true): Promise<void> {
@@ -281,11 +342,15 @@ const RemoteDesktop = createSimpleContext({
     onSettled(() => {
       if (platform.landingPreview) return;
       const unsubscribe = remoteDesktopPort().remoteDesktop.onEvent((sessions) =>
-        flush(() => setRemoteDesktopSessions(sessions)),
+        flush(() => updateRemoteDesktopSessions(sessions)),
       );
+      const listRevision = remoteDesktopSessionsRevision;
       void remoteDesktopPort()
         .remoteDesktop.list()
-        .then(setRemoteDesktopSessions)
+        .then((sessions) => {
+          if (remoteDesktopSessionsRevision !== listRevision) return;
+          setRemoteDesktopSessions(sessions);
+        })
         .catch(() => undefined);
       return unsubscribe;
     });

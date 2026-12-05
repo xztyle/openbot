@@ -314,16 +314,19 @@ export function createWebWorkspace(
   let generation = 0;
   let selectedId: string | null = null;
   let hostId: string | null = null;
-  /** Sends that wait for the opened host to be online again. Called when it is, or when the client closes. */
+  /** Sends that wait for the opened host to be online again. Called when it is, when recovery suspends, or when the client closes. */
   let onlineWaiters: (() => void)[] = [];
   function wakeOnlineWaiters() {
     const waiters = onlineWaiters;
     onlineWaiters = [];
     for (const wake of waiters) wake();
   }
-  /** Resolves when the opened host is online, or the client closed. */
+  function sendSuspended(): boolean {
+    return recoveryBlocked || state.recovery?.phase === "suspended" || state.hostedIssue !== null;
+  }
+  /** Resolves when the opened host is online, recovery suspends, or the client closes. */
   function untilOnline(): Promise<void> {
-    if (state.status === "online" || disposed) return Promise.resolve();
+    if (state.status === "online" || disposed || sendSuspended()) return Promise.resolve();
     return new Promise((resolve) => onlineWaiters.push(resolve));
   }
   let disposed = false;
@@ -357,7 +360,7 @@ export function createWebWorkspace(
   let deltaTimer: ReturnType<typeof setTimeout> | undefined;
   let deltaWrittenAt = 0;
   const hostEventListeners = new Set<(event: AgentEvent | TeamRealtimeEvent) => void>();
-  let connectionPromise: { hostId: string; opened: boolean; promise: Promise<void> } | null = null;
+  let connectionPromise: { hostId: string; opened: boolean; generation: number; promise: Promise<void> } | null = null;
   let recoveryBlocked = false;
   /** When the opened host announced its restart, or null. Cleared with `state.hostRestart`. */
   let restartSince: number | null = null;
@@ -415,10 +418,12 @@ export function createWebWorkspace(
       },
       noteConnectionFailure,
       (status) => {
-        if (!disposed)
+        if (!disposed) {
           setState((draft) => {
             draft.recovery = status;
           });
+          if (status.phase === "suspended") wakeOnlineWaiters();
+        }
       },
       // A hosted server that starts comes online soon, so the next attempt does not wait for the backoff.
       () => (state.hostedSleep === "waking" ? WAKE_RECONNECT_DELAY_MS : null),
@@ -493,10 +498,12 @@ export function createWebWorkspace(
     status: () => state.status,
     hostedSleep: () => state.hostedSleep,
     setHostedSleep,
-    setIssue: (issue) =>
+    setIssue: (issue) => {
       setState((draft) => {
         draft.hostedIssue = issue;
-      }),
+      });
+      if (issue !== null) wakeOnlineWaiters();
+    },
     setStart: (start) =>
       setState((draft) => {
         draft.hostedStart = start;
@@ -504,6 +511,7 @@ export function createWebWorkspace(
     suspend: () => {
       recoveryBlocked = true;
       recovery.suspend();
+      wakeOnlineWaiters();
     },
     recover: () => {
       recoveryBlocked = false;
@@ -586,6 +594,7 @@ export function createWebWorkspace(
           hostLifecycle.endSleep();
           recoveryBlocked = true;
           recovery.suspend();
+          wakeOnlineWaiters();
         }
         if (update.code === "session_revoked") {
           clearRevokedWorkspace();
@@ -610,14 +619,15 @@ export function createWebWorkspace(
             .catch(report);
           return;
         }
+        const connectingThisHost = connectionPromise?.hostId === update.hostId;
         if (unavailable) {
           // The next attempt starts now. The account service's answer about a hosted server comes beside
           // it: it took a round trip to the account service, often more than a second from a phone, before
           // each reconnect. A sleeping or ended server suspends the recovery when the answer comes, and a
           // server that starts sets the shorter wait of the next attempts.
-          if (update.state === "offline" && !update.hostOffline) recover();
+          if (update.state === "offline" && !update.hostOffline && !connectingThisHost) recover();
           void hostLifecycle.hostUnavailable(update.hostId, connectionPromise?.opened ?? false);
-        } else if (restartSince !== null && update.state === "offline") recover();
+        } else if (restartSince !== null && update.state === "offline" && !connectingThisHost) recover();
         if (update.state === "online") hostEventAt = Date.now();
         if (update.state === "online" && update.resync && !connectionPromise) void readLostEvents();
       },
@@ -1159,6 +1169,7 @@ export function createWebWorkspace(
     hostLifecycle.endSleep();
     recoveryBlocked = true;
     recovery.suspend();
+    wakeOnlineWaiters();
     const failure = { message: error.message, reference: errorReference(error) };
     setState((draft) => {
       draft.status = "offline";
@@ -1198,19 +1209,35 @@ export function createWebWorkspace(
       await attemptConnection(host, true);
     } catch (error) {
       if (!disposed && hostId === host.hostId) noteConnectionFailure(error);
-      if (!disposed && hostId === host.hostId && state.recovery?.phase !== "suspended") recover();
     }
+    if (
+      !disposed &&
+      hostId === host.hostId &&
+      state.status !== "online" &&
+      !recoveryBlocked &&
+      state.recovery?.phase !== "suspended"
+    )
+      recover();
   }
   function attemptConnection(host: RemoteTeamHost, opened = false): Promise<void> {
-    if (connectionPromise?.hostId === host.hostId) return connectionPromise.promise;
-    const promise = connectWorkspace(host, opened).finally(() => {
+    if (connectionPromise?.hostId === host.hostId && connectionPromise.generation === generation)
+      return connectionPromise.promise;
+    const current = ++generation;
+    const promise = connectWorkspace(host, opened, current).finally(() => {
       if (connectionPromise?.promise === promise) connectionPromise = null;
     });
-    connectionPromise = { hostId: host.hostId, opened, promise };
+    connectionPromise = { hostId: host.hostId, opened, generation: current, promise };
     return promise;
   }
-  async function connectWorkspace(host: RemoteTeamHost, opened: boolean) {
-    const current = ++generation;
+  function abandonSupersededConnect(): void {
+    if (disposed || connectionPromise || state.status === "online") return;
+    void runtime.disconnect().catch(() => undefined);
+    if (state.status === "connecting")
+      setState((draft) => {
+        if (draft.status === "connecting") draft.status = "offline";
+      });
+  }
+  async function connectWorkspace(host: RemoteTeamHost, opened: boolean, current: number) {
     const sameHost = hostId === host.hostId;
     // A hosted server that sleeps or wakes keeps the workspace visible, so each retry keeps its agents and the selection.
     const keepWorkspace = sameHost && state.workspaceLoaded;
@@ -1218,6 +1245,7 @@ export function createWebWorkspace(
     hostId = host.hostId;
     // The copy is of one server: another server's copy goes, and this one's is written when it is loaded.
     if (!sameHost) {
+      wakeOnlineWaiters();
       clearWebWorkspaceCache(props.accountId);
       forgetSpaces();
     }
@@ -1292,6 +1320,10 @@ export function createWebWorkspace(
     });
     try {
       const capabilities = await runtime.connect(host);
+      if (disposed || current !== generation) {
+        abandonSupersededConnect();
+        return;
+      }
       // The chat that opens is read first: its request leaves before the roster's, so its answer is
       // not behind the roster (about 300 KB) on the ordered request channel. The background reads
       // (panels, queues, unread counts, presence) wait until the chat has its page.
@@ -1311,6 +1343,7 @@ export function createWebWorkspace(
       });
       if (disposed || current !== generation) {
         early?.drop();
+        abandonSupersededConnect();
         return;
       }
       revokedReconnect = false;
@@ -1402,6 +1435,7 @@ export function createWebWorkspace(
         hostLifecycle.endSleep();
         recoveryBlocked = true;
         recovery.suspend();
+        wakeOnlineWaiters();
         const failure = { message: error.message, reference: errorReference(error) };
         setState((draft) => {
           draft.connectionError = failure;
@@ -1412,6 +1446,8 @@ export function createWebWorkspace(
         setState((draft) => {
           draft.connectionError = failure;
         });
+        // Clear the failing attempt before awaiting host availability so a retry never joins it.
+        if (connectionPromise?.generation === current) connectionPromise = null;
         // A host that restarts for an update is not asleep, so the account service is not asked about it.
         if (!restartActive()) await hostLifecycle.hostUnavailable(host.hostId, opened);
       }
@@ -1633,6 +1669,11 @@ export function createWebWorkspace(
       throw error;
     } finally {
       endConversationRead(id);
+      if (!disposed && !conversationReads.has(id))
+        setState((draft) => {
+          const item = draft.conversations[id];
+          if (item?.loading) item.loading = false;
+        });
     }
   }
   /**
@@ -1837,6 +1878,8 @@ export function createWebWorkspace(
     if (hostId) writeAgentSelection(AGENT_SELECTION_STORAGE_KEY, webAgentSelectionKey(props.accountId, hostId), id);
     // A resync after the background read only the queue of the opened chat. This one is read now.
     if (staleQueues.delete(id)) void loadQueue(id);
+    // The host is offline while showing a loaded or cached workspace: keep loading false until reconnect reads this chat.
+    const deferOffline = state.status !== "online" && (state.cached || state.workspaceLoaded);
     setState((draft) => {
       const previous = draft.selectedId;
       if (previous && previous !== id) {
@@ -1848,14 +1891,13 @@ export function createWebWorkspace(
         page: null,
         draft: "",
         attachments: [],
-        loading: true,
+        loading: !deferOffline,
       };
-      draft.conversations[id].loading = true;
+      draft.conversations[id].loading = !deferOffline;
       draft.conversations[id].error = null;
       delete draft.recentReplies[id];
     });
-    // The screen shows the local copy and the host has not answered yet: the connect reads this chat.
-    if (state.cached && state.status !== "online") return;
+    if (deferOffline) return;
     try {
       await load(id, false, early?.page);
     } catch (error) {
@@ -2297,7 +2339,7 @@ export function createWebWorkspace(
           page: data.page?.agentId === selected ? data.page : null,
           draft: "",
           attachments: [],
-          loading: data.page?.agentId !== selected,
+          loading: false,
           // The kept messages are replaced, not merged, by the host's page.
           trimmed: true,
         };
@@ -2361,7 +2403,18 @@ export function createWebWorkspace(
         saveCopy();
         hiddenAt ??= Date.now();
         hostLifecycle.cancelPending();
-        if (hostId && state.status !== "online") generation += 1;
+        if (hostId && state.status !== "online") {
+          generation += 1;
+          if (connectionPromise) {
+            connectionPromise = null;
+            runtime.abandonReconnectWaits?.();
+            void runtime.disconnect().catch(() => undefined);
+            if (state.status === "connecting")
+              setState((draft) => {
+                if (draft.status === "connecting") draft.status = "offline";
+              });
+          }
+        }
         recovery.setActive(false);
       } else {
         const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;

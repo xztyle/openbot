@@ -107,93 +107,139 @@ export function LicenseSection(props: LicenseSectionProps): JSX.Element {
   };
 
   return (
-    <Show when={state()?.available ? state() : null}>
-      {(current) => (
-        <>
-          <SettingsSection title={t("billing.license.title")} description={t("billing.license.description")}>
-            <div class="billing-license">
-              <Show when={props.store.state.actionError}>
-                {(message) => (
-                  <Alert tone="danger" role="alert">
-                    <AlertIcon>
-                      <TriangleAlert aria-hidden="true" />
-                    </AlertIcon>
-                    <AlertContent>
-                      <AlertDescription>{message()}</AlertDescription>
-                    </AlertContent>
-                  </Alert>
-                )}
-              </Show>
-              <Show when={open()}>
-                {(license) => (
-                  <LicenseAlerts
-                    license={license()}
-                    used={current().used}
-                    store={props.store}
-                    onChangeUsers={() => setChanging(true)}
-                    onManagePayment={props.onManagePayment}
-                  />
-                )}
-              </Show>
-              <Show
-                when={open()}
-                fallback={<LicenseOffer state={current()} store={props.store} onContactUs={props.onContactUs} />}
-              >
-                {(license) => (
-                  <ActiveLicenseRow
-                    license={license()}
-                    used={current().used}
-                    pending={props.store.state.pending}
-                    onShowUsers={() => setListing(true)}
-                    onChangeUsers={() => setChanging(true)}
-                    onManagePayment={props.onManagePayment}
-                    onCancel={() => setCancelling(true)}
-                    onRenew={() => void props.store.setRenewal(false)}
-                  />
-                )}
-              </Show>
-            </div>
-          </SettingsSection>
-          <hr class="billing-license-divider" />
-          <Show when={changing() ? open() : null}>
-            {(license) => (
-              <ChangeUsersDialog
-                license={license()}
-                minimum={licenseMinimumUsers(current())}
-                used={current().used}
-                store={props.store}
-                onContactUs={props.onContactUs}
-                onClose={() => setChanging(false)}
-              />
-            )}
-          </Show>
-          <Show when={listing() ? open() : null}>
-            {(license) => (
-              <LicenseUsersDialog users={current().users} license={license()} onClose={() => setListing(false)} />
-            )}
-          </Show>
-          <Show when={open()}>
-            {(license) => (
-              <ConfirmDialog
-                open={cancelling()}
-                onCancel={() => {
-                  setCancelling(false);
-                  props.store.track("cancel_kept");
-                }}
-                title={t("billing.license.cancel.title")}
-                description={<CancelDescription license={license()} />}
-                confirmLabel={t("billing.license.action.cancel")}
-                cancelLabel={t("billing.license.cancel.keep")}
-                pending={props.store.state.pending === "renewal"}
-                onConfirm={async () => {
-                  if (await props.store.setRenewal(true)) setCancelling(false);
-                }}
-              />
-            )}
-          </Show>
-        </>
-      )}
-    </Show>
+    <>
+      <Show when={!state() && props.store.state.error}>
+        {(message) => (
+          <>
+            <SettingsSection title={t("billing.license.title")} description={t("billing.license.description")}>
+              <LicenseLoadError message={message()} store={props.store} />
+            </SettingsSection>
+            <hr class="billing-license-divider" />
+          </>
+        )}
+      </Show>
+      <Show when={state()?.available ? state() : null}>
+        {(current) => (
+          <>
+            <SettingsSection title={t("billing.license.title")} description={t("billing.license.description")}>
+              <div class="billing-license">
+                <Show when={props.store.state.error}>
+                  {(message) => <LicenseLoadError message={message()} store={props.store} />}
+                </Show>
+                <Show when={props.store.state.actionError}>
+                  {(message) => (
+                    <Alert tone="danger" role="alert">
+                      <AlertIcon>
+                        <TriangleAlert aria-hidden="true" />
+                      </AlertIcon>
+                      <AlertContent>
+                        <AlertDescription>{message()}</AlertDescription>
+                      </AlertContent>
+                    </Alert>
+                  )}
+                </Show>
+                <Show when={open()}>
+                  {(license) => (
+                    <LicenseAlerts
+                      license={license()}
+                      used={current().used}
+                      store={props.store}
+                      onChangeUsers={() => setChanging(true)}
+                      onManagePayment={props.onManagePayment}
+                    />
+                  )}
+                </Show>
+                <Show
+                  when={open()}
+                  fallback={<LicenseOffer state={current()} store={props.store} onContactUs={props.onContactUs} />}
+                >
+                  {(license) => (
+                    <ActiveLicenseRow
+                      license={license()}
+                      used={current().used}
+                      pending={props.store.state.pending}
+                      onShowUsers={() => setListing(true)}
+                      onChangeUsers={() => setChanging(true)}
+                      onManagePayment={props.onManagePayment}
+                      onCancel={() => {
+                        props.store.clearActionError();
+                        setCancelling(true);
+                      }}
+                      onRenew={() => void props.store.setRenewal(false)}
+                    />
+                  )}
+                </Show>
+              </div>
+            </SettingsSection>
+            <hr class="billing-license-divider" />
+            <Show when={changing() ? open() : null}>
+              {(license) => (
+                <ChangeUsersDialog
+                  license={license()}
+                  minimum={licenseMinimumUsers(current())}
+                  used={current().used}
+                  store={props.store}
+                  onContactUs={props.onContactUs}
+                  onClose={() => setChanging(false)}
+                />
+              )}
+            </Show>
+            <Show when={listing() ? open() : null}>
+              {(license) => (
+                <LicenseUsersDialog users={current().users} license={license()} onClose={() => setListing(false)} />
+              )}
+            </Show>
+            <Show when={open()}>
+              {(license) => (
+                <ConfirmDialog
+                  open={cancelling()}
+                  initialFocus="cancel"
+                  error={props.store.state.actionError ?? undefined}
+                  onCancel={() => {
+                    props.store.clearActionError();
+                    setCancelling(false);
+                    props.store.track("cancel_kept");
+                  }}
+                  title={t("billing.license.cancel.title")}
+                  description={<CancelDescription license={license()} />}
+                  confirmLabel={t("billing.license.action.cancel")}
+                  cancelLabel={t("billing.license.cancel.keep")}
+                  pending={props.store.state.pending === "renewal"}
+                  onConfirm={async () => {
+                    if (await props.store.setRenewal(true)) setCancelling(false);
+                  }}
+                />
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+    </>
+  );
+}
+
+function LicenseLoadError(props: { message: string; store: LicenseStore }): JSX.Element {
+  const { t } = useText();
+  return (
+    <Alert tone="danger" role="alert">
+      <AlertIcon>
+        <TriangleAlert aria-hidden="true" />
+      </AlertIcon>
+      <AlertContent>
+        <AlertDescription>{props.message}</AlertDescription>
+      </AlertContent>
+      <AlertActions>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={props.store.state.loading}
+          onClick={() => void props.store.load()}
+        >
+          {t("common.retry")}
+        </Button>
+      </AlertActions>
+    </Alert>
   );
 }
 

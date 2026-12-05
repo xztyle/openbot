@@ -60,7 +60,10 @@ const sharedContentBlocks = (body: string, streaming: boolean): MessageContentBl
 export function conversationBubbleVariant(message: AgentMessage): BubbleVariant {
   if (message.author === "you") return "secondary";
   if (message.imageGeneration || (!message.body.trim() && message.attachments?.length)) return "ghost";
-  const contentBlocks = sharedContentBlocks(message.body, message.streaming === true);
+  // Keep streaming bubbles consistent until settled so an unclosed fence ahead of the reveal
+  // buffer cannot snap bubble padding mid-stream.
+  if (message.streaming === true) return "muted";
+  const contentBlocks = sharedContentBlocks(message.body, false);
   if (contentBlocks.some((block) => block.type === "table" || block.type === "comparison-table")) return "muted";
   return contentBlocks.some((block) => block.type !== "text") ? "ghost" : "muted";
 }

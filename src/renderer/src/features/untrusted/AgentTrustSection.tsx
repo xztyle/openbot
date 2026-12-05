@@ -89,13 +89,27 @@ function DomainField(props: {
   );
 }
 
-/** The websites as the host keeps them: valid domains only, without the empty or half-typed lines. */
+/** The websites and targets as the host keeps them: valid domains and non-empty targets without blank lines. */
 function withCleanDomains(settings: AgentTrustSettings): AgentTrustSettings {
   const clean = (domains: readonly string[] | undefined) =>
     domains ? [...new Set(domains.flatMap((entry) => normalizeDomain(entry) ?? []))] : undefined;
   return {
     ...settings,
     capabilities: settings.capabilities.map((capability) => {
+      if (capability.type === "meta.comments.read") {
+        const { targets, ...config } = capability.config;
+        const cleaned = targets
+          ?.flatMap((entry) => entry.split(/[\s,]+/u))
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        return {
+          ...capability,
+          config: {
+            ...config,
+            ...(cleaned?.length ? { targets: cleaned } : {}),
+          },
+        };
+      }
       if (capability.type !== "web.read") return capability;
       const { allowDomains, denyDomains, ...config } = capability.config;
       const allow = clean(allowDomains);
@@ -134,7 +148,7 @@ function newCapability(type: CapabilityType, existing: readonly AgentCapability[
 
 function same(left: AgentTrustSettings | null, right: AgentTrustSettings | null): boolean {
   if (!left || !right) return left === right;
-  const strip = ({ updatedAt: _updated, ...rest }: AgentTrustSettings) => rest;
+  const strip = ({ updatedAt: _updated, restrictedBy: _restrictedBy, ...rest }: AgentTrustSettings) => rest;
   return JSON.stringify(strip(left)) === JSON.stringify(strip(right));
 }
 
@@ -167,6 +181,7 @@ export function AgentTrustSection(props: {
       setView(null);
       setDraft(null);
       setError(null);
+      setSaving(false);
       calls.get(agentId).then(
         (loaded) => {
           if (generation !== current) return;
@@ -197,18 +212,22 @@ export function AgentTrustSection(props: {
     }));
   }
 
-  async function save(settings: AgentTrustSettings | null): Promise<void> {
-    if (!settings) return;
+  async function save(settings: AgentTrustSettings | null): Promise<UntrustedAgentsView | null> {
+    if (!settings) return null;
+    const active = generation;
     setSaving(true);
     setError(null);
     try {
       const saved = await props.calls.save(withCleanDomains(settings));
+      if (generation !== active) return null;
       setView(saved);
       setDraft(structuredClone(saved.settings));
+      return saved;
     } catch (failure) {
-      setError(errorMessage(failure, t("agentSettings.trust.saveFailed")));
+      if (generation === active) setError(errorMessage(failure, t("agentSettings.trust.saveFailed")));
+      return null;
     } finally {
-      setSaving(false);
+      if (generation === active) setSaving(false);
     }
   }
 
@@ -216,9 +235,17 @@ export function AgentTrustSection(props: {
   async function setRestricted(on: boolean): Promise<void> {
     const saved = view()?.settings;
     if (!saved) return;
+    const active = generation;
     const pending = draft();
-    await save({ ...saved, mode: on ? "untrusted" : "trusted" });
-    if (pending && error() === null) setDraft({ ...pending, mode: on ? "untrusted" : "trusted" });
+    const result = await save({ ...saved, mode: on ? "untrusted" : "trusted" });
+    if (generation !== active || !result || !pending) return;
+    const nextDraft: AgentTrustSettings = {
+      ...pending,
+      mode: result.settings.mode,
+      ...(result.settings.restrictedBy ? { restrictedBy: result.settings.restrictedBy } : {}),
+    };
+    if (!result.settings.restrictedBy) delete nextDraft.restrictedBy;
+    setDraft(nextDraft);
   }
 
   const agentName = (id: string) => props.agents.find((agent) => agent.id === id)?.name ?? id;
@@ -429,10 +456,7 @@ function TaskEditor(props: {
                 ...capability,
                 config: {
                   ...capability.config,
-                  targets: value
-                    .split(/[\s,]+/u)
-                    .map((entry) => entry.trim())
-                    .filter(Boolean),
+                  targets: value.split("\n"),
                 },
               }))
             }

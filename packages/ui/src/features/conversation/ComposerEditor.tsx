@@ -458,7 +458,10 @@ export function ComposerEditor(props: ComposerEditorProps) {
       const selection =
         !draftChanged && editor.ownerDocument.activeElement === editor ? readEditorSelection(editor) : null;
       const scrollTop = draftChanged ? 0 : editor.scrollTop;
-      if (draftChanged) savedCaret = null;
+      if (draftChanged) {
+        isComposing = false;
+        savedCaret = null;
+      }
       if (contentChanged) {
         lastAgentId = agentId;
         lastEmittedValue = value;
@@ -640,7 +643,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   function emitValue() {
     if (!editor) return;
     let value = serializeEditor(editor);
-    if (value.length > INPUT_LIMITS.messageText) {
+    if (!isComposing && value.length > INPUT_LIMITS.messageText) {
       value = truncateComposerValue(value, INPUT_LIMITS.messageText);
       setAttachmentTooltip(null);
       renderEditorValue(
@@ -1030,7 +1033,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
       return;
     }
 
-    if (event.key === "Enter" && event.shiftKey) {
+    if (event.key === "Enter" && event.shiftKey && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       addLineBreak();
       return;
@@ -1048,9 +1051,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
         addLineBreak();
         return;
       }
-      if (sendShortcut !== "enter" && !isSendShortcutKey(event, sendShortcut)) {
-        event.preventDefault();
-        addLineBreak();
+      if (!isSendShortcutKey(event, sendShortcut)) {
+        if (!event.metaKey && !event.ctrlKey) {
+          event.preventDefault();
+          addLineBreak();
+        }
         return;
       }
       event.preventDefault();
@@ -1183,7 +1188,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
         onFocus={ensureEditorSelection}
         onInput={() => {
           emitValue();
-          updateMention();
+          if (!isComposing) updateMention();
         }}
         onClick={handleEditorClick}
         onKeyDown={handleKeyDown}
@@ -1193,6 +1198,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
         }}
         onCompositionEnd={() => {
           isComposing = false;
+          emitValue();
+          updateMention();
           setCompositionRevision((revision) => revision + 1);
         }}
         onPaste={handlePaste}

@@ -98,6 +98,7 @@ export function BrowserDock(props: BrowserDockProps) {
   let status: HTMLSpanElement | undefined;
   let island: HTMLDivElement | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let settleIsland: (() => void) | undefined;
   let pending: PendingSend | undefined;
   let mounted = true;
@@ -114,6 +115,8 @@ export function BrowserDock(props: BrowserDockProps) {
 
   /** The send that waits for its target, when it is recent. A stale one shows its row again. */
   function takePending(): PendingSend | undefined {
+    clearTimeout(pendingTimer);
+    pendingTimer = undefined;
     const current = pending;
     pending = undefined;
     if (current?.row) current.row.style.removeProperty("visibility");
@@ -202,6 +205,7 @@ export function BrowserDock(props: BrowserDockProps) {
     const field = fieldText();
     const stack = form?.closest<HTMLElement>(".browser-dock-stack");
     if (field && form) {
+      takePending();
       pending = {
         text,
         source: morphSource(form, field, true, textRect(field)),
@@ -220,17 +224,25 @@ export function BrowserDock(props: BrowserDockProps) {
 
   // Steer sends a queued message now: the row changes into the island.
   const steer = (id: string) => {
+    takePending();
     const row = rowText(id);
     const box = row?.closest<HTMLElement>(".agent-queue-item");
     if (row && box) {
-      pending = {
+      const entry: PendingSend = {
         text: row.textContent ?? "",
         source: morphSource(box, row, false),
         before: undefined,
         at: performance.now(),
         row: box,
       };
+      pending = entry;
       box.style.visibility = "hidden";
+      pendingTimer = setTimeout(() => {
+        if (pending !== entry) return;
+        pending = undefined;
+        pendingTimer = undefined;
+        box.style.removeProperty("visibility");
+      }, SEND_MORPH_WINDOW_MS);
     }
     props.onSteer(id);
   };

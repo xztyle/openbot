@@ -61,9 +61,21 @@ export function createSettingsVoiceStore(active: () => boolean) {
       draft.speech.status = status;
     });
 
+  let loadGeneration = 0;
+  let settingsSaveGeneration = 0;
+  let settingsSaveBaseline: { generation: number; value: VoiceSettings } | null = null;
+  let speechSaveGeneration = 0;
+  let speechSaveBaseline: { generation: number; value: SpeechSettings } | null = null;
+
   // The tab listens only while it is open, and reads every status again each time it opens.
   createEffect(active, (isActive) => {
     if (!isActive) return;
+    const load = ++loadGeneration;
+    const settingsGenerationAtLoad = settingsSaveGeneration;
+    const settingsInFlightAtLoad = settingsSaveBaseline !== null;
+    const speechGenerationAtLoad = speechSaveGeneration;
+    const speechInFlightAtLoad = speechSaveBaseline !== null;
+    let activeRun = true;
     const voice = voicePort().voice;
     const stopModel = voice.onModelStatus(setStatus);
     const stopSpeechModel = voice.onSpeechModelStatus(setSpeechStatus);
@@ -74,15 +86,24 @@ export function createSettingsVoiceStore(active: () => boolean) {
       voice.getSpeechSettings(),
     ])
       .then(([statuses, settings, speechStatus, speechSettings]) => {
+        if (!activeRun || load !== loadGeneration) return;
         for (const status of statuses) setStatus(status);
         setState((draft) => {
-          draft.settings = settings;
+          if (settingsSaveGeneration === settingsGenerationAtLoad && !settingsInFlightAtLoad) {
+            draft.settings = settings;
+          }
           draft.speech.status = speechStatus;
-          draft.speech.settings = speechSettings;
+          if (speechSaveGeneration === speechGenerationAtLoad && !speechInFlightAtLoad) {
+            draft.speech.settings = speechSettings;
+          }
         });
       })
-      .catch((error: unknown) => fail(error, "settings.voice.loadFailed"));
+      .catch((error: unknown) => {
+        if (!activeRun || load !== loadGeneration) return;
+        fail(error, "settings.voice.loadFailed");
+      });
     return () => {
+      activeRun = false;
       stopModel();
       stopSpeechModel();
     };
@@ -133,22 +154,38 @@ export function createSettingsVoiceStore(active: () => boolean) {
   }
 
   function save(patch: Partial<VoiceSettings>): void {
-    const current = state.settings;
-    if (!current) return;
-    const next = { ...current, ...patch };
+    const existing = state.settings;
+    if (!existing) return;
+    const current: VoiceSettings = { ...existing };
+    const next: VoiceSettings = { ...current, ...patch };
+    const previousGeneration = settingsSaveGeneration;
+    const saveGeneration = ++settingsSaveGeneration;
+    if (!settingsSaveBaseline) {
+      settingsSaveBaseline = { generation: previousGeneration, value: current };
+    }
     setState((draft) => {
       draft.settings = next;
     });
     void voicePort()
       .voice.setSettings(next)
-      .then((saved) =>
+      .then((saved) => {
+        if (saveGeneration !== settingsSaveGeneration) {
+          if (settingsSaveBaseline && saveGeneration > settingsSaveBaseline.generation) {
+            settingsSaveBaseline = { generation: saveGeneration, value: { ...saved } };
+          }
+          return;
+        }
+        settingsSaveBaseline = null;
         setState((draft) => {
           draft.settings = saved;
-        }),
-      )
+        });
+      })
       .catch((error: unknown) => {
+        if (saveGeneration !== settingsSaveGeneration) return;
+        const fallback = settingsSaveBaseline?.value ?? current;
+        settingsSaveBaseline = null;
         setState((draft) => {
-          draft.settings = current;
+          draft.settings = fallback;
         });
         fail(error, "settings.voice.saveFailed");
       });
@@ -193,23 +230,39 @@ export function createSettingsVoiceStore(active: () => boolean) {
   }
 
   function saveSpeech(patch: Partial<SpeechSettings>): Promise<boolean> {
-    const current = state.speech.settings;
-    if (!current) return Promise.resolve(false);
-    const next = { ...current, ...patch };
+    const existing = state.speech.settings;
+    if (!existing) return Promise.resolve(false);
+    const current: SpeechSettings = { ...existing };
+    const next: SpeechSettings = { ...current, ...patch };
+    const previousGeneration = speechSaveGeneration;
+    const saveGeneration = ++speechSaveGeneration;
+    if (!speechSaveBaseline) {
+      speechSaveBaseline = { generation: previousGeneration, value: current };
+    }
     setState((draft) => {
       draft.speech.settings = next;
     });
     return voicePort()
       .voice.setSpeechSettings(next)
       .then((saved) => {
+        if (saveGeneration !== speechSaveGeneration) {
+          if (speechSaveBaseline && saveGeneration > speechSaveBaseline.generation) {
+            speechSaveBaseline = { generation: saveGeneration, value: { ...saved } };
+          }
+          return true;
+        }
+        speechSaveBaseline = null;
         setState((draft) => {
           draft.speech.settings = saved;
         });
         return true;
       })
       .catch((error: unknown) => {
+        if (saveGeneration !== speechSaveGeneration) return false;
+        const fallback = speechSaveBaseline?.value ?? current;
+        speechSaveBaseline = null;
         setState((draft) => {
-          draft.speech.settings = current;
+          draft.speech.settings = fallback;
         });
         fail(error, "settings.voice.saveFailed");
         return false;

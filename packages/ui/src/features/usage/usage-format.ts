@@ -36,25 +36,24 @@ export interface UsageAgentLabel {
   provider: string;
 }
 export function usageNumber(value: number | null, text: UsageText = currentText()): string {
-  return value === null ? text.t("usage.unavailable") : text.format.number(value);
+  return value === null || !Number.isFinite(value) ? text.t("usage.unavailable") : text.format.number(value);
 }
 export function usageCompact(value: number | null, text: UsageText = currentText()): string {
-  return value === null
+  return value === null || !Number.isFinite(value)
     ? text.t("usage.unavailable")
     : text.format.number(value, { notation: "compact", maximumFractionDigits: 2 });
 }
 export function usageCost(value: number | null, text: UsageText = currentText()): string {
-  if (value !== null && value > 0 && value < 1e-12)
+  if (value === null || !Number.isFinite(value)) return text.t("usage.unavailable");
+  if (value > 0 && value < 1e-12)
     return `<${text.format.currencyUsd(1e-12, { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`;
-  return value === null
-    ? text.t("usage.unavailable")
-    : text.format.currencyUsd(value, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: value > 0 && value < 0.01 ? Math.min(12, -Math.floor(Math.log10(value)) + 1) : 2,
-      });
+  return text.format.currencyUsd(value, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: value > 0 && value < 0.01 ? Math.min(12, -Math.floor(Math.log10(value)) + 1) : 2,
+  });
 }
 export function usageExactCost(value: number | null, text: UsageText = currentText()): string {
-  return value === null
+  return value === null || !Number.isFinite(value)
     ? text.t("usage.unavailable")
     : text.t("usage.exactCost", { amount: text.format.number(value, { maximumFractionDigits: 12 }) });
 }

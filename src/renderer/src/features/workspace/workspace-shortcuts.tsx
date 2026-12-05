@@ -127,7 +127,7 @@ export function WorkspaceKeyboard() {
 
   /** Alt+Shift+↑ and ↓: the previous and next conversation with unread messages, in sidebar order. */
   function moveUnread(step: 1 | -1) {
-    const rows = [...ws.sidebarChannels(), ...ws.sidebarDirectMessages()];
+    const rows = [...ws.allChannels(), ...ws.allDirectMessages()];
     const unread = rows.filter((row) => (row.unread && !row.muted) || (row.mentionCount ?? 0) > 0);
     if (!unread.length) return;
     const order = rows.map((row) => row.id);
@@ -145,8 +145,12 @@ export function WorkspaceKeyboard() {
   }
 
   onSettled(() => {
+    const workspaceCovered = () =>
+      Boolean(document.querySelector(".app-frame-page-open, .window-page, .app-frame-panes[inert], .app-frame[inert]"));
+    const modalOpen = () => Boolean(ws.state.dialog || document.querySelector('[aria-modal="true"]'));
     const capture = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (workspaceCovered()) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key?.toLocaleLowerCase() ?? "";
       const route = ws.route();
@@ -155,11 +159,18 @@ export function WorkspaceKeyboard() {
         event.stopImmediatePropagation();
         action();
       };
+      if (mod && !event.altKey && !event.shiftKey && key === "k") {
+        // Allow ⌘K to close the switcher when it is the active modal, but never behind another modal.
+        if (ws.state.dialog?.kind === "switcher") {
+          if (document.querySelectorAll('[aria-modal="true"]').length <= 1) return take(() => ws.openDialog(null));
+          return;
+        }
+        if (modalOpen()) return;
+        // The switcher takes ⌘K from the message search, which stays in the workspace menu.
+        return take(() => ws.openDialog({ kind: "switcher" }));
+      }
+      if (modalOpen()) return;
       if (mod && !event.altKey && !event.shiftKey) {
-        if (key === "k")
-          // The switcher takes ⌘K from the message search, which stays in the workspace menu.
-          return take(() => ws.openDialog(ws.state.dialog?.kind === "switcher" ? null : { kind: "switcher" }));
-        if (ws.state.dialog || document.querySelector('[aria-modal="true"]')) return;
         // The owner's chat with an agent keeps ⌘F, and ⌘G while its own search is open (the next match).
         // Otherwise ⌘G goes to the top bar's search, as its hint says.
         if (key === "g" && !(route.kind === "agent" && document.querySelector(".chat-search")))
@@ -176,7 +187,6 @@ export function WorkspaceKeyboard() {
         return;
       }
       if (mod && event.shiftKey && !event.altKey) {
-        if (ws.state.dialog || document.querySelector('[aria-modal="true"]')) return;
         const view =
           key === "a"
             ? "unreads"
@@ -202,9 +212,7 @@ export function WorkspaceKeyboard() {
       if (event.key === "F6" && !mod && !event.altKey) return take(() => moveRegion(event.shiftKey ? -1 : 1));
     };
     const bubble = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || ws.state.dialog) return;
-      // A dialog or a menu of the app takes its own keys.
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (event.defaultPrevented || workspaceCovered() || modalOpen()) return;
       const mod = event.metaKey || event.ctrlKey;
       if (event.key === "/" && !mod && !event.altKey && !typingTarget(event.target)) {
         event.preventDefault();

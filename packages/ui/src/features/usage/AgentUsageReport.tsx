@@ -203,7 +203,7 @@ export function AgentUsageReport(props: {
         <section class="agent-usage-trend" aria-label={t("usage.dailyTrend")}>
           <div class="agent-usage-section-header">
             <h3>{cost() ? t("usage.dailyCost") : t("usage.dailyTokens")}</h3>
-            <Button variant="ghost" size="xs" onClick={showDailyData}>
+            <Button variant="ghost" size="xs" disabled={props.result.daily.length === 0} onClick={showDailyData}>
               {t("usage.viewDailyData")}
             </Button>
           </div>
@@ -258,7 +258,14 @@ export function AgentUsageReport(props: {
                   <BreakdownColumns label={t("usage.breakdown.model")} />
                 </thead>
                 <tbody>
-                  <For each={models()}>
+                  <For
+                    each={models()}
+                    fallback={
+                      <tr>
+                        <td colspan={4}>{t("usage.empty")}</td>
+                      </tr>
+                    }
+                  >
                     {(model) => (
                       <tr>
                         <th scope="row">
@@ -288,7 +295,14 @@ export function AgentUsageReport(props: {
                   <BreakdownColumns label={t("usage.breakdown.agent")} />
                 </thead>
                 <tbody>
-                  <For each={agents()}>
+                  <For
+                    each={agents()}
+                    fallback={
+                      <tr>
+                        <td colspan={4}>{t("usage.empty")}</td>
+                      </tr>
+                    }
+                  >
                     {(agent) => (
                       <tr>
                         <th scope="row">
@@ -317,7 +331,14 @@ export function AgentUsageReport(props: {
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={[...props.result.daily].reverse()}>
+                  <For
+                    each={[...props.result.daily].reverse()}
+                    fallback={
+                      <tr>
+                        <td colspan={3}>{t("usage.empty")}</td>
+                      </tr>
+                    }
+                  >
                     {(day) => (
                       <tr>
                         <th scope="row">{formatUsageDay(day.date, format)}</th>

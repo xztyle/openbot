@@ -42,6 +42,10 @@ export function createWebArtifactThumbnails(
     entries.clear();
     started.clear();
     generation += 1;
+    const clearedAt = generation;
+    queueMicrotask(() => {
+      if (generation === clearedAt && entries.size === 0) setShown(new Map());
+    });
   };
   const slot = async () => {
     if (active >= CONCURRENT_DOWNLOADS) await new Promise<void>((resolve) => waiting.push(resolve));
@@ -54,15 +58,21 @@ export function createWebArtifactThumbnails(
 
   async function download(key: string, artifactId: string, version: string) {
     const read = remote.artifactThumbnail;
-    if (!read) return;
     const at = generation;
+    if (!read) {
+      started.delete(key);
+      return;
+    }
+    let cached = false;
     await slot();
     try {
-      if (at !== generation) return;
+      if (disposed || at !== generation) return;
       const file = await read(artifactId, version);
       const type = file.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
-      if (at !== generation || !WORKSPACE_ARTIFACT_THUMBNAIL_TYPES.some((allowed) => allowed === type)) return;
+      if (disposed || at !== generation || !WORKSPACE_ARTIFACT_THUMBNAIL_TYPES.some((allowed) => allowed === type))
+        return;
       entries.set(key, urls.create(new Blob([base64ToBytes(file.base64)], { type })));
+      cached = true;
       for (const [oldKey, old] of entries) {
         if (entries.size <= CACHE_LIMIT) break;
         entries.delete(oldKey);
@@ -72,8 +82,9 @@ export function createWebArtifactThumbnails(
       }
       setShown(new Map(entries));
     } catch {
-      // The card keeps its drawing; the next version of the image is asked for again.
+      // The card keeps its drawing; the next render or version retries.
     } finally {
+      if (!cached && at === generation) started.delete(key);
       release();
     }
   }
@@ -89,14 +100,12 @@ export function createWebArtifactThumbnails(
       }
       const key = `${host}:${record.id}:${record.thumbnailVersion}`;
       const url = shown().get(key);
-      if (url) {
+      const entry = entries.get(key);
+      if (url && entry) {
         // Shown now, so it is the last to go. The order is not reactive: nothing renders from it.
-        const entry = entries.get(key);
-        if (entry) {
-          entries.delete(key);
-          entries.set(key, entry);
-        }
-        return url;
+        entries.delete(key);
+        entries.set(key, entry);
+        return entry;
       }
       // The write comes after the download, never while a list renders.
       if (!started.has(key)) {

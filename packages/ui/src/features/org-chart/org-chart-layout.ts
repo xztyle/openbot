@@ -74,9 +74,18 @@ type Unit = { kind: "branch"; id: string; width: number } | { kind: "stack"; ids
 /** All agents under each agent, from the full tree. */
 function descendantCounts(children: ReadonlyMap<string, string[]>, roots: readonly string[]): Map<string, number> {
   const counts = new Map<string, number>();
+  const visiting = new Set<string>();
   const count = (id: string): number => {
+    const cached = counts.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
     let total = 0;
-    for (const child of children.get(id) ?? []) total += 1 + count(child);
+    for (const child of children.get(id) ?? []) {
+      if (visiting.has(child)) continue;
+      total += 1 + count(child);
+    }
+    visiting.delete(id);
     counts.set(id, total);
     return total;
   };
@@ -122,10 +131,47 @@ export function layoutOrgChart(input: readonly OrgChartNodeInput[], collapsed: R
   const parents = new Map<string, string | null>();
   const roots: string[] = [];
   for (const node of input) {
-    const parent = node.managerId !== null && ids.has(node.managerId) ? node.managerId : null;
+    const parent =
+      node.managerId !== null && node.managerId !== node.id && ids.has(node.managerId) ? node.managerId : null;
     parents.set(node.id, parent);
     if (parent === null) roots.push(node.id);
     else children.set(parent, [...(children.get(parent) ?? []), node.id]);
+  }
+  // Break any manager cycles (e.g. A -> B -> A) by promoting one cycle member to a root so no subtree is dropped.
+  const reachable = new Set<string>();
+  const markReachable = (start: string) => {
+    const stack = [start];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (!current || reachable.has(current)) continue;
+      reachable.add(current);
+      for (const child of children.get(current) ?? []) {
+        if (!reachable.has(child)) stack.push(child);
+      }
+    }
+  };
+  for (const root of roots) markReachable(root);
+  for (const node of input) {
+    if (reachable.has(node.id)) continue;
+    const chain = new Set<string>();
+    let current: string | null = node.id;
+    while (current !== null && !chain.has(current)) {
+      chain.add(current);
+      current = parents.get(current) ?? null;
+    }
+    const cycleRoot = current ?? node.id;
+    const oldParent = parents.get(cycleRoot) ?? null;
+    if (oldParent !== null) {
+      const siblings = children.get(oldParent);
+      if (siblings) {
+        const filtered = siblings.filter((id) => id !== cycleRoot);
+        if (filtered.length > 0) children.set(oldParent, filtered);
+        else children.delete(oldParent);
+      }
+    }
+    parents.set(cycleRoot, null);
+    roots.push(cycleRoot);
+    markReachable(cycleRoot);
   }
   const descendants = descendantCounts(children, roots);
   const open = (id: string) => !collapsed.has(id) && (children.get(id)?.length ?? 0) > 0;
@@ -142,8 +188,13 @@ export function layoutOrgChart(input: readonly OrgChartNodeInput[], collapsed: R
   // The width of each subtree, from the leaves up.
   const widths = new Map<string, number>();
   const units = new Map<string, Unit[]>();
+  const measuring = new Set<string>();
   const measure = (id: string): number => {
-    const kids = shownChildren(id);
+    const cached = widths.get(id);
+    if (cached !== undefined) return cached;
+    if (measuring.has(id)) return card.width;
+    measuring.add(id);
+    const kids = shownChildren(id).filter((kid) => !measuring.has(kid));
     const leaves = kids.filter(isLeaf);
     const stacks = leaves.length >= stackMin;
     const list: Unit[] = kids
@@ -154,12 +205,14 @@ export function layoutOrgChart(input: readonly OrgChartNodeInput[], collapsed: R
     const total = list.reduce((sum, unit) => sum + unit.width, 0) + Math.max(0, list.length - 1) * gapX;
     const width = Math.max(card.width, total);
     widths.set(id, width);
+    measuring.delete(id);
     return width;
   };
 
   const nodes = new Map<string, OrgChartPlacedNode>();
   const edges: OrgChartEdge[] = [];
   const place = (id: string, left: number, top: number, depth: number, stacked: boolean) => {
+    if (nodes.has(id)) return;
     const width = widths.get(id) ?? card.width;
     const x = stacked ? left : left + (width - card.width) / 2;
     nodes.set(id, {

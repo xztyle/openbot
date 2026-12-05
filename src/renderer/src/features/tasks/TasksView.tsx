@@ -471,6 +471,11 @@ export function TasksView(props: TasksViewProps) {
             untrack(() => props.agents.map((agent) => agent.id)),
             serverId,
           );
+          const selectedId = untrack(() => state.selectedId);
+          if (selectedId && !selectedId.startsWith("pending:")) {
+            const task = untrack(() => taskOf(selectedId));
+            if (task) readTask(task);
+          }
         }
       });
       return () => {

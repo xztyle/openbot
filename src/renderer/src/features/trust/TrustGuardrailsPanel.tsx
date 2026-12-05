@@ -102,9 +102,9 @@ export function TrustGuardrailsPanel(props: {
   const ids = `guardrails-${createUniqueId()}`;
   const dirty = () => JSON.stringify(view()?.policy ?? null) !== JSON.stringify(draft());
 
-  const accept = (next: GuardrailsView) => {
+  const accept = (next: GuardrailsView, preserveDraft = false) => {
     setView(next);
-    setDraft(next.policy);
+    if (!preserveDraft) setDraft(next.policy);
   };
 
   async function load() {
@@ -138,7 +138,7 @@ export function TrustGuardrailsPanel(props: {
     const calls = props.calls();
     if (!calls) return;
     try {
-      accept(await calls.resume(scope, id));
+      accept(await calls.resume(scope, id), dirty());
       toast.success(t("trust.guardrails.resumed"));
     } catch (error) {
       toast.error(t("trust.guardrails.saveFailed"), { error, fallback: t("trust.guardrails.saveFailed") });

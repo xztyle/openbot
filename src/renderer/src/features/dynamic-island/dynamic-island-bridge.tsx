@@ -127,20 +127,24 @@ export function DynamicIslandBridge() {
     if (action.type === "open-app" || action.type === "send-message" || action.type === "stop-agent") return;
     if (action.type === "answer-prompt") {
       dynamicIslandCoordinator.resolveAction(action);
-      const prompt = pendingPrompts()[action.agentId];
-      if (prompt?.type === "prompt" && String(prompt.requestId) === String(action.requestId)) {
-        setPendingPrompts((current) => ({ ...current, [action.agentId]: undefined }));
-        setSubmittedPromptRequests((current) => ({
-          ...current,
-          [action.agentId]: promptRequestKey(prompt.turnId, prompt.requestId) ?? undefined,
-        }));
+      if (action.serverId === activeServerId()) {
+        const prompt = pendingPrompts()[action.agentId];
+        if (prompt?.type === "prompt" && String(prompt.requestId) === String(action.requestId)) {
+          setPendingPrompts((current) => ({ ...current, [action.agentId]: undefined }));
+          setSubmittedPromptRequests((current) => ({
+            ...current,
+            [action.agentId]: promptRequestKey(prompt.turnId, prompt.requestId) ?? undefined,
+          }));
+        }
       }
       publishDynamicIslandPresentation();
       return;
     }
     if (action.type === "respond-approval") {
       dynamicIslandCoordinator.resolveAction(action);
-      forgetApproval(action.agentId, action.requestId);
+      if (action.serverId === activeServerId()) {
+        forgetApproval(action.agentId, action.requestId);
+      }
       publishDynamicIslandPresentation();
       return;
     }

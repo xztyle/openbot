@@ -19,6 +19,8 @@ export interface AgentFaceProps {
   state?: FaceState | undefined;
   /** False: the end of work does not smile, as on a screen whose faces only act out a wait. */
   celebrate?: boolean | undefined;
+  /** Optional initial pixel width so the first draw matches its layout slot without waiting for ResizeObserver. */
+  size?: number | undefined;
   class?: string | undefined;
   style?: Record<string, string> | undefined;
 }
@@ -130,8 +132,11 @@ export function agentFaceMarkup(seed: string, name?: string): string {
  */
 export function AgentFace(props: AgentFaceProps) {
   let element: HTMLSpanElement | undefined;
-  const [width, setWidth] = createSignal(32);
-  const [visible, setVisible] = createSignal(true);
+  const canObserve = typeof ResizeObserver !== "undefined" && typeof IntersectionObserver !== "undefined";
+  const [width, setWidth] = createSignal<number | undefined>(props.size ?? (canObserve ? undefined : 32));
+  const [visible, setVisible] = createSignal(!canObserve);
+  const [visibilityReady, setVisibilityReady] = createSignal(!canObserve);
+  const [seenVisible, setSeenVisible] = createSignal(!canObserve);
   const entry = createMemo(() => agentFaceEntry(props.id));
   // Work that ends without a failure or a question shows success for a moment, then the face rests.
   const [celebrating, setCelebrating] = createSignal(false);
@@ -148,6 +153,8 @@ export function AgentFace(props: AgentFaceProps) {
   onCleanup(() => clearTimeout(celebration));
   const state = (): FaceState => (celebrating() ? "success" : (props.state ?? "idle"));
   const svg = createMemo(() => {
+    const currentWidth = width();
+    if (currentWidth === undefined || !visibilityReady() || !seenVisible()) return "";
     const known = entry();
     const name = props.name ?? known?.name ?? "";
     const title = props.title ?? known?.title ?? "";
@@ -160,8 +167,8 @@ export function AgentFace(props: AgentFaceProps) {
     const skin = ownSkin ? atelierSkinOf(ownSkin) : atelierSkinDefault();
     const theme = documentColorScheme();
     const brand = atelierTheme() ?? "craft";
-    const small = width() <= SMALL_FACE;
-    const animate = !prefersLessMotion() && visible() && (state() !== "idle" || width() >= LIVELY_FACE);
+    const small = currentWidth <= SMALL_FACE;
+    const animate = !prefersLessMotion() && visible() && (state() !== "idle" || currentWidth >= LIVELY_FACE);
     const key = [props.id, roleWords, style, seed, skin, state(), theme, brand, small, animate].join("|");
     return drawing(key, () =>
       agentFaceSVG({
@@ -184,14 +191,25 @@ export function AgentFace(props: AgentFaceProps) {
   // hidden place (the sidebar under a full page), the clip hides the whole face and leaves its tile
   // empty. Each face on screen gets its own ids.
   const scope = createUniqueId();
-  const markup = createMemo(() => svg().replace(/(id="|url\(#)([^")]+)/gu, `$1$2-${scope}`));
+  const markup = createMemo(() => {
+    const raw = svg();
+    return raw ? raw.replace(/(id="|url\(#)([^")]+)/gu, `$1$2-${scope}`) : "";
+  });
 
   onSettled(() => {
     if (!element) return;
     return watch(element, {
       // Whole pixels, so a layout that moves by a fraction does not draw the face again.
-      size: (next) => setWidth(Math.round(next) || 32),
-      visible: setVisible,
+      size: (next) => {
+        const rounded = Math.round(next);
+        if (rounded > 0) setWidth(rounded);
+        else if (width() === undefined) setWidth(32);
+      },
+      visible: (next) => {
+        setVisible(next);
+        if (next) setSeenVisible(true);
+        setVisibilityReady(true);
+      },
     });
   });
 

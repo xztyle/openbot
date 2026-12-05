@@ -19,6 +19,7 @@ const POLL_MS = 60_000;
 export interface FeedWorkspace {
   env: {
     connectionReady: () => boolean;
+    storageKey?: (() => string) | undefined;
     efficiency?: (() => Pick<EfficiencyCalls, "decisionQueue"> | undefined) | undefined;
     trust?: (() => { guardrails: Pick<TrustCalls["guardrails"], "view"> } | undefined) | undefined;
   };
@@ -29,22 +30,29 @@ type Workspace = FeedWorkspace;
 /**
  * Calls `refresh` when the reader comes back to the host: the read becomes possible (the connection is
  * up and the reader's role allows it, which the host says only after it connects), the connection
- * returns, or the window shows again. A feed's timer reads a minute or more later, and a phone stops
- * the timers while the app is in the background: without this, a decision that waits shows late.
+ * returns, the server/account scope changes, or the window shows again. A feed's timer reads a minute
+ * or more later, and a phone stops the timers while the app is in the background: without this, a
+ * decision that waits shows late.
  */
 export function refreshOnReturn(
-  ws: { env: Pick<FeedWorkspace["env"], "connectionReady"> },
+  ws: { env: Pick<FeedWorkspace["env"], "connectionReady" | "storageKey"> },
   available: () => boolean,
   refresh: () => void,
+  onScopeChange?: (key: string) => void,
 ): void {
   if (!getOwner()) {
     refresh();
     return;
   }
   createEffect(
-    () => ws.env.connectionReady() && available(),
-    (ready, previous) => {
-      if (ready && !previous) refresh();
+    () => ({
+      ready: ws.env.connectionReady() && available(),
+      key: ws.env.storageKey?.() ?? "",
+    }),
+    (current, previous) => {
+      const switched = previous !== undefined && current.key !== previous.key;
+      if (switched) onScopeChange?.(current.key);
+      if (current.ready && (!previous?.ready || switched)) refresh();
     },
   );
   if (typeof document === "undefined") return;
@@ -89,11 +97,13 @@ export function singleFlight(run: () => Promise<unknown> | undefined): () => voi
 
 interface Feed<T> {
   value: () => T;
+  settled: () => boolean;
   refresh: () => void;
   /** Puts an answer of an action in place, as the host sends the new list back. */
   set: (value: T) => void;
   /** Changes the list now, from the value last put in place (a signal shows a write only after its flush). */
   update: (change: (current: T) => T) => void;
+  syncScope: (key: string) => void;
   users: number;
   stop: () => void;
 }
@@ -110,8 +120,10 @@ function sharedFeed<T>(
     // The first read starts in the component that asked for the feed, so it may write there.
     // In a box: a list or a view of the host, never read as a signal's compute function.
     const [box, setBox] = createSignal<{ value: T }>({ value: empty }, { ownedWrite: true });
+    const [settled, setSettled] = createSignal(false, { ownedWrite: true });
     const value = () => box().value;
     let latest = empty;
+    let scopeKey = untrack(() => ws.env.storageKey?.() ?? "");
     const setValue = (next: T) => {
       latest = next;
       setBox({ value: next });
@@ -121,14 +133,31 @@ function sharedFeed<T>(
      * before it: an applied proposal or a resumed agent would show again until the next read.
      */
     let changes = 0;
+    const syncScope = (key: string) => {
+      if (key === scopeKey) return;
+      scopeKey = key;
+      changes += 1;
+      setValue(empty);
+      setSettled(false);
+    };
     const refresh = singleFlight(() => {
+      const keyAtStart = ws.env.storageKey?.() ?? "";
+      syncScope(keyAtStart);
       const asked = changes;
-      return read()?.then(
+      const promise = read();
+      if (!promise) {
+        if (keyAtStart === scopeKey) setSettled(true);
+        return undefined;
+      }
+      return promise.then(
         (next) => {
-          if (asked === changes) setValue(next);
+          if (asked === changes && keyAtStart === scopeKey) setValue(next);
+          if (keyAtStart === scopeKey) setSettled(true);
         },
         // A failed read keeps what showed; a host without the route keeps the list empty.
-        () => undefined,
+        () => {
+          if (keyAtStart === scopeKey) setSettled(true);
+        },
       );
     });
     const put = (next: T) => {
@@ -140,9 +169,11 @@ function sharedFeed<T>(
     }, POLL_MS);
     const created: Feed<T> = {
       value,
+      settled,
       refresh,
       set: put,
       update: (change) => put(change(latest)),
+      syncScope,
       users: 0,
       stop: () => window.clearInterval(timer),
     };
@@ -150,9 +181,10 @@ function sharedFeed<T>(
     feed = created;
   }
   const current = feed;
+  current.syncScope(untrack(() => ws.env.storageKey?.() ?? ""));
   current.users += 1;
   // Each reader asks for a read when it starts and when the host comes back; one read runs at a time.
-  refreshOnReturn(ws, available, current.refresh);
+  refreshOnReturn(ws, available, current.refresh, current.syncScope);
   if (getOwner())
     onCleanup(() => {
       current.users -= 1;

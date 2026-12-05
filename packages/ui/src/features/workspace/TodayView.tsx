@@ -356,7 +356,7 @@ export function TodayView(props: TodayViewProps): JSX.Element {
               <For each={props.working} keyed={(worker) => worker.member.id}>
                 {(worker) => (
                   <li>
-                    <TodayWorkerRow worker={worker()} />
+                    <TodayWorkerRow worker={worker()} now={now().getTime()} />
                   </li>
                 )}
               </For>
@@ -384,7 +384,7 @@ export function TodayView(props: TodayViewProps): JSX.Element {
               onOpen={props.onOpenMoney}
             />
             <Show when={props.report?.goals.length}>
-              <TodayGoalsCard goals={props.report?.goals ?? []} onOpen={props.onOpenGoals} />
+              <TodayGoalsCard goals={props.report?.goals ?? []} now={now().getTime()} onOpen={props.onOpenGoals} />
             </Show>
             <Show when={props.shipped.length > 0}>
               <TodayShippedCard shipped={props.shipped} onOpen={props.onOpenShipped} />
@@ -487,8 +487,8 @@ export function TodayDecisionCard(props: { decision: TodayDecision; compact?: bo
                 <p
                   ref={(element) => {
                     detailElement = element;
-                    detailObserver?.observe(element);
-                    measureDetail();
+                    if (detailObserver) detailObserver.observe(element);
+                    else queueMicrotask(measureDetail);
                   }}
                   class="ws-today-decision-detail"
                   data-expanded={expanded() ? "" : undefined}
@@ -652,7 +652,7 @@ export function TodayDecisionCard(props: { decision: TodayDecision; compact?: bo
   );
 }
 
-function TodayWorkerRow(props: { worker: TodayWorker }): JSX.Element {
+function TodayWorkerRow(props: { worker: TodayWorker; now: number }): JSX.Element {
   const { t } = useText();
   const cost = useCost();
   const duration = useWorkspaceDuration();
@@ -669,7 +669,7 @@ function TodayWorkerRow(props: { worker: TodayWorker }): JSX.Element {
           <span class="ws-today-worker-meta">
             {[
               worker().where,
-              worker().startedAt ? duration(Date.now() - (worker().startedAt ?? 0)) : undefined,
+              worker().startedAt ? duration(props.now - (worker().startedAt ?? 0)) : undefined,
               worker().todayCostUsd
                 ? t("workspace.today.costToday", { cost: cost(worker().todayCostUsd ?? 0) })
                 : undefined,
@@ -792,9 +792,12 @@ const PACE_KEY = {
   unknown: "insight.pace.unknown",
 } as const;
 
-function TodayGoalsCard(props: { goals: readonly InsightGoal[]; onOpen: (() => void) | undefined }): JSX.Element {
+function TodayGoalsCard(props: {
+  goals: readonly InsightGoal[];
+  now: number;
+  onOpen: (() => void) | undefined;
+}): JSX.Element {
   const { t, format } = useText();
-  const now = Date.now();
   return (
     <article class="ws-today-card">
       <h4 class="ws-today-card-title">
@@ -804,9 +807,9 @@ function TodayGoalsCard(props: { goals: readonly InsightGoal[]; onOpen: (() => v
       <ul class="ws-today-goals">
         <For each={props.goals.slice(0, 4)} keyed={(goal) => goal.id}>
           {(goal) => {
-            const pace = () => insightGoalPace(goal(), now);
+            const pace = () => insightGoalPace(goal(), props.now);
             const share = () => (goal().target > 0 ? Math.min(1, goal().current / goal().target) : 0);
-            const gap = () => goalGap(goal(), now);
+            const gap = () => goalGap(goal(), props.now);
             return (
               <li class="ws-today-goal" data-pace={pace()}>
                 <span class="ws-today-goal-head">

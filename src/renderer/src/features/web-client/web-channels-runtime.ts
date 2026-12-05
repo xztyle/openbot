@@ -71,17 +71,24 @@ export function createWebChannelsPort(
     let rejected: UploadRejection[] = [];
     try {
       // Every file is checked before the first one goes up. A refused file is named, and the rest attach.
-      const plan = planUploads(await convertIphonePhotos(chosen), room);
+      const converted = await convertIphonePhotos(chosen);
+      if (hostId() !== serverId) throw new Error(text.t("webClient.error.hostChanged"));
+      const plan = planUploads(converted, room);
       rejected = [...plan.rejected];
       for (const [index, file] of plan.accepted.entries()) {
+        if (hostId() !== serverId) throw new Error(text.t("webClient.error.hostChanged"));
         setImportProgress({ current: index + 1, total: plan.accepted.length });
         try {
-          uploaded.push(await remote.upload(file));
+          const attachment = await remote.upload(file);
+          if (hostId() !== serverId) throw new Error(text.t("webClient.error.hostChanged"));
+          uploaded.push(attachment);
         } catch (error) {
+          if (hostId() !== serverId) throw new Error(text.t("webClient.error.hostChanged"));
           if (!isHostFileTypeError(error, text)) throw error;
           rejected.push({ name: file.name, reason: "host" });
         }
       }
+      if (hostId() !== serverId) throw new Error(text.t("webClient.error.hostChanged"));
     } catch (error) {
       // After a host switch the drafts belong to the previous host, and the runtime discards them there.
       if (hostId() === serverId) await Promise.allSettled(uploaded.map((attachment) => remote.discard(attachment.id)));

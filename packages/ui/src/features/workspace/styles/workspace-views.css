@@ -94,6 +94,7 @@
 .ws-view-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 0 var(--openbot-space-4) var(--openbot-space-6);
 }
@@ -552,6 +553,8 @@
 
 .ws-thread-row-summary {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--openbot-space-2);
   margin-top: var(--openbot-space-1);

@@ -65,7 +65,9 @@ import { ROUTINE_FLOWS_CAPABILITY } from "@openbot/contracts/team-protocol/routi
 import { ROUTINE_RECOVERY_CAPABILITY } from "@openbot/contracts/team-protocol/routine-recovery-v1";
 import { SIDE_QUESTION_CAPABILITY } from "@openbot/contracts/team-protocol/side-question-v1";
 import { SIGN_IN_RELAY_CAPABILITY } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
+import { TRUST_CONTROL_CAPABILITY } from "@openbot/contracts/team-protocol/trust-control-v1";
 import { WEBHOOK_TESTS_CAPABILITY } from "@openbot/contracts/team-protocol/webhook-tests-v1";
+import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
 import { resolveLocale } from "@openbot/i18n";
 import { runTeamEffect } from "@openbot/team-client";
 import { channelForThread } from "@openbot/team-client/channel-notifications";
@@ -127,9 +129,7 @@ import { modelNameOf } from "@openbot/ui/components/model-name";
 import { accountUsageProviderRows } from "@openbot/ui/features/account/account-usage-view";
 import { computeAgentAvatarMoods } from "@openbot/ui/features/agents/agent-avatar-mood";
 import { createFirstAgentDraft, type FirstAgentDraft } from "@openbot/ui/features/agents/FirstAgentSetup";
-import { BillingDialog } from "@openbot/ui/features/billing/BillingDialog";
 import { createBillingStore } from "@openbot/ui/features/billing/billing-store";
-import { LicenseSection } from "@openbot/ui/features/billing/LicenseSection";
 import { createLicenseStore } from "@openbot/ui/features/billing/license-store";
 import { unloadedHistory } from "@openbot/ui/features/conversation/ChatScrollRail";
 import type { DiagramModelChoice } from "@openbot/ui/features/diagrams/DiagramNewAgentCard";
@@ -171,13 +171,6 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { hostEfficiencyCalls } from "../efficiency/efficiency-port";
-import { hostPortfolioCalls } from "../portfolio/portfolio-port";
-import { serverSupportsCapability } from "../servers/server-capabilities";
-// Copying a selection with a formula in it gives its LaTeX source, as on desktop.
-import "katex/contrib/copy-tex";
-import { TRUST_CONTROL_CAPABILITY } from "@openbot/contracts/team-protocol/trust-control-v1";
-import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
 import { actionToast } from "../../action-toast";
 import { desktopAnalytics } from "../../analytics";
 import { toAgentMessage } from "../../app-message-projection";
@@ -189,14 +182,6 @@ import { AgentUsagePanel, RoutineFlowsCanvas, ScheduleView, ServerOnboarding, Ta
 import { PlatformProvider } from "../../platform";
 import { currentDevicePlatform } from "../../send-shortcut-preference";
 import { WorkspaceFrame } from "../../WorkspaceFrame";
-import {
-  ChannelCreateOverlay,
-  GlobalSearchOverlay,
-  JoinServerOverlay,
-  MarketplaceOverlay,
-  ServerSettingsOverlay,
-  SharedAgentInstallOverlay,
-} from "../../WorkspaceOverlayViews";
 import { createUsageRefreshPoll } from "../account/usage-refresh-poll";
 import { type NewAgentDraft, newAgentInput } from "../agents/agent-create-input";
 import { type CreationPreference, resolveCreationModel } from "../agents/agent-creation-model";
@@ -234,11 +219,13 @@ import {
   toastTeammateAnswerError,
   withTeammateAttention,
 } from "../conversation/teammate-requests";
+import { hostEfficiencyCalls } from "../efficiency/efficiency-port";
 import type { FilesPort } from "../files/files-port";
 import { hostSetupProviderProps } from "../onboarding/host-setup-provider-props";
+import { hostPortfolioCalls } from "../portfolio/portfolio-port";
 import { createRoutineTimezonePrompt } from "../schedule/routine-timezone-prompt";
 import type { ScheduleRoutine } from "../schedule/SchedulePanel";
-import { AddServerOverlay, type AddServerResume } from "../servers/AddServerOverlay";
+import type { AddServerResume } from "../servers/AddServerOverlay";
 import {
   createHostedUpsellOffline,
   HostedServerUpsell,
@@ -259,6 +246,7 @@ import {
   remoteUpdateServer,
   serverCanAdminister,
   serverRoleCanAdminister,
+  serverSupportsCapability,
 } from "../servers/server-capabilities";
 import { createServerConnectionToast } from "../servers/server-connection-toast";
 import {
@@ -285,11 +273,11 @@ import { isReaderAuthor } from "../team/reader-identity";
 import { hostTrustCalls } from "../trust/trust-port";
 import { RailHelpMenu } from "../window/RailHelpMenu";
 import { SettingsPageFrame } from "../window/SettingsPageFrame";
+import { requestSettingsLeave } from "../window/settings-leave-guard";
 import type { SettingsKind, WindowPage } from "../window/window-page-context";
 import { createAgentMailboxesStore } from "../workspace/agent-mailboxes-store";
 import { createConnectorAccessStore } from "../workspace/connector-access-store";
 import { createOwnerAwayStore, ownerAwayQuietNow, ownerAwayWelcomeParts } from "../workspace/owner-away-store";
-import { QuietHoursSettingsDialog } from "../workspace/WorkspaceOwnerAway";
 import { WorkspaceSidebarPane } from "../workspace/WorkspaceSidebarPane";
 import { WorkspaceAgentFrame, WorkspaceChrome, WorkspaceMain } from "../workspace/WorkspaceView";
 import { workspaceAttention } from "../workspace/workspace-attention";
@@ -305,7 +293,6 @@ import {
 } from "../workspace/workspace-model";
 import { createWorkspaceSupport } from "../workspace/workspace-support";
 import { workspaceViewLabel } from "../workspace/workspace-view-labels";
-import { WebAgentSettings } from "./WebAgentSettings";
 import { WebConnectComputer } from "./WebConnectComputer";
 import { WebMobileNavigation, type WebMobilePane } from "./WebMobileNavigation";
 import {
@@ -429,6 +416,39 @@ type WebWorkspaceProps = {
 };
 
 const WebAccountSettings = lazy(() => import("./WebAccountSettings"));
+const WebAgentSettings = lazy(() =>
+  import("./WebAgentSettings").then((module) => ({ default: module.WebAgentSettings })),
+);
+const BillingDialog = lazy(() =>
+  import("@openbot/ui/features/billing/BillingDialog").then((module) => ({ default: module.BillingDialog })),
+);
+const LicenseSection = lazy(() =>
+  import("@openbot/ui/features/billing/LicenseSection").then((module) => ({ default: module.LicenseSection })),
+);
+const AddServerOverlay = lazy(() =>
+  import("../servers/AddServerOverlay").then((module) => ({ default: module.AddServerOverlay })),
+);
+const QuietHoursSettingsDialog = lazy(() =>
+  import("../workspace/WorkspaceOwnerAway").then((module) => ({ default: module.QuietHoursSettingsDialog })),
+);
+const ChannelCreateOverlay = lazy(() =>
+  import("../../WorkspaceOverlayViews").then((module) => ({ default: module.ChannelCreateOverlay })),
+);
+const GlobalSearchOverlay = lazy(() =>
+  import("../../WorkspaceOverlayViews").then((module) => ({ default: module.GlobalSearchOverlay })),
+);
+const JoinServerOverlay = lazy(() =>
+  import("../../WorkspaceOverlayViews").then((module) => ({ default: module.JoinServerOverlay })),
+);
+const MarketplaceOverlay = lazy(() =>
+  import("../../WorkspaceOverlayViews").then((module) => ({ default: module.MarketplaceOverlay })),
+);
+const ServerSettingsOverlay = lazy(() =>
+  import("../../WorkspaceOverlayViews").then((module) => ({ default: module.ServerSettingsOverlay })),
+);
+const SharedAgentInstallOverlay = lazy(() =>
+  import("../../WorkspaceOverlayViews").then((module) => ({ default: module.SharedAgentInstallOverlay })),
+);
 
 /** The page is the web client's own, `/app`: not a story or the site's preview. */
 function ownsAddress(): boolean {
@@ -534,6 +554,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     // A restored queue edit keeps its own draft for the chat that it holds.
     controller.setDrafts((current) => ({ ...storedDrafts.agents, ...current }));
     controller.setChannelDrafts(storedDrafts.channels);
+    // Copying a selection with a formula in it gives its LaTeX source, as on desktop; defer out of initial chunk.
+    void import("katex/contrib/copy-tex").catch(() => undefined);
   });
   const draftStorage = writeComposerDraftsOnChange(
     {
@@ -951,13 +973,15 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   } | null>(null);
   onSettled(() => {
     const toggleSearch = (event: KeyboardEvent) => {
-      if (!isGlobalSearchShortcut(event)) return;
+      if (event.isComposing || !isGlobalSearchShortcut(event)) return;
+      // In workspace mode, WorkspaceKeyboard's switcher owns Cmd/Ctrl+K unless global search is already open.
+      if (!untrack(searchOpen) && (untrack(workspaceOn) || untrack(overlayOpen))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       setSearchOpen((open) => !open);
     };
-    window.addEventListener("keydown", toggleSearch);
-    return () => window.removeEventListener("keydown", toggleSearch);
+    window.addEventListener("keydown", toggleSearch, { capture: true });
+    return () => window.removeEventListener("keydown", toggleSearch, { capture: true });
   });
   async function searchAllMessages(query: string, cursor?: string) {
     if (workspace.state.status !== "online") return { results: [], nextCursor: null };
@@ -1132,13 +1156,26 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     refreshHosts: () => workspace.refreshHosts(),
     relaySupported: () => workspace.state.capabilities.includes(SIGN_IN_RELAY_CAPABILITY),
   });
+  const tasksSupported = () => workspace.state.capabilities.includes(AGENT_TASKS_CAPABILITY);
   /** The page in the card, as on desktop. The compatibility screen wins over the host pages, so its Retry stays in reach. */
   const page = createMemo<WindowPage>(() => {
     if (serverSettings.state.open && server()) return "server-settings";
     if (accountSettingsOpen()) return "settings";
     const host = hostPage();
-    return host && server() && !blockedServer() ? host.view : "agents";
+    if (!host || !server() || blockedServer()) return "agents";
+    if (host.view === "tasks" && !tasksSupported()) return "agents";
+    return host.view;
   });
+  createEffect(
+    () => ({
+      view: hostPage()?.view ?? null,
+      loaded: workspace.state.workspaceLoaded,
+      supported: tasksSupported(),
+    }),
+    ({ view, loaded, supported }) => {
+      if (view === "tasks" && loaded && !supported) setHostPage(null);
+    },
+  );
   /** Whether a page other than the agents covers the conversation. A message there is not seen. */
   const pageCovered = () => page() !== "agents";
   /**
@@ -1167,7 +1204,37 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   }
   /** The tab of the account settings that shows, as the address named it or the user picked it. */
   const [accountSettingsSection, setAccountSettingsSection] = createSignal<WebAccountSettingsTab | null>(null);
-  function openAccountSettings(section: WebAccountSettingsTab | null = null) {
+  const [accountSettingsRestoreTarget, setAccountSettingsRestoreTarget] = createSignal<HTMLElement | null>(null);
+  let accountSettingsRestoreFrame: number | undefined;
+  onCleanup(() => {
+    if (accountSettingsRestoreFrame !== undefined) window.cancelAnimationFrame(accountSettingsRestoreFrame);
+  });
+  createEffect(accountSettingsOpen, (open, previous) => {
+    if (!previous || open) return;
+    const target = untrack(accountSettingsRestoreTarget);
+    setAccountSettingsRestoreTarget(null);
+    if (!target?.isConnected || untrack(page) !== "agents") return;
+    if (accountSettingsRestoreFrame !== undefined) window.cancelAnimationFrame(accountSettingsRestoreFrame);
+    accountSettingsRestoreFrame = window.requestAnimationFrame(() => {
+      accountSettingsRestoreFrame = window.requestAnimationFrame(() => {
+        accountSettingsRestoreFrame = undefined;
+        const active = document.activeElement;
+        if (active && active !== document.body) return;
+        if (target.isConnected) target.focus({ preventScroll: true });
+      });
+    });
+  });
+  function openAccountSettings(section: WebAccountSettingsTab | null = null, trigger: HTMLElement | null = null) {
+    if (trigger || !untrack(accountSettingsOpen)) {
+      const opener =
+        trigger ??
+        (untrack(() => serverSettings.state.open)
+          ? untrack(serverSettings.restoreTarget)
+          : document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null);
+      setAccountSettingsRestoreTarget(opener);
+    }
     setAccountSettingsSection(section);
     // On a phone the page shows in the conversation pane.
     setMobilePane("conversation");
@@ -1200,7 +1267,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   };
   const scheduleSource = webScheduleSource(workspace, hostRequest);
   const tasksSource = webTasksSource(workspace, hostRequest);
-  const tasksSupported = () => workspace.state.capabilities.includes(AGENT_TASKS_CAPABILITY);
   const marketplaceCalls = createWebMarketplaceCalls(
     props.accountFetch,
     hostRequest,
@@ -1280,6 +1346,17 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     },
   );
   const [billingOpen, setBillingOpen] = createSignal(false);
+  const [billingLoaded, setBillingLoaded] = createSignal(false);
+  createEffect(billingOpen, (open) => {
+    if (open) setBillingLoaded(true);
+  });
+  const [addServerLoaded, setAddServerLoaded] = createSignal(false);
+  createEffect(
+    () => hostedServers.addServer() !== null,
+    (open) => {
+      if (open) setAddServerLoaded(true);
+    },
+  );
   const billingCalls = createWebBillingCalls(props.accountFetch);
   const billing = createBillingStore(() => billingCalls, billingOpen);
   const licenseCalls = createWebLicenseCalls(props.accountFetch);
@@ -1541,12 +1618,13 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       await workspace.connect(host);
       if (server()?.id !== serverId || workspace.state.status !== "online") return;
     }
+    const restoreTrigger = trigger ?? (untrack(accountSettingsOpen) ? untrack(accountSettingsRestoreTarget) : null);
     setServerSettingsSection(section);
     setMobilePane("conversation");
     setHostPage(null);
     setAccountSettingsOpen(false);
     setServerSettingsLoaded(true);
-    serverSettings.open(trigger);
+    serverSettings.open(restoreTrigger);
   }
   /** The server items of the server menu. */
   const serverActionCallbacks = {
@@ -1694,15 +1772,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const agentFormOpen = () => (creating() && creatingFirst()) || (firstAgent() && !channelOpen());
   /** The New agent dialog, over whatever the pane shows. */
   const agentDialogOpen = () => creating() && !creatingFirst();
+  const agentChatActive = () =>
+    !tasksOpen() && !agentFormOpen() && !channelOpen() && !noHost() && !hostOffline() && !routinesView();
   const agentChatOpen = () =>
-    !tasksOpen() &&
-    !agentFormOpen() &&
-    !channelOpen() &&
-    !noHost() &&
-    !hostOffline() &&
-    !routinesView() &&
+    agentChatActive() &&
     // In the workspace, the agent chat is the owner's DM with that agent.
     (!workspaceOn() || ws.route().kind === "agent");
+  const workspaceMainActive = () => workspaceOn() && !tasksOpen() && !agentFormOpen() && !noHost();
+  const workspaceMainVisible = () => workspaceMainActive() && ws.route().kind !== "agent";
   /**
    * The provider that a server's provider step chose, by server. In memory only, as on desktop: the
    * saved setup choice is of the desktop computer, not of the server.
@@ -2353,7 +2430,12 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
           label: t("workspace.app.menu.markAllRead"),
           icon: <CheckCheck aria-hidden="true" />,
           // The space that shows, as Slack's menu marks its workspace.
-          onSelect: () => void workspaceController.markSpaceRead().catch(() => undefined),
+          onSelect: () =>
+            void workspaceController.markSpaceRead().catch(() =>
+              actionToast.error(t("chat.unread.markReadFailed"), {
+                report: { operation: "other", source: "action", cause_code: "unknown" },
+              }),
+            ),
         },
         ...(id
           ? [
@@ -2532,6 +2614,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       return workspaceController.createChannel(input);
     },
   };
+  const [workspaceMainMounted, setWorkspaceMainMounted] = createSignal(false);
+  createEffect(workspaceMainVisible, (visible) => {
+    if (visible) setWorkspaceMainMounted(true);
+  });
+  const [agentChatMounted, setAgentChatMounted] = createSignal(false);
+  createEffect(agentChatOpen, (open) => {
+    if (open) setAgentChatMounted(true);
+  });
   /** The rail button of the page. The server settings open from the server menu, so no button is current. */
   const railPage = (): PageRailPage | null => {
     const current = page();
@@ -3170,7 +3260,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       return;
     }
     if (serverSettings.state.open) {
-      serverSettings.setOpen(false);
+      requestSettingsLeave(() => serverSettings.setOpen(false));
       return;
     }
     if (accountSettingsOpen()) {
@@ -3271,8 +3361,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       browserRuntime={workspace.runtime.browser}
       browserTabs={workspace.state.browserTabs}
       activeBrowserTabId={workspace.state.activeBrowserTabId}
-      browserVisibilitySuspended={workspace.state.status !== "online" || pageCovered()}
-      workspaceCovered={pageCovered() || hostOffline()}
+      browserVisibilitySuspended={workspace.state.status !== "online" || pageCovered() || !agentChatOpen()}
+      workspaceCovered={pageCovered() || hostOffline() || !agentChatOpen()}
       browserControlState={workspace.state.browserControlState}
       server={server()}
       presence={workspace.state.presence ?? { serverId: server()?.id ?? null, members: [], updatedAt: "" }}
@@ -3426,12 +3516,32 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
             connection={
               <>
                 {serverNotices()}
-                <Show when={workspace.state.status === "online" && agentChatOpen()}>
+                <Show
+                  when={
+                    agentChatOpen() &&
+                    (workspace.state.status === "online" ||
+                      (workspace.state.workspaceLoaded &&
+                        Boolean(workspace.selected()) &&
+                        !workspace.conversation()?.page))
+                  }
+                >
                   <ConversationLoadNotice
                     name={workspace.selected()?.name ?? ""}
-                    loading={!workspace.conversation()?.page && workspace.conversation()?.loading === true}
-                    error={workspace.conversation()?.error ?? null}
+                    loading={
+                      workspace.state.status === "online" &&
+                      !workspace.conversation()?.page &&
+                      workspace.conversation()?.loading === true
+                    }
+                    error={
+                      workspace.state.status === "online"
+                        ? (workspace.conversation()?.error ?? null)
+                        : t("webClient.error.hostNotConnected")
+                    }
                     onRetry={() => {
+                      if (workspace.state.status !== "online") {
+                        void workspace.run(workspace.state.host ? workspace.reconnect : workspace.refreshHosts);
+                        return;
+                      }
                       const id = workspace.state.selectedId;
                       if (id) void workspace.select(id);
                     }}
@@ -3556,12 +3666,22 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                       onMarkAllRead={
                         workspace.state.status === "online"
                           ? () => {
-                              void workspace.markAllRead().catch(() =>
-                                actionToast.error(t("chat.unread.markReadFailed"), {
-                                  report: { operation: "other", source: "action", cause_code: "unknown" },
-                                }),
-                              );
-                              if (channelsSupported()) void channels.markAllRead();
+                              void (async () => {
+                                const [agentsOk, channelsOk] = await Promise.all([
+                                  workspace.markAllRead().then(
+                                    () => true,
+                                    () => false,
+                                  ),
+                                  channelsSupported()
+                                    ? channels.markAllRead().catch(() => false)
+                                    : Promise.resolve(true),
+                                ]);
+                                if (!agentsOk || !channelsOk) {
+                                  actionToast.error(t("chat.unread.markReadFailed"), {
+                                    report: { operation: "other", source: "action", cause_code: "unknown" },
+                                  });
+                                }
+                              })();
                             }
                           : undefined
                       }
@@ -3737,67 +3857,79 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                     desktopAnalytics.track("hosted_server_upsell", { action, entry_point: entryPoint })
                   }
                 />
-                <AddServerOverlay
-                  open={hostedServers.addServer() !== null}
-                  entryPoint={hostedServers.addServer()?.entryPoint}
-                  calls={hostedServers.calls}
-                  servers={servers()}
-                  onRefreshServers={workspace.retryHosts}
-                  resume={hostedServers.addServer()?.resume}
-                  onClose={hostedServers.closeAddServer}
-                  onOpenServer={(serverId) => {
-                    hostedServers.closeAddServer();
-                    selectServer(serverId);
-                  }}
-                  onContactUs={() => window.location.assign(HOSTED_SERVER_CONTACT_URL)}
-                  onJoinWithInvite={() => {
-                    hostedServers.closeAddServer();
-                    setJoinOpen(true);
-                  }}
-                  onManageServers={() => setBillingOpen(true)}
-                />
-                <JoinServerOverlay
-                  open={joinOpen()}
-                  inviteUrl={props.inviteUrl ?? ""}
-                  accountEmail={props.accountEmail ?? ""}
-                  onClose={() => {
-                    setJoinOpen(false);
-                    props.onInviteClose?.();
-                  }}
-                  onPreview={({ inviteUrl }) => workspace.runtime.previewInvite(inviteUrl)}
-                  onJoin={({ inviteUrl }) => workspace.joinInvite(inviteUrl)}
-                />
-                <MarketplaceOverlay
-                  open={marketplaceOpen()}
-                  onOpenChange={setMarketplaceOpen}
-                  calls={marketplaceCalls}
-                  connectors={connectors}
-                  server={server()}
-                  agents={workspace.state.agents}
-                  activeAgentId={workspace.state.selectedId ?? ""}
-                  composerAvailable={status().phase === "ready" && !agentFormOpen()}
-                  onOpenAgent={(agentId) => {
-                    setMobilePane("conversation");
-                    if (agentId !== workspace.state.selectedId) void select(agentId);
-                    else {
-                      // The agent is already loaded; only what covers its conversation closes.
-                      userOpensChat("agent", agentId);
-                      setCreating(false);
-                      showAgents();
-                      channels.close();
-                    }
-                  }}
-                  onAgentInstalled={async (agent) => {
-                    setMarketplaceOpen(false);
-                    await openAddedAgent(agent);
-                  }}
-                  pluginSlug={suggestedApp()?.appId ?? props.pluginSlug}
-                  pluginConnect={suggestedApp()?.connect ?? false}
-                  onPluginSlugConsumed={() => {
-                    if (suggestedApp()) setSuggestedApp(null);
-                    else props.onPluginSlugConsumed?.();
-                  }}
-                />
+                <Show when={addServerLoaded()}>
+                  <Loading>
+                    <AddServerOverlay
+                      open={hostedServers.addServer() !== null}
+                      entryPoint={hostedServers.addServer()?.entryPoint}
+                      calls={hostedServers.calls}
+                      servers={servers()}
+                      onRefreshServers={workspace.retryHosts}
+                      resume={hostedServers.addServer()?.resume}
+                      onClose={hostedServers.closeAddServer}
+                      onOpenServer={(serverId) => {
+                        hostedServers.closeAddServer();
+                        selectServer(serverId);
+                      }}
+                      onContactUs={() => window.location.assign(HOSTED_SERVER_CONTACT_URL)}
+                      onJoinWithInvite={() => {
+                        hostedServers.closeAddServer();
+                        setJoinOpen(true);
+                      }}
+                      onManageServers={() => setBillingOpen(true)}
+                    />
+                  </Loading>
+                </Show>
+                <Show when={joinOpen()}>
+                  <Loading>
+                    <JoinServerOverlay
+                      open={joinOpen()}
+                      inviteUrl={props.inviteUrl ?? ""}
+                      accountEmail={props.accountEmail ?? ""}
+                      onClose={() => {
+                        setJoinOpen(false);
+                        props.onInviteClose?.();
+                      }}
+                      onPreview={({ inviteUrl }) => workspace.runtime.previewInvite(inviteUrl)}
+                      onJoin={({ inviteUrl }) => workspace.joinInvite(inviteUrl)}
+                    />
+                  </Loading>
+                </Show>
+                <Show when={marketplaceOpen()}>
+                  <Loading>
+                    <MarketplaceOverlay
+                      open={marketplaceOpen()}
+                      onOpenChange={setMarketplaceOpen}
+                      calls={marketplaceCalls}
+                      connectors={connectors}
+                      server={server()}
+                      agents={workspace.state.agents}
+                      activeAgentId={workspace.state.selectedId ?? ""}
+                      composerAvailable={status().phase === "ready" && !agentFormOpen()}
+                      onOpenAgent={(agentId) => {
+                        setMobilePane("conversation");
+                        if (agentId !== workspace.state.selectedId) void select(agentId);
+                        else {
+                          // The agent is already loaded; only what covers its conversation closes.
+                          userOpensChat("agent", agentId);
+                          setCreating(false);
+                          showAgents();
+                          channels.close();
+                        }
+                      }}
+                      onAgentInstalled={async (agent) => {
+                        setMarketplaceOpen(false);
+                        await openAddedAgent(agent);
+                      }}
+                      pluginSlug={suggestedApp()?.appId ?? props.pluginSlug}
+                      pluginConnect={suggestedApp()?.connect ?? false}
+                      onPluginSlugConsumed={() => {
+                        if (suggestedApp()) setSuggestedApp(null);
+                        else props.onPluginSlugConsumed?.();
+                      }}
+                    />
+                  </Loading>
+                </Show>
                 <Show when={accountSettingsLoaded()}>
                   <Loading>
                     <WebAccountSettings
@@ -3842,159 +3974,167 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                   </Loading>
                 </Show>
                 <Show when={quietHoursOpen()}>
-                  <QuietHoursSettingsDialog away={ownerAway} onClose={() => setQuietHoursOpen(false)} />
+                  <Loading>
+                    <QuietHoursSettingsDialog away={ownerAway} onClose={() => setQuietHoursOpen(false)} />
+                  </Loading>
                 </Show>
-                <SharedAgentInstallOverlay
-                  templateId={props.agentTemplateId}
-                  server={server()}
-                  calls={agentTemplateCalls}
-                  onOpenLink={(url) => void openWebLink(url)}
-                  onClose={() => props.onAgentTemplateClose?.()}
-                  onInstalled={openAddedAgent}
-                />
+                <Show when={props.agentTemplateId}>
+                  <Loading>
+                    <SharedAgentInstallOverlay
+                      templateId={props.agentTemplateId}
+                      server={server()}
+                      calls={agentTemplateCalls}
+                      onOpenLink={(url) => void openWebLink(url)}
+                      onClose={() => props.onAgentTemplateClose?.()}
+                      onInstalled={openAddedAgent}
+                    />
+                  </Loading>
+                </Show>
                 <Show when={serverSettingsLoaded() && server()}>
                   {(target) => (
-                    <ServerSettingsOverlay
-                      open={serverSettings.state.open && settingsPlacement("server") !== undefined}
-                      page={settingsPlacement("server")}
-                      restoreFocusTarget={serverSettings.restoreTarget()}
-                      initialSection={serverSettingsSection()}
-                      onSectionChange={setServerSettingsSection}
-                      onAvailableSectionsChange={setServerSections}
-                      shortcuts={{
-                        ...(trustSupported() ? { money: () => openWorkspaceView("trust") } : {}),
-                        notifications: () => openAccountSettings("notifications"),
-                        appearance: () => openAccountSettings("appearance"),
-                      }}
-                      platform="darwin"
-                      remoteDesktopSupported={false}
-                      server={target()}
-                      hostStatus={null}
-                      connectors={connectors}
-                      members={serverSettings.state.members}
-                      invites={serverSettings.state.invites}
-                      loading={serverSettings.state.loading}
-                      loadError={serverSettings.state.error}
-                      onRetry={serverSettings.refresh}
-                      onSaveIdentity={serverSettings.saveIdentity}
-                      onSetMuted={async (muted) => setMuted(target().id, muted)}
-                      onSetNotificationLevel={async (level) => setNotificationLevel(target().id, level)}
-                      // Publication and screen recording belong to the computer that runs the server.
-                      onSetPublished={unavailable}
-                      onCreateInvite={serverSettings.createInvite}
-                      license={licenseCalls}
-                      onContactUs={() => window.location.assign(HOSTED_SERVER_CONTACT_URL)}
-                      onUpdateMember={serverSettings.updateMember}
-                      onRemoveMember={serverSettings.removeMember}
-                      onRevokeInvite={serverSettings.revokeInvite}
-                      onOpenScreenRecordingSettings={unavailable}
-                      onRecheckScreenRecording={unavailable}
-                      mcpServers={serverSettings.state.mcp}
-                      mcpLoadError={serverSettings.state.mcpError}
-                      onMcpSectionShown={() => {
-                        void serverSettings.refreshMcp();
-                        if (mcpSignInSupported()) void serverSettings.refreshMcpSignIns().catch(() => undefined);
-                      }}
-                      onRetryMcpServers={() => void serverSettings.refreshMcp()}
-                      onSaveMcpServer={async (config) => {
-                        await serverSettings.saveMcpServer(config);
-                        // A saved row can name an address the host is already signed in to.
-                        if (mcpSignInSupported()) void serverSettings.refreshMcpSignIns().catch(() => undefined);
-                      }}
-                      onRemoveMcpServer={serverSettings.removeMcpServer}
-                      onSetMcpServerEnabled={serverSettings.setMcpServerEnabled}
-                      onTestMcpServer={serverSettings.testMcpServer}
-                      // A host with `sign-in-relay-v1` signs in through this browser and a pasted address.
-                      // An older host opens the page in its own browser, and the live view shows it here.
-                      mcpSignIn={
-                        mcpSignInSupported()
-                          ? {
-                              states: serverSettings.state.mcpSignIns,
-                              remote: {
-                                hostName: target().name,
-                                runtime: workspace.runtime.browser,
-                                clipboard: workspace.state.capabilities.includes("browser-view-clipboard"),
-                                pages: serverSettings.state.mcpSignInPages,
-                                relay: workspace.state.capabilities.includes(SIGN_IN_RELAY_CAPABILITY)
+                    <Loading>
+                      <ServerSettingsOverlay
+                        open={serverSettings.state.open && settingsPlacement("server") !== undefined}
+                        page={settingsPlacement("server")}
+                        restoreFocusTarget={serverSettings.restoreTarget()}
+                        initialSection={serverSettingsSection()}
+                        onSectionChange={setServerSettingsSection}
+                        onAvailableSectionsChange={setServerSections}
+                        shortcuts={{
+                          ...(trustSupported() ? { money: () => openWorkspaceView("trust") } : {}),
+                          notifications: () => openAccountSettings("notifications"),
+                          appearance: () => openAccountSettings("appearance"),
+                        }}
+                        platform="darwin"
+                        remoteDesktopSupported={false}
+                        server={target()}
+                        hostStatus={null}
+                        connectors={connectors}
+                        members={serverSettings.state.members}
+                        invites={serverSettings.state.invites}
+                        loading={serverSettings.state.loading}
+                        loadError={serverSettings.state.error}
+                        onRetry={serverSettings.refresh}
+                        onSaveIdentity={serverSettings.saveIdentity}
+                        onSetMuted={async (muted) => setMuted(target().id, muted)}
+                        onSetNotificationLevel={async (level) => setNotificationLevel(target().id, level)}
+                        // Publication and screen recording belong to the computer that runs the server.
+                        onSetPublished={unavailable}
+                        onCreateInvite={serverSettings.createInvite}
+                        license={licenseCalls}
+                        onContactUs={() => window.location.assign(HOSTED_SERVER_CONTACT_URL)}
+                        onUpdateMember={serverSettings.updateMember}
+                        onRemoveMember={serverSettings.removeMember}
+                        onRevokeInvite={serverSettings.revokeInvite}
+                        onOpenScreenRecordingSettings={unavailable}
+                        onRecheckScreenRecording={unavailable}
+                        mcpServers={serverSettings.state.mcp}
+                        mcpLoadError={serverSettings.state.mcpError}
+                        onMcpSectionShown={() => {
+                          void serverSettings.refreshMcp();
+                          if (mcpSignInSupported()) void serverSettings.refreshMcpSignIns().catch(() => undefined);
+                        }}
+                        onRetryMcpServers={() => void serverSettings.refreshMcp()}
+                        onSaveMcpServer={async (config) => {
+                          await serverSettings.saveMcpServer(config);
+                          // A saved row can name an address the host is already signed in to.
+                          if (mcpSignInSupported()) void serverSettings.refreshMcpSignIns().catch(() => undefined);
+                        }}
+                        onRemoveMcpServer={serverSettings.removeMcpServer}
+                        onSetMcpServerEnabled={serverSettings.setMcpServerEnabled}
+                        onTestMcpServer={serverSettings.testMcpServer}
+                        // A host with `sign-in-relay-v1` signs in through this browser and a pasted address.
+                        // An older host opens the page in its own browser, and the live view shows it here.
+                        mcpSignIn={
+                          mcpSignInSupported()
+                            ? {
+                                states: serverSettings.state.mcpSignIns,
+                                remote: {
+                                  hostName: target().name,
+                                  runtime: workspace.runtime.browser,
+                                  clipboard: workspace.state.capabilities.includes("browser-view-clipboard"),
+                                  pages: serverSettings.state.mcpSignInPages,
+                                  relay: workspace.state.capabilities.includes(SIGN_IN_RELAY_CAPABILITY)
+                                    ? {
+                                        pages: serverSettings.state.mcpSignInRelays,
+                                        paste: serverSettings.pasteMcpSignInRelay,
+                                        open: serverSettings.openMcpSignInRelay,
+                                      }
+                                    : undefined,
+                                },
+                                start: serverSettings.signInMcpServer,
+                                cancel: serverSettings.cancelMcpSignIn,
+                                signOut: serverSettings.signOutMcpServer,
+                                app: workspace.state.capabilities.includes("mcp-sign-in-app-v1")
                                   ? {
-                                      pages: serverSettings.state.mcpSignInRelays,
-                                      paste: serverSettings.pasteMcpSignInRelay,
-                                      open: serverSettings.openMcpSignInRelay,
+                                      load: serverSettings.mcpSignInApp,
+                                      save: serverSettings.saveMcpSignInApp,
+                                      remove: serverSettings.removeMcpSignInApp,
                                     }
                                   : undefined,
-                              },
-                              start: serverSettings.signInMcpServer,
-                              cancel: serverSettings.cancelMcpSignIn,
-                              signOut: serverSettings.signOutMcpServer,
-                              app: workspace.state.capabilities.includes("mcp-sign-in-app-v1")
-                                ? {
-                                    load: serverSettings.mcpSignInApp,
-                                    save: serverSettings.saveMcpSignInApp,
-                                    remove: serverSettings.removeMcpSignInApp,
-                                  }
-                                : undefined,
-                            }
-                          : undefined
-                      }
-                      storage={{
-                        hostName: target().name,
-                        calls: storageCalls,
-                        hygiene: serverHasStorageHygiene(target()) ? storageHygieneCalls : undefined,
-                        onOpenAgent: (agentId) => {
-                          serverSettings.setOpen(false);
-                          setMobilePane("conversation");
-                          void select(agentId);
-                        },
-                        onShowMessage: (agentId, messageId) => {
-                          serverSettings.setOpen(false);
-                          void openMessage(agentId, messageId);
-                        },
-                      }}
-                      // Every member lists; the host deletes only for an owner or admin.
-                      hostedSites={
-                        workspace.state.capabilities.includes(HOSTED_SITES_CAPABILITY)
-                          ? { api: hostedSiteCalls, onOpenSite: (url) => void openWebLink(url) }
-                          : undefined
-                      }
-                      providers={providerSettings()}
-                      hostUpdate={{ calls: hostUpdateCalls }}
-                      hostBackups={
-                        canAdministerServer(workspace.state.host?.role) &&
-                        workspace.state.capabilities.includes(FORK_HOST_CAPABILITY)
-                          ? {
-                              calls: hostBackupsCalls,
-                              cloud: hostCloudBackupsCalls,
-                              canRestore: workspace.state.host?.role === "owner",
-                            }
-                          : undefined
-                      }
-                      hostTimezone={{ calls: hostTimezoneCalls }}
-                      hostMemoryLimit={{ calls: hostMemoryLimitCalls }}
-                      hostTurnLimits={{ calls: hostTurnLimitsCalls }}
-                      hostNotificationModes={{ calls: hostNotificationModesAdminCalls }}
-                      hostPromptCacheTtl={{ calls: hostPromptCacheTtlCalls }}
-                      providerEnvironment={{ calls: hostProviderEnvironmentCalls }}
-                      agentAccess={{ calls: hostAgentAccessCalls, listAgents: () => workspace.runtime.listAgents() }}
-                      workspaceSettings={{
-                        calls: serverSettings.workspaceSettings,
-                        catalog: () => ({ modelOptions: models(), agentStatus: status() }),
-                      }}
-                      browserProfiles={browserProfileSettings()}
-                      // Any member imports into a host with `agent-import-v1`.
-                      agentImport={
-                        workspace.state.capabilities.includes(AGENT_IMPORT_CAPABILITY)
-                          ? {
-                              calls: agentImportCalls,
-                              onOpenAgent: (agentId) => {
-                                serverSettings.setOpen(false);
-                                setMobilePane("conversation");
-                                void select(agentId);
-                              },
-                              onClose: () => serverSettings.setOpen(false),
-                            }
-                          : undefined
-                      }
-                    />
+                              }
+                            : undefined
+                        }
+                        storage={{
+                          hostName: target().name,
+                          calls: storageCalls,
+                          hygiene: serverHasStorageHygiene(target()) ? storageHygieneCalls : undefined,
+                          onOpenAgent: (agentId) => {
+                            serverSettings.setOpen(false);
+                            setMobilePane("conversation");
+                            void select(agentId);
+                          },
+                          onShowMessage: (agentId, messageId) => {
+                            serverSettings.setOpen(false);
+                            void openMessage(agentId, messageId);
+                          },
+                        }}
+                        // Every member lists; the host deletes only for an owner or admin.
+                        hostedSites={
+                          workspace.state.capabilities.includes(HOSTED_SITES_CAPABILITY)
+                            ? { api: hostedSiteCalls, onOpenSite: (url) => void openWebLink(url) }
+                            : undefined
+                        }
+                        providers={providerSettings()}
+                        hostUpdate={{ calls: hostUpdateCalls }}
+                        hostBackups={
+                          canAdministerServer(workspace.state.host?.role) &&
+                          workspace.state.capabilities.includes(FORK_HOST_CAPABILITY)
+                            ? {
+                                calls: hostBackupsCalls,
+                                cloud: hostCloudBackupsCalls,
+                                canRestore: workspace.state.host?.role === "owner",
+                              }
+                            : undefined
+                        }
+                        hostTimezone={{ calls: hostTimezoneCalls }}
+                        hostMemoryLimit={{ calls: hostMemoryLimitCalls }}
+                        hostTurnLimits={{ calls: hostTurnLimitsCalls }}
+                        hostNotificationModes={{ calls: hostNotificationModesAdminCalls }}
+                        hostPromptCacheTtl={{ calls: hostPromptCacheTtlCalls }}
+                        providerEnvironment={{ calls: hostProviderEnvironmentCalls }}
+                        agentAccess={{ calls: hostAgentAccessCalls, listAgents: () => workspace.runtime.listAgents() }}
+                        workspaceSettings={{
+                          calls: serverSettings.workspaceSettings,
+                          catalog: () => ({ modelOptions: models(), agentStatus: status() }),
+                        }}
+                        browserProfiles={browserProfileSettings()}
+                        // Any member imports into a host with `agent-import-v1`.
+                        agentImport={
+                          workspace.state.capabilities.includes(AGENT_IMPORT_CAPABILITY)
+                            ? {
+                                calls: agentImportCalls,
+                                onOpenAgent: (agentId) => {
+                                  serverSettings.setOpen(false);
+                                  setMobilePane("conversation");
+                                  void select(agentId);
+                                },
+                                onClose: () => serverSettings.setOpen(false),
+                              }
+                            : undefined
+                        }
+                      />
+                    </Loading>
                   )}
                 </Show>
                 <LeaveServerDialog
@@ -4011,34 +4151,46 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                   onRestart={restartHost}
                   restoreFocusTarget={restartRequest()?.trigger}
                 />
-                <BillingDialog
-                  open={billingOpen()}
-                  onOpenChange={setBillingOpen}
-                  store={billing}
-                  hostedServers={billingHostedServers}
-                  license={
-                    <LicenseSection
-                      store={license}
-                      onManagePayment={() => void billing.openPortal({ flow: "manage" })}
-                      onContactUs={licenseContactUs(() => window.location.assign(HOSTED_SERVER_CONTACT_URL))}
+                <Show when={billingLoaded()}>
+                  <Loading>
+                    <BillingDialog
+                      open={billingOpen()}
+                      onOpenChange={setBillingOpen}
+                      store={billing}
+                      hostedServers={billingHostedServers}
+                      license={
+                        <LicenseSection
+                          store={license}
+                          onManagePayment={() => void billing.openPortal({ flow: "manage" })}
+                          onContactUs={licenseContactUs(() => window.location.assign(HOSTED_SERVER_CONTACT_URL))}
+                        />
+                      }
                     />
-                  }
-                />
-                <ChannelCreateOverlay />
-                <GlobalSearchOverlay
-                  open={searchOpen()}
-                  agents={workspace.profiles()}
-                  channels={channels.supported() ? globalSearchChannels(channels.state.channels) : undefined}
-                  shortcuts={keyboardShortcuts(t, currentDevicePlatform(), "web")}
-                  onSearchMessages={searchAllMessages}
-                  onOpenChange={setSearchOpen}
-                  onSelectAgent={(id) => {
-                    setMobilePane("conversation");
-                    void select(id);
-                  }}
-                  onSelectChannel={openChannel}
-                  onSelectMessage={(agentId, messageId) => void openMessage(agentId, messageId)}
-                />
+                  </Loading>
+                </Show>
+                <Show when={channels.state.editing === "create"}>
+                  <Loading>
+                    <ChannelCreateOverlay />
+                  </Loading>
+                </Show>
+                <Show when={searchOpen()}>
+                  <Loading>
+                    <GlobalSearchOverlay
+                      open={searchOpen()}
+                      agents={workspace.profiles()}
+                      channels={channels.supported() ? globalSearchChannels(channels.state.channels) : undefined}
+                      shortcuts={keyboardShortcuts(t, currentDevicePlatform(), "web")}
+                      onSearchMessages={searchAllMessages}
+                      onOpenChange={setSearchOpen}
+                      onSelectAgent={(id) => {
+                        setMobilePane("conversation");
+                        void select(id);
+                      }}
+                      onSelectChannel={openChannel}
+                      onSelectMessage={(agentId, messageId) => void openMessage(agentId, messageId)}
+                    />
+                  </Loading>
+                </Show>
               </>
             }
           >
@@ -4095,35 +4247,44 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
               keyed
             >
               {(form) => (
-                <WebAgentSettings
-                  runtime={workspace.runtime}
-                  capabilities={workspace.state.capabilities}
-                  dialog={form === "dialog"}
-                  first={firstAgent()}
-                  preference={serverSetupChoice()}
-                  customProviders={providerSettings()?.customProviders}
-                  onManageProviders={providerSettings() ? openProviderSettings : undefined}
-                  liveModels={models()}
-                  liveStatus={status()}
-                  // A new form starts empty, with the avatar that the first-agent row showed.
-                  initialDraft={{ ...createFirstAgentDraft(), ...untrack(agentAvatar) }}
-                  onDraftChange={({ avatarSeed, avatarHue }) => setAgentAvatar({ avatarSeed, avatarHue })}
-                  onClose={() => setCreating(false)}
-                  onSaved={async (agentId) => {
-                    await workspace.refresh();
-                    setAgentAvatar(newAgentAvatar());
-                    setCreating(false);
-                    // As every create flow: the new thing opens.
-                    if (workspaceOn()) ws.openAgent(agentId);
-                    else void select(agentId);
-                  }}
-                />
+                <Loading>
+                  <WebAgentSettings
+                    runtime={workspace.runtime}
+                    capabilities={workspace.state.capabilities}
+                    dialog={form === "dialog"}
+                    first={firstAgent()}
+                    preference={serverSetupChoice()}
+                    customProviders={providerSettings()?.customProviders}
+                    onManageProviders={providerSettings() ? openProviderSettings : undefined}
+                    liveModels={models()}
+                    liveStatus={status()}
+                    // A new form starts empty, with the avatar that the first-agent row showed.
+                    initialDraft={{ ...createFirstAgentDraft(), ...untrack(agentAvatar) }}
+                    onDraftChange={({ avatarSeed, avatarHue }) => setAgentAvatar({ avatarSeed, avatarHue })}
+                    onClose={() => setCreating(false)}
+                    onSaved={async (agentId) => {
+                      await workspace.refresh();
+                      setAgentAvatar(newAgentAvatar());
+                      setCreating(false);
+                      // As every create flow: the new thing opens.
+                      if (workspaceOn()) ws.openAgent(agentId);
+                      else void select(agentId);
+                    }}
+                  />
+                </Loading>
               )}
             </Show>
-            <Show when={workspaceOn() && !tasksOpen() && !agentFormOpen() && !noHost() && ws.route().kind !== "agent"}>
-              <WorkspaceProvider controller={ws}>
-                <WorkspaceMain />
-              </WorkspaceProvider>
+            <Show when={workspaceMainActive() && workspaceMainMounted()}>
+              <div
+                class="web-pane-slot"
+                hidden={!workspaceMainVisible()}
+                inert={!workspaceMainVisible()}
+                aria-hidden={!workspaceMainVisible() ? "true" : undefined}
+              >
+                <WorkspaceProvider controller={ws}>
+                  <WorkspaceMain />
+                </WorkspaceProvider>
+              </div>
             </Show>
             <Show when={!workspaceOn() && !tasksOpen() && !agentFormOpen() && channelOpen()}>
               {/* Keyed by the channel: the view reads its channel once, so another channel opens a new view. */}
@@ -4268,15 +4429,24 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                 onRefresh={() => void workspace.run(workspace.refreshHosts)}
               />
             </Show>
-            <Show when={agentChatOpen()}>
-              <Show when={workspaceOn() ? workspace.state.selectedId : null} fallback={webConversation()}>
-                {(agentId) => (
-                  <WorkspaceProvider controller={ws}>
-                    <WorkspaceAgentFrame agentId={agentId()}>{webConversation()}</WorkspaceAgentFrame>
-                  </WorkspaceProvider>
-                )}
+            <Show when={agentChatActive() && agentChatMounted()}>
+              <div
+                class="web-pane-slot"
+                hidden={!agentChatOpen()}
+                inert={!agentChatOpen()}
+                aria-hidden={!agentChatOpen() ? "true" : undefined}
+              >
+                <Show when={workspaceOn() ? workspace.state.selectedId : null} fallback={webConversation()}>
+                  {(agentId) => (
+                    <WorkspaceProvider controller={ws}>
+                      <WorkspaceAgentFrame agentId={agentId()}>{webConversation()}</WorkspaceAgentFrame>
+                    </WorkspaceProvider>
+                  )}
+                </Show>
+              </div>
+              <Show when={agentChatOpen()}>
+                <ProviderSignInDialogs api={providerSettings()?.connection} opener="composer" />
               </Show>
-              <ProviderSignInDialogs api={providerSettings()?.connection} opener="composer" />
             </Show>
           </WorkspaceFrame>
         </div>

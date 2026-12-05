@@ -1,6 +1,7 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type { Channel, ChannelDraft } from "@openbot/contracts/ipc";
 import {
+  Alert,
   Button,
   buttonVariants,
   Crown,
@@ -26,7 +27,7 @@ import { InstructionsLimit, instructionsTooLong } from "@openbot/ui/features/age
 import { ChannelMemberRow } from "@openbot/ui/features/channels/ChannelMemberRow";
 import { ContentExitMotion } from "@openbot/ui/menu-motion";
 import { useText } from "@openbot/ui/text";
-import { createEffect, createStore, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, For, onSettled, Show } from "solid-js";
 import { useChannels } from "./channels-context";
 import { matchesAgentSearch, toggleChannelMember } from "./channels-draft";
 
@@ -56,6 +57,7 @@ export function ChannelEditor(props: ChannelEditorProps) {
   const channel = () => channels.state.page?.channel;
   const [fields, setFields] = createStore({ name: "", title: "", instructions: "" });
   const [dirty, setDirty] = createStore({ name: false, title: false, instructions: false });
+  const [memberError, setMemberError] = createSignal<string | null>(null);
   let lastSignature = "";
   let lastChannelId = "";
 
@@ -86,12 +88,14 @@ export function ChannelEditor(props: ChannelEditorProps) {
       };
       lastSignature = signature;
       lastChannelId = next.id;
-      if (changed)
+      if (changed) {
+        setMemberError(null);
         setDirty((state) => {
           state.name = false;
           state.title = false;
           state.instructions = false;
         });
+      }
       setFields((state) => {
         if (!keep.name) state.name = next.name;
         if (!keep.title) state.title = next.title;
@@ -100,11 +104,7 @@ export function ChannelEditor(props: ChannelEditorProps) {
     },
   );
 
-  const members = () =>
-    (channel()?.members ?? []).map((member) => ({
-      agentId: member.agentId,
-      agent: agentList().find((agent) => agent.id === member.agentId),
-    }));
+  const memberIds = createMemo(() => (channel()?.members ?? []).map((member) => member.agentId));
   const available = () =>
     agentList().filter((agent) => !channel()?.members.some((member) => member.agentId === agent.id));
 
@@ -157,7 +157,7 @@ export function ChannelEditor(props: ChannelEditorProps) {
     // Kobalte gives focus back only when it closes the popover itself. The focus waits a frame: the
     // Enter that picked would otherwise press the trigger too and open the popover again.
     requestAnimationFrame(() => pickerTrigger?.focus());
-    void commit((draft) => toggleChannelMember(draft, agentId, true));
+    void commitMembers((draft) => toggleChannelMember(draft, agentId, true));
   }
   function setPickerOpen(open: boolean) {
     // The side is chosen once, where the window has more room. The menu stops at the room it has,
@@ -227,17 +227,31 @@ export function ChannelEditor(props: ChannelEditorProps) {
                 leadAgentId: previous.leadAgentId,
               };
         patch?.(draft);
-        sent = { channelId: targetId, draft };
-        return channels.command({
-          type: "save",
-          operationId: crypto.randomUUID(),
-          channelId: targetId,
-          draft,
-          update: true,
-        });
+        return channels
+          .command({
+            type: "save",
+            operationId: crypto.randomUUID(),
+            channelId: targetId,
+            draft,
+            update: true,
+          })
+          .then((saved) => {
+            if (saved) sent = { channelId: targetId, draft };
+            else if (sent?.channelId === targetId) sent = null;
+            return saved;
+          });
       });
     saving = next;
     return next;
+  }
+
+  async function commitMembers(patch: (draft: ChannelDraft) => void): Promise<void> {
+    const targetId = channel()?.id;
+    setMemberError(null);
+    const saved = await commit(patch);
+    if (!saved && channel()?.id === targetId) {
+      setMemberError(channels.state.error ?? t("channel.error.update"));
+    }
   }
 
   function edit(key: "name" | "title" | "instructions", value: string): void {
@@ -287,17 +301,16 @@ export function ChannelEditor(props: ChannelEditorProps) {
     },
   });
 
-  type MemberEntry = ReturnType<typeof members>[number];
-
-  function memberRow(entry: MemberEntry) {
+  function memberRow(agentId: string) {
+    const agent = () => agentList().find((candidate) => candidate.id === agentId);
     return (
       <ChannelMemberRow
-        agent={entry.agent}
-        fallbackName={t("channel.members.unavailable", { id: entry.agentId })}
+        agent={agent()}
+        fallbackName={t("channel.members.unavailable", { id: agentId })}
         actions={
           <ItemActions>
-            <Show when={entry.agent}>
-              {(agent) => (
+            <Show when={agent()}>
+              {(memberAgent) => (
                 <Tooltip.Root openDelay={250} closeDelay={75} placement="top" gutter={8}>
                   {/* The trigger is the button itself, the way `ServerRail` does it: an
                     `IconButton` inside a trigger would carry a `title` as well, and the
@@ -309,15 +322,15 @@ export function ChannelEditor(props: ChannelEditorProps) {
                       size: "icon-xs",
                       class: "ui-icon-button channel-lead-toggle",
                     })}
-                    aria-pressed={channel()?.leadAgentId === entry.agentId ? "true" : "false"}
+                    aria-pressed={channel()?.leadAgentId === agentId ? "true" : "false"}
                     aria-label={
-                      channel()?.leadAgentId === entry.agentId
-                        ? t("channel.members.isLead", { name: agent().name })
-                        : t("channel.members.makeLeadLabel", { name: agent().name })
+                      channel()?.leadAgentId === agentId
+                        ? t("channel.members.isLead", { name: memberAgent().name })
+                        : t("channel.members.makeLeadLabel", { name: memberAgent().name })
                     }
                     onClick={() =>
-                      void commit((draft) => {
-                        draft.leadAgentId = entry.agentId;
+                      void commitMembers((draft) => {
+                        draft.leadAgentId = agentId;
                       })
                     }
                   >
@@ -325,9 +338,7 @@ export function ChannelEditor(props: ChannelEditorProps) {
                   </Tooltip.Trigger>
                   <Tooltip.Portal>
                     <Tooltip.Content class="ui-tooltip">
-                      {channel()?.leadAgentId === entry.agentId
-                        ? t("channel.members.lead")
-                        : t("channel.members.makeLead")}
+                      {channel()?.leadAgentId === agentId ? t("channel.members.lead") : t("channel.members.makeLead")}
                     </Tooltip.Content>
                   </Tooltip.Portal>
                 </Tooltip.Root>
@@ -338,11 +349,11 @@ export function ChannelEditor(props: ChannelEditorProps) {
               variant="outline"
               class="channel-member-remove"
               aria-label={
-                entry.agent
-                  ? t("channel.members.remove", { name: entry.agent.name })
-                  : t("channel.members.removeUnavailable", { id: entry.agentId })
+                agent()
+                  ? t("channel.members.remove", { name: agent()?.name ?? "" })
+                  : t("channel.members.removeUnavailable", { id: agentId })
               }
-              onClick={() => void commit((draft) => toggleChannelMember(draft, entry.agentId, false))}
+              onClick={() => void commitMembers((draft) => toggleChannelMember(draft, agentId, false))}
             >
               {t("common.remove")}
             </Button>
@@ -515,13 +526,20 @@ export function ChannelEditor(props: ChannelEditorProps) {
         description={t("channel.members.description")}
         actions={memberPicker()}
       >
+        <Show when={memberError()}>
+          {(message) => (
+            <Alert tone="danger" role="alert">
+              {message()}
+            </Alert>
+          )}
+        </Show>
         <SettingsGroup label={t("channel.members.title")}>
           <Show
-            when={members().length}
+            when={memberIds().length}
             fallback={<SettingsRow label={t("channel.members.none")} description={t("channel.members.empty")} />}
           >
             <ItemGroup class="channel-member-list">
-              <For each={members()}>{(entry) => memberRow(entry)}</For>
+              <For each={memberIds()}>{(agentId) => memberRow(agentId)}</For>
             </ItemGroup>
           </Show>
         </SettingsGroup>

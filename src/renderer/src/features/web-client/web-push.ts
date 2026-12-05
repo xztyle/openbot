@@ -134,7 +134,7 @@ export function createWebPush(options: {
     return options.capabilities().includes(WEB_PUSH_CAPABILITY) ? "ready" : "host-unsupported";
   }
   function setEnabled(hostId: string, enabled: boolean): void {
-    const next = enabledHosts().filter((id) => id !== hostId);
+    const next = readEnabled(options.accountId).filter((id) => id !== hostId);
     if (enabled) next.push(hostId);
     setEnabledHosts(next);
     writeEnabled(options.accountId, next);
@@ -243,6 +243,7 @@ export function createWebPush(options: {
   /** The page hears the service worker when the user taps a notification while the page is open. */
   function listen(): () => void {
     if (!isWebPushBrowserSupported()) return () => {};
+    const key = storageKey(options.accountId);
     const receive = (event: MessageEvent) => {
       const data = event.data;
       if (
@@ -258,8 +259,16 @@ export function createWebPush(options: {
       // The host holds the old address. The same call as at each connect gives it the new one.
       else if (isDynamicRecord(data) && data.type === WEB_PUSH_CHANGED_MESSAGE) void sync();
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== key) return;
+      setEnabledHosts(readEnabled(options.accountId));
+    };
     navigator.serviceWorker.addEventListener("message", receive);
-    return () => navigator.serviceWorker.removeEventListener("message", receive);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", receive);
+      window.removeEventListener("storage", onStorage);
+    };
   }
 
   return {

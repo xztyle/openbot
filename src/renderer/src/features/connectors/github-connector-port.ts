@@ -14,26 +14,52 @@ export function githubConnectorPort(): GitHubConnectorPort {
 
 /** How often a joined server's connection is read while its sign-in waits for the user on GitHub. */
 const HOST_POLL_MS = 2_000;
+/** How many consecutive transient errors a pending sign-in poll tolerates before stopping. */
+const HOST_POLL_ERROR_LIMIT = 5;
+const HOST_POLL_MAX_BACKOFF_MS = 30_000;
 
 /**
  * A port to a joined server's connection (`connectors-v1`). The host sends no event, so `onChanged`
- * reads the status while a sign-in waits for the user, and stops when the sign-in ends or a read fails.
+ * reads the status while a sign-in waits for the user, retries transient read errors with backoff,
+ * and stops when the sign-in ends or consecutive errors pass the limit.
  */
 export function polledGitHubConnectorPort(actions: Omit<GitHubConnectorPort, "onChanged">): GitHubConnectorPort {
   const listeners = new Set<(status: GitHubConnectorStatus) => void>();
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let consecutiveErrors = 0;
+  let pollGeneration = 0;
   const stop = () => {
+    pollGeneration += 1;
+    consecutiveErrors = 0;
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
+  const schedule = (delayMs: number) => {
+    if (timer !== null || listeners.size === 0) return;
+    const generation = pollGeneration;
+    timer = setTimeout(() => {
+      timer = null;
+      if (generation !== pollGeneration || listeners.size === 0) return;
+      void actions.status().then(
+        (next) => {
+          if (generation !== pollGeneration) return;
+          seen(next);
+        },
+        () => {
+          if (generation !== pollGeneration || listeners.size === 0) return;
+          consecutiveErrors += 1;
+          if (consecutiveErrors > HOST_POLL_ERROR_LIMIT) return;
+          const backoff = Math.min(HOST_POLL_MS * 2 ** (consecutiveErrors - 1), HOST_POLL_MAX_BACKOFF_MS);
+          schedule(backoff);
+        },
+      );
+    }, delayMs);
+  };
   const seen = (status: GitHubConnectorStatus) => {
+    consecutiveErrors = 0;
     for (const listener of listeners) listener(status);
     if (status.state !== "pending") stop();
-    else if (timer === null && listeners.size > 0)
-      timer = setTimeout(() => {
-        timer = null;
-        void actions.status().then(seen, () => undefined);
-      }, HOST_POLL_MS);
+    else schedule(HOST_POLL_MS);
     return status;
   };
   const tracked = (action: () => Promise<GitHubConnectorStatus>) => async () => seen(await action());

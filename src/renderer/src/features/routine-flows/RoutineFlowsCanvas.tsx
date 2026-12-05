@@ -331,7 +331,7 @@ export function RoutineFlowsCanvas(props: RoutineFlowsCanvasProps) {
                   .flows.disconnect({ linkId: edgeId })
                   .catch(failed(t("diagram.flows.saveFailed")));
               }}
-              onRemoveNode={(nodeId, routineNodeId) => {
+              onRemoveNode={(nodeId) => {
                 const removed = agentIdOfNode(nodeId);
                 if (!removed) return;
                 // A move still waiting to be saved would put the agent back after its removal.
@@ -341,11 +341,9 @@ export function RoutineFlowsCanvas(props: RoutineFlowsCanvasProps) {
                 setState((draft) => {
                   delete draft.moved[nodeKey];
                 });
-                const routineId = routineIdOfNode(routineNodeId);
                 const links =
-                  state.canvas?.links.filter(
-                    (link) => link.toAgentId === removed && (!routineId || link.routineId === routineId),
-                  ) ?? [];
+                  state.canvas?.links.filter((link) => link.toAgentId === removed || link.fromAgentId === removed) ??
+                  [];
                 void Promise.all([
                   ...links.map((link) => host().flows.disconnect({ linkId: link.id })),
                   host().flows.removePosition({ agentId: canvasAgentId, nodeKey }),

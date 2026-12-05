@@ -15,7 +15,7 @@ import {
   secretUnused,
 } from "@openbot/contracts/ipc";
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { Badge } from "../../badge";
 import { Button, IconButton } from "../../button";
 import { ConfirmDialog } from "../../confirm-dialog";
@@ -48,9 +48,48 @@ import { dateInputTime, dateInputValue, displayName, parseTags } from "./secrets
 
 /** How long a shown value stays on the screen. */
 export const REVEAL_SECONDS = 10;
+/** How long a copied secret value stays on the clipboard before auto-clear. */
+export const CLIPBOARD_CLEAR_SECONDS = 30;
 /** The first entry of an add picker: a prompt, not a choice. */
 const ADD = "add";
 const ROTATION_DAYS = ["0", "30", "60", "90", "180", "365"] as const;
+
+let clipboardClearTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function clearCopiedClipboard(
+  expectedValue: string | undefined,
+  customClear?: (copiedValue: string) => Promise<void> | void,
+): Promise<void> {
+  try {
+    if (customClear && expectedValue !== undefined) {
+      await customClear(expectedValue);
+      return;
+    }
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+    if (expectedValue !== undefined && navigator.clipboard.readText) {
+      try {
+        const current = await navigator.clipboard.readText();
+        if (current !== expectedValue) return;
+      } catch {
+        // Browsers may disallow readText while unfocused; still clear best-effort below.
+      }
+    }
+    await navigator.clipboard.writeText("");
+  } catch {
+    // Ignore clipboard permission errors when window is unfocused.
+  }
+}
+
+function scheduleClipboardClear(
+  expectedValue: string | undefined,
+  customClear?: (copiedValue: string) => Promise<void> | void,
+): void {
+  if (clipboardClearTimer) clearTimeout(clipboardClearTimer);
+  clipboardClearTimer = setTimeout(() => {
+    clipboardClearTimer = undefined;
+    void clearCopiedClipboard(expectedValue, customClear);
+  }, CLIPBOARD_CLEAR_SECONDS * 1000);
+}
 
 export interface SecretDetailProps {
   scope: string;
@@ -64,6 +103,8 @@ export interface SecretDetailProps {
   knownFolders: readonly string[];
   call: (call: SecretVaultCall) => Promise<SecretVaultResult>;
   copyValue: (value: Promise<string>, name: string) => Promise<void>;
+  /** Optional host-backed clipboard clear callback invoked after `CLIPBOARD_CLEAR_SECONDS`. */
+  clearClipboard?: ((copiedValue: string) => Promise<void> | void) | undefined;
   /** A change was saved: the list reads the keys again. */
   onChanged: () => void;
   onClose: () => void;
@@ -98,6 +139,7 @@ export function SecretDetail(props: SecretDetailProps): JSX.Element {
   const [detail, setDetail] = createSignal<SecretDetailData | null>(null);
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [revealed, setRevealed] = createSignal<{ value: string; version?: number; left: number } | null>(null);
+  const [copiedLeft, setCopiedLeft] = createSignal<number | null>(null);
   const [confirming, setConfirming] = createSignal<
     { kind: "show" | "copy"; version?: number } | { kind: "rollback"; version: number } | { kind: "delete" } | null
   >(null);
@@ -105,8 +147,10 @@ export function SecretDetail(props: SecretDetailProps): JSX.Element {
   const [changing, setChanging] = createSignal(false);
   const [moving, setMoving] = createSignal(false);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let copiedTimer: ReturnType<typeof setInterval> | undefined;
   onCleanup(() => {
     if (timer) clearInterval(timer);
+    if (copiedTimer) clearInterval(copiedTimer);
   });
 
   async function load() {
@@ -159,14 +203,30 @@ export function SecretDetail(props: SecretDetailProps): JSX.Element {
   }
 
   function copy(version?: number) {
+    let copiedSecret: string | undefined;
     const read = props
       .call({ kind: "reveal", scope: props.scope, name: props.name, purpose: "copy", ...(version ? { version } : {}) })
       .then((result) => {
         if (result.kind !== "value") throw new Error(t("secrets.failed"));
+        copiedSecret = result.value;
         return result.value;
       });
     // The clipboard is written in the tap, from the value the host sends after it.
-    const copied = props.copyValue(read, displayName(detail()?.secret ?? { name: props.name }));
+    const copied = props.copyValue(read, displayName(detail()?.secret ?? { name: props.name })).then(() => {
+      scheduleClipboardClear(copiedSecret, props.clearClipboard);
+      if (copiedTimer) clearInterval(copiedTimer);
+      setCopiedLeft(CLIPBOARD_CLEAR_SECONDS);
+      copiedTimer = setInterval(() => {
+        const left = copiedLeft();
+        if (!left || left <= 1) {
+          if (copiedTimer) clearInterval(copiedTimer);
+          copiedTimer = undefined;
+          setCopiedLeft(null);
+        } else {
+          setCopiedLeft(left - 1);
+        }
+      }, 1000);
+    });
     void copied.finally(() => void load());
     return copied;
   }
@@ -287,9 +347,20 @@ export function SecretDetail(props: SecretDetailProps): JSX.Element {
                     <Show
                       when={revealed()}
                       fallback={
-                        props.owner
-                          ? t("secrets.versions.item", { version: secret().version })
-                          : t("secrets.value.ownerOnly")
+                        <Show
+                          when={copiedLeft()}
+                          fallback={
+                            props.owner
+                              ? t("secrets.versions.item", { version: secret().version })
+                              : t("secrets.value.ownerOnly")
+                          }
+                        >
+                          {(left) => (
+                            <span aria-live="polite">
+                              {`${t("secrets.value.copied", { name: secretName() })} · ${t("secrets.value.hidesIn", { count: left() })}`}
+                            </span>
+                          )}
+                        </Show>
                       }
                     >
                       {(shown) => <span aria-live="polite">{t("secrets.value.hidesIn", { count: shown().left })}</span>}
@@ -854,16 +925,29 @@ function DetailsGroup(props: {
 }) {
   const { t, errorMessage } = useText();
   const text = useSecretText();
-  const saved = () => ({
+  const saved = createMemo(() => ({
     label: props.secret.label ?? "",
     type: props.secret.type,
     folder: props.secret.folder ?? "",
     tags: props.secret.tags.join(", "),
     note: props.secret.note ?? "",
-  });
-  const [draft, setDraft] = createSignal(saved());
+  }));
+  const [draft, setDraft] = createSignal(untrack(saved));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  createEffect(saved, (next, previous) => {
+    if (!previous) return;
+    setDraft((current) => {
+      if (JSON.stringify(current) === JSON.stringify(previous)) return next;
+      return {
+        label: current.label === previous.label ? next.label : current.label,
+        type: current.type === previous.type ? next.type : current.type,
+        folder: current.folder === previous.folder ? next.folder : current.folder,
+        tags: current.tags === previous.tags ? next.tags : current.tags,
+        note: current.note === previous.note ? next.note : current.note,
+      };
+    });
+  });
   const dirty = () => JSON.stringify(draft()) !== JSON.stringify(saved());
   const folderError = () =>
     normalizeSecretFolder(draft().folder) === null ? t("secrets.details.folderInvalid") : null;
@@ -876,12 +960,20 @@ function DetailsGroup(props: {
     setError(null);
     try {
       const current = draft();
-      await props.onSave({
+      const normalized = {
         label: current.label.trim(),
         type: current.type,
         folder: normalizeSecretFolder(current.folder) ?? "",
         tags: parseTags(current.tags),
         note: current.note.trim(),
+      };
+      await props.onSave(normalized);
+      setDraft({
+        label: normalized.label,
+        type: normalized.type,
+        folder: normalized.folder,
+        tags: normalized.tags.join(", "),
+        note: normalized.note,
       });
     } catch (failure) {
       setError(errorMessage(failure, t("secrets.failed")));

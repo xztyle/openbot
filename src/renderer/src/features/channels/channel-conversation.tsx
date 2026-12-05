@@ -92,7 +92,11 @@ export function createChannelConversation(env: ChannelConversationEnvironment) {
     rowsById = next;
     return rows;
   });
-  const unreadCount = () => summary()?.unreadCount ?? 0;
+  const heldUnread = () => {
+    const held = channels.state.unread;
+    return held?.channelId === channelId ? held : null;
+  };
+  const unreadCount = () => heldUnread()?.count ?? summary()?.unreadCount ?? 0;
   const stoppedTurns = new Set<string>();
   const workingTurns = createMemo(() => {
     const current = page();
@@ -267,7 +271,14 @@ export function createChannelConversation(env: ChannelConversationEnvironment) {
     loaded: () => page() !== null,
     messages,
     unreadCount,
-    firstUnreadMessageId: () => firstUnreadChannelMessageId(entries(), unreadCount(), env.isOwnSender),
+    firstUnreadMessageId: () => {
+      const held = heldUnread();
+      if (held) {
+        if (held.messageId && entries().some((entry) => entry.id === held.messageId)) return held.messageId;
+        return firstUnreadChannelMessageId(entries(), held.count, env.isOwnSender, held.throughSequence);
+      }
+      return firstUnreadChannelMessageId(entries(), summary()?.unreadCount ?? 0, env.isOwnSender);
+    },
     hasOlder: () => Boolean(page()?.olderCursor),
     unloadedHistory: () => unloadedHistory(page()),
     /** The agents that a mention can name: the members. A hidden agent gets no work here either. */
@@ -285,6 +296,7 @@ export function createChannelConversation(env: ChannelConversationEnvironment) {
     onMarkRead: async () => {
       const current = page();
       if (!current || !env.connectionReady()) return;
+      channels.releaseUnread();
       await channels.command({
         type: "read",
         channelId,

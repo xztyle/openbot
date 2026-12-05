@@ -1883,9 +1883,25 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         scale: camera.scale,
       });
     };
+    let capturedPointerId: number | undefined;
+    const attachGesture = (pointerId: number) => {
+      try {
+        area.setPointerCapture(pointerId);
+        capturedPointerId = pointerId;
+      } catch {
+        capturedPointerId = undefined;
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    };
     const onMove = (event: PointerEvent) => {
       const current = gesture;
       if (!current) return;
+      if (event.buttons === 0) {
+        stopGesture();
+        return;
+      }
       if (current.kind === "draw" || current.kind === "erase") {
         current.moved = true;
         // The coalesced events keep a fast line smooth.
@@ -2058,6 +2074,16 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     const endGesture = () => {
       const current = gesture;
       gesture = undefined;
+      if (capturedPointerId !== undefined) {
+        if (area.hasPointerCapture?.(capturedPointerId)) {
+          try {
+            area.releasePointerCapture(capturedPointerId);
+          } catch {
+            // Pointer capture was already released.
+          }
+        }
+        capturedPointerId = undefined;
+      }
       setGesturing(false);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
@@ -2130,9 +2156,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       if ((event.button === 1 || space || ui.tool === "pan" || frozen()) && !target.closest("[data-wfn-portal]")) {
         event.preventDefault();
         gesture = { kind: "pan", start, camera: { x: camera.x, y: camera.y }, moved: false };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        attachGesture(event.pointerId);
         return;
       }
       if (event.button !== 0) return;
@@ -2159,9 +2183,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             draft.sketch = stroke;
           });
         }
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        attachGesture(event.pointerId);
         return;
       }
       // Sticky note puts its item where the user clicks.
@@ -2174,9 +2196,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       if (ui.tool === "shape" && !target.closest("[data-wfn-portal]")) {
         event.preventDefault();
         gesture = { kind: "place", start, moved: false };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        attachGesture(event.pointerId);
         return;
       }
       const handle = target.closest<HTMLElement>("[data-wfn-resize]");
@@ -2210,9 +2230,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           },
           moved: false,
         };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        attachGesture(event.pointerId);
         return;
       }
       if (target.closest(NO_DRAG) || target.closest(".wfn-edge-hit")) return;
@@ -2224,7 +2242,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         if (text && document.activeElement === text) return;
         // Shift and a press adds the node to the selection or takes it out; it does not move.
         if (event.shiftKey) return;
-        if (text) event.preventDefault();
+        event.preventDefault();
         // A press on a node of the selection moves all of it.
         const members = board.isSelected(id)
           ? group().filter((member) => member === id || !board.isLocked(member))
@@ -2261,9 +2279,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       } else {
         return;
       }
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
+      attachGesture(event.pointerId);
     };
     /** A double click on a resize handle restores the default size. */
     const onDoubleClick = (event: MouseEvent) => {
@@ -2495,12 +2511,30 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           };
           window.addEventListener("pointerup", release, { capture: true });
           window.addEventListener("pointercancel", release, { capture: true });
-          // A pan keeps the selection.
+          // A pan keeps the selection. HUD controls (zoom, minimap, search, toolbars) stay outside the viewport and keep the selection too.
+          const onCanvas =
+            event.target instanceof Node &&
+            Boolean(viewport?.contains(event.target)) &&
+            !(
+              event.target instanceof Element &&
+              event.target.closest(
+                ".wfn-hud, .wfn-hud-top, .wfn-hud-show, .wfn-minimap, .wfn-search, .wfn-empty, .wfn-drop-menu",
+              )
+            );
           const panning = event.button === 1 || ui.tool === "pan" || frozen() || viewport?.hasAttribute("data-space");
-          if (!panning && ui.tool === "select") canvas.selectFrom(event.target, event.shiftKey);
+          if (onCanvas && !panning && ui.tool === "select") canvas.selectFrom(event.target, event.shiftKey);
         }}
         onFocusIn={(event) => {
-          if (!pressing) canvas.selectFrom(event.target);
+          const onCanvas =
+            event.target instanceof Node &&
+            Boolean(viewport?.contains(event.target)) &&
+            !(
+              event.target instanceof Element &&
+              event.target.closest(
+                ".wfn-hud, .wfn-hud-top, .wfn-hud-show, .wfn-minimap, .wfn-search, .wfn-empty, .wfn-drop-menu",
+              )
+            );
+          if (!pressing && onCanvas) canvas.selectFrom(event.target);
         }}
       >
         <ContextMenu.Root modal={false}>

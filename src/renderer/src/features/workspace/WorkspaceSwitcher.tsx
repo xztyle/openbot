@@ -201,7 +201,7 @@ export function useJumpEntries() {
     const elsewhere = (spaceId: string) =>
       ws.spaces.available() && spaceId !== ws.spaces.current() ? { space: ws.spaces.space(spaceId)?.name } : {};
     const mentions = new Map(
-      [...ws.sidebarChannels(), ...ws.sidebarDirectMessages()].map((row) => [row.id, row.mentionCount ?? 0]),
+      [...ws.everyChannel(), ...ws.everyDirectMessage()].map((row) => [row.id, row.mentionCount ?? 0]),
     );
     for (const channel of ws.channels.state.channels) {
       if (channel.archived || !readerJoined(ws.directory(), channel)) continue;

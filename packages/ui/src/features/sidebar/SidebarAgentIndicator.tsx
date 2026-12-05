@@ -67,7 +67,7 @@ export function SidebarAgentIndicator(props: { state: () => SidebarAgentState | 
             </svg>
           </Show>
           <Show when={state().kind === "unread"}>
-            <span>{unreadCount()}</span>
+            <span>{unreadCount() > 99 ? "99+" : unreadCount()}</span>
           </Show>
         </span>
       )}

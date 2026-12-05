@@ -114,6 +114,8 @@ interface ProviderModelPickerProps {
    * picker shows its model, and it cannot open until OpenBot is updated.
    */
   foreignProvider?: ForeignProviderId | undefined;
+  /** The dialog element the popover portals into when rendered inside a modal dialog. */
+  menuMount?: HTMLElement | undefined;
   /** `accountId` is passed only with `accountChoice`, for a provider with more than one account: null for its own sign-in. */
   onChange: (model: AgentModelId, provider: AgentProviderId, accountId?: string | null) => void;
 }
@@ -186,7 +188,6 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const [search, setSearch] = createSignal("");
   let trigger: HTMLButtonElement | undefined;
   const providerButtons = new Map<RailKey, HTMLButtonElement>();
-  let root: HTMLDivElement | undefined;
   let popover: HTMLElement | undefined;
 
   const visibleProviders = createMemo(() =>
@@ -401,22 +402,6 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
     },
   );
 
-  onSettled(() => {
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        !open() ||
-        (target instanceof Node && root?.contains(target)) ||
-        (target instanceof Element && target.closest(".provider-model-effort-content"))
-      ) {
-        return;
-      }
-      setPickerOpen(false);
-    };
-    window.addEventListener("pointerdown", closeOnOutsidePointer);
-    return () => window.removeEventListener("pointerdown", closeOnOutsidePointer);
-  });
-
   createEffect(
     () => Boolean(props.disabled && open()),
     (mustClose) => {
@@ -518,10 +503,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
       .join(" · ");
 
   return (
-    <div
-      ref={(element) => (root = element)}
-      class={["provider-model-picker", { "provider-model-picker-field": field() }]}
-    >
+    <div class={["provider-model-picker", { "provider-model-picker-field": field() }]}>
       <Popover.Root open={open()} onOpenChange={setPickerOpen} placement="bottom-end" gutter={8} sameWidth={field()}>
         <Popover.Trigger
           ref={trigger}
@@ -596,453 +578,468 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
           <ChevronDownIcon />
         </Popover.Trigger>
 
-        <Popover.Content
-          ref={(element) => (popover = element)}
-          class="provider-model-popover"
-          aria-hidden={open() ? undefined : "true"}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            // Handled: a form that closes on Escape, such as the new-agent form, stays open.
-            event.preventDefault();
-            event.stopPropagation();
-            closeAndRestoreFocus();
-          }}
-        >
-          <ContentExitMotion panel={() => popover} />
-          <Popover.Title class="sr-only">{t("provider.picker.title")}</Popover.Title>
-          <Tabs.Root
-            value={railProvider()}
-            onChange={(value) => {
-              const provider = visibleKeys().find((candidate) => candidate === value);
-              if (provider) selectRailProvider(provider);
+        <Popover.Portal mount={props.menuMount}>
+          <Popover.Content
+            ref={(element) => (popover = element)}
+            class="provider-model-popover"
+            aria-hidden={open() ? undefined : "true"}
+            onPointerDownOutside={(event) => {
+              const target = event.detail.originalEvent.target;
+              if (target instanceof Element && target.closest(".provider-model-effort-content, [data-kb-top-layer]")) {
+                event.preventDefault();
+              }
             }}
-            orientation="vertical"
-            activationMode="automatic"
-            class="provider-model-layout"
+            onFocusOutside={(event) => {
+              const target = event.detail.originalEvent.target;
+              if (target instanceof Element && target.closest(".provider-model-effort-content, [data-kb-top-layer]")) {
+                event.preventDefault();
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              // Handled: a form that closes on Escape, such as the new-agent form, stays open.
+              event.preventDefault();
+              event.stopPropagation();
+              closeAndRestoreFocus();
+            }}
           >
-            <div class="provider-model-rail">
-              <Tabs.List class="provider-model-rail-tabs" aria-label={t("provider.picker.providers")}>
-                <For each={visibleKeys()}>
-                  {(key) => {
-                    const provider = railOf(key);
-                    const account = () => entryAccount(key);
-                    const status = () => entryStatus(key);
-                    const name = () => entryName(key);
-                    return (
-                      // The rail shows a mark alone, so hovering one names it. Focus needs no tooltip:
-                      // tabs activate on focus, and the panel heading beside them names the tab.
-                      // The name sits to the left, off the panel, and only flips right when the
-                      // window edge leaves no room there.
-                      <Tooltip.Root {...RAIL_TOOLTIP}>
-                        <Tooltip.Trigger as="div" class="provider-model-rail-tooltip-trigger">
-                          <Tabs.Trigger
-                            ref={(element) => providerButtons.set(key, element)}
-                            value={key}
-                            class={[
-                              "provider-model-rail-button",
-                              {
-                                "provider-model-rail-button-selected": railProvider() === key,
-                                "provider-model-rail-button-unavailable": status().state !== "available",
-                              },
-                            ]}
-                            data-state={status().state}
-                            aria-label={`${name()}: ${railSummary(key, status())}`}
-                            onClick={(event) => {
-                              const target = event.currentTarget;
-                              selectRailProvider(key);
-                              queueMicrotask(() => target.focus({ preventScroll: true }));
-                            }}
-                            onKeyDown={(event) => {
-                              // Vertical ArrowUp/ArrowDown navigation is owned by Kobalte's vertical Tabs.List.
-                              const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-                              if (!delta) return;
-                              event.preventDefault();
-                              event.stopPropagation();
-                              const providers = visibleKeys();
-                              const current = providers.indexOf(key);
-                              const next = providers[(current + delta + providers.length) % providers.length];
-                              if (!next) return;
-                              selectRailProvider(next);
-                              providerButtons.get(next)?.focus({ preventScroll: true });
-                            }}
-                          >
-                            <ProviderMark provider={provider} large />
-                            <Show when={account()}>
-                              {(entry) => (
+            <ContentExitMotion panel={() => popover} />
+            <Popover.Title class="sr-only">{t("provider.picker.title")}</Popover.Title>
+            <Tabs.Root
+              value={railProvider()}
+              onChange={(value) => {
+                const provider = visibleKeys().find((candidate) => candidate === value);
+                if (provider) selectRailProvider(provider);
+              }}
+              orientation="vertical"
+              activationMode="automatic"
+              class="provider-model-layout"
+            >
+              <div class="provider-model-rail">
+                <Tabs.List class="provider-model-rail-tabs" aria-label={t("provider.picker.providers")}>
+                  <For each={visibleKeys()}>
+                    {(key) => {
+                      const provider = railOf(key);
+                      const account = () => entryAccount(key);
+                      const status = () => entryStatus(key);
+                      const name = () => entryName(key);
+                      return (
+                        // The rail shows a mark alone, so hovering one names it. Focus needs no tooltip:
+                        // tabs activate on focus, and the panel heading beside them names the tab.
+                        // The name sits to the left, off the panel, and only flips right when the
+                        // window edge leaves no room there.
+                        <Tooltip.Root {...RAIL_TOOLTIP}>
+                          <Tooltip.Trigger as="div" class="provider-model-rail-tooltip-trigger">
+                            <Tabs.Trigger
+                              ref={(element) => providerButtons.set(key, element)}
+                              value={key}
+                              class={[
+                                "provider-model-rail-button",
+                                {
+                                  "provider-model-rail-button-selected": railProvider() === key,
+                                  "provider-model-rail-button-unavailable": status().state !== "available",
+                                },
+                              ]}
+                              data-state={status().state}
+                              aria-label={`${name()}: ${railSummary(key, status())}`}
+                              onClick={(event) => {
+                                const target = event.currentTarget;
+                                selectRailProvider(key);
+                                queueMicrotask(() => target.focus({ preventScroll: true }));
+                              }}
+                              onKeyDown={(event) => {
+                                // Vertical ArrowUp/ArrowDown navigation is owned by Kobalte's vertical Tabs.List.
+                                const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+                                if (!delta) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                const providers = visibleKeys();
+                                const current = providers.indexOf(key);
+                                const next = providers[(current + delta + providers.length) % providers.length];
+                                if (!next) return;
+                                selectRailProvider(next);
+                                providerButtons.get(next)?.focus({ preventScroll: true });
+                              }}
+                            >
+                              <ProviderMark provider={provider} large />
+                              <Show when={account()}>
+                                {(entry) => (
+                                  <span class="provider-model-rail-account" aria-hidden="true">
+                                    {entry().number}
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={key === provider && railPool(provider)}>
                                 <span class="provider-model-rail-account" aria-hidden="true">
-                                  {entry().number}
+                                  <Layers />
                                 </span>
-                              )}
-                            </Show>
-                            <Show when={key === provider && railPool(provider)}>
-                              <span class="provider-model-rail-account" aria-hidden="true">
-                                <Layers />
-                              </span>
-                            </Show>
-                          </Tabs.Trigger>
-                        </Tooltip.Trigger>
-                        <Tooltip.Portal>
-                          <Tooltip.Content class="provider-model-rail-tooltip">
-                            <strong>{name()}</strong>
-                            <small>{railSummary(key, status())}</small>
-                          </Tooltip.Content>
-                        </Tooltip.Portal>
-                      </Tooltip.Root>
-                    );
-                  }}
-                </For>
-              </Tabs.List>
-              <Show when={props.onManageProviders}>
-                {(manageProviders) => (
-                  <Tooltip.Root {...RAIL_TOOLTIP}>
-                    <Tooltip.Trigger as="div" class="provider-model-rail-tooltip-trigger">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        class="provider-model-rail-button provider-model-rail-add"
-                        aria-label={t("provider.picker.addProvider")}
-                        onClick={() => {
-                          closeAndRestoreFocus();
-                          if (trigger) manageProviders()(trigger);
-                        }}
-                      >
-                        <Plus />
-                      </Button>
-                    </Tooltip.Trigger>
-                    <Tooltip.Portal>
-                      <Tooltip.Content class="provider-model-rail-tooltip">
-                        <strong>{t("provider.picker.addProvider")}</strong>
-                      </Tooltip.Content>
-                    </Tooltip.Portal>
-                  </Tooltip.Root>
-                )}
-              </Show>
-            </div>
-
-            <For each={visibleKeys()}>
-              {(key) => {
-                const provider = railOf(key);
-                const account = () => entryAccount(key);
-                const accountId = () => {
-                  const id = account()?.account.id;
-                  return id && id !== DEFAULT_PROVIDER_ACCOUNT_ID ? id : null;
-                };
-                const status = () => entryStatus(key);
-                const models = createMemo(() => pickerModels(railModelOptions(provider)));
-                const groups = createMemo(() => groupPickerModels(models(), search()));
-                // An endpoint and a custom agent can both list `goose/default`: match the provider too.
-                // Another account of the same provider lists the same models, but not this agent's.
-                const selected = createMemo(() =>
-                  accountId() !== currentAccount()
-                    ? undefined
-                    : models().find(
-                        (model) =>
-                          model.provider === props.provider &&
-                          (model.id === props.value || model.variants.some((variant) => variant.id === props.value)),
-                      ),
-                );
-                const selectedKey = () => {
-                  const model = selected();
-                  return model ? pickerModelKey(model) : props.value;
-                };
-                // OpenCode and Custom share the `opencode` wire id; the tab whose list holds it owns it.
-                const ownsSelection = () =>
-                  provider === CUSTOM_RAIL
-                    ? selected()?.provider === props.provider
-                    : provider === props.provider &&
-                      accountId() === currentAccount() &&
-                      (props.provider !== "opencode" || Boolean(selected()));
-                const effortOptions = createMemo(() => {
-                  if (!ownsSelection()) return [];
-                  if (selected()?.variants.length) return selected()?.variants ?? [];
-                  return showsReasoningEffort() && selectedModel()?.reasoningEffortConfigurable !== false
-                    ? (selectedModel()?.supportedReasoningEfforts ?? []).map((effort) => ({
-                        id: effort,
-                        name: reasoningLabel(effort, t),
-                      }))
-                    : [];
-                });
-                const effortValue = () => (selected()?.variants.length ? props.value : props.reasoningEffort);
-                const fades = createScrollFades();
-                onSettled(() => fades.stop);
-                createEffect(
-                  () => ({ groups: groups(), active: railProvider(), open: open() }),
-                  () => fades.remeasure(),
-                );
-                const available = () => status().state === "available";
-                // An account that is not signed in holds back the models its provider serves.
-                const modelEnabled = (model: PickerModel) =>
-                  modelAvailable(model) && (accountId() === null || available());
-                const effortLocked = () => !available();
-                function chooseEffort(id: string): void {
-                  if (props.disabled || effortLocked() || id === effortValue()) return;
-                  const model = selected();
-                  if (model?.variants.length)
-                    props.onChange(id, model.provider, chosenAccount(model.provider, accountId()));
-                  else {
-                    const effort = selectedModel()?.supportedReasoningEfforts.find((effort) => effort === id);
-                    if (effort) props.onReasoningEffortChange?.(effort);
-                  }
-                }
-                // The provider the tab's status is for: a custom agent has no runtime OpenBot downloads.
-                const runtime = () => {
-                  const value = props.runtimeStatuses?.[status().id];
-                  if (
-                    value?.phase === "not-downloaded" &&
-                    (status().state === "available" || status().state === "sign-in-required")
-                  ) {
-                    return { ...value, phase: "ready" as const, version: status().version };
-                  }
-                  return value;
-                };
-                const runtimeAction = () => {
-                  // Downloading outranks connection states; Cancel stops this panel's download.
-                  if (runtime()?.phase === "downloading") return "Cancel" as const;
-                  if (available() || status().connectionState === "connecting") return undefined;
-                  // An account after the first signs in again in Settings, beside its name.
-                  if (accountId()) return undefined;
-                  if (runtime()?.phase === "ready") return "Connect" as const;
-                  if (runtime()?.phase === "download-error") return "Retry" as const;
-                  if (runtime()?.phase === "not-downloaded") return "Download" as const;
-                  // No runtime snapshot here; signed-out/failed providers offer Connect if handled.
-                  if (status().state === "sign-in-required" || status().state === "error") {
-                    return props.onConnectProvider && (props.canConnectProvider?.(status().id) ?? true)
-                      ? ("Connect" as const)
-                      : undefined;
-                  }
-                  return undefined;
-                };
-                /** A Connect that failed before the sign-in started. The status reports the rest. */
-                const [connectError, setConnectError] = createSignal<string | null>(null);
-                const runtimeMessage = () => {
-                  const runtimeStatus = runtime();
-                  if (runtimeStatus?.phase === "downloading") {
-                    return t("provider.picker.downloading", {
-                      percent: format.percent(Math.round(runtimeStatus.progress ?? 0) / 100),
-                    });
-                  }
-                  if (runtimeStatus?.phase === "finishing") return t("provider.status.settingUp");
-                  // A sign-in in progress has no message. It is not a failure.
-                  if (status().connectionState === "connecting") return t("provider.connecting.browserHint");
-                  const failed = connectError();
-                  if (failed) return failed;
-                  const message = runtimeStatus?.message ?? status().message;
-                  return message
-                    ? text.sourceText(message)
-                    : t("provider.picker.unavailable", { name: railName(provider, t) });
-                };
-                return (
-                  <Tabs.Content
-                    value={key}
-                    class="provider-model-panel"
-                    aria-label={t("provider.picker.models", { name: entryName(key) })}
-                  >
-                    <div class="provider-model-heading">
-                      <div class="provider-model-heading-text">
-                        <strong>{entryName(key)}</strong>
-                        <span>
-                          {account() && status().state === "available"
-                            ? (account()?.account.email ?? railHeadingSummary(key, status()))
-                            : railHeadingSummary(key, status())}
-                        </span>
-                      </div>
-                      <Show when={provider === CUSTOM_RAIL && !props.onManageProviders && props.onAddCustomProvider}>
+                              </Show>
+                            </Tabs.Trigger>
+                          </Tooltip.Trigger>
+                          <Tooltip.Portal>
+                            <Tooltip.Content class="provider-model-rail-tooltip">
+                              <strong>{name()}</strong>
+                              <small>{railSummary(key, status())}</small>
+                            </Tooltip.Content>
+                          </Tooltip.Portal>
+                        </Tooltip.Root>
+                      );
+                    }}
+                  </For>
+                </Tabs.List>
+                <Show when={props.onManageProviders}>
+                  {(manageProviders) => (
+                    <Tooltip.Root {...RAIL_TOOLTIP}>
+                      <Tooltip.Trigger as="div" class="provider-model-rail-tooltip-trigger">
                         <Button
                           type="button"
-                          size="xs"
-                          variant="default"
+                          variant="ghost"
+                          size="icon"
+                          class="provider-model-rail-button provider-model-rail-add"
+                          aria-label={t("provider.picker.addProvider")}
                           onClick={() => {
                             closeAndRestoreFocus();
-                            if (trigger) props.onAddCustomProvider?.(trigger);
+                            if (trigger) manageProviders()(trigger);
                           }}
                         >
                           <Plus />
-                          {t("provider.picker.addProvider")}
                         </Button>
-                      </Show>
-                    </div>
-                    <Show when={!available()}>
-                      <div class="provider-model-empty" role="status">
-                        <span>{runtimeMessage()}</span>
-                        <Show when={runtime()?.phase === "downloading"}>
-                          <Progress
-                            value={runtime()?.progress ?? 0}
-                            aria-label={t("provider.picker.download", { name: railName(provider, t) })}
-                          />
-                        </Show>
-                        <Show when={runtimeAction()}>
-                          {(action) => (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant={action() === "Download" ? "default" : "outline"}
-                              onClick={() => {
-                                const target = status().id;
-                                if (action() === "Cancel") void props.onCancelProviderDownload?.(target);
-                                else if (action() === "Connect") {
-                                  setConnectError(null);
-                                  void Promise.resolve(props.onConnectProvider?.(target)).catch((error: unknown) =>
-                                    setConnectError(
-                                      text.errorMessage(
-                                        error,
-                                        t("app.provider.connectFailedRetry", { name: railName(provider, t) }),
-                                      ),
-                                    ),
-                                  );
-                                } else void props.onDownloadProvider?.(target);
-                              }}
-                            >
-                              {t(RUNTIME_ACTION_LABEL[action()])}
-                            </Button>
-                          )}
+                      </Tooltip.Trigger>
+                      <Tooltip.Portal>
+                        <Tooltip.Content class="provider-model-rail-tooltip">
+                          <strong>{t("provider.picker.addProvider")}</strong>
+                        </Tooltip.Content>
+                      </Tooltip.Portal>
+                    </Tooltip.Root>
+                  )}
+                </Show>
+              </div>
+
+              <For each={visibleKeys()}>
+                {(key) => {
+                  const provider = railOf(key);
+                  const account = () => entryAccount(key);
+                  const accountId = () => {
+                    const id = account()?.account.id;
+                    return id && id !== DEFAULT_PROVIDER_ACCOUNT_ID ? id : null;
+                  };
+                  const status = () => entryStatus(key);
+                  const models = createMemo(() => pickerModels(railModelOptions(provider)));
+                  const groups = createMemo(() => groupPickerModels(models(), search()));
+                  // An endpoint and a custom agent can both list `goose/default`: match the provider too.
+                  // Another account of the same provider lists the same models, but not this agent's.
+                  const selected = createMemo(() =>
+                    accountId() !== currentAccount()
+                      ? undefined
+                      : models().find(
+                          (model) =>
+                            model.provider === props.provider &&
+                            (model.id === props.value || model.variants.some((variant) => variant.id === props.value)),
+                        ),
+                  );
+                  const selectedKey = () => {
+                    const model = selected();
+                    return model ? pickerModelKey(model) : props.value;
+                  };
+                  // OpenCode and Custom share the `opencode` wire id; the tab whose list holds it owns it.
+                  const ownsSelection = () =>
+                    provider === CUSTOM_RAIL
+                      ? selected()?.provider === props.provider
+                      : provider === props.provider &&
+                        accountId() === currentAccount() &&
+                        (props.provider !== "opencode" || Boolean(selected()));
+                  const effortOptions = createMemo(() => {
+                    if (!ownsSelection()) return [];
+                    if (selected()?.variants.length) return selected()?.variants ?? [];
+                    return showsReasoningEffort() && selectedModel()?.reasoningEffortConfigurable !== false
+                      ? (selectedModel()?.supportedReasoningEfforts ?? []).map((effort) => ({
+                          id: effort,
+                          name: reasoningLabel(effort, t),
+                        }))
+                      : [];
+                  });
+                  const effortValue = () => (selected()?.variants.length ? props.value : props.reasoningEffort);
+                  const fades = createScrollFades();
+                  onSettled(() => fades.stop);
+                  createEffect(
+                    () => ({ groups: groups(), active: railProvider(), open: open() }),
+                    () => fades.remeasure(),
+                  );
+                  const available = () => status().state === "available";
+                  // An account that is not signed in holds back the models its provider serves.
+                  const modelEnabled = (model: PickerModel) =>
+                    modelAvailable(model) && (accountId() === null || available());
+                  const effortLocked = () => Boolean(props.disabled) || !available();
+                  function chooseEffort(id: string): void {
+                    if (props.disabled || effortLocked() || id === effortValue()) return;
+                    const model = selected();
+                    if (model?.variants.length)
+                      props.onChange(id, model.provider, chosenAccount(model.provider, accountId()));
+                    else {
+                      const effort = selectedModel()?.supportedReasoningEfforts.find((effort) => effort === id);
+                      if (effort) props.onReasoningEffortChange?.(effort);
+                    }
+                  }
+                  // The provider the tab's status is for: a custom agent has no runtime OpenBot downloads.
+                  const runtime = () => {
+                    const value = props.runtimeStatuses?.[status().id];
+                    if (
+                      value?.phase === "not-downloaded" &&
+                      (status().state === "available" || status().state === "sign-in-required")
+                    ) {
+                      return { ...value, phase: "ready" as const, version: status().version };
+                    }
+                    return value;
+                  };
+                  const runtimeAction = () => {
+                    // Downloading outranks connection states; Cancel stops this panel's download.
+                    if (runtime()?.phase === "downloading") return "Cancel" as const;
+                    if (available() || status().connectionState === "connecting") return undefined;
+                    // An account after the first signs in again in Settings, beside its name.
+                    if (accountId()) return undefined;
+                    if (runtime()?.phase === "ready") return "Connect" as const;
+                    if (runtime()?.phase === "download-error") return "Retry" as const;
+                    if (runtime()?.phase === "not-downloaded") return "Download" as const;
+                    // No runtime snapshot here; signed-out/failed providers offer Connect if handled.
+                    if (status().state === "sign-in-required" || status().state === "error") {
+                      return props.onConnectProvider && (props.canConnectProvider?.(status().id) ?? true)
+                        ? ("Connect" as const)
+                        : undefined;
+                    }
+                    return undefined;
+                  };
+                  /** A Connect that failed before the sign-in started. The status reports the rest. */
+                  const [connectError, setConnectError] = createSignal<string | null>(null);
+                  const runtimeMessage = () => {
+                    const runtimeStatus = runtime();
+                    if (runtimeStatus?.phase === "downloading") {
+                      return t("provider.picker.downloading", {
+                        percent: format.percent(Math.round(runtimeStatus.progress ?? 0) / 100),
+                      });
+                    }
+                    if (runtimeStatus?.phase === "finishing") return t("provider.status.settingUp");
+                    // A sign-in in progress has no message. It is not a failure.
+                    if (status().connectionState === "connecting") return t("provider.connecting.browserHint");
+                    const failed = connectError();
+                    if (failed) return failed;
+                    const message = runtimeStatus?.message ?? status().message;
+                    return message
+                      ? text.sourceText(message)
+                      : t("provider.picker.unavailable", { name: railName(provider, t) });
+                  };
+                  return (
+                    <Tabs.Content
+                      value={key}
+                      class="provider-model-panel"
+                      aria-label={t("provider.picker.models", { name: entryName(key) })}
+                    >
+                      <div class="provider-model-heading">
+                        <div class="provider-model-heading-text">
+                          <strong>{entryName(key)}</strong>
+                          <span>
+                            {account() && status().state === "available"
+                              ? (account()?.account.email ?? railHeadingSummary(key, status()))
+                              : railHeadingSummary(key, status())}
+                          </span>
+                        </div>
+                        <Show when={provider === CUSTOM_RAIL && !props.onManageProviders && props.onAddCustomProvider}>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="default"
+                            onClick={() => {
+                              closeAndRestoreFocus();
+                              if (trigger) props.onAddCustomProvider?.(trigger);
+                            }}
+                          >
+                            <Plus />
+                            {t("provider.picker.addProvider")}
+                          </Button>
                         </Show>
                       </div>
-                    </Show>
-                    <Input
-                      class="provider-model-search"
-                      aria-label={t("provider.picker.search")}
-                      placeholder={t("provider.picker.search")}
-                      value={search()}
-                      onValueChange={setSearch}
-                    />
-                    <div class={["provider-model-scroll", fades.classes()]} ref={fades.bind} onScroll={fades.measure}>
-                      <Show
-                        when={groups().length > 0}
-                        fallback={
-                          <Show when={available()}>
-                            <div class="provider-model-empty" role="status">
-                              <Show
-                                when={provider === CUSTOM_RAIL && !search().trim()}
-                                fallback={
-                                  search().trim()
-                                    ? t("provider.picker.noMatches")
-                                    : t("provider.picker.noModels", { name: railName(provider, t) })
-                                }
-                              >
-                                <span>{t("provider.picker.customEmpty")}</span>
-                              </Show>
-                            </div>
+                      <Show when={!available()}>
+                        <div class="provider-model-empty" role="status">
+                          <span>{runtimeMessage()}</span>
+                          <Show when={runtime()?.phase === "downloading"}>
+                            <Progress
+                              value={runtime()?.progress ?? 0}
+                              aria-label={t("provider.picker.download", { name: railName(provider, t) })}
+                            />
                           </Show>
-                        }
-                      >
-                        <Listbox.Root<PickerModel, PickerModelGroup>
-                          class="provider-model-list"
-                          aria-label={t("provider.picker.models", { name: railName(provider, t) })}
-                          options={groups()}
-                          optionGroupChildren="models"
-                          renderSection={(section) => (
-                            <Show when={section.rawValue.name}>
-                              <Listbox.Section class="provider-model-group">{section.rawValue.name}</Listbox.Section>
-                            </Show>
-                          )}
-                          optionValue={pickerModelKey}
-                          optionTextValue={(model) => displayModelName(model.name, model.id)}
-                          optionDisabled={(model) => !modelEnabled(model)}
-                          value={[selectedKey()]}
-                          selectionMode="single"
-                          disallowEmptySelection
-                          shouldFocusWrap
-                          renderItem={(item) => {
-                            const model = item.rawValue;
-                            const isSelected = () => selectedKey() === pickerModelKey(model);
-                            return (
-                              <Listbox.Item
-                                as="button"
-                                item={item}
+                          <Show when={runtimeAction()}>
+                            {(action) => (
+                              <Button
                                 type="button"
-                                class={["provider-model-option", { "provider-model-option-selected": isSelected() }]}
-                                aria-label={
-                                  model.id === railDefaultModel(provider)
-                                    ? t("provider.picker.defaultModelLabel", {
-                                        name: displayModelName(model.name, model.id),
-                                      })
-                                    : displayModelName(model.name, model.id)
-                                }
-                                disabled={!modelEnabled(model)}
+                                size="xs"
+                                variant={action() === "Download" ? "default" : "outline"}
                                 onClick={() => {
-                                  if (!isSelected()) selectModel(model, accountId());
+                                  const target = status().id;
+                                  if (action() === "Cancel") void props.onCancelProviderDownload?.(target);
+                                  else if (action() === "Connect") {
+                                    setConnectError(null);
+                                    void Promise.resolve(props.onConnectProvider?.(target)).catch((error: unknown) =>
+                                      setConnectError(
+                                        text.errorMessage(
+                                          error,
+                                          t("app.provider.connectFailedRetry", { name: railName(provider, t) }),
+                                        ),
+                                      ),
+                                    );
+                                  } else void props.onDownloadProvider?.(target);
                                 }}
                               >
-                                <span class="provider-model-option-name">
-                                  <span>{displayModelName(model.name, model.id)}</span>
-                                  <Show when={model.free}>
-                                    <small>{t("provider.model.free")}</small>
-                                  </Show>
-                                  <Show when={model.id === railDefaultModel(provider)}>
-                                    <small>{t("provider.model.default")}</small>
-                                  </Show>
-                                </span>
-                                <Show when={isSelected()}>
-                                  <CheckIcon />
-                                </Show>
-                              </Listbox.Item>
-                            );
-                          }}
-                        />
+                                {t(RUNTIME_ACTION_LABEL[action()])}
+                              </Button>
+                            )}
+                          </Show>
+                        </div>
                       </Show>
-                    </div>
-                    <Show when={effortOptions().length > 0}>
-                      <div class="provider-model-effort">
-                        <span>{t("provider.picker.effort")}</span>
+                      <Input
+                        class="provider-model-search"
+                        aria-label={t("provider.picker.search")}
+                        placeholder={t("provider.picker.search")}
+                        value={search()}
+                        onValueChange={setSearch}
+                      />
+                      <div class={["provider-model-scroll", fades.classes()]} ref={fades.bind} onScroll={fades.measure}>
                         <Show
-                          when={
-                            effortOptions().length <= MAX_EFFORT_SEGMENTS &&
-                            effortOptions().reduce((length, option) => length + option.name.length, 0) <=
-                              MAX_EFFORT_SEGMENT_CHARACTERS
-                          }
+                          when={groups().length > 0}
                           fallback={
-                            <Select<{ id: string; name: string }>
-                              class="provider-model-effort-select"
-                              options={effortOptions()}
-                              optionValue="id"
-                              optionTextValue="name"
-                              value={effortOptions().find((option) => option.id === effortValue())}
-                              onChange={(option) => option && chooseEffort(option.id)}
-                              itemComponent={(item) => (
-                                <SelectItem item={item.item}>{item.item.rawValue.name}</SelectItem>
-                              )}
-                            >
-                              <SelectTrigger
-                                size="sm"
-                                aria-label={t("provider.picker.effortLabel")}
-                                disabled={effortLocked()}
-                              >
-                                <SelectValue<{ id: string; name: string }>>
-                                  {(state) => state.selectedOption()?.name ?? t("provider.picker.selectEffort")}
-                                </SelectValue>
-                              </SelectTrigger>
-                              <SelectContent class="provider-model-effort-content" />
-                            </Select>
+                            <Show when={available()}>
+                              <div class="provider-model-empty" role="status">
+                                <Show
+                                  when={provider === CUSTOM_RAIL && !search().trim()}
+                                  fallback={
+                                    search().trim()
+                                      ? t("provider.picker.noMatches")
+                                      : t("provider.picker.noModels", { name: railName(provider, t) })
+                                  }
+                                >
+                                  <span>{t("provider.picker.customEmpty")}</span>
+                                </Show>
+                              </div>
+                            </Show>
                           }
                         >
-                          <EffortSegments
-                            label={t("provider.picker.effortLabel")}
-                            options={effortOptions()}
-                            value={effortValue()}
-                            disabled={effortLocked()}
-                            onChange={chooseEffort}
+                          <Listbox.Root<PickerModel, PickerModelGroup>
+                            class="provider-model-list"
+                            aria-label={t("provider.picker.models", { name: railName(provider, t) })}
+                            options={groups()}
+                            optionGroupChildren="models"
+                            renderSection={(section) => (
+                              <Show when={section.rawValue.name}>
+                                <Listbox.Section class="provider-model-group">{section.rawValue.name}</Listbox.Section>
+                              </Show>
+                            )}
+                            optionValue={pickerModelKey}
+                            optionTextValue={(model) => displayModelName(model.name, model.id)}
+                            optionDisabled={(model) => !modelEnabled(model)}
+                            value={selected() ? [selectedKey()] : []}
+                            onChange={(keys) => {
+                              const nextKey = keys.values().next().value;
+                              if (!nextKey || nextKey === selectedKey()) return;
+                              const model = models().find((candidate) => pickerModelKey(candidate) === nextKey);
+                              if (model) selectModel(model, accountId());
+                            }}
+                            selectionMode="single"
+                            disallowEmptySelection
+                            shouldFocusWrap
+                            renderItem={(item) => {
+                              const model = item.rawValue;
+                              const isSelected = () => selectedKey() === pickerModelKey(model);
+                              return (
+                                <Listbox.Item
+                                  item={item}
+                                  class={["provider-model-option", { "provider-model-option-selected": isSelected() }]}
+                                  aria-label={
+                                    model.id === railDefaultModel(provider)
+                                      ? t("provider.picker.defaultModelLabel", {
+                                          name: displayModelName(model.name, model.id),
+                                        })
+                                      : displayModelName(model.name, model.id)
+                                  }
+                                >
+                                  <span class="provider-model-option-name">
+                                    <span>{displayModelName(model.name, model.id)}</span>
+                                    <Show when={model.free}>
+                                      <small>{t("provider.model.free")}</small>
+                                    </Show>
+                                    <Show when={model.id === railDefaultModel(provider)}>
+                                      <small>{t("provider.model.default")}</small>
+                                    </Show>
+                                  </span>
+                                  <Show when={isSelected()}>
+                                    <CheckIcon />
+                                  </Show>
+                                </Listbox.Item>
+                              );
+                            }}
                           />
                         </Show>
                       </div>
-                    </Show>
-                    <Show when={ownsSelection() && selectedModel()?.fastServiceTier && props.onFastModeChange}>
-                      <div class="provider-model-effort">
-                        <span>{t("provider.picker.fast")}</span>
-                        <Switch
-                          aria-label={t("provider.picker.fastLabel")}
-                          checked={props.fastMode === true}
-                          disabled={props.disabled || effortLocked()}
-                          onChange={(next) => props.onFastModeChange?.(next)}
-                        />
-                      </div>
-                    </Show>
-                  </Tabs.Content>
-                );
-              }}
-            </For>
-          </Tabs.Root>
-        </Popover.Content>
+                      <Show when={effortOptions().length > 0}>
+                        <div class="provider-model-effort">
+                          <span>{t("provider.picker.effort")}</span>
+                          <Show
+                            when={
+                              effortOptions().length <= MAX_EFFORT_SEGMENTS &&
+                              effortOptions().reduce((length, option) => length + option.name.length, 0) <=
+                                MAX_EFFORT_SEGMENT_CHARACTERS
+                            }
+                            fallback={
+                              <Select<{ id: string; name: string }>
+                                class="provider-model-effort-select"
+                                options={effortOptions()}
+                                optionValue="id"
+                                optionTextValue="name"
+                                value={effortOptions().find((option) => option.id === effortValue()) ?? null}
+                                disabled={effortLocked()}
+                                onChange={(option) => option && chooseEffort(option.id)}
+                                itemComponent={(item) => (
+                                  <SelectItem item={item.item}>{item.item.rawValue.name}</SelectItem>
+                                )}
+                              >
+                                <SelectTrigger
+                                  size="sm"
+                                  aria-label={t("provider.picker.effortLabel")}
+                                  disabled={effortLocked()}
+                                >
+                                  <SelectValue<{ id: string; name: string }>>
+                                    {(state) => state.selectedOption()?.name ?? t("provider.picker.selectEffort")}
+                                  </SelectValue>
+                                </SelectTrigger>
+                                <SelectContent class="provider-model-effort-content" />
+                              </Select>
+                            }
+                          >
+                            <EffortSegments
+                              label={t("provider.picker.effortLabel")}
+                              options={effortOptions()}
+                              value={effortValue()}
+                              disabled={effortLocked()}
+                              onChange={chooseEffort}
+                            />
+                          </Show>
+                        </div>
+                      </Show>
+                      <Show when={ownsSelection() && selectedModel()?.fastServiceTier && props.onFastModeChange}>
+                        <div class="provider-model-effort">
+                          <span>{t("provider.picker.fast")}</span>
+                          <Switch
+                            aria-label={t("provider.picker.fastLabel")}
+                            checked={props.fastMode === true}
+                            disabled={props.disabled || effortLocked()}
+                            onChange={(next) => props.onFastModeChange?.(next)}
+                          />
+                        </div>
+                      </Show>
+                    </Tabs.Content>
+                  );
+                }}
+              </For>
+            </Tabs.Root>
+          </Popover.Content>
+        </Popover.Portal>
       </Popover.Root>
       <Show when={lockedReason()}>
         {(reason) => (

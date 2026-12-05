@@ -2308,7 +2308,10 @@ function validateTeamProtocolProviderAwareHttpResponse(
   switch (route) {
     case "GET compatibility":
       try {
-        decodeTeamProtocolSupportProviderAware(value, profile.maximumCapabilities);
+        // The host answers a client that lists `capability-lists-v1` with the wide list (up to
+        // WIDE_CAPABILITY_LIMIT, 256, in capability-lists-v1.ts, which imports this file), so its own
+        // answer is checked against that limit, not the profile's classic one.
+        decodeTeamProtocolSupportProviderAware(value, Math.max(profile.maximumCapabilities ?? 64, 256));
         valid = true;
       } catch {
         valid = false;

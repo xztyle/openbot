@@ -534,6 +534,7 @@ export class RoutineScheduler implements RoutineDueSource {
                 },
               );
             }
+            this.#waits.onRoutineDeleted(input.agentId);
             this.#hooks.emitQueue(input.agentId);
             this.stateChanged(input.agentId);
             this.arm();

@@ -10,7 +10,7 @@ import {
   agentEventRequestThread,
   inputEscalationDelegator,
 } from "@openbot/team-client/agent-notifications";
-import { channelReplyNotifications } from "@openbot/team-client/channel-notifications";
+import { channelReplyNotifications, recordSettledChannelReplies } from "@openbot/team-client/channel-notifications";
 import type { TextValue } from "@openbot/ui/text";
 import { onCleanup, untrack } from "solid-js";
 import { startActionSounds } from "../../action-sounds";
@@ -92,6 +92,8 @@ export function createWebNotificationRouting(options: {
         channelId ? options.onOpenChannel(hostId, channelId) : options.onOpen(hostId, agentId),
     });
   }
+  /** The last settled agent reply signature seen per channel on each host, so silent task cycles do not re-notify. */
+  const channelReplySignatures = new Map<string, Map<string, string>>();
   /**
    * The replies that a new channel list of the open host shows. The first list is the baseline.
    * `conversationLevel` is the level the reader set on a conversation's bell, which wins over the host's.
@@ -102,6 +104,17 @@ export function createWebNotificationRouting(options: {
     next: ChannelSummary[],
     conversationLevel?: (channelId: string) => WorkspaceNotifyLevel | null,
   ): void {
+    let seen = channelReplySignatures.get(hostId);
+    if (!seen || previous === null) {
+      seen = new Map();
+      channelReplySignatures.set(hostId, seen);
+    }
+    if (previous === null) {
+      recordSettledChannelReplies(next, seen);
+      return;
+    }
+    const beforeSeen = new Map(seen);
+    recordSettledChannelReplies(next, seen);
     const { muted, level } = untrack(() => notifications.state(hostId));
     // The host's push message tells a channel reply with the same levels, as it tells an agent event.
     if (muted || options.pushes?.(hostId) || ownerQuiet(hostId)) return;
@@ -112,6 +125,7 @@ export function createWebNotificationRouting(options: {
       conversationLevel,
       // As for an agent reply, the web client shows no preview.
       redact: null,
+      notified: beforeSeen,
     });
     showWebChannelNotifications({ hostId, replies, onOpen: (channelId) => options.onOpenChannel(hostId, channelId) });
   }

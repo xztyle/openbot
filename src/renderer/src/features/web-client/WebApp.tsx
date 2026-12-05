@@ -24,7 +24,7 @@ import type { WebRuntimeFactory } from "./web-client-context";
 import { takeHostingReturn } from "./web-hosted-servers";
 import { createWebLanguagePreference } from "./web-language-preference";
 import { webNetworkFailureMessage } from "./web-network-error";
-import { WEB_TOAST_OFFSET } from "./web-visual-viewport";
+import { createWebVisualViewport, WEB_TOAST_OFFSET } from "./web-visual-viewport";
 import { clearWebWorkspaceCache } from "./web-workspace-cache-storage";
 
 /** An account request that has no answer by now is over, so the screen shows Retry and not a wait without end. */
@@ -478,6 +478,7 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
   const variant: AppVariant = import.meta.env.DEV ? "dev" : "production";
   const languagePreference = createWebLanguagePreference();
   const appearancePreference = createWebAppearancePreference();
+  createWebVisualViewport();
   return (
     <StaticI18nProvider
       locale={resolveLocale(languagePreference.language(), navigator.language)}

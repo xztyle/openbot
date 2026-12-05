@@ -720,6 +720,7 @@
 }
 
 .ws-phone-agents > .ws-phone-chips {
+  flex: none;
   padding: var(--openbot-space-2) var(--openbot-space-4) 0;
 }
 

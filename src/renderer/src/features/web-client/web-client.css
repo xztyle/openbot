@@ -169,8 +169,11 @@ body {
     height: var(--web-viewport-height, 100dvh);
   }
 
-  html[data-web-keyboard] .ui-dialog-content.ui-sheet {
+  html[data-web-keyboard] .ui-dialog-content {
     max-height: calc(var(--web-viewport-height, 100dvh) - var(--openbot-space-6));
+  }
+
+  html[data-web-keyboard] .ui-dialog-content.ui-sheet {
     padding-bottom: var(--openbot-space-2);
   }
 
@@ -213,6 +216,7 @@ body {
   }
 
   html[data-web-keyboard] .ui-form-dialog {
+    max-height: var(--web-viewport-height, 100dvh);
     border-radius: 0;
   }
 
@@ -369,15 +373,15 @@ body {
   }
 
   /* The pane switch steps aside while the on-screen keyboard is open. */
-  .web-app-frame:has(.web-mobile-navigation[data-keyboard-open]) {
+  html[data-web-keyboard] .web-app-frame {
     padding-bottom: 0;
   }
 
-  .web-app-window:has(.web-mobile-navigation[data-keyboard-open]) > .window-rail {
+  :root[data-web-keyboard] .web-app-window > .window-rail {
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--openbot-space-3));
   }
 
-  .web-mobile-navigation[data-keyboard-open] {
+  html[data-web-keyboard] .web-mobile-navigation {
     display: none;
   }
 
@@ -391,9 +395,8 @@ body {
    * app: a list scrolls under the home indicator and its last row stops clear of it, and the box
    * and the bars at the bottom keep clear of it themselves. The keyboard covers the indicator.
    */
-  .web-app-frame[data-web-mobile-pane="conversation"]:has(.web-mobile-navigation[hidden]):not(
-    :has(.web-mobile-navigation[data-keyboard-open])
-  ) {
+  html:not([data-web-keyboard])
+  .web-app-frame[data-web-mobile-pane="conversation"]:has(.web-mobile-navigation[hidden]) {
     --web-safe-bottom: env(safe-area-inset-bottom, 0px);
   }
 
@@ -499,7 +502,12 @@ body {
     flex-direction: column;
   }
 
-  .web-app-frame:has(.web-mobile-navigation[data-keyboard-open]) .ws-phone-tabs {
+  .ws-phone-tab-view > .ws-view {
+    height: auto;
+    flex: 1 1 auto;
+  }
+
+  html[data-web-keyboard] .web-app-frame .ws-phone-tabs {
     display: none;
   }
 

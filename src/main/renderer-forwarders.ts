@@ -55,6 +55,7 @@ import {
   channelForThread,
   channelReplyNotifications,
   newChannelReplies,
+  recordSettledChannelReplies,
 } from "@openbot/team-client/channel-notifications";
 import { BrowserWindow, Notification } from "electron";
 import { isNoUpdateAnswer } from "../backend/agent/routine-quiet-runs";
@@ -172,6 +173,8 @@ export function createRendererForwarders({
    * change sets the baseline and its completion notifies.
    */
   const channelLists = new Map<string, ChannelSummary[]>();
+  /** The last settled agent reply signature seen per channel on each server, so silent task cycles do not re-notify. */
+  const channelReplySignatures = new Map<string, Map<string, string>>();
   /** The servers whose channel list is being read. True when a change came in during the read. */
   const channelReads = new Map<string, boolean>();
   /** The shown reply notification of each channel. A newer reply replaces it. */
@@ -195,6 +198,7 @@ export function createRendererForwarders({
   function refreshChannels(serverId: string): void {
     if (replyLevel(serverId) !== "all") {
       channelLists.delete(serverId);
+      channelReplySignatures.delete(serverId);
       return;
     }
     if (channelReads.has(serverId)) {
@@ -260,7 +264,18 @@ export function createRendererForwarders({
   async function notifyChannelReplies(serverId: string, next: ChannelSummary[]): Promise<void> {
     const previous = channelLists.get(serverId) ?? null;
     channelLists.set(serverId, next);
-    if (!previous || !Notification.isSupported()) return;
+    let seen = channelReplySignatures.get(serverId);
+    if (!seen || !previous) {
+      seen = new Map();
+      channelReplySignatures.set(serverId, seen);
+    }
+    if (!previous) {
+      recordSettledChannelReplies(next, seen);
+      return;
+    }
+    const beforeSeen = new Map(seen);
+    recordSettledChannelReplies(next, seen);
+    if (!Notification.isSupported()) return;
     const level = () => {
       const window = getMainWindow();
       if (!window || window.isDestroyed() || appFocused(window)) return null;
@@ -268,7 +283,7 @@ export function createRendererForwarders({
     };
     // Only "all" notifies a reply: the server's level, or the level the user set on the conversation.
     // The lookups are skipped while a reply streams, when no reply is new.
-    const fresh = newChannelReplies(previous, next);
+    const fresh = newChannelReplies(previous, next, beforeSeen);
     if (!level() || fresh.length === 0) return;
     const conversationLevel = await conversationLevels(serverId);
     if (!fresh.some(({ channel }) => (conversationLevel?.(channel.id) ?? level()) === "all")) return;
@@ -288,6 +303,7 @@ export function createRendererForwarders({
       level: current,
       ...(conversationLevel ? { conversationLevel } : {}),
       redact: notificationPreviewEnabled() ? redactText : null,
+      notified: beforeSeen,
     });
     for (const reply of replies) {
       const key = `${serverId}\n${reply.channelId}`;

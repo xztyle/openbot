@@ -765,6 +765,32 @@ export const USAGE_TURN_NOTES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS agent_usage_turn_notes_date ON agent_usage_turn_notes(occurred_at);
 `;
 
+// Migration 57 adds secondary indexes for hot reads and write-lock maintenance across deliveries,
+// mailbox messages, thread activities, turns, summaries, message ordinals, and active provider
+// sessions. Every statement is additive (`CREATE INDEX IF NOT EXISTS`), so existing rows stay
+// unchanged and no foreign-key pause or vacuum is needed. Frozen with the migration.
+const V57_QUERY_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS deliveries_message
+    ON projection_deliveries(message_id);
+  CREATE INDEX IF NOT EXISTS deliveries_recipient_created
+    ON projection_deliveries(recipient_agent_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS deliveries_created
+    ON projection_deliveries(created_at DESC);
+  CREATE INDEX IF NOT EXISTS mailbox_messages_sender_created
+    ON projection_mailbox_messages(sender_agent_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS thread_activities_thread_sequence
+    ON projection_thread_activities(thread_id, last_event_sequence);
+  CREATE INDEX IF NOT EXISTS turns_thread_status
+    ON projection_turns(thread_id, status);
+  CREATE INDEX IF NOT EXISTS thread_summaries_thread_created
+    ON projection_thread_summaries(thread_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS thread_messages_ordinal
+    ON projection_thread_messages(thread_id, ordinal);
+  CREATE INDEX IF NOT EXISTS provider_sessions_active
+    ON projection_provider_sessions(created_at DESC, last_event_sequence DESC)
+    WHERE state = 'active';
+`;
+
 const LATEST_SCHEMA_SQL =
   substituteOnce(
     substituteOnce(
@@ -818,7 +844,8 @@ const LATEST_SCHEMA_SQL =
   CHANNEL_SEARCH_SCHEMA_SQL +
   CHANNEL_SAVED_SCHEMA_SQL +
   LOOP_SCHEMA_SQL +
-  USAGE_TURN_NOTES_SCHEMA_SQL;
+  USAGE_TURN_NOTES_SCHEMA_SQL +
+  V57_QUERY_INDEXES_SQL;
 
 /** The end of the thread message table with the migration 40 columns before its PRIMARY KEY constraint. */
 function withThreadMessageOrderColumns(tableEnd: string): string {
@@ -1157,6 +1184,11 @@ const MIGRATIONS: readonly OpenBotMigration[] = [
     // Only creates the turn notes table and its index, so no foreign-key pause and no vacuum. Turns
     // from before it have no note.
     up: (db) => db.exec(USAGE_TURN_NOTES_SCHEMA_SQL),
+  },
+  {
+    version: 57,
+    // Only creates indexes, so no foreign-key pause and no vacuum.
+    up: (db) => db.exec(V57_QUERY_INDEXES_SQL),
   },
 ];
 

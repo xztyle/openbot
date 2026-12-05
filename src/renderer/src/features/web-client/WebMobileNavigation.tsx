@@ -3,7 +3,6 @@ import { Bot, Button, MessageCircle, Workflow } from "@openbot/ui";
 import { useText } from "@openbot/ui/text";
 import { Dynamic } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import { createWebVisualViewport } from "./web-visual-viewport";
 
 export type WebMobilePane = "conversation" | "workspace";
 
@@ -35,16 +34,10 @@ const PANES: ReadonlyArray<PaneButton> = [
  */
 export function WebMobileNavigation(props: WebMobileNavigationProps) {
   const { t } = useText();
-  const keyboardOpen = createWebVisualViewport();
   const shown = (pane: PaneButton): PaneButton =>
     pane.id === "conversation" && props.routines ? { ...pane, label: "webClient.pane.routines", Icon: Workflow } : pane;
   return (
-    <nav
-      class="web-mobile-navigation"
-      hidden={props.hidden}
-      aria-label={t("webClient.pane.navigation")}
-      data-keyboard-open={keyboardOpen() ? "true" : undefined}
-    >
+    <nav class="web-mobile-navigation" hidden={props.hidden} aria-label={t("webClient.pane.navigation")}>
       <div class="web-mobile-navigation-list">
         <For each={PANES}>
           {(pane) => (

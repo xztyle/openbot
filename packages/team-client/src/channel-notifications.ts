@@ -26,9 +26,19 @@ export interface ChannelNotificationOptions {
    * server's `level`. A reply is no mention, so only "all" lets it notify.
    */
   conversationLevel?: ((channelId: string) => WorkspaceNotifyLevel | null) | undefined;
+  /**
+   * Last settled reply signature already seen per channel. Prevents an `openTasks: 0 -> >0 -> 0`
+   * cycle without a new reply from notifying again on the same message.
+   */
+  notified?: ReadonlyMap<string, string> | undefined;
 }
 
-type SettledReply = ChannelPreview & { author: { kind: "agent"; id: string } };
+export type SettledReply = ChannelPreview & { author: { kind: "agent"; id: string } };
+
+/** Stable signature of a settled agent reply so silent task cycles do not re-notify the same message. */
+export function settledReplySignature(reply: SettledReply): string {
+  return `${reply.author.id}\0${reply.at}\0${reply.authorName}\0${reply.status ?? ""}\0${reply.text}`;
+}
 
 /**
  * The newest message of a channel when it is an agent reply and the work of the channel has ended:
@@ -44,6 +54,23 @@ function settledReply(channel: ChannelSummary): SettledReply | null {
 }
 
 /**
+ * Records the signature of every currently settled agent reply in `channels`, and drops entries
+ * for channels no longer present in the list. Leaves channels whose work is in progress untouched
+ * so their last settled reply stays remembered across an `openTasks: 0 -> >0 -> 0` cycle.
+ */
+export function recordSettledChannelReplies(channels: readonly ChannelSummary[], notified: Map<string, string>): void {
+  const present = new Set<string>();
+  for (const channel of channels) {
+    present.add(channel.id);
+    const reply = settledReply(channel);
+    if (reply) notified.set(channel.id, settledReplySignature(reply));
+  }
+  for (const channelId of notified.keys()) {
+    if (!present.has(channelId)) notified.delete(channelId);
+  }
+}
+
+/**
  * The channels of a new list that show an agent reply that is news: its work ended since the
  * previous list, and the reader has not read it. It needs no agent list, so a caller can skip the
  * agent lookup when there is none.
@@ -54,6 +81,7 @@ function settledReply(channel: ChannelSummary): SettledReply | null {
 export function newChannelReplies(
   previous: readonly ChannelSummary[] | null,
   next: readonly ChannelSummary[],
+  notified?: ReadonlyMap<string, string>,
 ): { channel: ChannelSummary; reply: SettledReply }[] {
   if (previous === null) return [];
   const before = new Map(previous.map((channel) => [channel.id, settledReply(channel)] as const));
@@ -64,6 +92,8 @@ export function newChannelReplies(
     const earlier = before.get(channel.id);
     // The same reply, already settled in the list before: it was news then, not now.
     if (earlier?.author.id === reply.author.id && earlier.at === reply.at) return [];
+    // The same reply was already settled before a silent task cycle (`openTasks: 0 -> >0 -> 0`).
+    if (notified?.get(channel.id) === settledReplySignature(reply)) return [];
     return [{ channel, reply }];
   });
 }
@@ -79,7 +109,7 @@ export function channelReplyNotifications(
 ): ChannelNotificationContent[] {
   // A level set on one conversation wins over the server's, both ways.
   if (!options.conversationLevel && options.level !== "all") return [];
-  return newChannelReplies(previous, next).flatMap(({ channel, reply }) => {
+  return newChannelReplies(previous, next, options.notified).flatMap(({ channel, reply }) => {
     if ((options.conversationLevel?.(channel.id) ?? options.level) !== "all") return [];
     const agentId = reply.author.id;
     const agent = options.agents.find((candidate) => candidate.id === agentId);

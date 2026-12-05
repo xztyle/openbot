@@ -97,6 +97,56 @@ function readNotificationField(
   return isString(value) && value ? value : null;
 }
 
+/** Maps the active Expo Router segments and params to the canonical key format from `app-navigation.ts`. */
+function activeTargetKeyFromRoute(
+  segments: readonly string[],
+  params: {
+    agentId?: string;
+    channelId?: string;
+    rootId?: string;
+    serverId?: string;
+  },
+): string | null {
+  const normalized = segments.at(-1) === "index" ? segments.slice(0, -1) : segments;
+  const last = normalized.at(-1);
+  const parent = normalized.at(-2);
+  if (parent === "chat" && typeof params.agentId === "string" && params.agentId) {
+    return `chat:${params.agentId}`;
+  }
+  if (parent === "channel" && typeof params.channelId === "string" && params.channelId) {
+    return `channel:${params.channelId}`;
+  }
+  if (
+    parent === "channel-thread" &&
+    typeof params.channelId === "string" &&
+    params.channelId &&
+    typeof params.rootId === "string" &&
+    params.rootId
+  ) {
+    return `thread:${params.channelId}:${params.rootId}`;
+  }
+  if (parent === "business" && typeof last === "string" && last) {
+    return `business:/business/${last}`;
+  }
+  if (last === "business") {
+    return "business:/business";
+  }
+  if (last === "needs-you") {
+    return "sheet:needs-you";
+  }
+  if (normalized.some((segment) => segment === "share")) {
+    return "sheet:share";
+  }
+  const serverId = typeof params.serverId === "string" && params.serverId ? params.serverId : null;
+  if (last === "server-routines") {
+    return serverId ? `routines:${serverId}` : "push:/server-routines";
+  }
+  if (last === "server-tasks" || last === "server-usage" || last === "server-marketplace") {
+    return serverId ? `push:/${last}?serverId=${serverId}` : `push:/${last}`;
+  }
+  return null;
+}
+
 export const unstable_settings = {
   anchor: "(tabs)",
 };
@@ -111,6 +161,7 @@ function AuthenticatedStack() {
   const sheetBackground = String(useCSSVariable("--openbot-bg-sheet") ?? background);
   const largeTitlePage = {
     animation: pushAnimation,
+    animationTypeForReplace: "push",
     contentStyle: { backgroundColor: sheetBackground },
     headerTransparent: true,
     scrollEdgeEffects: { top: "hidden", bottom: "soft" },
@@ -136,22 +187,12 @@ function AuthenticatedStack() {
       : (segments.at(-2) === "channel" || segments.at(-2) === "channel-thread") && typeof openChannelId === "string"
         ? openChannelId
         : null;
-  const currentActiveTargetKey =
-    segments.at(-2) === "chat" && typeof openAgentId === "string"
-      ? `chat:${openAgentId}`
-      : segments.at(-2) === "channel" && typeof openChannelId === "string"
-        ? `channel:${openChannelId}`
-        : segments.at(-2) === "channel-thread" && typeof openChannelId === "string" && typeof openRootId === "string"
-          ? `thread:${openChannelId}:${openRootId}`
-          : segments.at(-2) === "business" && typeof segments.at(-1) === "string"
-            ? `business:/business/${segments.at(-1)}`
-            : segments.at(-1) === "needs-you"
-              ? "sheet:needs-you"
-              : segments.some((segment) => segment === "share")
-                ? "sheet:share"
-                : segments.at(-1) === "server-routines" && typeof openServerId === "string"
-                  ? `routines:${openServerId}`
-                  : null;
+  const currentActiveTargetKey = activeTargetKeyFromRoute(segments, {
+    agentId: openAgentId,
+    channelId: openChannelId,
+    rootId: openRootId,
+    serverId: openServerId,
+  });
   const currentOnChatList = segments.at(-1) === "connected" || segments.some((segment) => segment === "(tabs)");
   const openChat = useRef<string | null>(currentOpenChat);
   const activeTargetKeyRef = useRef<string | null>(currentActiveTargetKey);
@@ -612,6 +653,7 @@ function AuthenticatedStack() {
           dangerouslySingular={singularThread}
           options={{
             animation: pushAnimation,
+            animationTypeForReplace: "push",
             contentStyle: { backgroundColor: background },
             fullScreenGestureEnabled: true,
             gestureEnabled: true,

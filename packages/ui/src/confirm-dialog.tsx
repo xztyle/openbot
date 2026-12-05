@@ -35,18 +35,21 @@ export interface ConfirmDialogProps {
   tone?: ConfirmDialogTone;
   /** A string, or a `StableLabel` when the label changes while the dialog is open. */
   confirmLabel: JSX.Element;
+  secondaryLabel?: JSX.Element;
+  onSecondary?: () => void;
   /** Replaces the confirm label while pending, such as "Deleting…". */
   pendingLabel?: string;
   cancelLabel?: string;
   /** Marks the dialog pending in addition to a pending `onConfirm` promise. */
   pending?: boolean;
   error?: JSX.Element;
-  /** The button that gets focus when the dialog opens. */
-  initialFocus?: "confirm" | "cancel";
+  /** The button or field that gets focus when the dialog opens. */
+  initialFocus?: "confirm" | "cancel" | "field";
   /** Receives the confirm button, so that the caller can move focus to it after a change. */
   confirmRef?: (element: HTMLButtonElement) => void;
   /** Gets focus when the dialog closes, when the element that opened it closes with it, such as a menu item. */
   restoreFocusTarget?: HTMLElement | null | undefined;
+  class?: string | undefined;
 }
 
 export function ConfirmDialog(props: ConfirmDialogProps): JSX.Element {
@@ -57,6 +60,7 @@ export function ConfirmDialog(props: ConfirmDialogProps): JSX.Element {
   const cancelDisabled = () => pending() && !props.dismissWhilePending;
   let confirmButton: HTMLButtonElement | undefined;
   let cancelButton: HTMLButtonElement | undefined;
+  let body: HTMLDivElement | undefined;
   // A controlled dialog has no Kobalte trigger, so it keeps the element that opened it itself.
   let restoreTarget: HTMLElement | undefined;
   let restoreFrame: number | undefined;
@@ -86,13 +90,15 @@ export function ConfirmDialog(props: ConfirmDialogProps): JSX.Element {
       <AlertDialog.Portal>
         <AlertDialog.Overlay class="ui-confirm-dialog-overlay">
           <AlertDialog.Content
-            class="ui-confirm-dialog"
+            class={props.class ? `ui-confirm-dialog ${props.class}` : "ui-confirm-dialog"}
             data-tone={tone()}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
               const opener = document.activeElement;
               restoreTarget = opener instanceof HTMLElement && opener !== document.body ? opener : undefined;
-              const target = props.initialFocus === "cancel" && !props.hideCancel ? cancelButton : confirmButton;
+              const field = props.initialFocus === "field" ? body?.querySelector<HTMLElement>("input, textarea") : null;
+              const target =
+                field ?? (props.initialFocus === "cancel" && !props.hideCancel ? cancelButton : confirmButton);
               target?.focus({ preventScroll: true });
             }}
             onCloseAutoFocus={(event) => {
@@ -129,7 +135,9 @@ export function ConfirmDialog(props: ConfirmDialogProps): JSX.Element {
                   </AlertDialog.Description>
                 </Show>
                 <Show when={props.children}>
-                  <div class="ui-confirm-dialog-body">{props.children}</div>
+                  <div ref={body} class="ui-confirm-dialog-body">
+                    {props.children}
+                  </div>
                 </Show>
                 <Show when={props.error}>
                   <Alert tone="danger" report={false} role="alert" class="ui-confirm-dialog-error">
@@ -157,6 +165,13 @@ export function ConfirmDialog(props: ConfirmDialogProps): JSX.Element {
                 >
                   {props.cancelLabel ?? t("common.cancel")}
                 </Button>
+              </Show>
+              <Show when={props.onSecondary}>
+                {(secondary) => (
+                  <Button variant="outline" type="button" disabled={pending()} onClick={() => secondary()()}>
+                    {props.secondaryLabel}
+                  </Button>
+                )}
               </Show>
               <Button
                 ref={(element: HTMLButtonElement) => {

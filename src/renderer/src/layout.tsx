@@ -21,7 +21,7 @@ function shouldAutoCompactSidebar(panelWidth: number): boolean {
 }
 
 /** The pages in the rail until the user chooses. The others start in the More menu. */
-const RAIL_PINNED_BY_DEFAULT: ReadonlySet<PageRailPinnablePage> = new Set(["workflows", "usage"]);
+const RAIL_PINNED_BY_DEFAULT: ReadonlySet<PageRailPinnablePage> = new Set(["workflows", "usage", "email"]);
 
 // A record, not an object: a page that only another version knows keeps its choice when this version saves.
 const railPinChoicesSchema = z.record(z.string(), z.catch(z.optional(z.boolean()), undefined));

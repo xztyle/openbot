@@ -12,6 +12,7 @@ import { useWindowPage } from "./window-page-context";
 const DashboardPage = lazy(() =>
   import("../dashboard/DashboardPage").then((module) => ({ default: module.DashboardPage })),
 );
+const EmailPage = lazy(() => import("../email/EmailPage").then((module) => ({ default: module.EmailPage })));
 
 /**
  * The page of the desktop window that covers the conversation: a settings page, usage, schedule,
@@ -60,6 +61,11 @@ export function WindowPageView() {
           <Match when={usage.state.view === "workflows"}>
             <Loading>
               <WorkflowsPage serverId={serverId()} />
+            </Loading>
+          </Match>
+          <Match when={usage.state.view === "email"}>
+            <Loading>
+              <EmailPage serverId={serverId()} />
             </Loading>
           </Match>
         </Switch>

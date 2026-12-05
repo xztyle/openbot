@@ -613,4 +613,10 @@ export const messages = {
   "server.rail.hiddenServers": "Server nascosti",
   "server.rail.hideFailed": "Impossibile nascondere {name}",
   "server.rail.showFailed": "Impossibile mostrare {name}",
+  "server.settings.experimentalTitle": "Sperimentale",
+  "server.settings.experimentalDescription": "Attiva funzioni non ancora complete.",
+  "server.settings.experimentalFeatures": "Funzioni",
+  "server.settings.experimentalEmail": "Email",
+  "server.settings.experimentalEmailDescription":
+    "Mostra la pagina Email a tutti i membri e controlla le caselle per nuova posta. Se lo disattivi, gli account restano.",
 } as const satisfies PartialTranslation<typeof source>;

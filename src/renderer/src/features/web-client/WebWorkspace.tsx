@@ -34,6 +34,16 @@ import { CONNECTORS_CAPABILITY } from "@openbot/contracts/team-protocol/connecto
 import { CONTEXT_RESET_CAPABILITY } from "@openbot/contracts/team-protocol/context-reset-v1";
 import { AGENT_HIDDEN_CAPABILITY, TEAM_AGENT_CREATE_MODEL_CAPABILITY } from "@openbot/contracts/team-protocol/current";
 import { DISCORD_ACCESS_CAPABILITY } from "@openbot/contracts/team-protocol/discord-access-v1";
+import { EMAIL_DRAFTS_CAPABILITY } from "@openbot/contracts/team-protocol/email-drafts-v1";
+import {
+  EMAIL_CAPABILITY,
+  EMAIL_DOMAIN_RULES_CAPABILITY,
+  EMAIL_FILES_CAPABILITY,
+  EMAIL_ORDER_CAPABILITY,
+  EMAIL_SIGNATURE_CARDS_CAPABILITY,
+  EMAIL_SUGGEST_CAPABILITY,
+  EMAIL_TEMPLATES_CAPABILITY,
+} from "@openbot/contracts/team-protocol/email-v1";
 import {
   EVENT_CHECK_API_CAPABILITY,
   EVENT_CHECK_DELIVERY_CAPABILITY,
@@ -187,7 +197,7 @@ import { ImageAnnotatorHost } from "../../image-annotator";
 import { LayoutProvider, useLayout } from "../../layout";
 import { AgentUsagePanel, RoutineFlowsCanvas, ScheduleView, ServerOnboarding, TasksView } from "../../lazy-views";
 import { PlatformProvider } from "../../platform";
-import { currentDevicePlatform } from "../../send-shortcut-preference";
+import { currentDevicePlatform, deviceSendShortcut } from "../../send-shortcut-preference";
 import { WorkspaceFrame } from "../../WorkspaceFrame";
 import { createUsageRefreshPoll } from "../account/usage-refresh-poll";
 import { type NewAgentDraft, newAgentInput } from "../agents/agent-create-input";
@@ -231,6 +241,7 @@ import { createDashboardCardCount } from "../dashboard/dashboard-card-count";
 import type { DashboardPort } from "../dashboard/dashboard-port";
 import { dashboardUpdatePrompt } from "../dashboard/dashboard-prompt";
 import { hostEfficiencyCalls } from "../efficiency/efficiency-port";
+import { createEmailEnabled } from "../email/email-enabled";
 import type { FilesPort } from "../files/files-port";
 import { hostSetupProviderProps } from "../onboarding/host-setup-provider-props";
 import { hostPortfolioCalls } from "../portfolio/portfolio-port";
@@ -288,7 +299,7 @@ import { hostTrustCalls } from "../trust/trust-port";
 import { RailHelpMenu } from "../window/RailHelpMenu";
 import { SettingsPageFrame } from "../window/SettingsPageFrame";
 import { requestSettingsLeave } from "../window/settings-leave-guard";
-import type { SettingsKind, WindowPage } from "../window/window-page-context";
+import type { SettingsKind, WindowPage } from "../window/window-page";
 import { createAgentMailboxesStore } from "../workspace/agent-mailboxes-store";
 import { createConnectorAccessStore } from "../workspace/connector-access-store";
 import { createOwnerAwayStore, ownerAwayQuietNow, ownerAwayWelcomeParts } from "../workspace/owner-away-store";
@@ -336,6 +347,7 @@ import { createWebChatApps } from "./web-chat-apps";
 import { createWebWorkspace, type WebRuntimeFactory } from "./web-client-context";
 import { createWebConversationRuntime } from "./web-conversation-runtime";
 import { createWebConversationView } from "./web-conversation-view";
+import { webEmailHost } from "./web-email";
 import { createWebFileSaver } from "./web-file-download";
 import { webGitHubConnectorPort } from "./web-github-connector";
 import { webGoogleFlowConnectorPort } from "./web-google-flow-connector";
@@ -392,7 +404,7 @@ function newAgentAvatar(): Pick<FirstAgentDraft, "avatarSeed" | "avatarHue"> {
 }
 
 /** The pages of the connected host that cover the conversation. */
-type HostPageView = "usage" | "schedule" | "tasks" | "dashboard";
+type HostPageView = "usage" | "schedule" | "tasks" | "dashboard" | "email";
 
 type WebWorkspaceProps = {
   accountId: string;
@@ -465,6 +477,7 @@ const ServerSettingsOverlay = lazy(() =>
 const DashboardScreen = lazy(() =>
   import("../dashboard/DashboardScreen").then((module) => ({ default: module.DashboardScreen })),
 );
+const EmailScreen = lazy(() => import("../email/EmailScreen").then((module) => ({ default: module.EmailScreen })));
 const SharedAgentInstallOverlay = lazy(() =>
   import("../../WorkspaceOverlayViews").then((module) => ({ default: module.SharedAgentInstallOverlay })),
 );
@@ -1262,6 +1275,19 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   });
   const tasksSupported = () => workspace.state.capabilities.includes(AGENT_TASKS_CAPABILITY);
   const dashboardAllowed = () => serverHasDashboard(server());
+  const emailAllowed = () => workspace.state.capabilities.includes(EMAIL_CAPABILITY);
+  const emailHost = webEmailHost({
+    request: () => hostRequest(),
+    download: () => hostRequest(),
+    importFiles: (data) => runtime.agent.importAttachmentData(data, server()?.id ?? ""),
+    discardFile: (id) => runtime.agent.discardDraftAttachment(id, server()?.id ?? ""),
+    onHostEvent: workspace.onHostEvent,
+  });
+  const emailServerId = createMemo(() => (emailAllowed() ? server()?.id : undefined));
+  const emailSwitch = createEmailEnabled(
+    createMemo(() => (emailServerId() === undefined ? undefined : { ...emailHost })),
+  );
+  const emailSupported = () => emailAllowed() && emailSwitch.enabled() === true;
   /** The page in the card, as on desktop. The compatibility screen wins over the host pages, so its Retry stays in reach. */
   const page = createMemo<WindowPage>(() => {
     if (serverSettings.state.open && server()) return "server-settings";
@@ -1270,6 +1296,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     if (!host || !server() || blockedServer()) return "agents";
     if (host.view === "tasks" && !tasksSupported()) return "agents";
     if (host.view === "dashboard" && !dashboardAllowed()) return "agents";
+    if (host.view === "email" && !emailSupported()) return "agents";
     return host.view;
   });
   createEffect(
@@ -1278,9 +1305,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       loaded: workspace.state.workspaceLoaded,
       tasks: tasksSupported(),
       dashboard: dashboardAllowed(),
+      emailUnsupported:
+        hostPage()?.view === "email" &&
+        workspace.state.status === "online" &&
+        (!emailAllowed() || emailSwitch.enabled() === false),
     }),
-    ({ view, loaded, tasks, dashboard }) => {
-      if (loaded && ((view === "tasks" && !tasks) || (view === "dashboard" && !dashboard))) setHostPage(null);
+    ({ view, loaded, tasks, dashboard, emailUnsupported }) => {
+      if ((loaded && ((view === "tasks" && !tasks) || (view === "dashboard" && !dashboard))) || emailUnsupported)
+        setHostPage(null);
     },
   );
   /** Whether a page other than the agents covers the conversation. A message there is not seen. */
@@ -1549,6 +1581,13 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     return (button) => {
       const id = server()?.id;
       if (id) void openHostPage(id, "dashboard", button);
+    };
+  }
+  function emailRailAction(): ((button: HTMLElement) => void) | undefined {
+    if (!emailSupported()) return undefined;
+    return (button) => {
+      const id = server()?.id;
+      if (id) void openHostPage(id, "email", button);
     };
   }
   const storageHygieneCalls = hostStorageHygieneCalls(() => hostRequest());
@@ -3127,7 +3166,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       current === "usage" ||
       current === "schedule" ||
       current === "tasks" ||
-      current === "dashboard"
+      current === "dashboard" ||
+      current === "email"
       ? {
           // One Settings page: the server's sections share its address with the account's tabs.
           kind: current === "server-settings" ? "settings" : current,
@@ -3198,7 +3238,11 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       if (account && target.kind === "settings") openAccountSettings(account);
       else if (serverTarget || target.kind === "server-settings") void openServerSettings(id, null, serverTarget);
       else openAccountSettings(null);
-    } else if ((target.kind !== "tasks" || tasksSupported()) && (target.kind !== "dashboard" || dashboardAllowed()))
+    } else if (
+      (target.kind !== "tasks" || tasksSupported()) &&
+      (target.kind !== "dashboard" || dashboardAllowed()) &&
+      (target.kind !== "email" || emailSupported())
+    )
       void openHostPage(id, target.kind, null);
   }
   /**
@@ -3668,6 +3712,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                 const id = server()?.id;
                 if (id) void openHostPage(id, "usage", button);
               }}
+              onEmail={emailRailAction()}
               onMarketplace={workspace.state.status === "online" ? () => setMarketplaceOpen(true) : undefined}
               onSettings={() => openAccountSettings()}
               help={
@@ -3734,7 +3779,11 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
               sidebarHidden={tasksAgentsHidden()}
               page={
                 <Show
-                  when={page() === "usage" || page() === "schedule" || page() === "dashboard" ? server() : undefined}
+                  when={
+                    page() === "usage" || page() === "schedule" || page() === "dashboard" || page() === "email"
+                      ? server()
+                      : undefined
+                  }
                   fallback={
                     <Show when={settingsKind()}>
                       <SettingsPageFrame
@@ -3824,6 +3873,34 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                                 port={dashboardCalls}
                                 agentName={dashboardAgentName}
                                 onAskUpdate={(card) => askDashboardUpdate(serverId, card)}
+                              />
+                            </Loading>
+                          )}
+                        </For>
+                      </Match>
+                      <Match when={page() === "email"}>
+                        <For each={[target().id]}>
+                          {(serverId) => (
+                            <Loading>
+                              <EmailScreen
+                                host={emailHost}
+                                canManage={() => canAdministerServer(workspace.state.host?.role)}
+                                canReorder={() => workspace.state.capabilities.includes(EMAIL_ORDER_CAPABILITY)}
+                                features={() => ({
+                                  suggest: workspace.state.capabilities.includes(EMAIL_SUGGEST_CAPABILITY),
+                                  files: workspace.state.capabilities.includes(EMAIL_FILES_CAPABILITY),
+                                  signatureCards: workspace.state.capabilities.includes(
+                                    EMAIL_SIGNATURE_CARDS_CAPABILITY,
+                                  ),
+                                  domainRules: workspace.state.capabilities.includes(EMAIL_DOMAIN_RULES_CAPABILITY),
+                                })}
+                                drafts={() => workspace.state.capabilities.includes(EMAIL_DRAFTS_CAPABILITY)}
+                                templates={() => workspace.state.capabilities.includes(EMAIL_TEMPLATES_CAPABILITY)}
+                                serverId={serverId}
+                                dictation={null}
+                                models={models}
+                                sendShortcut={deviceSendShortcut()}
+                                people={() => workspace.state.presence?.members ?? []}
                               />
                             </Loading>
                           )}
@@ -4210,6 +4287,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                           platform="darwin"
                           remoteDesktopSupported={false}
                           server={target()}
+                          email={emailHost}
                           hostStatus={null}
                           connectors={connectors}
                           members={serverSettings.state.members}

@@ -633,4 +633,10 @@ export const messages = {
   "server.rail.hiddenServers": "Gizli sunucular",
   "server.rail.hideFailed": "{name} gizlenemedi",
   "server.rail.showFailed": "{name} gösterilemedi",
+  "server.settings.experimentalTitle": "Deneysel",
+  "server.settings.experimentalDescription": "Henüz tamamlanmamış özellikleri açın.",
+  "server.settings.experimentalFeatures": "Özellikler",
+  "server.settings.experimentalEmail": "E-posta",
+  "server.settings.experimentalEmailDescription":
+    "E-posta sayfasını tüm üyelere gösterin ve posta kutularında yeni postaları denetleyin. Kapattığınızda hesaplar kalır.",
 } as const satisfies PartialTranslation<typeof source>;

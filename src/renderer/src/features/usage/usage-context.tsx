@@ -1,17 +1,20 @@
-import { createEffect, createStore, untrack } from "solid-js";
+import { createEffect, createMemo, createStore, untrack } from "solid-js";
 import { usePlatform } from "../../platform";
 import { createSimpleContext } from "../../simple-context";
+import { serverHasEmail } from "../email/email-access";
+import { createEmailEnabled } from "../email/email-enabled";
+import type { EmailHost } from "../email/email-port";
 import { useServers } from "../servers/servers-context";
 
 /**
  * The host pane over the middle of the workspace: the usage report, the dashboard, the routine schedule, the
- * tasks or the workflows. One state holds them, so each path that uncovers the conversation closes any of them.
+ * tasks, the workflows or email. One state holds them, so each path that uncovers the conversation closes any of them.
  */
-type HostPaneView = "usage" | "dashboard" | "schedule" | "tasks" | "workflows";
+type HostPaneView = "usage" | "dashboard" | "schedule" | "tasks" | "workflows" | "email";
 
 const context = createSimpleContext({
   name: "UsageProvider",
-  init: () => {
+  init: (props: { emailHost?: (serverId: string) => EmailHost }) => {
     const platform = usePlatform();
     const dashboardWindow = platform.dashboardWindow;
     const [state, setState] = createStore<{
@@ -22,7 +25,17 @@ const context = createSimpleContext({
       serverId: dashboardWindow?.serverId ?? null,
       view: dashboardWindow ? "dashboard" : "usage",
     });
-    const { activeServerId } = useServers();
+    const { activeServer, activeServerId } = useServers();
+    const emailServerId = createMemo(() => {
+      const server = activeServer();
+      return serverHasEmail(server) ? server.id : undefined;
+    });
+    const email = createEmailEnabled(
+      createMemo(() => {
+        const serverId = emailServerId();
+        return serverId === undefined || !props.emailHost ? undefined : props.emailHost(serverId);
+      }),
+    );
     let trigger: HTMLElement | null = null;
 
     function open(view: HostPaneView, serverId: string, source: HTMLElement | null, agentId?: string) {
@@ -53,6 +66,10 @@ const context = createSimpleContext({
 
     function openWorkflows(serverId: string, source: HTMLElement | null) {
       open("workflows", serverId, source);
+    }
+
+    function openEmail(serverId: string, source: HTMLElement | null) {
+      open("email", serverId, source);
     }
 
     /**
@@ -93,6 +110,8 @@ const context = createSimpleContext({
       openSchedule,
       openTasks,
       openWorkflows,
+      openEmail,
+      emailEnabled: email.enabled,
       closeUsage() {
         clear();
         queueMicrotask(() => {

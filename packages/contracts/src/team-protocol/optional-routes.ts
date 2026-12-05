@@ -35,6 +35,8 @@ import { CONVERSATION_FILE_SEARCH_CODECS } from "./conversation-file-search-v1";
 import { DASHBOARD_CODECS } from "./dashboard-v1";
 import { DISCORD_ACCESS_CODECS } from "./discord-access-v1";
 import { DISCORD_CHANNELS_CODECS } from "./discord-channels-v1";
+import { EMAIL_DRAFTS_CODECS } from "./email-drafts-v1";
+import { EMAIL_CODECS } from "./email-v1";
 import { EVENT_CHECK_API_CODECS } from "./event-check-api-v1";
 import { EVENT_CHECK_TEMPLATES_CODECS } from "./event-check-templates-v1";
 import { EVENT_CHECKS_CODECS } from "./event-checks-v1";
@@ -224,6 +226,8 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...MACHINE_RESOURCES_CODECS,
   ...REMOTE_CHAT_CONTENT_CODECS,
   ...SERVER_AUDIT_CODECS,
+  ...EMAIL_CODECS,
+  ...EMAIL_DRAFTS_CODECS,
 ]);
 
 export function optionalRouteCodec(path: string): OptionalRouteCodec | undefined {

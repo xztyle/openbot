@@ -9,6 +9,7 @@ import {
   Bot,
   CalendarClock,
   Download,
+  FlaskConical,
   Folder,
   Gauge,
   Globe2,
@@ -126,6 +127,7 @@ const SERVER_SECTION_RESULTS = {
     icon: Plug,
   },
   audit: { title: "server.settings.auditTitle", icon: History },
+  experimental: { title: "server.settings.experimentalTitle", icon: FlaskConical },
 } as const satisfies Record<ServerSettingsSection, { title: AppTextKey; keywords?: AppTextKey; icon: typeof Settings }>;
 
 /** One search result for each page of an agent's settings that opens from a link row. */

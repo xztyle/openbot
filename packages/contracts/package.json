@@ -248,6 +248,8 @@
     "./team-protocol/attachment-renditions-v1": "./src/team-protocol/attachment-renditions-v1.ts",
     "./file-view-kind": "./src/file-view-kind.ts",
     "./event-check-templates": "./src/event-check-templates.ts",
+    "./team-protocol/email-v1": "./src/team-protocol/email-v1.ts",
+    "./team-protocol/email-drafts-v1": "./src/team-protocol/email-drafts-v1.ts",
     "./team-protocol/v7-base": "./src/team-protocol/v7-base.ts",
     "./team-protocol/v7": "./src/team-protocol/v7.ts",
     "./team-protocol/v7-adapter": "./src/team-protocol/v7-adapter.ts",

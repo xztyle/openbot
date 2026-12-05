@@ -207,6 +207,7 @@ import { createMockBitwardenConnector } from "./mock-bitwarden-connector";
 import { createMockBrowser, type MockBrowserOptions } from "./mock-browser";
 import { createMockChannels, type MockChannelSeed, PREVIEW_CHANNEL_MEMBER_ID } from "./mock-channels";
 import { createMockDashboard, MOCK_DASHBOARD } from "./mock-dashboard";
+import { type MockEmailSeed, mockEmail, mockEmailDemo } from "./mock-email";
 import { createMockEventCheckTemplates } from "./mock-event-check-templates";
 import { createMockEventChecks } from "./mock-event-checks";
 import { createMockEvents } from "./mock-events";
@@ -255,6 +256,7 @@ export interface MockOpenBotOptions
     MockRoutineResultsOptions {
   appInfo?: AppInfo;
   dashboard?: DashboardSnapshot;
+  email?: MockEmailSeed;
   /** The look of the preview's workspace, as the owner chose it in Server settings. */
   workspaceAppearance?: WorkspaceAppearance;
   analyticsPreference?: AnalyticsPreference;
@@ -3488,6 +3490,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       discard: async () => undefined,
     },
     remoteDesktop: mockTeam.remoteDesktop,
+    email: mockEmail(options.email ?? mockEmailDemo(), (type) => emitAgentEvent({ type })),
   };
 
   return {

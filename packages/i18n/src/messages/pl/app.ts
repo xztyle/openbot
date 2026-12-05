@@ -84,4 +84,5 @@ export const messages = {
   "app.standingApproval.descriptionUnnamed":
     "Ten agent przechodzi na Pełny dostęp. Będzie uruchamiać polecenia i narzędzia, zmieniać pliki, publikować witryny oraz rozszerzać własny dostęp do systemu plików i sieci na komputerze, na którym działa, bez ponownego pytania. Możesz to zmienić w ustawieniach Dostęp agenta.",
   "app.rail.dashboard": "Pulpit",
+  "app.rail.email": "Poczta",
 } as const satisfies PartialTranslation<typeof source>;

@@ -12,12 +12,14 @@ import { useCustomAgents } from "../custom-agents/custom-agents-context";
 import { serverHasDashboard } from "../dashboard/dashboard-access";
 import { createDashboardCardCount } from "../dashboard/dashboard-card-count";
 import { dashboardPort } from "../dashboard/dashboard-port";
+import { serverHasEmail } from "../email/email-access";
 import { serverSupportsCapability } from "../servers/server-capabilities";
 import { useServers } from "../servers/servers-context";
 import { useSettings } from "../settings/settings-context";
 import { useUpdates } from "../updates/updates-context";
 import { useWhatsNew } from "../updates/whats-new-context";
 import { usePlanLimitRows } from "../usage/plan-limit-rows";
+import { useUsage } from "../usage/usage-context";
 import { RailHelpMenu } from "./RailHelpMenu";
 import { useWindowPage } from "./window-page-context";
 
@@ -34,6 +36,7 @@ export function WorkspacePageRail(props: { hidden: boolean }) {
   const channels = useChannels();
   const whatsNew = useWhatsNew();
   const { activeServer } = useServers();
+  const usage = useUsage();
   const platform = usePlatform();
   /** macOS draws the window buttons in the top row of the rail. Windows and Linux show the logo there. */
   const logo = () => {
@@ -64,6 +67,9 @@ export function WorkspacePageRail(props: { hidden: boolean }) {
   };
   function dashboardRailAction(): ((button: HTMLElement) => void) | undefined {
     return serverHasDashboard(activeServer()) ? windowPage.openDashboard : undefined;
+  }
+  function emailRailAction(): ((button: HTMLElement) => void) | undefined {
+    return serverHasEmail(activeServer()) && usage.emailEnabled() === true ? windowPage.openEmail : undefined;
   }
   function dashboardWindowAction(): (() => void) | undefined {
     const server = activeServer();
@@ -100,6 +106,7 @@ export function WorkspacePageRail(props: { hidden: boolean }) {
       onSchedule={windowPage.openSchedule}
       onTasks={tasksAvailable() ? windowPage.openTasks : undefined}
       onUsage={windowPage.openUsage}
+      onEmail={emailRailAction()}
       onMarketplace={() => setSkillsMarketplaceOpen(true)}
       onSettings={(button) => (updateNotice() ? openAppSettings(button, "updates") : windowPage.openSettings(button))}
       settingsNotice={updateNotice()}

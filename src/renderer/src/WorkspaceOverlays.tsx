@@ -23,6 +23,7 @@ import { conversationPort } from "./features/conversation/conversation-port";
 import { useCustomAgents } from "./features/custom-agents/custom-agents-context";
 import { useCustomProviders } from "./features/custom-providers/custom-providers-context";
 import { useProviderDetection } from "./features/custom-providers/provider-detection-context";
+import { desktopEmailHost } from "./features/email/email-desktop-port";
 import type { ServerStorageOptions } from "./features/files/ServerStoragePanel";
 import { useSetup } from "./features/onboarding/onboarding-context";
 import { useRemoteDesktop } from "./features/remote-desktop/remote-desktop-context";
@@ -598,6 +599,7 @@ function ServerSettings(props: { connectors: ConnectorRegistry }) {
           restoreFocusTarget={serverSettingsRestoreTarget()}
           platform={platform.appInfo()?.platform ?? "darwin"}
           server={server()}
+          email={desktopEmailHost(server().id)}
           hostStatus={server().kind === "local" ? hostStatus() : null}
           members={serverSettingsMembers()}
           invites={serverSettingsInvites()}

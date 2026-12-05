@@ -22,6 +22,7 @@ import type { CloudBackups } from "../cloud-backups";
 import type { ConnectorAccess } from "../connector-access";
 import type { PeerCustomProviderChanges } from "../custom-provider-changes";
 import type { DashboardService } from "../dashboard-service";
+import type { EmailOperations } from "../email/email-operations";
 import type { HostBackups } from "../host-backups";
 import type { HostEventsApi } from "../host-events-api";
 import type { HostEventsService } from "../host-events-service";
@@ -586,6 +587,7 @@ export type TeamApiGoogleFlowConnector = Pick<
 export type TeamApiAgentAccess = Pick<AgentAccessStore, "copyAgent" | "get" | "levels" | "set" | "subscribe">;
 export type TeamApiServerAudit = Pick<ServerAuditStore, "read">;
 export type TeamApiDashboard = Pick<DashboardService, "snapshot" | "cardCount" | "change" | "removeAgent">;
+export type TeamApiEmail = EmailOperations;
 export type TeamApiMachine = Pick<
   MachineAlertMonitor,
   "metrics" | "alerts" | "setAlerts" | "canBeResponsible" | "pending" | "subscribe"
@@ -679,6 +681,7 @@ export interface TeamApiOptions {
   instanceTransfer?: TeamApiInstanceTransfer;
   routineFlows?: TeamApiRoutineFlows;
   workflows?: TeamApiWorkflows;
+  email?: TeamApiEmail;
   hiddenAgents?: TeamApiHiddenAgents;
   /** `agent-access-v1`: the roles that limit what a member can do with each agent. */
   agentAccess?: TeamApiAgentAccess;

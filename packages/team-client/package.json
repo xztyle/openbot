@@ -72,7 +72,8 @@
     "./workspace-frecency": "./src/workspace-frecency.ts",
     "./workspace-location": "./src/workspace-location.ts",
     "./workspace-drafts-store": "./src/workspace-drafts-store.ts",
-    "./workspace-mention-draft": "./src/workspace-mention-draft.ts"
+    "./workspace-mention-draft": "./src/workspace-mention-draft.ts",
+    "./email-decoding": "./src/email-decoding.ts"
   },
   "scripts": {
     "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"

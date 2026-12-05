@@ -21,7 +21,8 @@ export type ServerSettingsSection =
   | "transfer"
   | "routines"
   | "browser-profiles"
-  | "connectors";
+  | "connectors"
+  | "experimental";
 
 /** The task groups of the navigation, in order. A group id also names its first section in an address. */
 export type ServerSettingsGroup = "agents" | "connections" | "server";
@@ -47,7 +48,7 @@ export const SERVER_SETTINGS_GROUPS = [
   {
     id: "server",
     title: "server.settings.group.server",
-    sections: ["general", "members", "storage", "updates", "backups", "transfer"],
+    sections: ["general", "members", "storage", "updates", "backups", "transfer", "experimental"],
   },
 ] as const satisfies readonly {
   id: ServerSettingsGroup;

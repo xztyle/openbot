@@ -1,6 +1,7 @@
 import { MCP_SERVERS_CAPABILITY, type ServerSummary } from "@openbot/contracts/ipc";
 import { AGENT_ACCESS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-access-v1";
 import { BROWSER_PROFILES_CAPABILITY } from "@openbot/contracts/team-protocol/browser-profiles-v1";
+import { EMAIL_CAPABILITY } from "@openbot/contracts/team-protocol/email-v1";
 import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host-v1";
 import { SERVER_AUDIT_CAPABILITY } from "@openbot/contracts/team-protocol/server-audit-v1";
 import { serverHasStorage } from "../files/storage-usage";
@@ -27,6 +28,7 @@ export const SERVER_SETTINGS_SECTIONS: readonly ServerSettingsSection[] = [
   "routines",
   "browser-profiles",
   "connectors",
+  "experimental",
 ];
 
 /**
@@ -89,5 +91,7 @@ function hasSection(
     case "routines":
     case "connectors":
       return server.kind === "local";
+    case "experimental":
+      return serverCanAdminister(server, EMAIL_CAPABILITY);
   }
 }

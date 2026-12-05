@@ -410,7 +410,7 @@ function safeFileName(name: string): string {
 }
 
 // Returns the chosen path, or undefined when the user cancelled.
-async function chooseSavePath(
+export async function chooseSavePath(
   mainWindow: BrowserWindow | null,
   translate: AppTranslate,
   suggestedName: string,

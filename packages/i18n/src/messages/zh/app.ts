@@ -84,4 +84,5 @@ export const messages = {
   "app.standingApproval.descriptionUnnamed":
     "该助手将升级为完全访问权限。它会在运行它的电脑上直接执行命令和工具、修改文件、发布站点，并扩大自身的文件系统与网络访问范围，不再询问。你可以在该助手的权限设置中更改。",
   "app.rail.dashboard": "仪表板",
+  "app.rail.email": "邮件",
 } as const satisfies PartialTranslation<typeof source>;

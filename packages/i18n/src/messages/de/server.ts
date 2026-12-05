@@ -628,4 +628,10 @@ export const messages = {
   "server.rail.hiddenServers": "Ausgeblendete Server",
   "server.rail.hideFailed": "{name} konnte nicht ausgeblendet werden",
   "server.rail.showFailed": "{name} konnte nicht eingeblendet werden",
+  "server.settings.experimentalTitle": "Experimentell",
+  "server.settings.experimentalDescription": "Funktionen einschalten, die noch nicht fertig sind.",
+  "server.settings.experimentalFeatures": "Funktionen",
+  "server.settings.experimentalEmail": "E-Mail",
+  "server.settings.experimentalEmailDescription":
+    "Die E-Mail-Seite allen Mitgliedern zeigen und die Postfächer auf neue Mails prüfen. Beim Ausschalten bleiben die Konten erhalten.",
 } as const satisfies PartialTranslation<typeof source>;

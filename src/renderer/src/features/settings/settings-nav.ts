@@ -11,6 +11,7 @@ import {
   CircleDollarSign,
   CreditCard,
   Download,
+  FlaskConical,
   Globe2,
   HardDrive,
   Hash,
@@ -167,6 +168,13 @@ export const SERVER_NAV_ITEMS: readonly Extract<SettingsNavItem, { kind: "server
   { kind: "server", id: "updates", group: "server", titleKey: "server.settings.updatesTitle", icon: RefreshCw },
   { kind: "server", id: "backups", group: "server", titleKey: "backups.sectionTitle", icon: Archive },
   { kind: "server", id: "transfer", group: "server", titleKey: "server.settings.transferTitle", icon: ArrowLeftRight },
+  {
+    kind: "server",
+    id: "experimental",
+    group: "server",
+    titleKey: "server.settings.experimentalTitle",
+    icon: FlaskConical,
+  },
 ];
 
 /** The ways to views that live outside the settings pages. */

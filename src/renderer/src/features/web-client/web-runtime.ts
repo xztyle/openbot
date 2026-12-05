@@ -1621,7 +1621,7 @@ function webRequestReadTimeout(method: string, path: string): number | undefined
   return undefined;
 }
 
-function decodeWebFile(value: unknown): WebFile {
+export function decodeWebFile(value: unknown): WebFile {
   if (!isDynamicRecord(value)) throw new Error(currentText().t("error.remote.invalidData"));
   const base64 = requiredString(value, "base64");
   // A browser on a computer takes a file up to the protocol limit, the same limit the peer applies.

@@ -86,9 +86,9 @@ import { safeStorageCipher } from "./safe-storage-cipher";
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { selfHostedApiOrigin } from "@openbot/contracts/invite-links";
 import type {
   AgentEvent,
@@ -234,6 +234,8 @@ import { DirectOnlySetting, readDirectTransportConfig } from "./direct-transport
 import { DownloadTickets } from "./download-tickets";
 import { performDynamicIslandCriticalAction } from "./dynamic-island-actions";
 import { DynamicIslandFailed, DynamicIslandWindowController, toDynamicIslandFailed } from "./dynamic-island-window";
+import type { EmailService } from "./email/email-operations";
+import { createEmailService } from "./email/email-service";
 import {
   createExternalLinkPreferenceStore,
   ExternalLinkOpener,
@@ -565,6 +567,7 @@ const TEARDOWN_ORDER = {
   teamWebRtcBridge: 100,
   // Before the agent service, so no handoff is sent to an agent while the service stops.
   routineFlows: 103,
+  email: 103.8,
   dashboardRefresh: 103.9,
   // Before the agent service, so no calendar read finds it stopping.
   routineFeed: 104,
@@ -647,6 +650,7 @@ export interface ApplicationServices {
   service: AgentService;
   routineFlows: RoutineFlowsHandle;
   workflows: WorkflowsHandle;
+  email: EmailService;
   routineResults: RoutineResultsHandle;
   providerRuntimes: ProviderRuntimeManager;
   providerCredentials: ProviderCredentialStore;
@@ -2352,6 +2356,33 @@ export async function createApplicationServices({
   });
   service.armRoutines();
   teardown.push(TEARDOWN_ORDER.workflows, "the workflows", () => Effect.runPromise(workflowRuntime.close()));
+  const emailDraftsRoot = join(app.getPath("userData"), "attachment-drafts");
+  const email = createEmailService({
+    directory: app.getPath("userData"),
+    cipher: secretCipher,
+    onChanged: () => service.emit("event", { type: "email-changed" }),
+    onTemplatesChanged: () => service.emit("event", { type: "email-templates-changed" }),
+    onSyncChanged: (accounts) => service.emit("event", { type: "email-sync-changed", accounts }),
+    generateText: (request) =>
+      service.generateWorkflowText({ ...request, effort: null }).pipe(
+        Effect.mapError((failure) => ({
+          message: failure.cause instanceof Error ? failure.cause.message : sourceText("error.workflow.modelFailed"),
+        })),
+      ),
+    drafts: {
+      read: (id) =>
+        Effect.gen(function* () {
+          const resolved = yield* mailbox.resolveAttachment(id);
+          if (!resolved) return null;
+          const rel = relative(emailDraftsRoot, resolved.path);
+          if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+          const info = yield* Effect.tryPromise(() => stat(resolved.path));
+          return { path: resolved.path, name: resolved.name, mimeType: resolved.mimeType, size: info.size };
+        }),
+      discard: (ids) => Effect.forEach(ids, (id) => Effect.ignore(mailbox.discardDraft(id)), { discard: true }),
+    },
+  });
+  teardown.push(TEARDOWN_ORDER.email, "the email service", () => email.dispose());
   // An agent routine's answer sent on to a messaging place; see `routine-results.ts`.
   const routineResultRuntime = await Effect.runPromise(
     createRoutineResults({
@@ -3227,6 +3258,7 @@ export async function createApplicationServices({
     routineFlows: routineFlowRuntime,
     // Present, so the host advertises `workflows-v1`. Any member who can see and talk to the agents.
     workflows: { ...workflowRuntime, rotateWorkflowSecret: (input) => events.rotateWorkflowSecret(input) },
+    email,
     // Present, so the host advertises `agent-hidden-v1`. Any member can hide or restore an agent that they can see.
     hiddenAgents: service,
     // Present, so the host advertises `agent-access-v1`. Only owners and admins change the roles.
@@ -4232,11 +4264,13 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.hostUpdateCoordinator, "the host update coordinator", () =>
     Effect.runPromise(hostUpdateCoordinator.stop()),
   );
+  email.start();
 
   return {
     service,
     routineFlows: routineFlowRuntime,
     workflows: workflowRuntime,
+    email,
     routineResults: routineResultRuntime,
     providerRuntimes,
     providerCredentials,

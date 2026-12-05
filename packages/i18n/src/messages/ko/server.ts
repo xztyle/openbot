@@ -655,4 +655,10 @@ export const messages = {
   "server.rail.hiddenServers": "숨긴 서버",
   "server.rail.hideFailed": "{name}을(를) 숨길 수 없습니다",
   "server.rail.showFailed": "{name}을(를) 표시할 수 없습니다",
+  "server.settings.experimentalTitle": "실험적 기능",
+  "server.settings.experimentalDescription": "아직 완성되지 않은 기능을 켭니다.",
+  "server.settings.experimentalFeatures": "기능",
+  "server.settings.experimentalEmail": "이메일",
+  "server.settings.experimentalEmailDescription":
+    "모든 멤버에게 이메일 페이지를 보여 주고, 메일함에서 새 메일을 확인합니다. 끄더라도 계정은 남습니다.",
 } as const satisfies PartialTranslation<typeof source>;

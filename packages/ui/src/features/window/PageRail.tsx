@@ -10,6 +10,7 @@ import {
   Ellipsis,
   LayoutDashboard,
   ListChecks,
+  Mail,
   MotionTooltip,
   Pin,
   Settings,
@@ -198,6 +199,7 @@ export type PageRailPage =
   | "tasks"
   | "schedule"
   | "usage"
+  | "email"
   | "marketplace"
   | "settings";
 
@@ -209,6 +211,7 @@ export const PAGE_RAIL_PINNABLE_PAGES = [
   "tasks",
   "schedule",
   "usage",
+  "email",
 ] as const satisfies readonly PageRailPage[];
 export type PageRailPinnablePage = (typeof PAGE_RAIL_PINNABLE_PAGES)[number];
 
@@ -237,6 +240,8 @@ export interface PageRailProps {
   /** Absent where there is no schedule page. */
   onSchedule?: ((button: HTMLElement) => void) | undefined;
   onUsage: (button: HTMLElement) => void;
+  /** Absent when the server has no email or email is disabled. */
+  onEmail?: ((button: HTMLElement) => void) | undefined;
   /** Absent while Marketplace cannot open. */
   onMarketplace?: (() => void) | undefined;
   onSettings: (button: HTMLElement) => void;
@@ -363,7 +368,7 @@ export function PageRail(props: PageRailProps) {
   /** The pages that this server has, in rail order. */
   const pages = createMemo((): RailPage[] => {
     const list: RailPage[] = [];
-    const { onDashboard, onDashboardWindow, onRoutines, onWorkflows, onTasks, onSchedule } = props;
+    const { onDashboard, onDashboardWindow, onRoutines, onWorkflows, onTasks, onSchedule, onEmail } = props;
     if (onDashboard) {
       list.push({
         id: "dashboard",
@@ -403,6 +408,14 @@ export function PageRail(props: PageRailProps) {
       });
     }
     list.push({ id: "usage", label: t("app.rail.usage"), icon: ChartArea, open: props.onUsage });
+    if (onEmail) {
+      list.push({
+        id: "email",
+        label: t("app.rail.email"),
+        icon: Mail,
+        open: onEmail,
+      });
+    }
     return list;
   });
   return (

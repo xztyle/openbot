@@ -550,7 +550,14 @@
     "./features/conversation/AgentSettingsPanel": "./src/features/conversation/AgentSettingsPanel.tsx",
     "./features/conversation/ConversationHeader": "./src/features/conversation/ConversationHeader.tsx",
     "./features/settings/ChatAppsDialog": "./src/features/settings/ChatAppsDialog.tsx",
-    "./features/conversation/EventChecksSettings": "./src/features/conversation/EventChecksSettings.tsx"
+    "./features/conversation/EventChecksSettings": "./src/features/conversation/EventChecksSettings.tsx",
+    "./voice-recording": "./src/voice-recording.ts",
+    "./features/email/EmailDictation": "./src/features/email/EmailDictation.tsx",
+    "./features/email/EmailRules": "./src/features/email/EmailRules.tsx",
+    "./features/email/EmailView": "./src/features/email/EmailView.tsx",
+    "./features/email/email-model": "./src/features/email/email-model.ts",
+    "./features/email/email-state": "./src/features/email/email-state.ts",
+    "./features/email/email.css": "./src/features/email/email.css"
   },
   "dependencies": {
     "@openbot/contracts": "workspace:*",

@@ -84,4 +84,5 @@ export const messages = {
   "app.standingApproval.descriptionUnnamed":
     "Этот агент получает «Полный доступ». Он будет выполнять команды и инструменты, изменять файлы, публиковать сайты и расширять собственный доступ к файловой системе и сети на компьютере, где работает, без повторных вопросов. Это можно изменить в настройках «Доступ» агента.",
   "app.rail.dashboard": "Панель",
+  "app.rail.email": "Почта",
 } as const satisfies PartialTranslation<typeof source>;

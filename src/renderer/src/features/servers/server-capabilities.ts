@@ -97,7 +97,16 @@ export function serverSupportsCapability(
       capability === "dashboard-v1" ||
       capability === "server-audit-v1" ||
       capability === "machine-resources-v1" ||
-      capability === "remote-chat-content-v1") &&
+      capability === "remote-chat-content-v1" ||
+      capability === "email-v1" ||
+      capability === "email-order-v1" ||
+      capability === "email-suggest-v1" ||
+      capability === "email-files-v1" ||
+      capability === "email-sync-v1" ||
+      capability === "email-templates-v1" ||
+      capability === "email-signature-cards-v1" ||
+      capability === "email-domain-rules-v1" ||
+      capability === "email-drafts-v1") &&
     server?.kind === "remote"
   ) {
     return server.compatibility?.capabilities.includes(capability) === true;

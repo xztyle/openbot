@@ -781,4 +781,10 @@ export const messages = defineMessages("server", {
   "server.rail.hiddenServers": "Hidden servers",
   "server.rail.hideFailed": "Could not hide {name}",
   "server.rail.showFailed": "Could not show {name}",
+  "server.settings.experimentalTitle": "Experimental",
+  "server.settings.experimentalDescription": "Turn on features that are not complete yet.",
+  "server.settings.experimentalFeatures": "Features",
+  "server.settings.experimentalEmail": "Email",
+  "server.settings.experimentalEmailDescription":
+    "Show the Email page to all members, and check the mailboxes for new mail. When you turn it off, the accounts stay.",
 });

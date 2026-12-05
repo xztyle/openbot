@@ -23,7 +23,14 @@ import type { WorkspaceView } from "@openbot/ui/features/workspace/WorkspaceSide
 export const WEB_APP_PATH = "/app";
 
 /** The page that covers the workspace. Settings is the account's; server-settings is the server's. */
-export type WebLocationPageKind = "settings" | "server-settings" | "usage" | "schedule" | "tasks" | "dashboard";
+export type WebLocationPageKind =
+  | "settings"
+  | "server-settings"
+  | "usage"
+  | "schedule"
+  | "tasks"
+  | "dashboard"
+  | "email";
 
 export interface WebLocationPage {
   kind: WebLocationPageKind;
@@ -121,6 +128,7 @@ const PAGES: readonly WebLocationPageKind[] = [
   "schedule",
   "tasks",
   "dashboard",
+  "email",
 ];
 
 function pageKindOf(value: string | null): WebLocationPageKind | undefined {

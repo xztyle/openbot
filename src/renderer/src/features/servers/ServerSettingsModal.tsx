@@ -9,6 +9,7 @@ import type {
   TeamPresenceMember,
   UpdateTeamMemberInput,
 } from "@openbot/contracts/ipc";
+import { EMAIL_CAPABILITY } from "@openbot/contracts/team-protocol/email-v1";
 import type { AppTextKey } from "@openbot/i18n";
 import { classifyFailure } from "@openbot/telemetry";
 import {
@@ -28,16 +29,19 @@ import {
   ChevronRight,
   CircleDollarSign,
   Download,
+  FlaskConical,
   Globe2,
   HardDrive,
   Hash,
   History,
+  ItemGroup,
   KeyRound,
   Monitor,
   Palette,
   Plug,
   RefreshCw,
   Settings,
+  SettingsSection,
   ShieldCheck,
   Sparkles,
   Tabs,
@@ -63,6 +67,7 @@ import { actionToast } from "../../action-toast";
 import { type ServerBrowserProfilesOptions, ServerBrowserProfilesPanel } from "../browser/ServerBrowserProfilesPanel";
 import { ConnectorsPanel, type ConnectorsPanelDetail } from "../connectors/ConnectorsPanel";
 import type { ConnectorRegistry } from "../connectors/connector-registry";
+import type { EmailHost } from "../email/email-port";
 import { type ServerStorageOptions, ServerStoragePanel } from "../files/ServerStoragePanel";
 import { type HostProviderSettings, HostProviderSettingsPanel } from "../settings/ProviderSettingsSection";
 import type { HostProviderEnvironmentOptions, ProviderEnvironmentSource } from "../settings/provider-environment";
@@ -73,6 +78,7 @@ import type { McpServerConfig, McpTestResult } from "./mcp-servers";
 import { createServerAuditSection, type ServerAuditOptions } from "./ServerAuditSection";
 import { type ServerBackupsOptions, ServerBackupsPanel } from "./ServerBackupsPanel";
 import { ServerDesktopPanel } from "./ServerDesktopPanel";
+import { ServerEmailSetting } from "./ServerEmailSetting";
 import { createServerGeneralSection } from "./ServerGeneralSection";
 import { type ServerImportDetail, type ServerImportOptions, ServerImportPanel } from "./ServerImportPanel";
 import { type McpPanelDetail, type McpPanelSignIn, ServerMcpPanel } from "./ServerMcpPanel";
@@ -261,6 +267,8 @@ export interface ServerSettingsModalProps {
   browserProfiles?: ServerBrowserProfilesOptions | undefined;
   /** The Vault section appears only for this computer: a joined server keeps its Vault on its host. */
   vault?: ServerVaultOptions | undefined;
+  /** The Experimental section shows the Email toggle when the host supports `email-v1`. */
+  email?: EmailHost | undefined;
   /**
    * The Workspace section appears only when a caller supplies this, and only for the local server or
    * a remote host with `fork-host-v1` that this member administers.
@@ -352,6 +360,7 @@ const SECTION_ICONS = {
   routines: CalendarClock,
   "browser-profiles": AppWindow,
   connectors: Plug,
+  experimental: FlaskConical,
 } as const satisfies Record<Section, typeof Settings>;
 
 const sections = {
@@ -373,6 +382,10 @@ const sections = {
   routines: { title: "server.settings.routinesTitle", description: "server.settings.routinesDescription" },
   "browser-profiles": { title: "browser.profiles.title", description: "browser.profiles.subtitle" },
   connectors: { title: "server.settings.connectorsTitle", description: "server.settings.connectorsDescription" },
+  experimental: {
+    title: "server.settings.experimentalTitle",
+    description: "server.settings.experimentalDescription",
+  },
 } as const satisfies Record<Section, { title: AppTextKey; description: AppTextKey }>;
 
 export function ServerSettingsModal(props: ServerSettingsModalProps) {
@@ -423,6 +436,11 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
     if (!options || !actionsAvailable() || !serverCanAdminister(props.server, "claude-context-v1")) return undefined;
     return { ...options, serverId: props.server.id };
   }
+  function emailHost(): EmailHost | undefined {
+    if (!props.email || !actionsAvailable() || !serverCanAdminister(props.server, EMAIL_CAPABILITY)) return undefined;
+    return props.email;
+  }
+  const experimentalAvailable = () => Boolean(emailHost());
   /** Whether this dialog has the section, from the options its caller supplied: the same test as its navigation. */
   const sectionAvailable = (value: Section): boolean => {
     switch (value) {
@@ -461,6 +479,8 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
         return Boolean(props.browserProfiles);
       case "connectors":
         return (props.connectors?.available().length ?? 0) > 0;
+      case "experimental":
+        return experimentalAvailable();
     }
   };
   /** The section that an opener asked for, or none when this server does not have it. General shows then. */
@@ -707,7 +727,8 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
         value === "transfer" ||
         value === "routines" ||
         value === "browser-profiles" ||
-        value === "connectors"
+        value === "connectors" ||
+        value === "experimental"
       ) {
         // Changes that are not saved ask first (docs/ux/standard.md § 5).
         requestLeave(() => {
@@ -1064,6 +1085,21 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
               />
             </Tabs.Content>
           )}
+        </Show>
+        <Show when={experimentalAvailable()}>
+          <Tabs.Content
+            value="experimental"
+            class="settings-modal-tab-panel server-settings-panel"
+            data-tab="experimental"
+          >
+            <SettingsSection title={t("server.settings.experimentalFeatures")}>
+              <ItemGroup class="settings-modal-card">
+                <Show when={emailHost()}>
+                  {(email) => <ServerEmailSetting host={email()} disabled={Boolean(busy())} run={run} />}
+                </Show>
+              </ItemGroup>
+            </SettingsSection>
+          </Tabs.Content>
         </Show>
       </SettingsDialogShell>
 

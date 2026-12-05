@@ -607,4 +607,10 @@ export const messages = {
   "server.rail.hiddenServers": "非表示のサーバー",
   "server.rail.hideFailed": "{name} を非表示にできませんでした",
   "server.rail.showFailed": "{name} を表示できませんでした",
+  "server.settings.experimentalTitle": "試験運用",
+  "server.settings.experimentalDescription": "まだ完成していない機能をオンにします。",
+  "server.settings.experimentalFeatures": "機能",
+  "server.settings.experimentalEmail": "メール",
+  "server.settings.experimentalEmailDescription":
+    "すべてのメンバーにメールページを表示し、メールボックスの新着メールを確認します。オフにしてもアカウントは残ります。",
 } as const satisfies PartialTranslation<typeof source>;

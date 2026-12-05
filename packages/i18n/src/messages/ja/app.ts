@@ -82,4 +82,5 @@ export const messages = {
   "app.standingApproval.descriptionUnnamed":
     "このエージェントはフルアクセスに変わります。実行しているコンピューター上で、確認なしにコマンドやツールを実行し、ファイルを変更し、サイトを公開し、自身のファイルシステムとネットワークへのアクセスを広げます。これはエージェントの権限設定で変更できます。",
   "app.rail.dashboard": "ダッシュボード",
+  "app.rail.email": "メール",
 } as const satisfies PartialTranslation<typeof source>;

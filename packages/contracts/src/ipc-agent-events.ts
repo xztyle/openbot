@@ -31,6 +31,7 @@ import {
   isConversationReadState,
   isConversationSnapshot,
 } from "./ipc-conversations";
+import { type EmailSyncStatus, isEmailSyncStatusList } from "./ipc-email";
 import { type HiddenAgent, isHiddenAgentsSnapshot } from "./ipc-hidden-agents";
 import { type AgentInputEscalation, isAgentInputEscalationList } from "./ipc-input-escalations";
 import { isNotificationRules, type NotificationRules } from "./ipc-notification-rules";
@@ -93,6 +94,9 @@ export type AgentEvent =
   | { type: "routine-flows-changed"; agentId: string }
   /** A workflow of this server changed: its graph, its title, a run or a step. Views showing it read it again. */
   | { type: "workflows-changed"; workflowId: string }
+  | { type: "email-changed" }
+  | { type: "email-templates-changed" }
+  | { type: "email-sync-changed"; accounts: EmailSyncStatus[] }
   | { type: "agent-session-settings-changed"; agentId: string }
   | { type: "channel-memories-changed"; channelId: string }
   | { type: "channel-routines-changed"; channelId: string }
@@ -287,6 +291,11 @@ export function isAgentEvent(value: unknown): value is AgentEvent {
       return isIdentifier(value.agentId);
     case "workflows-changed":
       return isIdentifier(value.workflowId);
+    case "email-sync-changed":
+      return isEmailSyncStatusList(value.accounts);
+    case "email-changed":
+    case "email-templates-changed":
+      return true;
     case "channel-memories-changed":
     case "channel-routines-changed":
       return isIdentifier(value.channelId);

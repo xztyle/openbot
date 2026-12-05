@@ -633,4 +633,9 @@ export const messages = {
   "server.rail.hiddenServers": "已隐藏的服务器",
   "server.rail.hideFailed": "无法隐藏 {name}",
   "server.rail.showFailed": "无法显示 {name}",
+  "server.settings.experimentalTitle": "实验性",
+  "server.settings.experimentalDescription": "开启尚未完成的功能。",
+  "server.settings.experimentalFeatures": "功能",
+  "server.settings.experimentalEmail": "邮件",
+  "server.settings.experimentalEmailDescription": "向所有成员显示邮件页面，并检查邮箱中的新邮件。关闭后账户仍会保留。",
 } as const satisfies PartialTranslation<typeof source>;

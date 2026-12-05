@@ -629,4 +629,10 @@ export const messages = {
   "server.rail.hiddenServers": "Ukryte serwery",
   "server.rail.hideFailed": "Nie udało się ukryć {name}",
   "server.rail.showFailed": "Nie udało się pokazać {name}",
+  "server.settings.experimentalTitle": "Eksperymentalne",
+  "server.settings.experimentalDescription": "Włącz funkcje, które nie są jeszcze gotowe.",
+  "server.settings.experimentalFeatures": "Funkcje",
+  "server.settings.experimentalEmail": "Poczta",
+  "server.settings.experimentalEmailDescription":
+    "Pokaż stronę Poczta wszystkim członkom i sprawdzaj nowe wiadomości w skrzynkach. Po wyłączeniu konta zostają.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -21,6 +21,7 @@ import { messages as dashboard } from "./dashboard";
 import { messages as diagram } from "./diagram";
 import { messages as dialog } from "./dialog";
 import { messages as efficiency } from "./efficiency";
+import { messages as email } from "./email";
 import { messages as files } from "./files";
 import { messages as importAgent } from "./import";
 import { messages as insight } from "./insight";
@@ -103,6 +104,7 @@ export const zh = {
   ...plugin,
   ...customProvider,
   ...dashboard,
+  ...email,
   ...update,
   ...server,
   ...team,

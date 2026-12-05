@@ -10,6 +10,14 @@ import { type BrowserUserControlEvent, browserUserControlEvent } from "./browser
 // adapters reject them, so each transport asks here first and sends or decodes them as they are.
 import { type ChannelEvent, channelEvent } from "./channels-v1";
 import { type DashboardEvent, dashboardEvent } from "./dashboard-v1";
+import {
+  type EmailEvent,
+  type EmailSyncEvent,
+  type EmailTemplatesEvent,
+  emailEvent,
+  emailSyncEvent,
+  emailTemplatesEvent,
+} from "./email-v1";
 import { type HostRestartEvent, hostRestartEvent } from "./host-update-v1";
 import { type InputEscalationsEvent, inputEscalationsEvent } from "./input-escalations-v1";
 import { type LiveVoiceEvent, liveVoiceEvent } from "./live-voice-v1";
@@ -39,6 +47,9 @@ export type OptionalTeamEvent =
   | AgentTasksEvent
   | ChannelEvent
   | DashboardEvent
+  | EmailEvent
+  | EmailSyncEvent
+  | EmailTemplatesEvent
   | HostRestartEvent
   | InputEscalationsEvent
   | LiveVoiceEvent
@@ -70,6 +81,9 @@ export function optionalTeamEvent(value: unknown): OptionalTeamEvent | null {
     agentTasksEvent(value) ??
     channelEvent(value) ??
     dashboardEvent(value) ??
+    emailEvent(value) ??
+    emailSyncEvent(value) ??
+    emailTemplatesEvent(value) ??
     hostRestartEvent(value) ??
     inputEscalationsEvent(value) ??
     liveVoiceEvent(value) ??

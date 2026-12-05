@@ -351,3 +351,19 @@ export function latestTurnAnswer(
         message.text.trim(),
     );
 }
+
+/**
+ * The IDs that providers give the reasoning of a turn, which is stored as `commentary` too: Claude's
+ * `:reasoning`, the ACP agents' `:thought` and `:thought:<n>`, Pi's `:thinking:<n>` and Codex's `rs_`
+ * reasoning items.
+ */
+const REASONING_MESSAGE_ID = /(?::(?:reasoning|thought(?::\d+)?|thinking:\d+)$)|^rs_/u;
+
+/**
+ * Text the agent wrote to the reader while its turn went on, between its tool calls: a `commentary`
+ * message that is not reasoning. The chat draws it as a message of the agent, as it arrives, and not
+ * in the activity line or the steps. It stays `commentary`, so it counts as unread no more than before.
+ */
+export function isAgentNarration(message: { id: string; author: string; itemType?: string | undefined }): boolean {
+  return message.author === "assistant" && message.itemType === "commentary" && !REASONING_MESSAGE_ID.test(message.id);
+}

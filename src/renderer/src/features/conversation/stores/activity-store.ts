@@ -82,11 +82,12 @@ export function createActivityStore(deps: ActivityStoreDeps) {
   const latestActiveCommentary = createMemo(() => {
     const activeTurnId = deps.props.activeTurnId;
     if (!activeTurnId) return null;
+    // Text to the reader, an answer or narration, is a message of its own and never the activity line.
     const streamingMessage = streamingAgentMessage();
-    if (streamingMessage && streamingMessage.itemType !== "commentary") return null;
+    if (streamingMessage && streamingMessage.kind !== "thinking") return null;
     for (let index = deps.props.messages.length - 1; index >= 0; index -= 1) {
       const message = deps.props.messages[index];
-      if (message?.turnId !== activeTurnId || message.itemType !== "commentary") continue;
+      if (message?.turnId !== activeTurnId || message.kind !== "thinking") continue;
       const items = message.items ?? [message.body];
       for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
         const detail = items[itemIndex]?.trim();

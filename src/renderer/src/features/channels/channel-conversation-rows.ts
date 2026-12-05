@@ -67,6 +67,7 @@ export function channelConversationRows(entries: readonly ChannelMessage[]): Age
       const entry = entries[index];
       return entry ? channelConversationMessage(entry) : toAgentMessage(message);
     },
+    "steps",
   );
 }
 

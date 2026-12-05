@@ -342,14 +342,26 @@ fn open_preview_window(app: &AppHandle, target: Url) -> Result<(), String> {
             }
             false
         })
+        .on_page_load(|window, payload| {
+            let url = payload.url();
+            if is_http_or_https(url) {
+                if let Some(host) = url.host_str() {
+                    let _ = window.set_title(&format!("{host} — Atelier Preview"));
+                }
+            }
+        })
         .on_new_window(move |url, _features| {
             if is_http_or_https(&url) {
-                if let Some(preview) = app_new.get_webview_window(PREVIEW_LABEL) {
-                    if let Some(host) = url.host_str() {
-                        let _ = preview.set_title(&format!("{host} — Atelier Preview"));
+                let app_deferred = app_new.clone();
+                let target_url = url.clone();
+                let _ = app_new.run_on_main_thread(move || {
+                    if let Some(preview) = app_deferred.get_webview_window(PREVIEW_LABEL) {
+                        if let Some(host) = target_url.host_str() {
+                            let _ = preview.set_title(&format!("{host} — Atelier Preview"));
+                        }
+                        let _ = preview.navigate(target_url);
                     }
-                    let _ = preview.navigate(url);
-                }
+                });
             } else if url.scheme() == "mailto" {
                 let _ = app_new.opener().open_url(url.as_str(), None::<&str>);
             }

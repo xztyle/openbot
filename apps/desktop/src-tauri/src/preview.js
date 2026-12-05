@@ -13,6 +13,112 @@ void (() => {
     void tauriInvoke("preview_action", { action, token: PREVIEW_TOKEN }).catch(() => undefined);
   };
 
+  const navigateInPreview = (rawUrl) => {
+    if (typeof rawUrl !== "string") return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed === "about:blank") return false;
+    try {
+      const resolved = new URL(trimmed, window.location.href);
+      if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+        window.location.assign(resolved.toString());
+        return true;
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
+    return false;
+  };
+
+  // Keep target="_blank" links, forms, and window.open() popups inside the preview tab so
+  // clicking checkout or external links navigates in place with working Back/Forward history.
+  window.open = (url) => {
+    if (typeof url === "string" && url.trim() && url.trim() !== "about:blank") {
+      navigateInPreview(url);
+      return window;
+    }
+    let closed = false;
+    const locationProxy = {
+      get href() {
+        return "about:blank";
+      },
+      set href(next) {
+        navigateInPreview(next);
+      },
+      assign(next) {
+        navigateInPreview(next);
+      },
+      replace(next) {
+        navigateInPreview(next);
+      },
+    };
+    return {
+      get closed() {
+        return closed;
+      },
+      location: locationProxy,
+      focus() {},
+      close() {
+        closed = true;
+      },
+    };
+  };
+
+  document.addEventListener("click", (event) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+    let anchor = null;
+    for (const node of path) {
+      if (node instanceof HTMLAnchorElement && node.hasAttribute("href")) {
+        anchor = node;
+        break;
+      }
+      if (node instanceof Element) {
+        const found = node.closest("a[href]");
+        if (found instanceof HTMLAnchorElement) {
+          anchor = found;
+          break;
+        }
+      }
+    }
+    if (!anchor) return;
+    const target = (anchor.getAttribute("target") || "").trim().toLowerCase();
+    if (!target || target === "_self" || target === "_top" || target === "_parent") return;
+    if (anchor.hasAttribute("download")) return;
+    if (navigateInPreview(anchor.href)) {
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener(
+    "submit",
+    (event) => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement)) return;
+      const submitter = event.submitter;
+      if (
+        (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) &&
+        submitter.formTarget &&
+        !["_self", "_top", "_parent"].includes(submitter.formTarget.trim().toLowerCase())
+      ) {
+        submitter.formTarget = "_self";
+      }
+      const target = (form.getAttribute("target") || "").trim().toLowerCase();
+      if (target && target !== "_self" && target !== "_top" && target !== "_parent") {
+        form.setAttribute("target", "_self");
+      }
+    },
+    true,
+  );
+
   const isEditableTarget = (target) => {
     if (!target || !(target instanceof Element)) return false;
     if (target.isContentEditable) return true;

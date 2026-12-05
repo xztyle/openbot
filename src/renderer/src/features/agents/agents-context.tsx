@@ -7,6 +7,7 @@ import type {
   HiddenAgent,
   UpdateAgentInput,
 } from "@openbot/contracts/ipc";
+import { PROVIDER_ACCOUNTS_EVENTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-events-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import type { AgentProfile } from "@openbot/ui/data";
 import { registerAgentFaces } from "@openbot/ui/features/agents/agent-face-directory";
@@ -76,7 +77,7 @@ import {
 const Agents = createSimpleContext({
   name: "Agents",
   init: () => {
-    const { activeServer, activeServerId } = useServers();
+    const { activeServer, activeServerId, activeServerSupportsCapability } = useServers();
     const { activeDirectMember, setDirectTyping } = useDirectMessages();
     const windowPage = useWindowPage();
     const { uiErrors, setUiErrors, appendUiError } = useUiErrors();
@@ -148,7 +149,12 @@ const Agents = createSimpleContext({
      */
     const hostAccounts = createHostAccounts({
       serverId: createMemo(() => remoteAdminServer(activeServer(), PROVIDER_ACCOUNTS_CAPABILITY)?.id),
-      accounts: (serverId) => agentsPort().providerAdmin.accounts(serverId),
+      hostSignalsChanges: () => activeServerSupportsCapability(PROVIDER_ACCOUNTS_EVENTS_CAPABILITY),
+      connection: () => {
+        const server = activeServer();
+        return server?.state === "online" ? String(server.connectionSequence ?? 0) : undefined;
+      },
+      accounts: (serverId, reload) => agentsPort().providerAdmin.accounts(reload, serverId),
       usage: (serverId) => agentsPort().providerAdmin.accountUsage(serverId),
       applied: (host) => {
         for (const profile of agentList()) {
@@ -418,6 +424,7 @@ const Agents = createSimpleContext({
       developmentCreation,
       hostAccountLimits: hostAccounts.limits,
       refreshHostAccounts: hostAccounts.refresh,
+      hostAccountsChanged: hostAccounts.changed,
       refreshHostAccountUsage: hostAccounts.refreshUsage,
       explicitlyOpenedAgentChatId,
       setExplicitlyOpenedAgentChatId,

@@ -43,4 +43,12 @@ export const messages = {
     "Первое письмо на {address}. Одобрите его, чтобы отправить; следующие письма этому человеку не требуют одобрения.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} хочет отправить это письмо на {address}. Каждое письмо с этого адреса ждёт вашего одобрения: без него ничего не уходит.",
+  "status.agent.nextStepContinues": "Агент остановился перед следующим шагом. Он продолжает ({current} из {limit}).",
+  "status.agent.planContinues": "В плане есть незавершённые шаги. Агент продолжает ({current} из {limit}).",
+  "status.agent.planStopped":
+    "Агент остановился, в плане остались незавершённые шаги. Отправьте сообщение, чтобы продолжить.",
+  "status.agent.continuationLimitReached":
+    "Агент остановился, не завершив запрос. Он больше не может продолжить сам. Отправьте сообщение, чтобы продолжить.",
+  "status.agent.compactionContinues": "Соединение прервалось, пока агент сжимал контекст. Агент продолжает.",
+  "status.agent.providerExitContinues": "Агент остановился, не закончив ответ. Агент продолжает.",
 } as const satisfies PartialTranslation<typeof source>;

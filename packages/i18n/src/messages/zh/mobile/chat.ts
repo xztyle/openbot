@@ -426,4 +426,6 @@ export const messages = {
     "{host} 阻止了来自 {server} 的登录。请在电脑上打开 Atelier 进行本地登录，或在此处浏览器中尝试。完成后选择“我完成了”，{name} 即可继续。",
   "mobile.chat.browserSecret.hostFallback": "该网站",
   "mobile.chat.browserSecret.serverFallback": "服务器",
+  "mobile.chat.keepWorking": "继续工作",
+  "mobile.chat.keepWorkingMessage": "从你停下的地方继续处理我的请求。",
 } as const satisfies PartialTranslation<typeof source>;

@@ -48,4 +48,10 @@ export const messages = {
   "status.agent.mailFirstRecipient": "这是发给 {address} 的第一封邮件。批准后发送；之后发给此人的邮件无需再批准。",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} 想把这封邮件发给 {address}。此地址发出的每封邮件都要等你批准：未经批准不会发出。",
+  "status.agent.nextStepContinues": "助手在下一步之前停下了。继续工作（{current}/{limit}）。",
+  "status.agent.planContinues": "计划还有未完成的步骤。助手继续工作（{current}/{limit}）。",
+  "status.agent.planStopped": "助手已停止，但计划还有未完成的步骤。发送消息即可继续。",
+  "status.agent.continuationLimitReached": "请求完成前助手已停止，且无法再自动继续。发送消息即可继续。",
+  "status.agent.compactionContinues": "助手压缩上下文时连接中断。助手将继续工作。",
+  "status.agent.providerExitContinues": "助手在完成回答前停止了。助手将继续工作。",
 } as const satisfies PartialTranslation<typeof source>;

@@ -58,6 +58,8 @@ import type {
   ReadProviderHistory,
 } from "./provider-history";
 
+const PI_LONG_CACHE_TTL_MS = 60 * 60_000;
+
 const PiSessionUsage = Schema.Struct({
   tokens: Schema.Struct({
     input: Schema.Number,
@@ -122,6 +124,7 @@ interface ClientEvents {
 /** Owns Pi's native sessions. The database owns OpenBot history and agent identity. */
 export class PiAgentClient extends EventEmitter<ClientEvents> implements AgentClient {
   readonly contextCompaction = "request";
+  readonly #cacheTtls = new Map<string, number>();
   readonly provider: "pi" | KeyOnlyProviderId;
   readonly #bridge = new LocalMcpBridge();
   readonly #requests = new PendingServerRequests((request) => this.emit("request", request));
@@ -150,6 +153,18 @@ export class PiAgentClient extends EventEmitter<ClientEvents> implements AgentCl
     }
   }
   canReleaseProcess = (): boolean => [...this.#threads.values()].every((thread) => thread.turn === null);
+  promptCacheTtlMs(externalThreadId: string): number | null {
+    return this.#cacheTtls.get(externalThreadId) ?? null;
+  }
+
+  #observeCacheWrite(threadId: string, usage: DynamicRecord | null): void {
+    const written = typeof usage?.cacheWrite === "number" ? usage.cacheWrite : 0;
+    const writtenForHour = typeof usage?.cacheWrite1h === "number" ? usage.cacheWrite1h : 0;
+    if (written <= 0) return;
+    if (writtenForHour >= written) this.#cacheTtls.set(threadId, PI_LONG_CACHE_TTL_MS);
+    else this.#cacheTtls.delete(threadId);
+  }
+
   notify(): void {
     /* Pi has no post-initialize notification. */
   }
@@ -715,6 +730,7 @@ export class PiAgentClient extends EventEmitter<ClientEvents> implements AgentCl
     } else if (record.type === "message_end") {
       const message = getRecord(record, "message");
       if (getString(message, "role") !== "assistant") return;
+      this.#observeCacheWrite(thread.id, getRecord(message, "usage"));
       const id = `${turn.id}:message:${turn.messageIndex++}`;
       for (const key of turn.items.keys()) if (key.startsWith(`${id}:`)) turn.items.delete(key);
       for (const item of piMessageItems(message, id)) {

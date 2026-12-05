@@ -37,6 +37,7 @@ import { isQueueSnapshot, type QueueSnapshot } from "./ipc-queue";
 import { isSidebarLayoutSnapshot, type SidebarLayoutSnapshot } from "./ipc-sidebar-layout";
 import { isWorkspaceFleetChange } from "./ipc-workspace-fleet";
 import { isBoolean, isDynamicRecord, isNumber, isString } from "./runtime-values";
+import { isProviderAccountsReload, type ProviderAccountsReload } from "./team-protocol/provider-accounts-events-v1";
 
 export type AgentTurnOrigin = "user" | "routine" | "agent" | "unknown";
 
@@ -82,6 +83,7 @@ export type AgentEvent =
   | { type: "status"; status: AgentStatus }
   | { type: "usage-changed"; usage: AccountUsage }
   | { type: "agents-changed"; agents: ClientAgentSummary[] }
+  | { type: "provider-accounts-changed"; parts: ProviderAccountsReload }
   | { type: "memories-changed"; agentId: string }
   | { type: "routines-changed"; agentId: string }
   | { type: "skills-changed"; agentId: string }
@@ -258,6 +260,8 @@ export function isAgentEvent(value: unknown): value is AgentEvent {
       );
     case "workspace-spaces-changed":
       return true;
+    case "provider-accounts-changed":
+      return isProviderAccountsReload(value.parts);
     case "status":
       return isDynamicRecord(value.status);
     case "usage-changed":

@@ -135,6 +135,7 @@ import {
   type AppServerNotification,
   type AppServerRequest,
   CLAUDE_API_KEY_ACCOUNT_TYPE,
+  getRecord,
   getString,
   isRecord,
   type RequestId,
@@ -159,6 +160,7 @@ import { UNTRUSTED_TOOL_DEFINITIONS } from "./untrusted/capability-registry";
 
 const execFileAsync = promisify(execFile);
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CLAUDE_CACHE_TTL_MS = { short: 5 * 60_000, long: 60 * 60_000 } as const;
 export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
 
 /** One model of a Claude Code variant, as `model/list` gives it. */
@@ -442,6 +444,7 @@ interface ActiveTurn {
   /** The segment published last, which a message contradicting it can still put right. */
   lastNarration: { id: string; text: string } | null;
   narrationCount: number;
+  continuesCutReply: boolean;
   thinking: string;
   thinkingStarted: boolean;
   thinkingStreamId: string | null;
@@ -597,6 +600,7 @@ const queryLogger = createOpenBotLogger("claude-query");
 
 export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly contextCompaction = "native";
+  readonly #cacheTtls = new Map<string, number>();
   #queryRestarts = 0;
   readonly provider: AgentProvider;
   /** Absent for Claude itself. */
@@ -901,6 +905,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         return yield* providerFailure(new Error(`Claude adapter does not implement ${method}.`));
     }
   });
+
+  promptCacheTtlMs(externalThreadId: string): number | null {
+    return this.#cacheTtls.get(externalThreadId) ?? null;
+  }
 
   notify(): void {
     // Claude Agent SDK has no initialize notification.
@@ -1753,6 +1761,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       publishedText: "",
       lastNarration: null,
       narrationCount: 0,
+      continuesCutReply: false,
       thinking: "",
       thinkingStarted: false,
       thinkingStreamId: null,
@@ -1891,6 +1900,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       // Only the first usage report of a resumed process needs the requests of its turn.
       if (runtime.resumedUsage && id && model && isRecord(message.message))
         runtime.requestUsage.set(id, { model, usage: message.message.usage });
+      const cacheTtl = message.parent_tool_use_id ? null : claudeCacheWriteTtlMs(message.message);
+      if (cacheTtl !== null) this.#cacheTtls.set(runtime.id, cacheTtl);
     }
     if (message.type === "system" && message.subtype === "status") {
       const status =
@@ -1966,9 +1977,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (message.type === "stream_event" && message.parent_tool_use_id === null) {
       const event = message.event;
       const delta = isRecord(event) ? event.delta : null;
-      if (event && isRecord(event) && event.type === "content_block_delta" && isRecord(delta)) {
+      if (isRecord(event) && event.type === "message_delta") {
+        const stopReason = isRecord(delta) ? delta.stop_reason : null;
+        if (runtime.activeTurn && isString(stopReason))
+          runtime.activeTurn.continuesCutReply = stopReason === "max_tokens";
+      } else if (event && isRecord(event) && event.type === "content_block_delta" && isRecord(delta)) {
         if (delta.type === "text_delta" && isString(delta.text)) {
-          this.#outputTurn(runtime);
+          this.#outputTurn(runtime).continuesCutReply = false;
           this.#bufferText(runtime, delta.text);
         } else if (delta.type === "thinking_delta" && isString(delta.thinking)) {
           this.#outputTurn(runtime);
@@ -2003,7 +2018,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       const thinking = messageThinking(message.message);
       /* The deltas never announced this block, so its own order is all there is to say what came
          before it. Text the message placed there is narration, and only that much may go. */
-      if (thinking && message.uuid !== turn.thinkingStreamId) {
+      if (thinking && message.uuid !== turn.thinkingStreamId && !turn.continuesCutReply) {
         const before = textBeforeThinking(message.message);
         if (before) {
           turn.assistantMessages.set(message.uuid, before);
@@ -2284,7 +2299,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     /* A thinking block beginning closes the step. Filling in the rest of one that already began
        does not, and a message carries that backfill with no stream of its own: flushing there
        would publish text the turn holds for its answer as narration and end with no answer. */
-    if (streamId !== undefined && streamId !== turn.thinkingStreamId) this.#flushNarration(runtime);
+    if (streamId !== undefined && streamId !== turn.thinkingStreamId && !turn.continuesCutReply)
+      this.#flushNarration(runtime);
     if (!turn.thinkingStarted) {
       turn.thinkingStarted = true;
       this.emit("notification", {
@@ -3278,4 +3294,15 @@ function fileToolArguments(input: DynamicRecord): { arguments: { file_path: stri
         ? input.notebook_path
         : null;
   return path ? { arguments: { file_path: path.slice(0, 1_000) } } : {};
+}
+
+function claudeCacheWriteTtlMs(message: unknown): number | null {
+  const written = getRecord(getRecord(message, "usage"), "cache_creation");
+  const tokens = (key: string) => {
+    const value = written?.[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  if (tokens("ephemeral_5m_input_tokens") > 0) return CLAUDE_CACHE_TTL_MS.short;
+  if (tokens("ephemeral_1h_input_tokens") > 0) return CLAUDE_CACHE_TTL_MS.long;
+  return null;
 }

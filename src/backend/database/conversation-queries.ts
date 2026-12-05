@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { CHAT_VISUAL_ITEM_TYPE_PREFIX } from "@openbot/contracts/chat-visual";
 import { sortConversationMessages } from "@openbot/contracts/conversation-order";
 import { EVENT_CHECK_ITEM_TYPE_PREFIX } from "@openbot/contracts/event-checks";
@@ -31,6 +32,24 @@ import {
   requiredStringColumn,
 } from "./database-rows";
 import { COLLAPSE_WHITESPACE_FUNCTION, LOWERCASE_FUNCTION } from "./sql-functions";
+
+const SEARCH_LIVE_FUNCTION = "openbot_search_live";
+const SEARCH_LIVE_CHECK_EVERY_ROWS = 256;
+export const SEARCH_CANCELLED_MESSAGE = "The conversation search was cancelled.";
+const searchLiveConnections = new WeakSet<DatabaseSync>();
+
+/**
+ * Registers the cooperative cancel check on a read-worker connection. `searchConversationMessages`
+ * checks it every 256 scanned rows only on connections that registered it, so main-thread queries
+ * pay nothing.
+ */
+export function registerSearchLiveCheck(db: DatabaseSync, isCancelled: () => boolean): void {
+  db.function(SEARCH_LIVE_FUNCTION, { deterministic: false, varargs: true }, () => {
+    if (isCancelled()) throw new Error(SEARCH_CANCELLED_MESSAGE);
+    return 1;
+  });
+  searchLiveConnections.add(db);
+}
 
 export interface ConversationQueriesOptions {
   /** Only its connection: a read worker passes its own read connection. */
@@ -435,6 +454,9 @@ export class ConversationQueries {
       ...(terms.length > 1 ? [`%${escapeLike(longestTerm)}%`, pattern] : [pattern]),
     ];
     const filter = agentId ? "AND thread.agent_id = ?" : "";
+    const liveCheck = searchLiveConnections.has(this.#core.connection)
+      ? `(message.rowid % ${SEARCH_LIVE_CHECK_EVERY_ROWS} != 0 OR ${SEARCH_LIVE_FUNCTION}(message.rowid)) AND `
+      : "";
     const parameters = agentId ? [...textParameters, agentId] : textParameters;
     // The text filter reads every stored message, so it runs one time: the matches keep only their
     // keys, the total counts them, and only the page's rows read their message (#2279). The left
@@ -446,7 +468,7 @@ export class ConversationQueries {
              SELECT message.rowid AS message_rowid, thread.agent_id, message.created_at, message.ordinal, message.message_id
              FROM projection_thread_messages message
              JOIN projection_threads thread ON thread.thread_id = message.thread_id
-             WHERE ${textFilter}
+             WHERE ${liveCheck}${textFilter}
                AND COALESCE(json_extract(message.message_json, '$.delivery.status'), '') NOT IN ('queued', 'cancelled')
                AND COALESCE(message.item_type, '') NOT IN ('commentary', '${ROUTINE_QUIET_ANSWER_ITEM_TYPE}')
                AND COALESCE(message.item_type, '') NOT LIKE '${SKILL_EVENT_ITEM_TYPE_PREFIX}%' AND COALESCE(message.item_type, '') NOT LIKE '${ROUTINE_EVENT_ITEM_TYPE_PREFIX}%'

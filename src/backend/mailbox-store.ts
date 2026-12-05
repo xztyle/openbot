@@ -97,6 +97,10 @@ interface StoredMessage {
    * and the public chat do not show it, like channel work. A task message has one recipient.
    */
   taskId?: string;
+  /** The task that sent this message (a teammate request from a task, or a task report to the parent chat). */
+  senderTaskId?: string;
+  /** Teammate request message IDs that a task holds until it finishes and reports back. */
+  heldRequestIds?: string[];
   id: string;
   sender:
     | { kind: "user" }
@@ -146,6 +150,17 @@ export interface UsageLimitContinuation {
   previousTurnIds: string[];
 }
 
+export interface PlanContinuationMarker {
+  turnIds: string[];
+  queued?: true;
+}
+
+export interface TaskWork {
+  queuedMessages: Array<{ deliveryId: string; text: string; createdAt: string }>;
+  queue: QueueDelivery[];
+  active: boolean;
+}
+
 interface StoredDelivery {
   editId?: string | undefined;
   finishedEditOutcomes?: Record<string, StoredFinishedEdit> | undefined;
@@ -169,10 +184,23 @@ interface StoredDelivery {
   resultAwaiting?: string[];
   /** The interrupted turn whose work continues after a usage-limit switch. Kept out of queue snapshots. */
   resumeAfterUsageLimit?: UsageLimitContinuation;
+  /** Automatic continuation of an open plan, announced next step, or failed compaction/exit. */
+  planContinuation?: PlanContinuationMarker;
+}
+
+function waitsForPlanContinuation(delivery: StoredDelivery): boolean {
+  return delivery.status === "queued" && delivery.planContinuation?.queued === true;
 }
 
 function isActiveDelivery(delivery: StoredDelivery): boolean {
   return delivery.status === "queued" || delivery.status === "starting" || delivery.status === "running";
+}
+
+interface OpenDeliveryIndex {
+  source: StoredDelivery[];
+  length: number;
+  positions: Map<StoredDelivery, number>;
+  openByAgent: Map<string, Set<StoredDelivery>>;
 }
 
 interface StoredState {
@@ -202,6 +230,8 @@ interface EnqueueInput {
   messaging?: MessagingOrigin;
   messagingReturn?: MessagingOrigin;
   taskId?: string;
+  senderTaskId?: string;
+  heldRequestIds?: readonly string[];
   sender: StoredMessage["sender"];
   senderMember?: ConversationMessageSender;
   requesterIds?: readonly string[];
@@ -267,7 +297,9 @@ export interface DeliveryContext {
   delivery: QueueDelivery;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
   resumeAfterUsageLimit?: UsageLimitContinuation;
+  planContinuation?: PlanContinuationMarker;
   channelId?: string;
+  senderTaskId?: string;
 }
 
 const EMPTY_STATE: StoredState = {
@@ -345,12 +377,15 @@ export class MailboxStore {
   readonly #stagedGeneratedAttachments = new Map<string, StoredGeneratedAttachment>();
   #stateValue: StoredState = structuredClone(EMPTY_STATE);
   #revision = 0;
+  #keptOpenDeliveries: OpenDeliveryIndex | undefined;
+  #taskRunsInProvider: (agentId: string, taskId: string) => boolean = () => false;
   /** Every replacement of the state moves the revision, a load and a rollback included. */
   get #state(): StoredState {
     return this.#stateValue;
   }
   set #state(value: StoredState) {
     this.#stateValue = value;
+    this.#keptOpenDeliveries = undefined;
     this.#revision += 1;
     this.#idempotencyChanged = true;
     this.#idempotencyVersion += 1;
@@ -689,6 +724,21 @@ export class MailboxStore {
   }
 
   /**
+   * The task a teammate's answer returns to: the task the request was sent from, when the answer
+   * goes to the agent that sent it and to no one else.
+   */
+  answerTaskId(senderAgentId: string, replyToMessageId: string, recipientAgentIds: readonly string[]): string | null {
+    if (recipientAgentIds.length !== 1) return null;
+    const request = this.#index().messageById.get(replyToMessageId);
+    if (!request?.senderTaskId || request.sender.kind !== "agent" || request.sender.agentId !== recipientAgentIds[0])
+      return null;
+    const received = (this.#index().deliveriesByMessage.get(request.id) ?? []).some(
+      (delivery) => delivery.recipientAgentId === senderAgentId,
+    );
+    return received ? request.senderTaskId : null;
+  }
+
+  /**
    * The deliveries of requests that an agent sent from one messaging link, whose answer goes back to
    * it, and that have not ended.
    */
@@ -820,6 +870,10 @@ export class MailboxStore {
         ...(messaging ? { messaging } : {}),
         ...(input.messagingReturn ? { messagingReturn: input.messagingReturn } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.senderTaskId ? { senderTaskId: input.senderTaskId } : {}),
+        ...((input.taskId || input.senderTaskId) && input.heldRequestIds?.length
+          ? { heldRequestIds: [...input.heldRequestIds] }
+          : {}),
         id: messageId,
         sender: input.sender,
         ...(input.eventCheck ? { eventCheck: input.eventCheck } : {}),
@@ -881,7 +935,12 @@ export class MailboxStore {
       // The message is saved: failing now would hide a delivery that runs from its caller. A draft
       // folder left behind holds copies only, and a restart clears it with the other drafts.
       yield* this.#files.removeAttachmentDirectories(usedDrafts.map((draft) => draft.path)).pipe(Effect.ignore);
-      if (input.sender.kind === "agent" && input.channelId === undefined && input.taskId === undefined) {
+      if (
+        input.sender.kind === "agent" &&
+        input.channelId === undefined &&
+        input.taskId === undefined &&
+        input.senderTaskId === undefined
+      ) {
         const senderAgentId = input.sender.agentId;
         try {
           this.onAgentMessage?.({
@@ -1029,7 +1088,7 @@ export class MailboxStore {
     // A queued channel, messaging or task delivery takes a place in the agent's queue too.
     const positions = new Map(
       own
-        .filter((delivery) => delivery.status === "queued")
+        .filter((delivery) => delivery.status === "queued" && !waitsForPlanContinuation(delivery))
         .sort(compareQueueOrder)
         .map((delivery, index) => [delivery.id, index + 1] as const),
     );
@@ -1056,11 +1115,11 @@ export class MailboxStore {
    */
   queuedExecutionDeliveryIds(agentId: string): string[] {
     const executionMessageIds = this.#executionMessageIds();
-    return this.#state.deliveries
+    return this.#openDeliveriesOf(agentId)
       .filter(
         (delivery) =>
-          delivery.recipientAgentId === agentId &&
           delivery.status === "queued" &&
+          !waitsForPlanContinuation(delivery) &&
           executionMessageIds.has(delivery.messageId),
       )
       .sort(compareQueueOrder)
@@ -1116,6 +1175,7 @@ export class MailboxStore {
   /** The messages of one task that wait to start, in queue order, for the task's panel. */
   queuedTaskMessages(agentId: string, taskId: string): Array<{ deliveryId: string; text: string; createdAt: string }> {
     return this.#queuedFor(agentId).flatMap((delivery) => {
+      if (waitsForPlanContinuation(delivery)) return [];
       const message = this.#requireMessage(delivery.messageId);
       return message.taskId === taskId
         ? [{ deliveryId: delivery.id, text: message.text, createdAt: message.createdAt }]
@@ -1123,19 +1183,229 @@ export class MailboxStore {
     });
   }
 
+  /** Queued and active work per task for one agent, in a single pass over its open deliveries. */
+  taskWork(agentId: string): Map<string, TaskWork> {
+    const works = new Map<string, TaskWork>();
+    const workOf = (taskId: string): TaskWork => {
+      const existing = works.get(taskId);
+      if (existing) return existing;
+      const work: TaskWork = { queuedMessages: [], queue: [], active: false };
+      works.set(taskId, work);
+      return work;
+    };
+    const queued: StoredDelivery[] = [];
+    const active: StoredDelivery[] = [];
+    for (const delivery of this.#openDeliveriesOf(agentId)) {
+      if (delivery.status === "queued") {
+        if (!waitsForPlanContinuation(delivery)) queued.push(delivery);
+      } else if (delivery.status === "starting" || delivery.status === "running") {
+        active.push(delivery);
+      }
+    }
+    if (queued.length === 0 && active.length === 0) return works;
+    const messages = this.#messagesById();
+    for (const delivery of active) {
+      const taskId = this.#taskIdOf(delivery, messages);
+      if (taskId) workOf(taskId).active = true;
+    }
+    const queuedByTask = new Map<string, Array<{ delivery: StoredDelivery; message: StoredMessage }>>();
+    for (const delivery of queued.sort(compareQueueOrder)) {
+      const message = messages.get(delivery.messageId);
+      if (!message?.taskId) continue;
+      const items = queuedByTask.get(message.taskId) ?? [];
+      items.push({ delivery, message });
+      queuedByTask.set(message.taskId, items);
+    }
+    for (const [taskId, items] of queuedByTask) {
+      const work = workOf(taskId);
+      const positions = new Map(items.map(({ delivery }, index) => [delivery.id, index + 1]));
+      for (const { delivery, message } of items) {
+        work.queuedMessages.push({ deliveryId: delivery.id, text: message.text, createdAt: message.createdAt });
+        work.queue.push(this.#publicDelivery(delivery, positions, message));
+      }
+    }
+    return works;
+  }
+
   /** Whether a delivery of this lane is starting or running: the agent's own chat when `taskId` is null. */
   laneActive(agentId: string, taskId: string | null): boolean {
-    return this.#deliveriesTo(agentId).some(
+    const messages = this.#messagesById();
+    return this.#openDeliveriesOf(agentId).some(
       (delivery) =>
-        (delivery.status === "starting" || delivery.status === "running") && this.#taskIdOf(delivery) === taskId,
+        (delivery.status === "starting" || delivery.status === "running") &&
+        this.#taskIdOf(delivery, messages) === taskId,
     );
+  }
+
+  /** Queued deliveries of this lane that are not waiting for an automatic plan continuation. */
+  laneQueuedIds(agentId: string, taskId: string | null): string[] {
+    const messages = this.#messagesById();
+    return this.#queuedFor(agentId)
+      .filter((delivery) => !waitsForPlanContinuation(delivery) && this.#taskIdOf(delivery, messages) === taskId)
+      .map((delivery) => delivery.id);
   }
 
   /** Whether a message of this task is queued, starting or running. */
   taskBusy(agentId: string, taskId: string): boolean {
-    return this.#deliveriesTo(agentId).some(
-      (delivery) => isActiveDelivery(delivery) && this.#taskIdOf(delivery) === taskId,
+    const messages = this.#messagesById();
+    return this.#openDeliveriesOf(agentId).some(
+      (delivery) => isActiveDelivery(delivery) && this.#taskIdOf(delivery, messages) === taskId,
     );
+  }
+
+  /** Whether a message from an agent is still queued, starting, or running in this task. */
+  taskAwaitsAgent(agentId: string, taskId: string): boolean {
+    const messages = this.#messagesById();
+    return this.#openDeliveriesOf(agentId).some((delivery) => {
+      if (!isActiveDelivery(delivery)) return false;
+      const message = messages.get(delivery.messageId);
+      return message?.taskId === taskId && message.sender.kind === "agent";
+    });
+  }
+
+  /** Whether a person has ever sent a message directly into this task. */
+  hasTaskUserMessage(taskId: string): boolean {
+    return this.#state.messages.some((message) => message.taskId === taskId && message.sender.kind === "user");
+  }
+
+  /** Whether this lane still awaits a reply from a teammate for a request sent from `turnIds` (or any turn when null). */
+  awaitsTeammate(agentId: string, taskId: string | null, turnIds: ReadonlySet<string> | null): boolean {
+    const messages = this.#messagesById();
+    const sourceTurnIds = this.#sourceTurnIds();
+    return this.#state.deliveries.some((delivery) => {
+      if (!isActiveDelivery(delivery)) return false;
+      const request = messages.get(delivery.messageId);
+      if (
+        request?.sender.kind !== "agent" ||
+        request.sender.agentId !== agentId ||
+        request.expectsReply === false ||
+        (request.senderTaskId ?? null) !== taskId ||
+        delivery.recipientAgentId === agentId
+      )
+        return false;
+      return turnIds === null || turnIds.has(sourceTurnIds.get(delivery.messageId) ?? "");
+    });
+  }
+
+  taskRequesterIds(taskId: string): string[] {
+    const ids = new Set<string>();
+    for (const message of this.#state.messages)
+      if (message.taskId === taskId && message.sender.kind === "agent")
+        for (const id of message.requesterIds ?? []) ids.add(id);
+    return [...ids];
+  }
+
+  openTeammateRequestIds(agentId: string, turnId: string): string[] {
+    return this.findDeliveriesByTurn(agentId, turnId).flatMap(({ delivery, channelId }) =>
+      delivery.sender.kind === "agent" &&
+      delivery.sender.agentId !== agentId &&
+      channelId === undefined &&
+      delivery.replyToMessageId === null &&
+      this.expectsReply(delivery.messageId) &&
+      !this.hasReplyFrom(agentId, delivery.messageId)
+        ? [delivery.messageId]
+        : [],
+    );
+  }
+
+  requestsHeldByTask(agentId: string, taskId: string): string[] {
+    const ids = new Set<string>();
+    for (const message of this.#state.messages)
+      if (heldTaskId(message) === taskId && message.sender.kind === "agent" && message.sender.agentId === agentId)
+        for (const id of message.heldRequestIds ?? []) ids.add(id);
+    return [...ids];
+  }
+
+  openRequestsHeldByTask(agentId: string, taskId: string): string[] {
+    return this.requestsHeldByTask(agentId, taskId).filter((requestId) => !this.hasReplyFrom(agentId, requestId));
+  }
+
+  requestsLeftByTask(agentId: string, taskId: string): string[] {
+    if (this.#taskHasOwnWork(agentId, taskId)) return [];
+    return this.openRequestsHeldByTask(agentId, taskId).filter(
+      (requestId) =>
+        !this.heldByTask(agentId, requestId, new Set([taskId])) &&
+        !this.#answeredInReportTurn(agentId, taskId, requestId),
+    );
+  }
+
+  #answeredInReportTurn(agentId: string, taskId: string, requestId: string): boolean {
+    const requesterId = this.requestSenderAgentId(requestId);
+    if (!requesterId) return false;
+    const messages = this.#messagesById();
+    return this.#deliveriesTo(agentId).some((delivery) => {
+      const turnId = delivery.turnId;
+      if (delivery.status !== "completed" || turnId === null) return false;
+      const report = messages.get(delivery.messageId);
+      if (report?.senderTaskId !== taskId || !report.heldRequestIds?.includes(requestId)) return false;
+      const turnRequestIds = new Set(
+        this.#deliveriesTo(agentId)
+          .filter((candidate) => candidate.turnId === turnId)
+          .map((candidate) => candidate.messageId),
+      );
+      return this.hasAgentMessageFromTurnTo(agentId, turnId, requesterId, turnRequestIds);
+    });
+  }
+
+  useTaskRunsInProvider(probe: (agentId: string, taskId: string) => boolean): void {
+    this.#taskRunsInProvider = probe;
+  }
+
+  taskRunsInProvider(agentId: string, taskId: string): boolean {
+    return this.#taskRunsInProvider(agentId, taskId);
+  }
+
+  heldRequestIdsOf(messageId: string): string[] {
+    return this.#messagesById().get(messageId)?.heldRequestIds ?? [];
+  }
+
+  requestSenderAgentId(requestId: string): string | null {
+    const request = this.#index().messageById.get(requestId);
+    return request?.sender.kind === "agent" ? request.sender.agentId : null;
+  }
+
+  heldByTask(agentId: string, requestId: string, exceptTaskIds: ReadonlySet<string> = new Set()): boolean {
+    if (this.hasReplyFrom(agentId, requestId)) return false;
+    const taskIds = new Set<string>();
+    for (const message of this.#index().messagesBySenderAgent.get(agentId) ?? NO_MESSAGES) {
+      const taskId = heldTaskId(message);
+      if (!taskId || exceptTaskIds.has(taskId) || !message.heldRequestIds?.includes(requestId)) continue;
+      taskIds.add(taskId);
+    }
+    return [...taskIds].some((taskId) => this.taskStillWorks(agentId, taskId));
+  }
+
+  taskStillWorks(agentId: string, taskId: string): boolean {
+    return this.#taskWorksItself(agentId, taskId) || this.taskAwaitsTeammate(agentId, taskId);
+  }
+
+  taskAwaitsTeammate(agentId: string, taskId: string): boolean {
+    const messages = this.#messagesById();
+    return this.#openDeliveries().some((delivery) => {
+      const message = messages.get(delivery.messageId);
+      return (
+        message?.senderTaskId === taskId &&
+        message.sender.kind === "agent" &&
+        message.sender.agentId === agentId &&
+        message.expectsReply !== false &&
+        delivery.recipientAgentId !== agentId
+      );
+    });
+  }
+
+  #taskHasOwnWork(agentId: string, taskId: string): boolean {
+    const messages = this.#messagesById();
+    return this.#openDeliveriesOf(agentId).some((delivery) => {
+      const message = messages.get(delivery.messageId);
+      return (
+        message?.taskId === taskId ||
+        (message?.senderTaskId === taskId && message.sender.kind === "agent" && message.sender.agentId === agentId)
+      );
+    });
+  }
+
+  #taskWorksItself(agentId: string, taskId: string): boolean {
+    return this.#taskHasOwnWork(agentId, taskId) || this.#taskRunsInProvider(agentId, taskId);
   }
 
   /**
@@ -1330,9 +1600,14 @@ export class MailboxStore {
     let completedCount = 0;
     for (const message of relevantMessages) {
       if (message.channelId || message.messaging || message.taskId) continue;
-      // A request the agent sent from a Slack thread belongs to that thread, not to its own chat.
+      // A request the agent sent from a Slack thread or a sub-task belongs there, not to its own chat.
       // The teammate it went to still sees it.
-      if (message.messagingReturn && message.sender.kind === "agent" && message.sender.agentId === agentId) continue;
+      if (
+        (message.messagingReturn || message.senderTaskId) &&
+        message.sender.kind === "agent" &&
+        message.sender.agentId === agentId
+      )
+        continue;
       const deliveries = deliveriesByMessage.get(message.id) ?? [];
       const ownMessage = message.sender.kind === "agent" && message.sender.agentId === agentId;
       let relevant = ownMessage;
@@ -1401,7 +1676,11 @@ export class MailboxStore {
         const delivery = this.#publicDelivery(storedDelivery, positions, message);
         messages.push({
           id: delivery.id,
-          turnId: storedDelivery.turnId ?? undefined,
+          turnId:
+            storedDelivery.planContinuation?.turnIds[0] ??
+            storedDelivery.resumeAfterUsageLimit?.previousTurnIds[0] ??
+            storedDelivery.turnId ??
+            undefined,
           author: message.sender.kind === "agent" ? "agent" : "user",
           source: message.sender.kind === "agent" ? "agent" : message.sender.kind === "routine" ? "routine" : "user",
           text: message.text,
@@ -1574,7 +1853,7 @@ export class MailboxStore {
     // The position as `#queuedPositions` counts it: in the recipient's own queue order.
     const positions = new Map(
       own
-        .filter((delivery) => delivery.status === "queued")
+        .filter((delivery) => delivery.status === "queued" && !waitsForPlanContinuation(delivery))
         .sort(compareQueueOrder)
         .map((delivery, index) => [delivery.id, index + 1] as const),
     );
@@ -1889,9 +2168,65 @@ export class MailboxStore {
   }
 
   #queuedFor(agentId: string): StoredDelivery[] {
-    return this.#deliveriesTo(agentId)
+    return this.#openDeliveriesOf(agentId)
       .filter((candidate) => candidate.status === "queued")
       .sort(compareQueueOrder);
+  }
+
+  planContinuationsToStartWith(deliveryId: string): DeliveryContext[] {
+    const next = this.#index().deliveryById.get(deliveryId);
+    if (!next || !waitsForPlanContinuation(next)) return [];
+    const messages = this.#messagesById();
+    const lane = this.#taskIdOf(next, messages);
+    return this.#contexts(
+      this.#queuedFor(next.recipientAgentId).filter(
+        (candidate) =>
+          candidate.id !== next.id &&
+          waitsForPlanContinuation(candidate) &&
+          this.#taskIdOf(candidate, messages) === lane,
+      ),
+    );
+  }
+
+  #openDeliveryIndex(): OpenDeliveryIndex {
+    const deliveries = this.#state.deliveries;
+    const kept = this.#keptOpenDeliveries;
+    const index =
+      kept?.source === deliveries && kept.length <= deliveries.length
+        ? kept
+        : {
+            source: deliveries,
+            length: 0,
+            positions: new Map<StoredDelivery, number>(),
+            openByAgent: new Map<string, Set<StoredDelivery>>(),
+          };
+    for (let position = index.length; position < deliveries.length; position += 1) {
+      const delivery = deliveries[position];
+      if (!delivery) continue;
+      index.positions.set(delivery, position);
+      placeOpenDelivery(index, delivery);
+    }
+    index.length = deliveries.length;
+    const deliveryById = this.#index().deliveryById;
+    for (const id of this.#changes.deliveryIds) {
+      const delivery = deliveryById.get(id);
+      if (delivery) placeOpenDelivery(index, delivery);
+    }
+    this.#keptOpenDeliveries = index;
+    return index;
+  }
+
+  #openDeliveriesOf(agentId: string): StoredDelivery[] {
+    const index = this.#openDeliveryIndex();
+    return inArrayOrder(index, index.openByAgent.get(agentId) ?? []);
+  }
+
+  #openDeliveries(): StoredDelivery[] {
+    const index = this.#openDeliveryIndex();
+    return inArrayOrder(
+      index,
+      [...index.openByAgent.values()].flatMap((deliveries) => [...deliveries]),
+    );
   }
 
   #mayStart(delivery: StoredDelivery): boolean {
@@ -2025,7 +2360,8 @@ export class MailboxStore {
         candidate.recipientAgentId === agentId &&
         (candidate.id === messageId ||
           (candidate.resumeAfterUsageLimit !== undefined &&
-            (candidate.turnId === messageId || candidate.resumeAfterUsageLimit.previousTurnIds.includes(messageId)))),
+            (candidate.turnId === messageId || candidate.resumeAfterUsageLimit.previousTurnIds.includes(messageId))) ||
+          candidate.planContinuation?.turnIds.includes(messageId) === true),
     );
     return delivery ? this.#context(delivery) : null;
   }
@@ -2046,11 +2382,8 @@ export class MailboxStore {
   findDeliveriesByTurn(agentId: string, turnId: string): DeliveryContext[] {
     return this.#contexts(
       this.#leadFirst(
-        this.#state.deliveries.filter(
-          (delivery) =>
-            delivery.recipientAgentId === agentId &&
-            delivery.turnId === turnId &&
-            (delivery.status === "starting" || delivery.status === "running"),
+        this.#openDeliveriesOf(agentId).filter(
+          (delivery) => delivery.turnId === turnId && (delivery.status === "starting" || delivery.status === "running"),
         ),
       ),
     );
@@ -2356,15 +2689,60 @@ export class MailboxStore {
     );
   }
 
-  hasAgentMessageFromTurnTo(agentId: string, turnId: string, recipientAgentId: string): boolean {
+  hasAgentMessageFromTurnTo(
+    agentId: string,
+    turnId: string,
+    recipientAgentId: string,
+    ignoreMessageIds?: ReadonlySet<string>,
+  ): boolean {
     const turnIds = this.#sourceTurnIds();
     return this.#state.messages.some((message) => {
       if (message.sender.kind !== "agent" || message.sender.agentId !== agentId) return false;
+      if (ignoreMessageIds?.has(message.id)) return false;
       if (turnIds.get(message.id) !== turnId) return false;
       return this.#state.deliveries.some(
         (delivery) => delivery.messageId === message.id && delivery.recipientAgentId === recipientAgentId,
       );
     });
+  }
+
+  #answeredRequestOf(agentId: string, reply: StoredMessage): StoredMessage | undefined {
+    if (!reply.replyToMessageId) return undefined;
+    const request = this.#index().messageById.get(reply.replyToMessageId);
+    return request && request.sender.kind === "agent" && request.sender.agentId === agentId ? request : undefined;
+  }
+
+  answersRequestOf(agentId: string, messageId: string): boolean {
+    const reply = this.#index().messageById.get(messageId);
+    return reply !== undefined && isAnswer(reply) && this.#answeredRequestOf(agentId, reply) !== undefined;
+  }
+
+  userRequestOfReply(agentId: string, messageId: string): DeliveryContext | null {
+    const sourceTurnIds = this.#sourceTurnIds();
+    const seen = new Set<string>();
+    const messages = this.#messagesById();
+    let reply = messages.get(messageId);
+    while (reply && isAnswer(reply) && !seen.has(reply.id)) {
+      seen.add(reply.id);
+      const request = this.#answeredRequestOf(agentId, reply);
+      const turnId = request ? sourceTurnIds.get(request.id) : undefined;
+      if (!turnId) return null;
+      const started = this.#deliveriesTo(agentId).filter(
+        (delivery) =>
+          delivery.turnId === turnId ||
+          delivery.planContinuation?.turnIds.includes(turnId) === true ||
+          delivery.resumeAfterUsageLimit?.previousTurnIds.includes(turnId) === true,
+      );
+      const fromUser = started.find((delivery) => messages.get(delivery.messageId)?.sender.kind === "user");
+      if (fromUser) {
+        const context = this.#context(fromUser, undefined, messages);
+        return context.channelId === undefined ? context : null;
+      }
+      reply = started
+        .map((delivery) => messages.get(delivery.messageId))
+        .find((message) => message !== undefined && isAnswer(message) && this.#answeredRequestOf(agentId, message));
+    }
+    return null;
   }
 
   markStarting = Effect.fn("MailboxStore.markStarting")(function* (
@@ -2801,12 +3179,11 @@ export class MailboxStore {
     deliveryIds: string[],
   ): Effect.fn.Return<void, StoredStateFailure> {
     try {
-      const allQueued = this.#state.deliveries.filter(
-        (delivery) => delivery.recipientAgentId === agentId && delivery.status === "queued",
-      );
-      const heldIds = new Set(allQueued.filter((delivery) => delivery.editId).map((delivery) => delivery.id));
+      const allQueued = this.#openDeliveriesOf(agentId).filter((delivery) => delivery.status === "queued");
+      const held = (delivery: StoredDelivery) => Boolean(delivery.editId) || waitsForPlanContinuation(delivery);
+      const heldIds = new Set(allQueued.filter(held).map((delivery) => delivery.id));
       const requested = deliveryIds.filter((deliveryId) => !heldIds.has(deliveryId));
-      const queued = allQueued.filter((delivery) => !delivery.editId);
+      const queued = allQueued.filter((delivery) => !held(delivery));
       const expected = new Set(queued.map((delivery) => delivery.id));
       if (
         requested.length !== queued.length ||
@@ -2818,7 +3195,7 @@ export class MailboxStore {
       let nextVisible = 0;
       const orderedIds = [...allQueued]
         .sort(compareQueueOrder)
-        .map((delivery) => (delivery.editId ? delivery.id : requested[nextVisible++]));
+        .map((delivery) => (held(delivery) ? delivery.id : requested[nextVisible++]));
       const orders = new Map(orderedIds.map((deliveryId, index) => [deliveryId, index]));
       for (const delivery of allQueued) {
         delivery.queueOrder = orders.get(delivery.id) ?? delivery.queueOrder;
@@ -2916,6 +3293,60 @@ export class MailboxStore {
     }
   }, Effect.uninterruptible).bind(this);
 
+  requeueForPlan = Effect.fn("MailboxStore.requeueForPlan")(function* (
+    this: MailboxStore,
+    deliveryId: string,
+    turnId: string,
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    try {
+      const turnIds = this.#index().deliveryById.get(deliveryId)?.planContinuation?.turnIds;
+      yield* this.#updateDeliveryEffect(deliveryId, ["starting", "running"], {
+        status: "queued",
+        turnId: null,
+        error: null,
+        planContinuation: { turnIds: [...new Set([...(turnIds ?? []), turnId])], queued: true },
+      });
+    } catch (cause) {
+      return yield* new StoredStateFailure({ cause });
+    }
+  }, Effect.uninterruptible).bind(this);
+
+  settlePlanContinuations = Effect.fn("MailboxStore.settlePlanContinuations")(function* (
+    this: MailboxStore,
+    agentId: string,
+    taskId?: string | null,
+  ): Effect.fn.Return<string[], StoredStateFailure> {
+    try {
+      const messages = this.#messagesById();
+      const snapshots: Array<[StoredDelivery, StoredDelivery]> = [];
+      const settled: string[] = [];
+      for (const delivery of this.#openDeliveriesOf(agentId)) {
+        if (!waitsForPlanContinuation(delivery)) continue;
+        if (taskId !== undefined && this.#taskIdOf(delivery, messages) !== taskId) continue;
+        snapshots.push([delivery, structuredClone(delivery)]);
+        const turnIds = delivery.planContinuation?.turnIds ?? [];
+        Object.assign(delivery, {
+          status: "completed",
+          turnId: turnIds.at(-1) ?? null,
+          error: null,
+          planContinuation: { turnIds },
+        });
+        this.#changes.deliveryIds.add(delivery.id);
+        settled.push(delivery.id);
+      }
+      if (settled.length === 0) return [];
+      try {
+        this.#persist("delivery.plan-continuation-settled");
+      } catch (error) {
+        for (const [delivery, previous] of snapshots) Object.assign(delivery, previous);
+        throw error;
+      }
+      return settled;
+    } catch (cause) {
+      return yield* new StoredStateFailure({ cause });
+    }
+  }, Effect.uninterruptible).bind(this);
+
   /**
    * Both guards that ask this - agent deletion and the provider switch - have to see a channel
    * delivery as well as a normal one, so neither can use {@link listQueue}, which hides channel
@@ -2927,18 +3358,13 @@ export class MailboxStore {
    * switch keep it queued; only the deletion of the agent drops it.
    */
   hasUnfinishedDelivery(agentId: string): boolean {
-    return this.#deliveriesTo(agentId).some(
-      (delivery) =>
-        (delivery.status === "queued" || delivery.status === "starting" || delivery.status === "running") &&
-        !this.#isHeldNote(delivery),
-    );
+    return this.#openDeliveriesOf(agentId).some((delivery) => !this.#isHeldNote(delivery));
   }
 
   /** As {@link hasUnfinishedDelivery}, without the `queued` deliveries that a usage limit holds. */
   hasStartedDelivery(agentId: string): boolean {
-    return this.#state.deliveries.some(
-      (delivery) =>
-        delivery.recipientAgentId === agentId && (delivery.status === "starting" || delivery.status === "running"),
+    return this.#openDeliveriesOf(agentId).some(
+      (delivery) => delivery.status === "starting" || delivery.status === "running",
     );
   }
 
@@ -2949,16 +3375,16 @@ export class MailboxStore {
    */
   hasFollowUpWork(agentId: string): boolean {
     if (this.hasUnfinishedDelivery(agentId)) return true;
-    return this.#state.deliveries.some((delivery) => {
-      if (delivery.status !== "queued" && delivery.status !== "starting" && delivery.status !== "running") return false;
-      const message = this.#state.messages.find((candidate) => candidate.id === delivery.messageId);
+    const messages = this.#messagesById();
+    return this.#openDeliveries().some((delivery) => {
+      const message = messages.get(delivery.messageId);
       return message?.sender.kind === "agent" && message.sender.agentId === agentId && message.expectsReply !== false;
     });
   }
 
   unresolvedDeliveries(): DeliveryContext[] {
     return this.#contexts(
-      this.#state.deliveries.filter((delivery) => delivery.status === "starting" || delivery.status === "running"),
+      this.#openDeliveries().filter((delivery) => delivery.status === "starting" || delivery.status === "running"),
     );
   }
 
@@ -3287,7 +3713,9 @@ export class MailboxStore {
     return {
       delivery: this.#publicDelivery(delivery, positions, message),
       ...(delivery.resumeAfterUsageLimit ? { resumeAfterUsageLimit: delivery.resumeAfterUsageLimit } : {}),
+      ...(delivery.planContinuation ? { planContinuation: delivery.planContinuation } : {}),
       ...(message.channelId ? { channelId: message.channelId } : {}),
+      ...(message.senderTaskId ? { senderTaskId: message.senderTaskId } : {}),
       ...(message.eventCheck ? { eventCheck: message.eventCheck } : {}),
       ...(message.notice ? { notice: message.notice } : {}),
       managedAttachments: message.attachments.map((attachment) => ({
@@ -3317,11 +3745,18 @@ export class MailboxStore {
       steeredAt: _steeredAt,
       steerFallback,
       resumeAfterUsageLimit: _resumeAfterUsageLimit,
+      planContinuation: _planContinuation,
       ...publicDelivery
     } = delivery;
+    if (waitsForPlanContinuation(delivery)) {
+      publicDelivery.status = "running";
+      publicDelivery.turnId = delivery.planContinuation?.turnIds.at(-1) ?? null;
+    }
     return {
       ...publicDelivery,
-      ...(steerFallback && delivery.status === "queued" ? { steerFallback } : {}),
+      ...(steerFallback && delivery.status === "queued" && !waitsForPlanContinuation(delivery)
+        ? { steerFallback }
+        : {}),
       // Each kind of sender holds only strings, so a spread is a full copy; a queue read makes one for
       // each delivery of the agent's history, and structuredClone took about 1 µs each.
       sender: { ...message.sender },
@@ -3333,7 +3768,7 @@ export class MailboxStore {
       // Atelier sent it (a Motion note, a note, a mail), not the person: the queue offers no actions on it.
       ...(message.notice ? { atelierNote: true } : {}),
       position:
-        delivery.status === "queued"
+        delivery.status === "queued" && !waitsForPlanContinuation(delivery)
           ? positions
             ? (positions.get(delivery.id) ?? null)
             : this.#queuedPosition(delivery)
@@ -3345,8 +3780,8 @@ export class MailboxStore {
   #queuedPositions(): Map<string, number> {
     const counts = new Map<string, number>();
     const positions = new Map<string, number>();
-    const queued = [...this.#state.deliveries]
-      .filter((delivery) => delivery.status === "queued")
+    const queued = this.#openDeliveries()
+      .filter((delivery) => delivery.status === "queued" && !waitsForPlanContinuation(delivery))
       .sort(compareQueueOrder);
     for (const delivery of queued) {
       const position = (counts.get(delivery.recipientAgentId) ?? 0) + 1;
@@ -3359,10 +3794,10 @@ export class MailboxStore {
   /** The queue position of one queued delivery, without sorting the whole mailbox. */
   #queuedPosition(delivery: StoredDelivery): number {
     let position = 1;
-    for (const candidate of this.#state.deliveries)
+    for (const candidate of this.#openDeliveriesOf(delivery.recipientAgentId))
       if (
         candidate.status === "queued" &&
-        candidate.recipientAgentId === delivery.recipientAgentId &&
+        !waitsForPlanContinuation(candidate) &&
         compareQueueOrder(candidate, delivery) < 0
       )
         position += 1;
@@ -3459,6 +3894,8 @@ export class MailboxStore {
   }
 
   #clearChanges(): void {
+    if (this.#keptOpenDeliveries?.source === this.#state.deliveries) this.#openDeliveryIndex();
+    else this.#keptOpenDeliveries = undefined;
     for (const keys of Object.values(this.#changes)) keys.clear();
     this.#idempotencyChanged = false;
   }
@@ -3672,6 +4109,23 @@ function messageFiles(message: StoredMessage): StoredAttachment[] {
   return message.voiceRecording ? [...message.attachments, message.voiceRecording] : message.attachments;
 }
 
+function placeOpenDelivery(index: OpenDeliveryIndex, delivery: StoredDelivery): void {
+  const agentId = delivery.recipientAgentId;
+  const open = index.openByAgent.get(agentId);
+  if (isActiveDelivery(delivery)) {
+    if (open) open.add(delivery);
+    else index.openByAgent.set(agentId, new Set([delivery]));
+  } else open?.delete(delivery);
+}
+
+function inArrayOrder(index: OpenDeliveryIndex, deliveries: Iterable<StoredDelivery>): StoredDelivery[] {
+  return [...deliveries].sort((left, right) => (index.positions.get(left) ?? 0) - (index.positions.get(right) ?? 0));
+}
+
+function heldTaskId(message: StoredMessage): string | undefined {
+  return message.taskId ?? message.senderTaskId;
+}
+
 function isStoredMessage(value: unknown): value is StoredMessage {
   return (
     isRecord(value) &&
@@ -3681,6 +4135,9 @@ function isStoredMessage(value: unknown): value is StoredMessage {
     (value.messaging === undefined || isMessagingOrigin(value.messaging)) &&
     (value.messagingReturn === undefined || isMessagingOrigin(value.messagingReturn)) &&
     (value.taskId === undefined || isString(value.taskId)) &&
+    (value.senderTaskId === undefined || isString(value.senderTaskId)) &&
+    (value.heldRequestIds === undefined ||
+      (Array.isArray(value.heldRequestIds) && value.heldRequestIds.every(isString))) &&
     isString(value.id) &&
     isRecord(value.sender) &&
     (value.sender.kind === "user" ||
@@ -3731,7 +4188,12 @@ function isStoredDelivery(value: unknown): value is StoredDelivery {
         isString(value.resumeAfterUsageLimit.turnId) &&
         isString(value.resumeAfterUsageLimit.workSteps) &&
         Array.isArray(value.resumeAfterUsageLimit.previousTurnIds) &&
-        value.resumeAfterUsageLimit.previousTurnIds.every(isString)))
+        value.resumeAfterUsageLimit.previousTurnIds.every(isString))) &&
+    (value.planContinuation === undefined ||
+      (isRecord(value.planContinuation) &&
+        Array.isArray(value.planContinuation.turnIds) &&
+        value.planContinuation.turnIds.every(isString) &&
+        (value.planContinuation.queued === undefined || value.planContinuation.queued === true)))
   );
 }
 

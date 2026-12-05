@@ -14,6 +14,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { type MessagePort, parentPort, workerData } from "node:worker_threads";
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
+import { registerSearchLiveCheck, SEARCH_CANCELLED_MESSAGE } from "./conversation-queries";
 import { DatabaseReadAnswers, type PageEncoder } from "./database-read-answers";
 import type {
   DatabaseReadWorkerData,
@@ -22,6 +23,8 @@ import type {
 } from "./database-read-protocol";
 import { registerSqlFunctions } from "./sql-functions";
 import { cacheStatements } from "./statement-cache";
+
+type WorkerInputMessage = DatabaseReadWorkerMessage | { type: "cancel-flag"; flag: SharedArrayBuffer };
 
 function isWorkerData(value: unknown): value is DatabaseReadWorkerData {
   return isDynamicRecord(value) && isString(value.databasePath);
@@ -41,6 +44,8 @@ export function runDatabaseReadWorker(options: DatabaseReadWorkerOptions = {}): 
 
   let connection: DatabaseSync | null = null;
   let answers: DatabaseReadAnswers | null = null;
+  let cancelled: Int32Array | null = null;
+  let runningId = 0;
 
   /** Opened at the first read: the main thread starts a worker only after the database is migrated. */
   function readAnswers(): DatabaseReadAnswers {
@@ -50,6 +55,10 @@ export function runDatabaseReadWorker(options: DatabaseReadWorkerOptions = {}): 
     db.exec("PRAGMA busy_timeout = 5000");
     db.exec("PRAGMA query_only = ON");
     registerSqlFunctions(db);
+    registerSearchLiveCheck(
+      db,
+      () => cancelled !== null && runningId !== 0 && Atomics.load(cancelled, 0) === runningId,
+    );
     cacheStatements(db);
     connection = db;
     answers = new DatabaseReadAnswers(db, options.encodePage ?? null);
@@ -60,7 +69,11 @@ export function runDatabaseReadWorker(options: DatabaseReadWorkerOptions = {}): 
     port.postMessage(message);
   }
 
-  port.on("message", (message: DatabaseReadWorkerMessage) => {
+  port.on("message", (message: WorkerInputMessage) => {
+    if (message.type === "cancel-flag") {
+      if (message.flag instanceof SharedArrayBuffer) cancelled = new Int32Array(message.flag);
+      return;
+    }
     if (message.type === "close") {
       try {
         connection?.close();
@@ -73,10 +86,17 @@ export function runDatabaseReadWorker(options: DatabaseReadWorkerOptions = {}): 
       }
       return;
     }
+    runningId = message.id;
     try {
+      if (cancelled && Atomics.load(cancelled, 0) === message.id) {
+        reply({ type: "failure", id: message.id, message: SEARCH_CANCELLED_MESSAGE });
+        return;
+      }
       reply(readAnswers().answer(message.id, message.request));
     } catch (error) {
       reply({ type: "failure", id: message.id, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      runningId = 0;
     }
   });
 }

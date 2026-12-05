@@ -615,6 +615,7 @@ import type { LicenseCheckoutRequest, LicenseRenewalRequest, LicenseState, Licen
 import type { AccountSession, MobileConnectedDevice, MobileConnectLink, MobileConnectTicket } from "./mobile-connect";
 import type { ChatCard } from "./portfolio";
 import type { ForkRouteRequest } from "./team-protocol/fork-routes";
+import type { ProviderAccountsReload } from "./team-protocol/provider-accounts-events-v1";
 
 declare const payloadType: unique symbol;
 declare const resultType: unique symbol;
@@ -1037,7 +1038,7 @@ export const IPC_ENDPOINTS = {
     // The accounts of a joined server's host's providers (`provider-accounts-v1`). The host's status,
     // agent list and usage do not carry them, so the renderer adds them to its copy. An account signs
     // in on the host's page, as `startHostSignIn` does; the account's state tells how it ended.
-    accounts: scopedQuery<HostProviderAccounts, "required">()("provider-admin:accounts"),
+    accounts: scopedRequest<ProviderAccountsReload, HostProviderAccounts, "required">()("provider-admin:accounts"),
     accountUsage: scopedQuery<AccountUsage, "required">()("provider-admin:account-usage"),
     startAccountSignIn: scopedRequest<ConnectProviderAccountInput, void, "required">()(
       "provider-admin:start-account-sign-in",

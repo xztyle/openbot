@@ -414,6 +414,11 @@ export class AgentStore {
     return this.#state.agents.map((agent) => ({ ...agent }));
   }
 
+  get(id: string): AgentSummary | undefined {
+    const agent = this.#state.agents.find((candidate) => candidate.id === id);
+    return agent ? { ...agent } : undefined;
+  }
+
   /** The agent that created this one through a tool, or null for an agent that a person created. */
   creatorOf(agentId: string): string | null {
     return this.#state.agents.find((agent) => agent.id === agentId)?.createdBy?.agentId ?? null;

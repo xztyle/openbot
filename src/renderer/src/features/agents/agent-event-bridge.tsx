@@ -53,8 +53,14 @@ export function AgentEventBridge() {
   const { activeServer, activeServerId } = useServers();
   const { applyAccountUsage } = useAuth();
   const { applyAgentStatus, refreshAgentProviders } = useProviders();
-  const { agentList, setModelOptions, explicitlyOpenedAgentChatId, applyStoredAgents, applyUserHiddenAgents } =
-    useAgents();
+  const {
+    agentList,
+    setModelOptions,
+    explicitlyOpenedAgentChatId,
+    applyStoredAgents,
+    applyUserHiddenAgents,
+    hostAccountsChanged,
+  } = useAgents();
   const { setConversationErrors, setConversationErrorRuns } = useConversationController();
   const { setUiErrors } = useUiErrors();
   const agentTasks = useAgentTasks();
@@ -133,6 +139,9 @@ export function AgentEventBridge() {
         return;
       case "agents-changed":
         applyStoredAgents(event.agents);
+        return;
+      case "provider-accounts-changed":
+        hostAccountsChanged(event.parts);
         return;
       case "sidebar-layout-changed":
         setSidebarLayout(event.layout);

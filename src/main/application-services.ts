@@ -3265,6 +3265,7 @@ export async function createApplicationServices({
   });
   pushHost = host;
   teardown.push(TEARDOWN_ORDER.host, "the local host", () => runCauseEffect(host.shutdown()));
+  providerAccountsHost.watchChanges(service, () => host.providerAccountsListening());
   // Goals, money, costs and the daily briefing (`backend/insight`), after the host: the briefing is for
   // its owner. Money is read with the Meta Ads and Hotmart helpers of the managed skills and the shared
   // keys; no agent is woken for any of it.

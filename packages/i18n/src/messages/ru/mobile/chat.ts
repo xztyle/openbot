@@ -468,4 +468,6 @@ export const messages = {
     "{host} заблокировал вход с {server}. Откройте Atelier на компьютере, чтобы войти локально, или попробуйте здесь в браузере. Затем нажмите «Готово», чтобы {name} продолжил.",
   "mobile.chat.browserSecret.hostFallback": "Этот сайт",
   "mobile.chat.browserSecret.serverFallback": "сервер",
+  "mobile.chat.keepWorking": "Продолжить работу",
+  "mobile.chat.keepWorkingMessage": "Продолжай работу над моим запросом с того места, где остановился.",
 } as const satisfies PartialTranslation<typeof source>;

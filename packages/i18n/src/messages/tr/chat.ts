@@ -141,6 +141,8 @@ export const messages = {
   "chat.marker.openRoutine": "{name} rutinini aç",
   "chat.marker.unavailable": "Kullanılamıyor",
   "chat.marker.contextReset": "Yeni sohbet başlatıldı",
+  "chat.marker.keepWorking": "Çalışmaya devam et",
+  "chat.marker.keepWorkingMessage": "Talebim üzerinde kaldığın yerden çalışmaya devam et.",
   "chat.usageLimit.title": "{provider} kullanım sınırına ulaşıldı",
   "chat.usageLimit.onHold": "Mesaj beklemede",
   "chat.usageLimit.bodyReset":

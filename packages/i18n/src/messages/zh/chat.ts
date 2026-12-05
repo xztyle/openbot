@@ -138,6 +138,8 @@ export const messages = {
   "chat.marker.openRoutine": "打开自动化任务 {name}",
   "chat.marker.unavailable": "不可用",
   "chat.marker.contextReset": "已开始新对话",
+  "chat.marker.keepWorking": "继续工作",
+  "chat.marker.keepWorkingMessage": "从你停下的地方继续处理我的请求。",
   "chat.usageLimit.title": "{provider} 用量已达上限",
   "chat.usageLimit.onHold": "消息已暂存",
   "chat.usageLimit.bodyReset": "你的消息还没有开始执行。现在可以换个模型发送，或等到 {reset}。",

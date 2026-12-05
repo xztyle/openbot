@@ -175,7 +175,7 @@ export class ConversationRuntime {
       this.#rememberRead(agentId);
       return;
     }
-    if (snapshot.threadId && snapshot.threadId !== this.#store.list().find((agent) => agent.id === agentId)?.threadId)
+    if (snapshot.threadId && snapshot.threadId !== this.#store.get(agentId)?.threadId)
       this.#setExecutionSnapshot(snapshot.threadId, snapshot);
     else {
       this.#keepSnapshot(agentId, snapshot);
@@ -490,7 +490,7 @@ export class ConversationRuntime {
     // with the session id, the live snapshot never matched: each provider item read the page from the
     // database again and replaced the live snapshot that other code still changes.
     if (cached && (!threadId || cached.threadId === publicId)) return cached;
-    const agent = this.#store.list().find((candidate) => candidate.id === agentId);
+    const agent = this.#store.get(agentId);
     const publicThreadId = agent?.threadId ?? threadId;
     const page = this.#store.database.readConversationPage(agentId, publicThreadId, { type: "latest" }, 100);
     const snapshot: ConversationSnapshot = {
@@ -511,16 +511,12 @@ export class ConversationRuntime {
   publicThreadId(agentId: string, fallback: string): string {
     return (
       this.#publicThreads.get(fallback) ??
-      (this.#executionSnapshots.has(fallback)
-        ? fallback
-        : (this.#store.list().find((candidate) => candidate.id === agentId)?.threadId ?? fallback))
+      (this.#executionSnapshots.has(fallback) ? fallback : (this.#store.get(agentId)?.threadId ?? fallback))
     );
   }
 
   hasPublishedConversation(agentId: string): boolean {
-    return this.#conversationSignatures.has(
-      this.#store.list().find((agent) => agent.id === agentId)?.threadId ?? agentId,
-    );
+    return this.#conversationSignatures.has(this.#store.get(agentId)?.threadId ?? agentId);
   }
 
   emitConversation(

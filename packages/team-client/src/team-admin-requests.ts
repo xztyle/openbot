@@ -219,6 +219,12 @@ import {
   type PROVIDER_ACCOUNT_RELAY_PROVIDERS,
   PROVIDER_ACCOUNT_RELAY_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
+import {
+  type HostProviderAccountParts,
+  mergeHostProviderAccountParts,
+  type ProviderAccountsPart,
+  type ProviderAccountsReload,
+} from "@openbot/contracts/team-protocol/provider-accounts-events-v1";
 import { PROVIDER_ACCOUNTS_ROUTES } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import { PROVIDER_HOST_SIGN_IN_ROUTES } from "@openbot/contracts/team-protocol/provider-host-sign-in-v1";
 import { PROVIDER_USAGE_RESET_ROUTES } from "@openbot/contracts/team-protocol/provider-usage-reset-v1";
@@ -234,7 +240,7 @@ import { SKILLS_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/skills-adm
 import { STORAGE_ROUTES } from "@openbot/contracts/team-protocol/storage-v1";
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import { WEBHOOK_TESTS_ROUTES } from "@openbot/contracts/team-protocol/webhook-tests-v1";
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { bytesToBase64 } from "./base64";
 import type { TeamApiRequest } from "./team-api-requests";
 
@@ -953,6 +959,154 @@ export function listProviderAccounts(
   return adminCall(() => request("POST", PROVIDER_ACCOUNTS_ROUTES.list, decodeHostProviderAccounts, {}));
 }
 
+export interface ProviderAccountPartLoaders<E> {
+  accounts: Effect.Effect<HostProviderAccounts, E>;
+  pools: Effect.Effect<NonNullable<HostProviderAccounts["pools"]> | null, E>;
+}
+
+export interface ProviderAccountPartsEntry {
+  parts: HostProviderAccountParts;
+  loadedAt: Readonly<Record<ProviderAccountsPart, number>>;
+  missing: readonly ProviderAccountsPart[];
+}
+
+export interface ProviderAccountPartsStore {
+  current(): ProviderAccountPartsEntry | null;
+  save(entry: ProviderAccountPartsEntry): void;
+}
+
+type ProviderAccountPartResults<E> = {
+  [P in ProviderAccountsPart]: Result.Result<HostProviderAccountParts[P], E> | null;
+};
+
+const PROVIDER_ACCOUNT_PARTS_NEVER_LOADED: Readonly<Record<ProviderAccountsPart, number>> = {
+  accounts: 0,
+  pools: 0,
+};
+
+let providerAccountLoadTicket = 0;
+
+function firstProviderAccountEntry(accounts: HostProviderAccounts): ProviderAccountPartsEntry {
+  return {
+    parts: { accounts, pools: null },
+    loadedAt: PROVIDER_ACCOUNT_PARTS_NEVER_LOADED,
+    missing: [],
+  };
+}
+
+function mergeProviderAccountResults<E>(
+  results: ProviderAccountPartResults<E>,
+  base: ProviderAccountPartsEntry,
+  ticket: number,
+  full: boolean,
+): { entry: ProviderAccountPartsEntry; failures: E[] } {
+  const parts: HostProviderAccountParts = { ...base.parts };
+  const loadedAt = { ...base.loadedAt };
+  const missing = new Set(base.missing);
+  const failures: E[] = [];
+  const apply = <A>(
+    name: ProviderAccountsPart,
+    result: Result.Result<A, E> | null,
+    set: (value: A) => void,
+    clear: (() => void) | null,
+  ) => {
+    if (result === null) return;
+    if (Result.isFailure(result) && !(full && clear)) {
+      if (!missing.has(name)) failures.push(result.failure);
+      return;
+    }
+    if (loadedAt[name] > ticket) return;
+    loadedAt[name] = ticket;
+    if (Result.isSuccess(result)) {
+      set(result.success);
+      missing.delete(name);
+    } else {
+      clear?.();
+      missing.add(name);
+    }
+  };
+  apply(
+    "accounts",
+    results.accounts,
+    (value) => {
+      parts.accounts = value;
+    },
+    null,
+  );
+  apply(
+    "pools",
+    results.pools,
+    (value) => {
+      parts.pools = value;
+    },
+    () => {
+      parts.pools = null;
+    },
+  );
+  return { entry: { parts, loadedAt, missing: [...missing] }, failures };
+}
+
+export function loadProviderAccountParts<E>(
+  loaders: ProviderAccountPartLoaders<E>,
+  reload: ProviderAccountsReload,
+  store: ProviderAccountPartsStore,
+): Effect.Effect<HostProviderAccounts, E> {
+  return Effect.suspend(() => {
+    const ticket = ++providerAccountLoadTicket;
+    const previous = store.current();
+    const finish = (results: ProviderAccountPartResults<E>, base: ProviderAccountPartsEntry, full: boolean) => {
+      const { entry, failures } = mergeProviderAccountResults(results, base, ticket, full);
+      store.save(entry);
+      const [failure] = failures;
+      return failures.length > 0 && failure !== undefined
+        ? Effect.fail(failure)
+        : Effect.succeed(mergeHostProviderAccountParts(entry.parts));
+    };
+    if (previous === null || reload === "all")
+      return Effect.all(
+        {
+          accounts: loaders.accounts,
+          pools: Effect.result(loaders.pools),
+        },
+        { concurrency: "unbounded" },
+      ).pipe(
+        Effect.flatMap(({ accounts, ...optional }) =>
+          finish(
+            { accounts: Result.succeed(accounts), ...optional },
+            store.current() ?? firstProviderAccountEntry(accounts),
+            true,
+          ),
+        ),
+      );
+    const load = new Set<ProviderAccountsPart>([...reload, ...previous.missing]);
+    const part = <A>(name: ProviderAccountsPart, effect: Effect.Effect<A, E>) =>
+      load.has(name) ? Effect.result(effect) : Effect.succeed(null);
+    return Effect.all(
+      {
+        accounts: part("accounts", loaders.accounts),
+        pools: part("pools", loaders.pools),
+      },
+      { concurrency: "unbounded" },
+    ).pipe(Effect.flatMap((results) => finish(results, store.current() ?? previous, false)));
+  });
+}
+
+export interface ProviderAccountsSupport {
+  pools: boolean;
+}
+
+export function providerAccountPartLoaders(
+  request: TeamApiRequest,
+  support: ProviderAccountsSupport,
+): ProviderAccountPartLoaders<TeamAdminRequestError> {
+  return {
+    accounts: listProviderAccounts(request),
+    pools: support.pools
+      ? adminCall(() => request("POST", PROVIDER_ACCOUNT_POOL_ROUTES.list, decodeHostProviderAccountPools, {}))
+      : Effect.succeed(null),
+  };
+}
+
 /**
  * `listProviderAccounts` with, on a host with `provider-account-pool-v1`, the pools that are on. When
  * the pool read fails, the accounts come without it, as from an older host.
@@ -962,15 +1116,8 @@ export function listProviderAccountsWithPools(
   withPools: boolean,
 ): Effect.Effect<HostProviderAccounts, TeamAdminRequestError> {
   if (!withPools) return listProviderAccounts(request);
-  return Effect.all(
-    [
-      listProviderAccounts(request),
-      adminCall(() => request("POST", PROVIDER_ACCOUNT_POOL_ROUTES.list, decodeHostProviderAccountPools, {})).pipe(
-        Effect.orElseSucceed(() => null),
-      ),
-    ],
-    { concurrency: "unbounded" },
-  ).pipe(Effect.map(([accounts, pools]) => (pools ? { ...accounts, pools } : accounts)));
+  const loaders = providerAccountPartLoaders(request, { pools: withPools });
+  return loadProviderAccountParts(loaders, "all", { current: () => null, save: () => {} });
 }
 
 /** `provider-account-pool-v1`: turns the pool of a provider's accounts on the host on or off. */

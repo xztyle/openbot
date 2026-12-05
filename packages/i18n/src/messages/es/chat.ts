@@ -157,6 +157,8 @@ export const messages = {
   "chat.marker.openRoutine": "Abrir rutina {name}",
   "chat.marker.unavailable": "No disponible",
   "chat.marker.contextReset": "Nuevo chat iniciado",
+  "chat.marker.keepWorking": "Seguir trabajando",
+  "chat.marker.keepWorkingMessage": "Sigue trabajando en mi solicitud desde donde te detuviste.",
   "chat.marker.notice.restartResume": "Atelier se reinició · {agent} retomó su trabajo",
   "chat.marker.notice.restartResumeUnnamed": "Atelier se reinició · el agente retomó su trabajo",
   "chat.marker.notice.operatorNote": "Atelier envió una nota a {agent}",

@@ -1560,7 +1560,7 @@ function reopenMainWindow(): void {
  * something outside it can still hold the quit. A process that outlives its window keeps the
  * single-instance lock, so every later launch exits without opening anything.
  */
-const SHUTDOWN_DEADLINE_MS = 30_000;
+const SHUTDOWN_DEADLINE_MS = serverMode || hostedServer ? 90_000 : 30_000;
 /** A server that failed to start leaves after the teardown, or after this long if the teardown hangs. */
 const STARTUP_FAILURE_EXIT_DEADLINE_MS = 30_000;
 

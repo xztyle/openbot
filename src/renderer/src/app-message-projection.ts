@@ -5,6 +5,8 @@ import {
   CONVERSATION_MEMORY_CHANGES_ITEM_TYPE,
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
+  isPlanContinuationMarker,
+  isPlanStoppedNotice,
   parseConversationPlanText,
   routineConversationEvent,
   routineRunConversationEvent,
@@ -725,6 +727,14 @@ function chatActionMarker(
       messageId: message.exchange.messageId,
       replyToMessageId: message.exchange.replyToMessageId,
       expectsReply: message.exchange.expectsReply !== false,
+    };
+  }
+  if (isPlanContinuationMarker(message)) {
+    return {
+      kind: "plan-continuation",
+      text: message.text,
+      stopped: isPlanStoppedNotice(message),
+      timestamp: message.createdAt,
     };
   }
   const classified = classifyConversationMarker(message);

@@ -215,11 +215,13 @@ export const runTabAction = Effect.fn("BrowserTab.action")(
           return yield* browserFailure(
             new Error("Browser inspection is protected during authentication. Use takeover."),
           );
-        const deadline = Date.now() + timeoutMs;
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
         const timeoutMessage = `Browser ${action} timed out.`;
         let actionRecorded = false;
         let dispatched = false;
         let cancellationConfirmed = false;
+        let pageSettled = false;
         let stalledSettle: Fiber.Fiber<void, BrowserOperationError> | undefined;
         const completion = yield* Effect.forkIn(
           Effect.gen(function* () {
@@ -251,7 +253,7 @@ export const runTabAction = Effect.fn("BrowserTab.action")(
         keepQueueBlocked(
           Effect.gen(function* () {
             if (!cancellationConfirmed) yield* Fiber.await(completion);
-            if (!tab.closing && !tab.contents.isDestroyed() && tab.contents.isLoading())
+            if (!pageSettled && !tab.closing && !tab.contents.isDestroyed() && tab.contents.isLoading())
               yield* tab.engine.stopLoading().pipe(Effect.ignore);
             if (stalledSettle) yield* unwindStalledOperation(tab, stalledSettle);
           }),
@@ -274,7 +276,9 @@ export const runTabAction = Effect.fn("BrowserTab.action")(
             ),
           );
           const settleTimeout = Math.max(1, deadline - Date.now());
-          const settle = yield* Effect.forkIn(tab.engine.settle(settleTimeout), tab.scope, { startImmediately: true });
+          const settle = yield* Effect.forkIn(tab.engine.settle(settleTimeout, startedAt), tab.scope, {
+            startImmediately: true,
+          });
           yield* withTimeout(Fiber.join(settle), settleTimeout, timeoutMessage).pipe(
             Effect.onInterrupt(() =>
               Effect.sync(() => {
@@ -291,6 +295,7 @@ export const runTabAction = Effect.fn("BrowserTab.action")(
               }),
             ),
           );
+          pageSettled = stalledSettle === undefined;
           tab.diagnostics.action({
             action,
             ...(target ? { target: describeBrowserTarget(target) } : {}),
@@ -349,7 +354,8 @@ export const runTabEvaluation = Effect.fn("BrowserTab.evaluate")(
             new Error("Browser inspection is protected during authentication. Use takeover."),
           );
         yield* browserSync(requireEvaluable);
-        const deadline = Date.now() + timeoutMs;
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
         const timeoutMessage =
           "Browser evaluate timed out. Return sooner, or raise timeoutMs up to 30000: a script that awaits a promise that never settles always times out.";
         const value = yield* boundEngineOperation(
@@ -366,7 +372,7 @@ export const runTabEvaluation = Effect.fn("BrowserTab.evaluate")(
         const settleTimeout = yield* browserSync(() => remainingTime(deadline, timeoutMessage));
         yield* boundEngineOperation(
           tab,
-          tab.engine.settle(settleTimeout),
+          tab.engine.settle(settleTimeout, startedAt),
           settleTimeout,
           timeoutMessage,
           keepQueueBlocked,
@@ -405,7 +411,8 @@ export const runTabFillFields = Effect.fn("BrowserTab.fillFields")(
   ) =>
     enqueueTabOperation(tab, (_tab, keepQueueBlocked) =>
       Effect.gen(function* () {
-        const deadline = Date.now() + timeoutMs;
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
         const progress: BrowserFillFieldsProgress = {
           confirmed: [],
           failedIndex: null,
@@ -471,7 +478,7 @@ export const runTabFillFields = Effect.fn("BrowserTab.fillFields")(
           const settleTimeout = yield* browserSync(() => remainingTime(deadline, "Browser fill_fields timed out."));
           yield* boundEngineOperation(
             tab,
-            tab.engine.settle(settleTimeout),
+            tab.engine.settle(settleTimeout, startedAt),
             settleTimeout,
             "Browser fill_fields timed out.",
             keepQueueBlocked,

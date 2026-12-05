@@ -138,6 +138,8 @@ export const messages = {
   "chat.marker.openRoutine": "루틴 {name} 열기",
   "chat.marker.unavailable": "사용할 수 없음",
   "chat.marker.contextReset": "새 채팅이 시작됨",
+  "chat.marker.keepWorking": "계속 작업",
+  "chat.marker.keepWorkingMessage": "멈춘 곳부터 요청 작업을 계속해 주세요.",
   "chat.usageLimit.title": "{provider} 사용 한도에 도달했어요",
   "chat.usageLimit.onHold": "메시지 보류 중",
   "chat.usageLimit.bodyReset": "메시지가 아직 시작되지 않았어요. 지금 다른 모델로 보내거나 {reset}까지 기다려 주세요.",

@@ -662,6 +662,17 @@ export function ConversationTimeline() {
     marker.kind === "mcp-sign-in"
       ? mcpServers().find((config) => config.id === marker.mcpServerId && config.transport === "http")
       : undefined;
+  const keepWorkingAction = (message: AgentMessage | undefined) => {
+    const marker = message?.actionMarker;
+    return !channel &&
+      !props.activeTurnId &&
+      marker?.kind === "plan-continuation" &&
+      marker.stopped &&
+      props.messages.at(-1)?.id === message?.id &&
+      timelineMessages().at(-1)?.id === message?.id
+      ? () => void sendCardMessage(t("chat.marker.keepWorkingMessage"))
+      : undefined;
+  };
   const rail = createChatScrollRail({
     rows: timelineMessages,
     // A change the person made in the app, such as to a routine, is a marker, not a message they wrote.
@@ -1112,6 +1123,7 @@ export function ConversationTimeline() {
                                                 }
                                                 agentMessageText={agentMessageText}
                                                 routineRunReason={routineRunReason}
+                                                onKeepWorking={keepWorkingAction(message())}
                                               />
                                             }
                                           >

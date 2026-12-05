@@ -447,4 +447,6 @@ export const messages = {
     "{host} hat die Anmeldung von {server} blockiert. Öffne Atelier auf deinem Computer, um dich lokal anzumelden, oder versuche es hier im Browser. Wähle dann Fertig, damit {name} fortfahren kann.",
   "mobile.chat.browserSecret.hostFallback": "Diese Website",
   "mobile.chat.browserSecret.serverFallback": "dem Server",
+  "mobile.chat.keepWorking": "Weiterarbeiten",
+  "mobile.chat.keepWorkingMessage": "Arbeite an meiner Anfrage dort weiter, wo du aufgehört hast.",
 } as const satisfies PartialTranslation<typeof source>;

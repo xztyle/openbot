@@ -43,4 +43,11 @@ export const messages = {
     "Pierwszy e-mail do {address}. Zatwierdź, aby go wysłać; kolejne do tej osoby nie wymagają zgody.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} chce wysłać ten e-mail do {address}. Każdy e-mail z tego adresu czeka na Twoją zgodę: bez niej nic nie wychodzi.",
+  "status.agent.nextStepContinues": "Agent zatrzymał się przed następnym krokiem. Kontynuuje ({current} z {limit}).",
+  "status.agent.planContinues": "Plan ma otwarte kroki. Agent kontynuuje ({current} z {limit}).",
+  "status.agent.planStopped": "Agent zatrzymał się z otwartymi krokami w planie. Wyślij wiadomość, aby kontynuować.",
+  "status.agent.continuationLimitReached":
+    "Agent zatrzymał się przed ukończeniem prośby. Nie może ponownie kontynuować sam. Wyślij wiadomość, aby kontynuować.",
+  "status.agent.compactionContinues": "Połączenie przerwało się, gdy agent kompaktował kontekst. Agent kontynuuje.",
+  "status.agent.providerExitContinues": "Agent zatrzymał się, zanim skończył odpowiedź. Agent kontynuuje.",
 } as const satisfies PartialTranslation<typeof source>;

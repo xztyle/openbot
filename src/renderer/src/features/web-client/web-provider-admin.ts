@@ -13,6 +13,7 @@ import {
   PROVIDER_ACCOUNT_RELAY_CAPABILITY,
   PROVIDER_ACCOUNT_RELAY_PROVIDERS,
 } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
+import { PROVIDER_ACCOUNTS_EVENTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-events-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import { PROVIDER_USAGE_RESET_CAPABILITY } from "@openbot/contracts/team-protocol/provider-usage-reset-v1";
 import { PROVIDERS_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/providers-v1";
@@ -40,9 +41,12 @@ import {
   getProviderApiKeyState,
   getProviderRuntimes,
   listCustomProviders,
-  listProviderAccountsWithPools,
+  loadProviderAccountParts,
+  type ProviderAccountPartsEntry,
+  type ProviderAccountPartsStore,
   type ProviderCodeLoginRoutes,
   type ProviderRuntimeRoutes,
+  providerAccountPartLoaders,
   providerAccountSignInStatus,
   providerAccountUsage,
   providerHostSignInStatus,
@@ -114,6 +118,7 @@ function webProviderAdmin(
   /** Whether the host has `provider-account-pool-v1`. */
   accountPools: () => boolean,
 ): ProviderAdminDesktopApi {
+  const accountParts = new Map<string, ProviderAccountPartsEntry>();
   return {
     startCodeLogin: async (provider, serverId) =>
       runTeamEffect(
@@ -185,10 +190,16 @@ function webProviderAdmin(
       runTeamEffect(saveCustomProvider(request(serverId), input).pipe(Effect.mapError((error) => error.cause))),
     deleteCustomProvider: async (input, serverId) =>
       runTeamEffect(deleteCustomProvider(request(serverId), input).pipe(Effect.mapError((error) => error.cause))),
-    accounts: async (serverId) =>
-      runTeamEffect(
-        listProviderAccountsWithPools(request(serverId), accountPools()).pipe(Effect.mapError((error) => error.cause)),
-      ),
+    accounts: async (reload, serverId) => {
+      const loaders = providerAccountPartLoaders(request(serverId), { pools: accountPools() });
+      const store: ProviderAccountPartsStore = {
+        current: () => accountParts.get(serverId) ?? null,
+        save: (entry) => accountParts.set(serverId, entry),
+      };
+      return runTeamEffect(
+        loadProviderAccountParts(loaders, reload, store).pipe(Effect.mapError((error) => error.cause)),
+      );
+    },
     accountUsage: async (serverId) =>
       runTeamEffect(providerAccountUsage(request(serverId)).pipe(Effect.mapError((error) => error.cause))),
     startAccountSignIn: async (input, serverId) =>
@@ -303,7 +314,9 @@ export function createWebProviderSettings(options: WebProviderSettingsOptions) {
   const accountsServerId = createMemo(() => remoteAdminServer(options.server(), PROVIDER_ACCOUNTS_CAPABILITY)?.id);
   const hostAccounts = createHostAccounts({
     serverId: accountsServerId,
-    accounts: (id) => admin.accounts(id),
+    hostSignalsChanges: () => serverSupportsCapability(options.server(), PROVIDER_ACCOUNTS_EVENTS_CAPABILITY),
+    connection: () => (options.server()?.state === "online" ? "online" : undefined),
+    accounts: (id, reload) => admin.accounts(reload, id),
     usage: (id) => admin.accountUsage(id),
   });
   const status = createMemo(() => withHostAccounts(options.status(), hostAccounts.host()));

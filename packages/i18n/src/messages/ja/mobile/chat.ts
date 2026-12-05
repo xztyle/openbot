@@ -432,4 +432,6 @@ export const messages = {
     "{host}が{server}からのサインインをブロックしました。パソコンのAtelierを開いてローカルでサインインするか、こちらのブラウザでお試しください。完了したら「完了しました」を選ぶと{name}が続けます。",
   "mobile.chat.browserSecret.hostFallback": "このサイト",
   "mobile.chat.browserSecret.serverFallback": "サーバー",
+  "mobile.chat.keepWorking": "作業を続ける",
+  "mobile.chat.keepWorkingMessage": "止まったところから依頼の作業を続けてください。",
 } as const satisfies PartialTranslation<typeof source>;

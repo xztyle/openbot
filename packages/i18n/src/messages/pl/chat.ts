@@ -198,6 +198,8 @@ export const messages = {
   "chat.marker.openRoutine": "Otwórz rutynę {name}",
   "chat.marker.unavailable": "Niedostępne",
   "chat.marker.contextReset": "Rozpoczęto nowy czat",
+  "chat.marker.keepWorking": "Pracuj dalej",
+  "chat.marker.keepWorkingMessage": "Pracuj dalej nad moją prośbą od miejsca, w którym praca się zatrzymała.",
   "chat.usageLimit.title": "Osiągnięto limit użycia dostawcy {provider}",
   "chat.usageLimit.onHold": "Wiadomość wstrzymana",
   "chat.usageLimit.bodyReset":

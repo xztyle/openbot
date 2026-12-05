@@ -76,6 +76,7 @@ import {
   fillPreparedFields,
 } from "./browser-fill-fields";
 import { describeBrowserTarget, stopLoadingAndWait, waitForLoading } from "./browser-navigation";
+import { BrowserPageRequests } from "./browser-page-requests";
 import { createFramePacer } from "./browser-screencast-pacing";
 import { BROWSER_SCOPE_HINT, BROWSER_VALUE_NOT_JSON, BROWSER_VALUE_TOO_LARGE } from "./model-text-limit";
 import type { VaultCardSecret } from "./vault-items";
@@ -85,7 +86,10 @@ const WAIT_TIMEOUT_MS = 30_000;
 const MAX_RESULT_BYTES = 64 * 1024;
 const DOCUMENT_ID_PROPERTY = "__openbot_browser_document_id__";
 const MAX_SNAPSHOT_FRAMES = 12;
-const DOM_QUIET_MS = 250;
+const DOM_QUIET_MS = 150;
+const REQUEST_QUIET_MS = 100;
+const REQUEST_BUSY_MS = 800;
+const REQUEST_POLL_MS = 25;
 
 type ActionDispatch = () => void;
 
@@ -272,7 +276,11 @@ export class BrowserCdpEngine {
   /** The page sizes of the open views that asked for one. The newest one applies. */
   readonly #viewViewports: Array<{ width: number; height: number }> = [];
   #navigationGeneration = 0;
+  #documentGeneration = 0;
+  #readyDocument = -1;
+  #committedDocument = 0;
   readonly #cardScrub = new CardValueScrub();
+  readonly #pageRequests: BrowserPageRequests;
 
   readonly prepareSecret = Effect.fn("BrowserCdp.prepareSecret")(function* (
     this: BrowserCdpEngine,
@@ -660,8 +668,11 @@ export class BrowserCdpEngine {
     return this.#lastSnapshot;
   }
 
-  constructor(contents: WebContents) {
+  constructor(contents: WebContents, pageRequests = new BrowserPageRequests()) {
     this.#contents = contents;
+    this.#pageRequests = pageRequests;
+    const contentsId = contents.id;
+    contents.once("destroyed", () => pageRequests.forget(contentsId));
     contents.once("close", () => {
       // Native teardown can start before isDestroyed() becomes true. Detaching a debugger
       // during that interval can crash Electron; Chromium will dispose it with the page.
@@ -669,11 +680,18 @@ export class BrowserCdpEngine {
     });
     contents.on("did-start-navigation", (details) => {
       if (details.isMainFrame) this.#navigationGeneration += 1;
+      if (details.isMainFrame && !details.isSameDocument) this.#documentGeneration += 1;
       this.#targets.clear();
       this.#lastSnapshot = null;
     });
     // Main frame only. The payment frames of the old document go with it.
-    contents.on("did-navigate", () => this.#cardScrub.endDocument());
+    contents.on("did-navigate", () => {
+      this.#committedDocument = this.#documentGeneration;
+      this.#cardScrub.endDocument();
+    });
+    contents.on("dom-ready", () => {
+      if (this.#committedDocument === this.#documentGeneration) this.#readyDocument = this.#documentGeneration;
+    });
     contents.debugger.on("message", (_event, method, params, sessionId) => {
       if (method === "Target.attachedToTarget" && isRecord(params)) {
         const attachedSessionId = stringValue(params.sessionId) || sessionId || "";
@@ -2226,6 +2244,7 @@ export class BrowserCdpEngine {
   readonly settle = Effect.fn("BrowserCdp.settle")(function* (
     this: BrowserCdpEngine,
     timeoutMs = ACTION_TIMEOUT_MS,
+    since = Date.now(),
   ): Effect.fn.Return<void, BrowserOperationError> {
     const deadline = Date.now() + timeoutMs;
     yield* this.#leaseEffect((send) =>
@@ -2240,30 +2259,76 @@ export class BrowserCdpEngine {
         // quiet limit.
         while (true) {
           const navigationGeneration = this.#navigationGeneration;
-          if (this.#contents.isLoading()) yield* waitForLoading(this.#contents, Math.max(1, deadline - Date.now()));
+          if (this.#contents.isLoading()) yield* this.#waitForDocumentReady(deadline);
+          const [contexts] = yield* Effect.all(
+            [
+              watchDomAcrossTargets(send, this.#snapshotTargets(), Math.min(deadline - Date.now(), 1_500)),
+              this.#waitForQuietRequests(since, deadline),
+            ],
+            { concurrency: "unbounded" },
+          );
           const quiet = yield* waitForDomQuietAcrossTargets(
             send,
             this.#snapshotTargets(),
             Math.min(deadline - Date.now(), 1_500),
+            {
+              contexts,
+              floorMs: this.#requestQuietFloorMs(since),
+              replaced: () => navigationGeneration !== this.#navigationGeneration || !this.#documentReady(),
+            },
           ).pipe(
             Effect.as(true),
             Effect.catch((failure) =>
               browserSync(() => {
                 const error = failure.cause;
                 if (error instanceof Error && error.message === "DOM did not become quiet.") return true;
-                if (navigationGeneration !== this.#navigationGeneration || this.#contents.isLoading()) return false;
+                if (navigationGeneration !== this.#navigationGeneration || !this.#documentReady()) return false;
                 throw error;
               }),
             ),
           );
           const navigating = yield* browserSync(
-            () => navigationGeneration !== this.#navigationGeneration && this.#contents.isLoading(),
+            () => navigationGeneration !== this.#navigationGeneration && !this.#documentReady(),
           );
           if (Date.now() >= deadline || (quiet && !navigating)) return;
         }
       }),
     );
   });
+
+  #documentReady(): boolean {
+    return this.#readyDocument === this.#documentGeneration || !this.#contents.isLoading();
+  }
+
+  #waitForDocumentReady(deadline: number): Effect.Effect<void, BrowserOperationError> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.#documentReady()) return;
+      const ready = yield* waitForDocumentSignal(this.#contents, Math.max(1, deadline - Date.now()), () =>
+        this.#documentReady(),
+      );
+      if (!ready) yield* waitForLoading(this.#contents, 1);
+    });
+  }
+
+  #waitForQuietRequests(since: number, deadline: number): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const busyUntil = Math.min(deadline, Date.now() + REQUEST_BUSY_MS);
+      while (!this.#requestsQuiet(since, busyUntil)) yield* Effect.sleep(REQUEST_POLL_MS);
+    });
+  }
+
+  #requestQuietFloorMs(since: number): number {
+    if (this.#contents.isDestroyed()) return 0;
+    const { changedAt } = this.#pageRequests.state(this.#contents.id, since);
+    return DOM_QUIET_MS - (Date.now() - changedAt);
+  }
+
+  #requestsQuiet(since: number, busyUntil: number): boolean {
+    const now = Date.now();
+    if (now >= busyUntil || this.#contents.isDestroyed()) return true;
+    const state = this.#pageRequests.state(this.#contents.id, since);
+    return state.pending === 0 && now - state.changedAt >= REQUEST_QUIET_MS;
+  }
 
   readonly stopLoading = Effect.fn("BrowserCdp.stopLoading")(function* (
     this: BrowserCdpEngine,
@@ -2976,78 +3041,150 @@ const hitActivatesTarget = Effect.fn("Browser.hitActivatesTarget")(function* (
   );
 });
 
-const waitForDomQuietAcrossTargets = Effect.fn("Browser.waitForDomQuietAcrossTargets")(function* (
+type DomQuietMode = "watch" | "wait" | "fresh";
+
+interface DomWatch {
+  readonly contexts: ReadonlyMap<string | undefined, number>;
+  readonly floorMs: number;
+  readonly replaced: () => boolean;
+}
+
+const DOM_WATCH_KEY = "openbot.domQuietWatch";
+const DOM_WATCH_LIFETIME_MS = 30_000;
+
+function domQuietScript(mode: DomQuietMode, deadlineMs: number, floorMs: number): string {
+  return `(() => {
+  const key = Symbol.for(${JSON.stringify(DOM_WATCH_KEY)});
+  let watch = globalThis[key];
+  if (!watch) {
+    const created = { last: performance.now(), observers: [], roots: new Set(), expiry: undefined };
+    const discover = () => {
+      const pending = [document];
+      let scanned = 0;
+      while (pending.length && scanned < ${MAX_SNAPSHOT_SCANNED_NODES}) {
+        const root = pending.shift();
+        if (!root) continue;
+        if (!created.roots.has(root)) {
+          const observer = new MutationObserver(changed);
+          observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+          created.roots.add(root);
+          created.observers.push(observer);
+          created.last = performance.now();
+        }
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        let node;
+        while ((node = walker.nextNode()) && scanned < ${MAX_SNAPSHOT_SCANNED_NODES}) {
+          scanned++;
+          if (node.shadowRoot) pending.push(node.shadowRoot);
+          if (node.localName === 'iframe' || node.localName === 'frame') {
+            try { if (node.contentDocument) pending.push(node.contentDocument); } catch {}
+          }
+        }
+      }
+    };
+    const changed = () => {
+      created.last = performance.now();
+      discover();
+    };
+    created.stop = () => {
+      clearTimeout(created.expiry);
+      for (const observer of created.observers) observer.disconnect();
+      if (globalThis[key] === created) delete globalThis[key];
+    };
+    discover();
+    globalThis[key] = created;
+    watch = created;
+  }
+  clearTimeout(watch.expiry);
+  watch.expiry = setTimeout(watch.stop, ${DOM_WATCH_LIFETIME_MS});
+  if (${JSON.stringify(mode)} === 'watch') return true;
+  if (${JSON.stringify(mode)} === 'fresh') watch.last = performance.now();
+  const started = performance.now();
+  return new Promise(resolve => {
+    let quietTimer;
+    let deadlineTimer;
+    const done = value => {
+      clearTimeout(quietTimer);
+      clearTimeout(deadlineTimer);
+      watch.stop();
+      resolve(value);
+    };
+    const check = () => {
+      const now = performance.now();
+      const left = Math.max(${DOM_QUIET_MS} - (now - watch.last), ${floorMs} - (now - started));
+      if (left <= 0) done(true);
+      else quietTimer = setTimeout(check, Math.ceil(left));
+    };
+    deadlineTimer = setTimeout(() => done(false), ${deadlineMs});
+    check();
+  });
+})()`;
+}
+
+const evaluateDomQuiet = (
+  send: SendCommand,
+  sessionId: string | undefined,
+  contextId: number,
+  mode: DomQuietMode,
+  deadlineMs: number,
+  floorMs = 0,
+) =>
+  send(
+    "Runtime.evaluate",
+    {
+      expression: domQuietScript(mode, deadlineMs, Math.max(0, Math.round(floorMs))),
+      contextId,
+      awaitPromise: mode !== "watch",
+      returnByValue: true,
+    },
+    sessionId,
+  );
+
+const watchDomAcrossTargets = Effect.fn("Browser.watchDomAcrossTargets")(function* (
   send: SendCommand,
   captures: SnapshotTarget[],
   timeoutMs: number,
 ) {
-  if (timeoutMs <= 0) return yield* browserFailure(new Error("DOM did not become quiet."));
-  const deadlineMs = Math.max(1, Math.floor(timeoutMs));
-  const results = yield* Effect.all(
+  if (timeoutMs <= 0) return new Map<string | undefined, number>();
+  const started = yield* Effect.all(
     captures.map((capture) =>
       Effect.gen(function* () {
         const contextId = yield* automationContextId(send, capture.sessionId);
-        return yield* send(
-          "Runtime.evaluate",
-          {
-            expression: `new Promise(resolve => {
-      let quietTimer;
-      let deadlineTimer;
-      let completed = false;
-      const observers = [];
-      const observedRoots = new Set();
-      const done = value => {
-        if (completed) return;
-        completed = true;
-        clearTimeout(quietTimer);
-        clearTimeout(deadlineTimer);
-        for (const observer of observers) observer.disconnect();
-        resolve(value);
-      };
-      const changed = () => {
-        discoverRoots();
-        clearTimeout(quietTimer);
-        quietTimer = setTimeout(() => done(true), ${DOM_QUIET_MS});
-      };
-      const discoverRoots = () => {
-        const pending = [document];
-        let discovered = false;
-        let scanned = 0;
-        while (pending.length && scanned < ${MAX_SNAPSHOT_SCANNED_NODES}) {
-          const root = pending.shift();
-          if (!root) continue;
-          if (!observedRoots.has(root)) {
-            const observer = new MutationObserver(changed);
-            observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-            observedRoots.add(root);
-            observers.push(observer);
-            discovered = true;
-          }
-          const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-          let node;
-          while ((node = walker.nextNode()) && scanned < ${MAX_SNAPSHOT_SCANNED_NODES}) {
-            scanned++;
-            if (node.shadowRoot) pending.push(node.shadowRoot);
-            if (node.localName === 'iframe' || node.localName === 'frame') {
-              try { if (node.contentDocument) pending.push(node.contentDocument); } catch {}
-            }
-          }
-        }
-        if (discovered) {
-          clearTimeout(quietTimer);
-          quietTimer = setTimeout(() => done(true), ${DOM_QUIET_MS});
-        }
-      };
-      discoverRoots();
-      deadlineTimer = setTimeout(() => done(false), ${deadlineMs});
-    })`,
-            contextId,
-            awaitPromise: true,
-            returnByValue: true,
-          },
-          capture.sessionId,
-        );
+        yield* evaluateDomQuiet(send, capture.sessionId, contextId, "watch", timeoutMs);
+        const entry: [string | undefined, number] = [capture.sessionId, contextId];
+        return [entry];
       }).pipe(
+        Effect.timeoutOrElse({ duration: Math.floor(timeoutMs), orElse: () => Effect.succeed([]) }),
+        Effect.catch(() => Effect.succeed([])),
+      ),
+    ),
+    { concurrency: "unbounded" },
+  );
+  return new Map(started.flat());
+});
+
+const waitForDomQuietAcrossTargets = Effect.fn("Browser.waitForDomQuietAcrossTargets")(function* (
+  send: SendCommand,
+  captures: SnapshotTarget[],
+  timeoutMs: number,
+  watch?: DomWatch,
+) {
+  if (timeoutMs <= 0) return yield* browserFailure(new Error("DOM did not become quiet."));
+  const deadlineMs = Math.max(1, Math.floor(timeoutMs));
+  const results = yield* Effect.all(
+    captures.map((capture) => {
+      const fresh = Effect.gen(function* () {
+        const contextId = yield* automationContextId(send, capture.sessionId);
+        return yield* evaluateDomQuiet(send, capture.sessionId, contextId, "fresh", deadlineMs);
+      });
+      const watchedContext = watch?.contexts.get(capture.sessionId);
+      const read =
+        watch === undefined || watchedContext === undefined
+          ? fresh
+          : evaluateDomQuiet(send, capture.sessionId, watchedContext, "wait", deadlineMs, watch.floorMs).pipe(
+              Effect.catch((failure) => (watch.replaced() ? Effect.fail(failure) : fresh)),
+            );
+      return read.pipe(
         // A frame that went away has no more changes.
         skipGoneFrame(capture.sessionId, { result: { type: "boolean", value: true } }),
         // A frame whose timers do not run, such as a 1x1 cross-origin ad frame, never reaches the
@@ -3057,8 +3194,8 @@ const waitForDomQuietAcrossTargets = Effect.fn("Browser.waitForDomQuietAcrossTar
           duration: deadlineMs,
           orElse: () => Effect.succeed({ result: { type: "boolean", value: false } }),
         }),
-      ),
-    ),
+      );
+    }),
     { concurrency: "unbounded" },
   );
   if (results.some((result) => recordValue(result.result)?.value !== true)) {
@@ -3137,6 +3274,33 @@ function documentIdsExpression(documentIds: string[]): string {
     return { ids, complete: wanted.size === 0 || scanned < ${MAX_SNAPSHOT_SCANNED_NODES} };
   })()`;
 }
+const waitForDocumentSignal = Effect.fn("Browser.waitForDocumentSignal")(
+  (contents: WebContents, timeoutMs: number, ready: () => boolean) =>
+    Effect.callback<boolean>((resume) => {
+      let timer: NodeJS.Timeout | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        contents.off("dom-ready", check);
+        contents.off("did-stop-loading", check);
+        contents.off("destroyed", closed);
+      };
+      const finish = (value: boolean) => {
+        cleanup();
+        resume(Effect.succeed(value));
+      };
+      const closed = () => finish(true);
+      const check = () => {
+        if (contents.isDestroyed() || ready()) finish(true);
+      };
+      timer = setTimeout(() => finish(false), timeoutMs);
+      contents.on("dom-ready", check);
+      contents.on("did-stop-loading", check);
+      contents.once("destroyed", closed);
+      check();
+      return Effect.sync(cleanup);
+    }),
+);
+
 const waitForPageSignal = Effect.fn("Browser.waitForPageSignal")((contents: WebContents, timeoutMs: number) =>
   Effect.callback<void>((resume) => {
     let timer: NodeJS.Timeout;

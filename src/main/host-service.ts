@@ -1260,6 +1260,10 @@ export class HostService extends EventEmitter<HostEvents> {
     return this.#api.connectedClientCount();
   }
 
+  providerAccountsListening(): boolean {
+    return this.#api.providerAccountsListening();
+  }
+
   /** The last request that changed data, typing, or input in a browser view. */
   lastClientUseAt(): number | null {
     const request = this.#api.lastClientUseAt();

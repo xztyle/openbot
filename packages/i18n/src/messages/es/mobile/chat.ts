@@ -449,4 +449,6 @@ export const messages = {
     "{host} bloqueó el inicio de sesión desde {server}. Abre Atelier en tu computadora para iniciar sesión de forma local, o inténtalo aquí en el navegador. Luego elige Ya terminé para que {name} continúe.",
   "mobile.chat.browserSecret.hostFallback": "Este sitio",
   "mobile.chat.browserSecret.serverFallback": "el servidor",
+  "mobile.chat.keepWorking": "Seguir trabajando",
+  "mobile.chat.keepWorkingMessage": "Sigue trabajando en mi solicitud desde donde te detuviste.",
 } as const satisfies PartialTranslation<typeof source>;

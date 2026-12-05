@@ -95,12 +95,16 @@ const USAGE_CHANGE_DELAY_MS = 250;
 export const IDLE_HANDOFF_AFTER_MS = 60 * 60_000;
 export const IDLE_HANDOFF_MIN_TOKENS = 120_000;
 /**
- * A Claude session that stays idle this long after its turn compacts once, still inside the prompt
- * cache, so its wake reads a small context instead of writing the whole session to the cache again.
+ * A long-lived prompt cache (1 hour or more, Claude or Pi) that stays idle compacts once still
+ * inside the cache, so its wake reads a small context instead of writing the whole session to the
+ * cache again.
  */
 export const IDLE_PRECOMPACT_AFTER_MS = 55 * 60_000;
 export const IDLE_PRECOMPACT_MIN_TOKENS = 100_000;
 export const IDLE_PRECOMPACT_STATE_FILE = "idle-precompact.json";
+const IDLE_PRECOMPACT_TTL_SHARE = 0.9;
+const IDLE_PRECOMPACT_MIN_TTL_MS = 60 * 60_000;
+const LATE_LIMIT_MS = 60_000;
 /** Keeps the latest exchanges word for word; only the older part of the chat is summarised. */
 export const IDLE_PRECOMPACT_INSTRUCTIONS =
   "Keep the most recent exchanges verbatim: the last few user and assistant turns, the current task, " +
@@ -144,6 +148,20 @@ export interface ContextCompactionOptions {
 /** Whether OpenBot can ask for a compaction of this client, automatically or for the user. */
 export function compactsOnRequest(mode: AgentClient["contextCompaction"]): boolean {
   return mode === "events" || mode === "request" || mode === "handoff";
+}
+
+function canPrecompactClient(client: AgentClient): boolean {
+  return client.contextCompaction === "native" || client.contextCompaction === "request";
+}
+
+function precompactDelayMs(client: AgentClient, threadId: string): number | null {
+  if (!canPrecompactClient(client)) return null;
+  if (client.promptCacheTtlMs) {
+    const ttlMs = client.promptCacheTtlMs(threadId);
+    if (ttlMs === null || ttlMs < IDLE_PRECOMPACT_MIN_TTL_MS) return null;
+    return Math.round(ttlMs * IDLE_PRECOMPACT_TTL_SHARE);
+  }
+  return client.contextCompaction === "native" ? IDLE_PRECOMPACT_AFTER_MS : null;
 }
 
 /** A queue that Codex refused because a compaction turn runs on `threadId`. */
@@ -258,9 +276,10 @@ export class ContextCompaction {
 
   #armPrecompact(threadId: string, ms: number): void {
     this.#clearPrecompactTimer(threadId);
+    const dueAt = Date.now() + ms;
     const timer = setTimeout(() => {
       this.#precompactTimers.delete(threadId);
-      this.#precompactIfIdle(threadId);
+      this.#precompactIfIdle(threadId, dueAt);
     }, ms);
     timer.unref?.();
     this.#precompactTimers.set(threadId, timer);
@@ -273,13 +292,18 @@ export class ContextCompaction {
   }
 
   /**
-   * A turn of an agent on this thread ended. A Claude session checks again at
-   * `IDLE_PRECOMPACT_AFTER_MS` whether it is still idle and large enough to compact once.
+   * A turn of an agent on this thread ended. A session with an hour-long prompt cache checks again
+   * before cache expiry whether it is still idle and large enough to compact once.
    */
   agentTurnEnded(agentId: string, threadId: string, now = Date.now()): void {
     if (!this.#idlePrecompact) return;
     const agent = this.#store.list().find((candidate) => candidate.id === agentId);
-    if (!agent || this.#providers.clientForAgent(agent)?.contextCompaction !== "native") return;
+    const client = agent ? this.#providers.clientForAgent(agent) : null;
+    const delayMs = client ? precompactDelayMs(client, threadId) : null;
+    if (delayMs === null) {
+      this.#clearPrecompactTimer(threadId);
+      return;
+    }
     this.#precompactEntries.set(threadId, {
       agentId,
       lastTurnEndAt: now,
@@ -287,7 +311,7 @@ export class ContextCompaction {
       precompacted: false,
     });
     this.#precompactState.save(this.#precompactEntries);
-    this.#armPrecompact(threadId, IDLE_PRECOMPACT_AFTER_MS);
+    this.#armPrecompact(threadId, delayMs);
   }
 
   /** A failed idle compaction leaves the thread to the wake handoff, and its timer is not armed again. */
@@ -304,13 +328,16 @@ export class ContextCompaction {
     return this.#precompactEntries.get(threadId)?.precompacted === true;
   }
 
-  #precompactIfIdle(threadId: string): void {
+  #precompactIfIdle(threadId: string, dueAt: number): void {
+    if (Date.now() - dueAt > LATE_LIMIT_MS) return;
     const entry = this.#precompactEntries.get(threadId);
     if (!entry || entry.precompacted || !this.#idlePrecompact) return;
     const { agentId } = entry;
     const agent = this.#store.list().find((candidate) => candidate.id === agentId);
     const client = agent ? this.#providers.clientForAgent(agent) : null;
-    if (!client || client.contextCompaction !== "native" || !this.#providers.isReady()) return;
+    if (!client || !canPrecompactClient(client) || !this.#providers.isReady()) return;
+    const ttlMs = client.promptCacheTtlMs?.(threadId);
+    if (ttlMs !== undefined && ttlMs !== null && ttlMs < IDLE_PRECOMPACT_MIN_TTL_MS) return;
     const usedTokens = this.#display.get(threadId)?.usage?.usedTokens ?? entry.usedTokens;
     if (usedTokens < IDLE_PRECOMPACT_MIN_TOKENS) return;
     if (this.#agentBusy(agentId) || this.#compactingAgents.has(agentId) || this.#refusals.has(agentId)) return;

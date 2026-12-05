@@ -442,4 +442,6 @@ export const messages = {
     "{host}, {server} üzerinden oturum açmayı engelledi. Yerel olarak oturum açmak için bilgisayarınızda Atelier’i açın veya buradaki tarayıcıda deneyin. Ardından {name} devam edebilsin diye Tamamlandı’yı seçin.",
   "mobile.chat.browserSecret.hostFallback": "Bu site",
   "mobile.chat.browserSecret.serverFallback": "sunucu",
+  "mobile.chat.keepWorking": "Çalışmaya devam et",
+  "mobile.chat.keepWorkingMessage": "Talebim üzerinde kaldığın yerden çalışmaya devam et.",
 } as const satisfies PartialTranslation<typeof source>;

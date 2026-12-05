@@ -353,6 +353,8 @@ export interface OpenBotToolRouterHooks {
   agentCreationLimit(): number | null;
   /** Records a no-update tool call for the turn; null when no routine run started the turn. */
   requestNoUpdate(agentId: string, threadId: string, turnId: string): "quiet" | "shown" | null;
+  /** Marks that this turn started a sub-task so automatic continuation lets the task run instead of continuing the parent chat. */
+  startedTask?(turnId: string): void;
   /** Records the reason a routine run failed for the turn; false when no routine run started the turn. */
   reportRoutineFailure(agentId: string, turnId: string, reason: string): boolean;
   /** Starts a new chat with the agent when its turn ends and its queue is empty. */
@@ -2322,6 +2324,7 @@ export class OpenBotToolRouter {
     if (waitResult) return waitResult;
 
     const taskResult = yield* this.#tasks.handleTool(params, caller);
+    if (taskResult?.success) this.#hooks.startedTask?.(params.turnId);
     if (taskResult) return taskResult;
 
     const tableResult = yield* handleDataTool(
@@ -3398,11 +3401,20 @@ export class OpenBotToolRouter {
         }
       }
 
-      // A request from a Slack turn: the teammate's answer goes back to that Slack thread.
-      const messagingReturn = this.#mailbox
-        .findDeliveriesByTurn(senderAgentId, params.turnId)
+      // A request from a Slack turn or a sub-task: the teammate's answer goes back there.
+      const turnDeliveries = this.#mailbox.findDeliveriesByTurn(senderAgentId, params.turnId);
+      const messagingReturn = turnDeliveries
         .map(({ delivery }) => this.#mailbox.messagingOrigin(delivery.id))
         .find((origin) => origin !== null);
+      const senderTaskId =
+        turnDeliveries
+          .map(({ delivery }) => this.#mailbox.taskIdForDelivery(delivery.id))
+          .find((taskId) => taskId !== null) ??
+        this.#tasks.taskForThread(this.#conversation.publicThreadId(senderAgentId, params.threadId));
+      const replyTo = replyToMessageId?.trim() || null;
+      const answerTaskId =
+        replyTo && expectsReply !== true ? this.#mailbox.answerTaskId(senderAgentId, replyTo, recipientValues) : null;
+      const taskId = answerTaskId && this.#tasks.threadId(answerTaskId) !== null ? answerTaskId : undefined;
       const summary = isString(args.summary) ? args.summary.slice(0, 240) : undefined;
       // An order with `card`: its Motion card first, so the message names it. A retry finds its message.
       const order =
@@ -3419,10 +3431,12 @@ export class OpenBotToolRouter {
           ...(summary ? { summary } : {}),
           sourcePaths: paths,
           // An agent can send "" for no reply. Every reader rejects an empty id.
-          replyToMessageId: replyToMessageId?.trim() || null,
+          replyToMessageId: replyTo,
           ...(expectsReply === undefined ? {} : { expectsReply }),
           ...(fyi ? { fyi } : {}),
           ...(messagingReturn ? { messagingReturn } : {}),
+          ...(senderTaskId ? { senderTaskId } : {}),
+          ...(taskId ? { taskId } : {}),
           idempotencyKey,
         })
         .pipe(toToolOperationFailed);

@@ -39,6 +39,10 @@ import {
   PROVIDER_ACCOUNT_RELAY_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
 import {
+  isProviderAccountsReload,
+  type ProviderAccountsReload,
+} from "@openbot/contracts/team-protocol/provider-accounts-events-v1";
+import {
   PROVIDER_ACCOUNTS_CAPABILITY,
   PROVIDER_ACCOUNTS_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-accounts-v1";
@@ -67,6 +71,12 @@ import {
   SIGN_IN_RELAY_ROUTES,
 } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { sourceText } from "@openbot/i18n/source";
+import {
+  loadProviderAccountParts,
+  type ProviderAccountPartLoaders,
+  type ProviderAccountPartsEntry,
+  type ProviderAccountPartsStore,
+} from "@openbot/team-client/team-admin-requests";
 import { normalizePastedCode } from "../../backend/agent/cli-code-login";
 import { AgentLifecycleFailed, type AgentService } from "../../backend/agent-service";
 import { runCauseEffect } from "../../backend/effect-boundary";
@@ -96,6 +106,11 @@ import {
 } from "./provider-handlers";
 import { scopedHandler, scopedQueryHandler } from "./scoped-handler";
 import { isObject, requireString } from "./validation";
+
+function parseProviderAccountsReload(input: unknown): ProviderAccountsReload {
+  if (!isProviderAccountsReload(input)) throw new Error("Provider account parts are not valid.");
+  return input;
+}
 
 interface ProviderAdminRemoteServers {
   supportsCapability(serverId: string, capability: TeamCurrentCapability): boolean;
@@ -141,6 +156,24 @@ export function providerAdminIpcHandlers({
   remoteServers,
   relay,
 }: ProviderAdminIpcDependencies): Pick<IpcGroupHandlers, "providerAdmin"> {
+  const accountParts = new Map<string, ProviderAccountPartsEntry>();
+  function remoteAccountPartLoaders(serverId: string): ProviderAccountPartLoaders<RemoteWorkflowError> {
+    const optional = <T>(capabilities: readonly TeamCurrentCapability[], path: string, decoder: ResponseDecoder<T>) =>
+      capabilities.every((capability) => remoteServers.supportsCapability(serverId, capability))
+        ? remoteServers.request(serverId, path, decoder, { method: "POST", body: {} })
+        : Effect.succeed(null);
+    return {
+      accounts: remoteServers.request(serverId, PROVIDER_ACCOUNTS_ROUTES.list, decodeHostProviderAccountsFromHost, {
+        method: "POST",
+        body: {},
+      }),
+      pools: optional(
+        [PROVIDER_ACCOUNT_POOL_CAPABILITY],
+        PROVIDER_ACCOUNT_POOL_ROUTES.list,
+        decodeHostProviderAccountPools,
+      ),
+    };
+  }
   function remote<T>(serverId: string, path: string, body: unknown, decoder: ResponseDecoder<T>): Promise<T> {
     if (!remoteServers.supportsCapability(serverId, PROVIDERS_ADMIN_CAPABILITY))
       throw new Error(sourceText("error.provider.localOnly"));
@@ -331,32 +364,15 @@ export function providerAdminIpcHandlers({
       ),
       // A host with `provider-account-pool-v1` also gives its pools. When that read fails, the
       // accounts come without them, as from an older host.
-      accounts: scopedQueryHandler({
+      accounts: scopedHandler(parseProviderAccountsReload, {
         local: () => Promise.reject(new Error(sourceText("error.team.providersUnsupported"))),
-        remote: (serverId) => {
+        remote: (reload, serverId) => {
           requireAccounts(serverId);
-          const list = remoteServers.request(
-            serverId,
-            PROVIDER_ACCOUNTS_ROUTES.list,
-            decodeHostProviderAccountsFromHost,
-            {
-              method: "POST",
-              body: {},
-            },
-          );
-          const pools = remoteServers.supportsCapability(serverId, PROVIDER_ACCOUNT_POOL_CAPABILITY)
-            ? remoteServers
-                .request(serverId, PROVIDER_ACCOUNT_POOL_ROUTES.list, decodeHostProviderAccountPools, {
-                  method: "POST",
-                  body: {},
-                })
-                .pipe(Effect.orElseSucceed(() => null))
-            : Effect.succeed(null);
-          return runCauseEffect(
-            Effect.all([list, pools], { concurrency: "unbounded" }).pipe(
-              Effect.map(([accounts, pooled]) => (pooled ? { ...accounts, pools: pooled } : accounts)),
-            ),
-          );
+          const store: ProviderAccountPartsStore = {
+            current: () => accountParts.get(serverId) ?? null,
+            save: (entry) => accountParts.set(serverId, entry),
+          };
+          return runCauseEffect(loadProviderAccountParts(remoteAccountPartLoaders(serverId), reload, store));
         },
       }),
       accountUsage: accountsQuery(PROVIDER_ACCOUNTS_ROUTES.usage, decodeHostProviderAccountUsage),

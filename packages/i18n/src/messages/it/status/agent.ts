@@ -44,4 +44,13 @@ export const messages = {
     "Prima email a {address}. Approvala per inviarla; le successive a questa persona non richiedono il tuo OK.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} vuole inviare questa email a {address}. Ogni email da questo indirizzo attende il tuo OK: non parte nulla senza la tua approvazione.",
+  "status.agent.nextStepContinues":
+    "L'agente si è fermato prima del passaggio successivo. Continua ({current} di {limit}).",
+  "status.agent.planContinues": "Il piano ha passaggi aperti. L'agente continua ({current} di {limit}).",
+  "status.agent.planStopped": "L'agente si è fermato con passaggi aperti nel piano. Invia un messaggio per continuare.",
+  "status.agent.continuationLimitReached":
+    "L'agente si è fermato prima di finire la richiesta. Non può più continuare da solo. Invia un messaggio per continuare.",
+  "status.agent.compactionContinues":
+    "La connessione si è interrotta mentre l'agente compattava il contesto. L'agente continua.",
+  "status.agent.providerExitContinues": "L'agente si è fermato prima di finire la risposta. L'agente continua.",
 } as const satisfies PartialTranslation<typeof source>;

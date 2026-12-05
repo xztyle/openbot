@@ -195,6 +195,7 @@ export type ChatActionMarkerModel =
   /** A member agent changed the channel at a person's request. `text` is the host's note. */
   | { kind: "channel-change"; text: string; timestamp: string }
   | { kind: "vault-change"; text: string; timestamp: string }
+  | { kind: "plan-continuation"; text: string; stopped: boolean; timestamp: string }
   | {
       kind: "unavailable";
       label: string;

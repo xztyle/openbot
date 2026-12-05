@@ -84,6 +84,7 @@ import {
   PROMPT_CACHE_TTL_CAPABILITY,
   PROVIDER_ACCOUNT_RELAY_CAPABILITY,
   PROVIDER_ACCOUNTS_CAPABILITY,
+  PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
   PROVIDER_HOST_SIGN_IN_CAPABILITY,
   PROVIDER_USAGE_RESET_CAPABILITY,
   PROVIDERS_ADMIN_CAPABILITY,
@@ -410,6 +411,7 @@ export class TeamApiServer {
   readonly #reportedUnrepresentableAgents = new Set<string>();
   /** Per protocol view, whether the codec can describe an agent, by the agent's exact content. */
   readonly #agentRepresentability = new Map<string, Map<string, boolean>>();
+  #hiddenAgentIdsMemo: Map<string, ReadonlySet<string>> | null = null;
   #nextRateLimitSweepAt = 0;
 
   constructor(options: TeamApiOptions) {
@@ -586,6 +588,16 @@ export class TeamApiServer {
   /** Remote clients with an open event stream. Each WebRTC client opens one after it signs in. */
   connectedClientCount(): number {
     return this.#eventClients.size;
+  }
+
+  providerAccountsListening(): boolean {
+    for (const connection of this.#eventClients.values())
+      if (
+        connection.capabilities.has(PROVIDER_ACCOUNTS_EVENTS_CAPABILITY) &&
+        canAdministerServer(this.#connectionMember(connection).role)
+      )
+        return true;
+    return false;
   }
 
   /**
@@ -1398,6 +1410,7 @@ export class TeamApiServer {
   }
 
   #broadcastAgentEventToClients(broadcast: AgentEvent, audience: ConversationEventAudience = "all"): void {
+    this.#hiddenAgentIdsMemo = null;
     const filteredConversationPayloads = new Map<string, string>();
     // The snapshot a finished turn sends to a client that takes no conversation events. It is read
     // once for the whole broadcast, and its encoding is shared by the clients that decode it alike.
@@ -1453,6 +1466,7 @@ export class TeamApiServer {
         continue;
       }
       const { member, blocked, key: blockedKey } = accessFor(connection);
+      if (event.type === "provider-accounts-changed" && !canAdministerServer(member.role)) continue;
       // A message reaches only a member who can see its channel: a private channel, a DM or a group
       // stays with its people.
       if (
@@ -2236,7 +2250,36 @@ export class TeamApiServer {
    * With a member, also the agents that the roles close to that member.
    */
   hiddenAgentIds(protocol: number, capabilities: ReadonlySet<string>, member?: AccessMember | string): Set<string> {
-    const agents = this.#options.agents.listAgents();
+    const resolved = member === undefined ? undefined : this.#accessMember(member);
+    const key = [
+      resolved ? `${resolved.id}\n${resolved.role}` : "",
+      String(protocol),
+      [...capabilities].sort().join(","),
+    ].join("\n");
+    const memo = this.#dispatchHiddenAgentIdsMemo();
+    const known = memo.get(key);
+    if (known) return new Set(known);
+    const hidden = this.#hiddenAgentIdsOf(this.#options.agents.listAgents(), protocol, capabilities, resolved);
+    memo.set(key, new Set(hidden));
+    return hidden;
+  }
+
+  #dispatchHiddenAgentIdsMemo(): Map<string, ReadonlySet<string>> {
+    if (this.#hiddenAgentIdsMemo) return this.#hiddenAgentIdsMemo;
+    const memo = new Map<string, ReadonlySet<string>>();
+    this.#hiddenAgentIdsMemo = memo;
+    queueMicrotask(() => {
+      if (this.#hiddenAgentIdsMemo === memo) this.#hiddenAgentIdsMemo = null;
+    });
+    return memo;
+  }
+
+  #hiddenAgentIdsOf(
+    agents: readonly AgentSummary[],
+    protocol: number,
+    capabilities: ReadonlySet<string>,
+    member?: AccessMember,
+  ): Set<string> {
     const hidden = hiddenProviderAgentIds(agents, protocol);
     for (const id of this.#unrepresentableAgentIds(
       agents.filter((agent) => !hidden.has(agent.id)),
@@ -2387,7 +2430,8 @@ export class TeamApiServer {
         if (capability === BITWARDEN_CONNECTOR_CAPABILITY) return this.#options.bitwardenConnector !== undefined;
         if (capability === GOOGLE_FLOW_CONNECTOR_CAPABILITY) return this.#options.googleFlowConnector !== undefined;
         if (capability === PROVIDER_HOST_SIGN_IN_CAPABILITY) return this.#options.providerHostSignIns !== undefined;
-        if (capability === PROVIDER_ACCOUNTS_CAPABILITY) return this.#options.providerAccounts !== undefined;
+        if (capability === PROVIDER_ACCOUNTS_CAPABILITY || capability === PROVIDER_ACCOUNTS_EVENTS_CAPABILITY)
+          return this.#options.providerAccounts !== undefined;
         if (capability === PROVIDER_ACCOUNT_POOL_CAPABILITY) return this.#options.providerAccounts !== undefined;
         if (capability === PROVIDER_ENVIRONMENT_CAPABILITY)
           return this.#options.admin?.providerEnvironment !== undefined;
@@ -2619,6 +2663,7 @@ function eventCapability(event: AgentEvent): TeamCurrentCapability | null {
   )
     return AGENT_TASKS_CAPABILITY;
   if (event.type === "skills-changed") return SKILLS_EVENTS_CAPABILITY;
+  if (event.type === "provider-accounts-changed") return PROVIDER_ACCOUNTS_EVENTS_CAPABILITY;
   if (event.type === "routine-flows-changed") return ROUTINE_FLOWS_CAPABILITY;
   if (event.type === "workflows-changed") return WORKFLOWS_CAPABILITY;
   if (event.type === "turn-progress") return TEAM_AGENT_ACTIVITY_CAPABILITY;

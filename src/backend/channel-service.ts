@@ -41,6 +41,7 @@ import {
   isChannelTurnAnswer,
   parseChannelRoutingConversationEventItemType,
   type QueueHold,
+  sameAgentModelChoice,
   type UpdateChannelMemoryInput,
   WORKSPACE_PIN_LIMIT,
   type WorkspaceActivity,
@@ -2221,6 +2222,19 @@ export class ChannelService {
           // a human: it stays queued, and the reset wakes the channel again.
           if (lead && this.hooks.usageLimited?.(lead.id)) {
             yield* channelSync(() => this.#heldByLimit(channelId, task, lead.id));
+            continue;
+          }
+          const leadNow = lead && this.hooks.agents().find((agent) => agent.id === lead.id);
+          if (lead && leadNow && !(error instanceof ChannelRoutingError) && !sameAgentModelChoice(lead, leadNow)) {
+            channelLogger.info(
+              "The lead moved to another model during a routing turn, so the request is routed again.",
+              {
+                channelId,
+                provider: leadNow.provider,
+                model: leadNow.model,
+              },
+            );
+            this.#wakeAgain.add(channelId);
             continue;
           }
           channel = yield* channelSync(() => this.store.get(channelId));

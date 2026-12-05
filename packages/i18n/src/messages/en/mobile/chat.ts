@@ -441,4 +441,6 @@ export const messages = defineMessages("mobile.chat", {
     "{host} blocked the sign-in from {server}. Open Atelier on your computer to sign in locally, or try in the browser here. Then choose I'm done so {name} can continue.",
   "mobile.chat.browserSecret.hostFallback": "This site",
   "mobile.chat.browserSecret.serverFallback": "the server",
+  "mobile.chat.keepWorking": "Keep working",
+  "mobile.chat.keepWorkingMessage": "Keep working on my request from where you stopped.",
 });

@@ -153,6 +153,8 @@ export const messages = defineMessages("chat", {
   "chat.marker.openRoutine": "Open routine {name}",
   "chat.marker.unavailable": "Unavailable",
   "chat.marker.contextReset": "New chat started",
+  "chat.marker.keepWorking": "Keep working",
+  "chat.marker.keepWorkingMessage": "Keep working on my request from where you stopped.",
   "chat.marker.notice.restartResume": "Atelier restarted · {agent} resumed its work",
   "chat.marker.notice.restartResumeUnnamed": "Atelier restarted · the agent resumed its work",
   "chat.marker.notice.operatorNote": "Atelier sent {agent} a note",

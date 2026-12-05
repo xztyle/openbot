@@ -19,6 +19,8 @@ export interface AgentClient {
    * handoff.
    */
   readonly contextCompaction?: "events" | "request" | "native" | "handoff" | "unsupported";
+  /** Prompt cache lifetime last seen on this thread, in ms, or null when unknown. */
+  promptCacheTtlMs?(externalThreadId: string): number | null;
   readonly running: boolean;
   readonly readHistory?: ReadProviderHistory;
   /** False when stopping this client would lose a live provider session with no recovery path. */

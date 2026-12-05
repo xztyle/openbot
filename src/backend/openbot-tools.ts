@@ -41,7 +41,14 @@ import { LOCAL_SKILL_TOOL_DEFINITIONS } from "./agent/skill-tools";
 import { CREATE_WEBHOOK_ROUTINE_TOOL, UPDATE_WEBHOOK_ROUTINE_TOOL } from "./agent/webhook-routine-tool";
 import { WIDE_RESEARCH_TOOL_DEFINITION } from "./agent/wide-research";
 import { API_KEY_NAME_PATTERN } from "./agent-api-keys";
-import { START_TASK_TOOL, startTaskToolSchema } from "./agent-tasks/agent-tasks";
+import {
+  CLOSE_TASK_TOOL,
+  closeTaskToolSchema,
+  MESSAGE_TASK_TOOL,
+  messageTaskToolSchema,
+  START_TASK_TOOL,
+  startTaskToolSchema,
+} from "./agent-tasks/agent-tasks";
 import {
   AWAIT_EVENT_TOOL,
   awaitEventToolSchema,
@@ -972,8 +979,20 @@ export const OPENBOT_TOOL_DEFINITIONS: readonly OpenBotToolDefinition[] = [
   {
     name: START_TASK_TOOL,
     description:
-      "Start a task: a separate conversation of yours that runs beside this chat, with its own context, progress and stop. Use it only for long, independent work that the user asked for and that need not block this chat. The brief is the task's first message: write everything the task needs, because it does not see this chat. The task result stays in the task; you do not receive it. Only your own chat can start a task.",
+      "Start a task: a separate conversation of yours that runs beside this chat, with its own context, progress and stop. Use it for independent work that can run in parallel, or for long work that need not block this chat. The brief is the task's first message: write everything the task needs, because it does not see this chat. When the task finishes, fails or stops, Atelier sends its result back to this chat, and holds a teammate request until its tasks report. Only your own chat can start a task.",
     shape: startTaskToolSchema.shape,
+  },
+  {
+    name: MESSAGE_TASK_TOOL,
+    description:
+      "Send a follow-up message to one of your open tasks. Use it to redirect, clarify or give extra context to a running task without starting a new one. Only your own chat can message a task.",
+    shape: messageTaskToolSchema.shape,
+  },
+  {
+    name: CLOSE_TASK_TOOL,
+    description:
+      "Stop and close one of your open tasks when you no longer need its result. Only your own chat can close a task.",
+    shape: closeTaskToolSchema.shape,
   },
   ...MEMORY_RECALL_TOOL_DEFINITIONS,
   {

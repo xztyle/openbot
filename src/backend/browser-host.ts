@@ -81,7 +81,8 @@ import {
   toPublicTab,
 } from "./browser-host-tab";
 import { sessionBrowserUserAgent } from "./browser-identity";
-import { describeBrowserTarget, navigateAndWait } from "./browser-navigation";
+import { describeBrowserTarget, type NavigationEnd, navigateAndWait } from "./browser-navigation";
+import { BrowserPageRequests } from "./browser-page-requests";
 import {
   browserLoadOptions,
   browserRequestHeaders,
@@ -180,6 +181,8 @@ export interface BrowserSiteVisit {
 }
 
 const MAX_ENCODED_CAPTURE_PIXELS = 4_194_304;
+const AGENT_OPEN_LOAD_TIMEOUT_MS = 30_000;
+const AGENT_OPEN_SETTLE_MS = 5_000;
 /**
  * How long enumerating a tab's documents may take before it is unwound. It runs off a navigation
  * rather than a tool call, so no caller is waiting on it and nothing else supplies a deadline -- but
@@ -439,6 +442,7 @@ export class BrowserHost {
   /** Downloads in progress in all sessions, so an agent's own session does not add to the limit. */
   #activeDownloads = 0;
   readonly #recorder: BrowserRecorder;
+  readonly #pageRequests = new BrowserPageRequests();
   #activeTabId: string | null = null;
   #visible = false;
   #bounds: BrowserBounds | null = null;
@@ -755,7 +759,7 @@ export class BrowserHost {
     this.#mountView(view, window && !window.isDestroyed() ? window : this.#window);
     tab.view = view;
     tab.contents = view.webContents;
-    tab.engine = new BrowserCdpEngine(view.webContents);
+    tab.engine = new BrowserCdpEngine(view.webContents, this.#pageRequests);
     this.#bindTabEvents(tab);
     yield* previous.engine.destroy();
     yield* browserSync(() => {
@@ -934,6 +938,8 @@ export class BrowserHost {
     ownerAgentId: string | null,
     focus: boolean,
     privateSession?: Session,
+    firstLoadTimeoutMs: number | null = null,
+    firstLoadEnd: NavigationEnd = "load",
   ): Effect.fn.Return<BrowserTab, BrowserOperationError> {
     if (!this.#hasTabCapacity(ownerThreadId, ownerAgentId)) {
       return yield* browserFailure(new Error(sourceText("error.backend.browserTabLimit", { limit: this.#tabLimit() })));
@@ -966,7 +972,14 @@ export class BrowserHost {
 
       const loadGeneration = tab.loadGeneration;
       yield* Effect.gen({ self: this }, function* () {
-        yield* browserCall(() => tab.contents.loadURL(normalizedUrl, browserLoadOptions()));
+        yield* firstLoadEnd === "ready"
+          ? navigateAndWait(
+              tab.contents,
+              () => tab.contents.loadURL(normalizedUrl, browserLoadOptions()),
+              firstLoadTimeoutMs,
+              firstLoadEnd,
+            )
+          : browserCall(() => tab.contents.loadURL(normalizedUrl, browserLoadOptions()));
         if (focus) {
           this.#focusTab(tab);
           setImmediate(() => this.#focusTab(tab));
@@ -1716,7 +1729,8 @@ export class BrowserHost {
           action.type === "click" || action.type === "type"
             ? ({ kind: "ref", ref: action.ref, revision } as const)
             : undefined;
-        const deadline = Date.now() + 10_000;
+        const startedAt = Date.now();
+        const deadline = startedAt + 10_000;
         yield* Effect.gen({ self: this }, function* () {
           const dispatch = () =>
             Effect.gen({ self: this }, function* () {
@@ -1759,7 +1773,7 @@ export class BrowserHost {
           const settleTimeout = Math.max(1, deadline - Date.now());
           yield* boundEngineOperation(
             tab,
-            tab.engine.settle(settleTimeout),
+            tab.engine.settle(settleTimeout, startedAt),
             settleTimeout,
             "Browser action timed out.",
             keepQueueBlocked,
@@ -2036,8 +2050,20 @@ export class BrowserHost {
   readonly #toolHandlers: BrowserToolHandlers = {
     open: ({ args }, params) =>
       Effect.gen({ self: this }, function* () {
-        const tab = yield* this.open(args.url, params.threadId, params.ownerAgentId ?? null);
+        const startedAt = Date.now();
+        const tab = yield* this.#open(
+          args.url,
+          params.threadId,
+          params.ownerAgentId ?? null,
+          false,
+          undefined,
+          AGENT_OPEN_LOAD_TIMEOUT_MS,
+          "ready",
+        );
         this.#controls.updateTab(params, tab.id);
+        yield* this.#enqueue(tab.id, (current) =>
+          current.engine.settle(AGENT_OPEN_SETTLE_MS, startedAt).pipe(Effect.ignore),
+        ).pipe(Effect.ignore);
         return textResult({ tab });
       }),
     list_tabs: (_call, params) => browserSync(() => textResult(this.#toolTabs(params))),
@@ -2472,6 +2498,7 @@ export class BrowserHost {
             tab.contents,
             () => tab.contents.loadURL(normalizedUrl, browserLoadOptions()),
             operationTimeout,
+            "ready",
           );
         } else if (direction === "reload") {
           yield* navigateAndWait(
@@ -2481,9 +2508,15 @@ export class BrowserHost {
               return true;
             },
             operationTimeout,
+            "ready",
           );
         } else if (direction) {
-          yield* navigateAndWait(tab.contents, () => navigateHistory(tab.contents, direction), operationTimeout);
+          yield* navigateAndWait(
+            tab.contents,
+            () => navigateHistory(tab.contents, direction),
+            operationTimeout,
+            "ready",
+          );
         }
       });
   }
@@ -2861,7 +2894,7 @@ export class BrowserHost {
       pendingOperations: 0,
       focusOnVisible: false,
       environment,
-      engine: new BrowserCdpEngine(view.webContents),
+      engine: new BrowserCdpEngine(view.webContents, this.#pageRequests),
       diagnostics,
       recording: false,
       captureGeneration: 0,
@@ -2895,11 +2928,13 @@ export class BrowserHost {
     app.userAgentFallback = sessionBrowserUserAgent(app.userAgentFallback);
     target.setUserAgent(sessionBrowserUserAgent(target.getUserAgent()), preferredBrowserLanguageCodes());
     target.webRequest.onBeforeSendHeaders((details, callback) => {
+      this.#pageRequests.started(details);
       callback({
         requestHeaders: browserRequestHeaders(details.url, details.requestHeaders),
       });
     });
     target.webRequest.onCompleted((details) => {
+      this.#pageRequests.ended(details);
       const tab = [...this.#tabs.values()].find((candidate) => candidate.contents.id === details.webContentsId);
       if (!tab || tab.secret) return;
       tab.diagnostics.add({
@@ -2913,6 +2948,7 @@ export class BrowserHost {
       if (details.statusCode >= 400) this.#emitChanged();
     });
     target.webRequest.onErrorOccurred((details) => {
+      this.#pageRequests.ended(details);
       const tab = [...this.#tabs.values()].find((candidate) => candidate.contents.id === details.webContentsId);
       if (!tab || tab.secret) return;
       tab.diagnostics.add({

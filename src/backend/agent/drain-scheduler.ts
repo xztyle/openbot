@@ -19,12 +19,15 @@ import {
   CURRENT_MESSAGE_SEPARATOR,
   combinedPromptInput,
   deliveryPromptInput,
+  restatedContinuationInput,
+  type TaskReportState,
 } from "./delivery-content";
 import type { DuplicationGate } from "./duplication-gate";
 import { HeldReplyTimer } from "./held-reply-timer";
 import type { MailboxSync } from "./mailbox-sync";
 import type { MemoryHold } from "./memory-hold";
 import type { ModelPolicy } from "./model-policy";
+import type { PlanContinuation } from "./plan-continuation";
 import type { ProfileSave } from "./profile-save";
 import { isPlanLimitDiagnostic } from "./provider-diagnostics";
 import type { ProviderRuntime } from "./provider-runtime";
@@ -138,6 +141,8 @@ export interface TaskLanes {
   limit(agentId: string): number;
   /** Whether the agent's provider runs one turn at a time, across its own chat and its tasks. */
   oneTurnAtATime(agentId: string): boolean;
+  /** The open/running state of a task when its report reaches the parent chat, or null. */
+  taskReport(taskId: string): TaskReportState | null;
 }
 
 /**
@@ -177,6 +182,7 @@ export interface DrainSchedulerOptions {
   memory: MemoryHold;
   usageLimits: UsageLimitGate;
   followUp: DelegationFollowUp;
+  planContinuation: PlanContinuation;
   tasks: TaskLanes;
   hooks: DrainHooks;
   channels?: ChannelService;
@@ -215,6 +221,7 @@ export class DrainScheduler {
   readonly #memory: MemoryHold;
   readonly #usageLimits: UsageLimitGate;
   readonly #followUp: DelegationFollowUp;
+  readonly #planContinuation: PlanContinuation;
   readonly #tasks: TaskLanes;
   readonly #slots: TurnSlots;
   /** Lanes that a full set of turn slots held back. A drain that may free a slot tries them again. */
@@ -284,6 +291,7 @@ export class DrainScheduler {
     this.#memory = options.memory;
     this.#usageLimits = options.usageLimits;
     this.#followUp = options.followUp;
+    this.#planContinuation = options.planContinuation;
     this.#tasks = options.tasks;
     this.#hooks = options.hooks;
     this.#modelPolicy = options.modelPolicy;
@@ -368,7 +376,7 @@ export class DrainScheduler {
     }
     // The agent's own process restarts when its access or account changed. A turn of another lane
     // runs on it, so this lane waits for that turn to end.
-    const agent = this.#store.list().find((candidate) => candidate.id === agentId);
+    const agent = this.#store.get(agentId);
     if (
       agent &&
       !this.#providers.agentClientCurrent(agent) &&
@@ -663,10 +671,22 @@ export class DrainScheduler {
         if (taskId === null) yield* this.#hooks.startRequestedNewChat(agentId);
         return;
       }
+      const planNote = context.planContinuation?.queued
+        ? this.#planContinuation.claim(
+            agentId,
+            taskId,
+            context.delivery.id,
+            this.#mailbox.laneQueuedIds(agentId, taskId).length > 0,
+          )
+        : null;
+      if (context.planContinuation?.queued && planNote === null) {
+        yield* this.endPlanContinuation(agentId, taskId);
+        return;
+      }
       // A task compacts its context in its provider only: the OpenBot compaction holds every lane of
       // the agent and runs on the agent's own chat or the thread of the work it serves.
       if (taskId === null) {
-        const agent = this.#store.list().find((candidate) => candidate.id === agentId);
+        const agent = this.#store.get(agentId);
         const assignment = this.#channels?.store.assignmentForDelivery(context.delivery.id);
         const publicThreadId = assignment
           ? this.#channels?.store.context(assignment.channelId, assignment.agentId).threadId
@@ -687,7 +707,7 @@ export class DrainScheduler {
           return;
         }
       }
-      yield* this.startDelivery(context);
+      yield* this.startDelivery(context, planNote ?? undefined);
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
@@ -702,9 +722,38 @@ export class DrainScheduler {
     );
   }, Effect.uninterruptible);
 
+  readonly endPlanContinuation = Effect.fn("DrainScheduler.endPlanContinuation")(
+    function* (this: DrainScheduler, agentId: string, taskId: string | null) {
+      this.#planContinuation.cancel(agentId, taskId);
+      const settled = yield* this.#mailbox.settlePlanContinuations(agentId, taskId);
+      if (settled.length === 0) return;
+      for (const deliveryId of settled) {
+        const deliveryTaskId = this.#mailbox.taskIdForDelivery(deliveryId);
+        const taskThreadId = deliveryTaskId === null ? null : this.#tasks.threadId(deliveryTaskId);
+        const snapshot =
+          deliveryTaskId === null
+            ? this.#conversation.loadedSnapshot(agentId)
+            : taskThreadId
+              ? this.#conversation.loadedExecutionSnapshot(taskThreadId)
+              : undefined;
+        if (!snapshot) continue;
+        this.#mailboxSync.syncDeliveryMessage(snapshot, deliveryId);
+        this.#conversation.emitConversation(snapshot);
+      }
+      this.#mailboxSync.emitQueue(agentId);
+    },
+    (settle, agentId) =>
+      settle.pipe(
+        Effect.catch((failure) =>
+          Effect.sync(() => this.#hooks.emitError("delivery_reconciliation_pending", failure, agentId)),
+        ),
+      ),
+  );
+
   readonly startDelivery = Effect.fn("DrainScheduler.startDelivery")(function* (
     this: DrainScheduler,
     context: DeliveryContext,
+    planNote?: string,
   ) {
     const { delivery } = context;
     const channelDelivery = this.#channels ? this.#channels.store.assignmentForDelivery(delivery.id) !== null : false;
@@ -717,18 +766,25 @@ export class DrainScheduler {
     // conversation takes the other answers to the same request. The person's message goes last, so
     // the turn answers it with the answers already read.
     const companions =
-      channelDelivery || ownSession || (messagingDelivery && delivery.sender.kind !== "agent")
-        ? []
-        : this.#mailbox.repliesToStartWith(delivery.id);
+      planNote !== undefined
+        ? this.#mailbox.planContinuationsToStartWith(delivery.id)
+        : channelDelivery || ownSession || (messagingDelivery && delivery.sender.kind !== "agent")
+          ? []
+          : this.#mailbox.repliesToStartWith(delivery.id);
     // The held notes of teammates join a turn of the agent's own chat, ahead of the message that
     // starts it: they start no turn of their own. A channel, messaging or task turn, and a routine
     // run in its own session, leave them in the queue for the next turn of that chat.
     const notes =
-      channelDelivery || ownSession || messagingDelivery || taskId !== null
+      planNote !== undefined || channelDelivery || ownSession || messagingDelivery || taskId !== null
         ? []
         : this.#mailbox.notesToStartWith(delivery.id);
     const joined = [...notes, ...companions];
-    let batch = [...notes, ...(delivery.sender.kind === "user" ? [...companions, context] : [context, ...companions])];
+    let batch = [
+      ...notes,
+      ...(planNote !== undefined || delivery.sender.kind !== "user"
+        ? [context, ...companions]
+        : [...companions, context]),
+    ];
     let confirmedTurnId: string | null = null;
     // The session of a routine run in its own session. Closed here when no turn starts on it.
     let routineThreadId: string | null = null;
@@ -890,6 +946,8 @@ export class DrainScheduler {
               routineRun:
                 item.delivery.sender.kind === "routine" ? this.#routines.runForDelivery(item.delivery.id) : null,
               wokenWaits: item.delivery.sender.kind === "routine" ? this.#routines.wokenWaits(item.delivery.id) : [],
+              taskReport: this.#taskReport(item),
+              taskReportWaiting: this.#taskReportWaiting(item),
               ...(executionText === undefined ? {} : { executionText }),
               fromCreator:
                 item.delivery.sender.kind === "agent" &&
@@ -902,7 +960,8 @@ export class DrainScheduler {
           outstanding,
         );
       };
-      const completeInput = promptInput(execution?.text);
+      const completeInput =
+        planNote !== undefined ? [{ type: "text" as const, text: planNote }] : promptInput(execution?.text);
       // A channel packet with only unread messages goes only to the session that read the others. The
       // session can change from here to the retry below, as when the provider cannot resume it.
       const delta = channelDelivery ? channels?.delta(delivery.id) : undefined;
@@ -910,13 +969,18 @@ export class DrainScheduler {
       // Read once for the turn: quiet hours that end while it starts change nothing for it.
       const ownerNote = this.#ownerNote?.() ?? null;
       const inputForThread = (providerThreadId: string) => {
-        const chosen = deltaInput && channels?.sendsDelta(delivery.id, providerThreadId) ? deltaInput : completeInput;
+        const handoff = this.#threads.consumePendingHandoff(providerThreadId);
+        const chosen =
+          deltaInput && channels?.sendsDelta(delivery.id, providerThreadId)
+            ? deltaInput
+            : planNote !== undefined && handoff
+              ? restatedContinuationInput(promptInput(execution?.text), planNote)
+              : completeInput;
         const input = ownerNote
           ? chosen.map((item, index) =>
               index === 0 && item.type === "text" ? { ...item, text: `${item.text}\n\n${ownerNote}` } : item,
             )
           : chosen;
-        const handoff = this.#threads.consumePendingHandoff(providerThreadId);
         if (!handoff) return input;
         return input.map((item, index) =>
           index === 0 && item.type === "text"
@@ -957,9 +1021,7 @@ export class DrainScheduler {
                 threadId: providerThreadId,
                 model: turnModel,
                 effort: agent.reasoningEffort,
-                sessionSettings: sessionSettingsOverrides(
-                  this.#store.list().find((current) => current.id === agent.id) ?? agent,
-                ),
+                sessionSettings: sessionSettingsOverrides(this.#store.get(agent.id) ?? agent),
                 clientUserMessageId: delivery.id,
                 // The delivery stays the same; a continuation must not overwrite the first turn's items.
                 ...(context.resumeAfterUsageLimit && client.provider !== "codex" ? { clientTurnId: randomUUID() } : {}),
@@ -981,10 +1043,7 @@ export class DrainScheduler {
                   clientRunsJailed(client),
                 ),
                 ...(client.provider === "codex"
-                  ? codexServiceTier(
-                      this.#store.list().find((current) => current.id === agent.id) ?? agent,
-                      this.#providers.listModels(),
-                    )
+                  ? codexServiceTier(this.#store.get(agent.id) ?? agent, this.#providers.listModels())
                   : {}),
               },
               decodeTurnResponse,
@@ -1291,13 +1350,41 @@ export class DrainScheduler {
     return this.#startingDeliveries.get(provider) ?? 0;
   }
 
-  /**
-   * The providers a delivery to this agent can reach. One for an agent that exists; an agent
+  /** The providers a delivery to this agent can reach. One for an agent that exists; an agent
    * startDelivery has still to create can land on any of them, so all of them are claimed.
    */
   #deliveryProviders(agentId: string): AgentProvider[] {
-    const agent = this.#store.list().find((candidate) => candidate.id === agentId);
+    const agent = this.#store.get(agentId);
     return agent ? [providerForAgent(agent)] : [...AGENT_PROVIDERS];
+  }
+
+  #taskReport(context: DeliveryContext): TaskReportState | null {
+    const { sender, recipientAgentId } = context.delivery;
+    const ownTask = sender.kind === "agent" && sender.agentId === recipientAgentId;
+    return ownTask && context.senderTaskId ? this.#tasks.taskReport(context.senderTaskId) : null;
+  }
+
+  #taskReportWaiting(context: DeliveryContext): string[] {
+    const { sender, recipientAgentId, messageId } = context.delivery;
+    if (!context.senderTaskId || sender.kind !== "agent" || sender.agentId !== recipientAgentId) return [];
+    if (
+      this.#mailbox.taskBusy(recipientAgentId, context.senderTaskId) ||
+      this.#mailbox.taskRunsInProvider(recipientAgentId, context.senderTaskId) ||
+      this.#mailbox.taskAwaitsTeammate(recipientAgentId, context.senderTaskId)
+    )
+      return [];
+    return [
+      ...new Set(
+        this.#mailbox
+          .heldRequestIdsOf(messageId)
+          .filter(
+            (requestId) =>
+              !this.#mailbox.hasReplyFrom(recipientAgentId, requestId) &&
+              !this.#mailbox.heldByTask(recipientAgentId, requestId, new Set([context.senderTaskId ?? ""])),
+          )
+          .flatMap((requestId) => this.#mailbox.requestSenderAgentId(requestId) ?? []),
+      ),
+    ];
   }
 }
 

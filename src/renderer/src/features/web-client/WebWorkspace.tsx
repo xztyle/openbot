@@ -1038,6 +1038,11 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     browser: workspace.runtime.browser,
     agents: () => workspace.profiles(),
   });
+  onCleanup(
+    workspace.onHostEvent((event) => {
+      if (event.type === "provider-accounts-changed") providerAdmin.hostAccounts.changed(event.parts);
+    }),
+  );
   const providerSettings = providerAdmin.settings;
   /** The usage of the providers' own sign-ins, with that of the host's other accounts. */
   const accountUsage = () => withHostAccountUsage(usageReading.accountUsage(), providerAdmin.hostAccounts.limits());

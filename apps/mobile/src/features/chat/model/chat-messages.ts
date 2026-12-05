@@ -22,6 +22,8 @@ import type {
 import {
   CONVERSATION_PLAN_ITEM_TYPE,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
+  isPlanContinuationMarker,
+  isPlanStoppedNotice,
   mcpSignInEvent,
   parseChannelRoutingConversationEventItemType,
   parseConversationPlanText,
@@ -63,6 +65,8 @@ export type RoutineMarkerEvent = RoutineConversationEventAction | RoutineRunStat
 
 export type ChatPlanStepState = "pending" | "active" | "done";
 
+export type ChatNoticeKind = "plan-continuation";
+
 export type SystemChatMarker =
   | Exclude<ClassifiedConversationMarker, { kind: "context-reset" | "skill-lifecycle" }>
   | (Extract<ClassifiedConversationMarker, { kind: "skill-lifecycle" }> & { agentIds?: string[] });
@@ -94,6 +98,10 @@ export type ChatMessage =
     }
   /** Where a new chat started: the agent does not see the messages above it. */
   | { id: string; kind: "context-reset"; createdAt?: string }
+  /** Automatic continuation stopped after hitting its limit or leaving open plan steps. */
+  | { id: string; kind: "plan-stopped"; text: string; createdAt?: string }
+  /** Informational chat notice row such as automatic continuation progress. */
+  | { id: string; kind: "notice"; notice: ChatNoticeKind; text: string; createdAt?: string }
   /** An MCP server that an agent saved and that waits for the user's sign-in. */
   | { id: string; kind: "mcp-sign-in"; mcpServerId: string; createdAt?: string }
   /** A system notice or lifecycle marker in an agent chat (model switch, mail, Motion, memory, etc.). */
@@ -436,6 +444,8 @@ const projectedExchanges = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedQuestions = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedRoutines = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedResets = new WeakMap<ConversationMessage, ChatMessage>();
+const projectedPlanStops = new WeakMap<ConversationMessage, ChatMessage>();
+const projectedNotices = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedMcpSignIns = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedSystemMarkers = new WeakMap<ConversationMessage, ChatMessage>();
 const projectedSubagents = new WeakMap<ConversationMessage, ChatMessage>();
@@ -824,6 +834,33 @@ export function projectChatMessages(
         })),
         message,
         { isBackground: false, toOwner: true },
+      );
+      continue;
+    }
+    if (isPlanStoppedNotice(message)) {
+      pushEntry(
+        projectedMarker(projectedPlanStops, message, () => ({
+          id: message.id,
+          kind: "plan-stopped",
+          text: message.text,
+          createdAt: message.createdAt,
+        })),
+        message,
+        { isBackground: false },
+      );
+      continue;
+    }
+    if (isPlanContinuationMarker(message)) {
+      pushEntry(
+        projectedMarker(projectedNotices, message, () => ({
+          id: message.id,
+          kind: "notice",
+          notice: "plan-continuation",
+          text: message.text,
+          createdAt: message.createdAt,
+        })),
+        message,
+        { isBackground: false },
       );
       continue;
     }

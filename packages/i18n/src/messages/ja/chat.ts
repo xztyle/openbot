@@ -138,6 +138,8 @@ export const messages = {
   "chat.marker.openRoutine": "ルーティン {name} を開く",
   "chat.marker.unavailable": "利用不可",
   "chat.marker.contextReset": "新しいチャットを開始しました",
+  "chat.marker.keepWorking": "作業を続ける",
+  "chat.marker.keepWorkingMessage": "止まったところから依頼の作業を続けてください。",
   "chat.usageLimit.title": "{provider} の使用量の上限に達しました",
   "chat.usageLimit.onHold": "メッセージを保留中",
   "chat.usageLimit.bodyReset":

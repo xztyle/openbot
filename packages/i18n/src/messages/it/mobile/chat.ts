@@ -443,4 +443,6 @@ export const messages = {
     "{host} ha bloccato l’accesso da {server}. Apri Atelier sul tuo computer per accedere in locale, oppure prova qui nel browser. Poi scegli Ho finito così {name} può continuare.",
   "mobile.chat.browserSecret.hostFallback": "Questo sito",
   "mobile.chat.browserSecret.serverFallback": "il server",
+  "mobile.chat.keepWorking": "Continua a lavorare",
+  "mobile.chat.keepWorkingMessage": "Continua a lavorare sulla mia richiesta da dove ti sei fermato.",
 } as const satisfies PartialTranslation<typeof source>;

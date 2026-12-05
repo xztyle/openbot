@@ -440,4 +440,6 @@ export const messages = {
     "{host} bloqueou a entrada a partir de {server}. Abra o Atelier no seu computador para entrar localmente ou tente aqui no navegador. Depois escolha Terminei para {name} continuar.",
   "mobile.chat.browserSecret.hostFallback": "Este site",
   "mobile.chat.browserSecret.serverFallback": "o servidor",
+  "mobile.chat.keepWorking": "Continuar trabalhando",
+  "mobile.chat.keepWorkingMessage": "Continue trabalhando no meu pedido de onde você parou.",
 } as const satisfies PartialTranslation<typeof source>;

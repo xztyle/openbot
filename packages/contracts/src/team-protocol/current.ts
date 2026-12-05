@@ -62,6 +62,7 @@ import { PROMPT_CACHE_TTL_CAPABILITY } from "./prompt-cache-ttl-v1";
 import { TEAM_PROMPT_MULTI_SELECT_CAPABILITY } from "./prompt-multi-select-v1";
 import { PROVIDER_ACCOUNT_POOL_CAPABILITY } from "./provider-account-pool-v1";
 import { PROVIDER_ACCOUNT_RELAY_CAPABILITY } from "./provider-account-relay-v1";
+import { PROVIDER_ACCOUNTS_EVENTS_CAPABILITY } from "./provider-accounts-events-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "./provider-accounts-v1";
 import { PROVIDER_ENVIRONMENT_CAPABILITY } from "./provider-environment-v1";
 import { PROVIDER_HOST_SIGN_IN_CAPABILITY } from "./provider-host-sign-in-v1";
@@ -179,6 +180,7 @@ export {
   PROMPT_CACHE_TTL_CAPABILITY,
   PROVIDER_ACCOUNT_RELAY_CAPABILITY,
   PROVIDER_ACCOUNTS_CAPABILITY,
+  PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
   PROVIDER_HOST_SIGN_IN_CAPABILITY,
   PROVIDER_USAGE_RESET_CAPABILITY,
   PROVIDERS_ADMIN_CAPABILITY,
@@ -327,6 +329,7 @@ export const TEAM_CURRENT_CAPABILITIES = [
   GOOGLE_FLOW_CONNECTOR_CAPABILITY,
   CAPABILITY_LISTS_CAPABILITY,
   PUSH_SILENT_CLEAR_CAPABILITY,
+  PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -531,6 +534,7 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== WORKSPACE_TYPING_STATES_CAPABILITY &&
       capability !== GOOGLE_FLOW_CONNECTOR_CAPABILITY &&
       capability !== CAPABILITY_LISTS_CAPABILITY &&
-      capability !== PUSH_SILENT_CLEAR_CAPABILITY,
+      capability !== PUSH_SILENT_CLEAR_CAPABILITY &&
+      capability !== PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
   );
 }

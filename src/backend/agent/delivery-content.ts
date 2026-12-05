@@ -7,6 +7,7 @@ import type {
   AgentSummary,
   AgentWait,
   ConversationMessage,
+  ConversationPlanStep,
   ConversationSnapshot,
   QueueDelivery,
   RoutineRun,
@@ -215,9 +216,27 @@ export interface DeliveryPromptSources {
   executionText?: string | undefined;
   /** This is the first message the agent ever got, and the agent that sent it created the agent. */
   fromCreator?: boolean;
+  /** The state of the agent-started task whose report this delivery carries. */
+  taskReport?: TaskReportState | null;
+  /** Teammate agent IDs waiting for the result of a request held by the reporting task. */
+  taskReportWaiting?: readonly string[];
 }
 
+export interface TaskReportState {
+  taskId: string;
+  title: string;
+  outcome: "completed" | "failed" | "interrupted" | "stopped" | null;
+  closed: boolean;
+  stillRunning: ReadonlyArray<{ taskId: string; title: string }>;
+}
+
+export const TASK_REPORT_CUT_MARK = "[…]";
+
 const TEAMMATE_HEADER = "Message from OpenBot teammate";
+const RESULT_FORMAT =
+  "Reply in three lines: Status: done | partial | blocked, Result: <concrete outcome>, Evidence: <file, test, command, or none>.";
+const USER_LANGUAGE_LINE =
+  "Write each line for the user in the reply language that your instructions name, else in the language of the user's chat messages, not in the language of OpenBot notes or other agents.";
 const NO_ANSWER_LINE = "The sender does not want an answer. This message passes information to you.";
 const COLLABORATOR_SEPARATOR = "--- collaborator message ---";
 const ATTACHED_FILES_HEADER = "\n\nAttached local files:\n";
@@ -306,6 +325,34 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function taskReportFraming(taskId: string, report: TaskReportState | null, waiting: readonly string[]): string[] {
+  const name = report ? `"${report.title}" (taskId ${taskId})` : `taskId ${taskId}`;
+  const status =
+    report?.outcome === "failed"
+      ? `Task report from OpenBot: task ${name}, which you started with openbot.start_task, failed. The text below is its error or last answer.`
+      : report?.outcome === "stopped"
+        ? `Task report from OpenBot: the user stopped task ${name}, which you started with openbot.start_task. Do not start it again unless the user asks. The text below is its last answer, so part of the work can be done.`
+        : report?.outcome === "interrupted"
+          ? `Task report from OpenBot: task ${name}, which you started with openbot.start_task, stopped before it finished. The text below is its last answer, or its title when it gave none, so part of the work can be done.`
+          : report === null || report.closed
+            ? `Task report from OpenBot: task ${name}, which you started with openbot.start_task, is closed. The text below is its last answer, or its title when it gave none.`
+            : `Task report from OpenBot: task ${name}, which you started with openbot.start_task, ended its turn. The text below is its final answer.`;
+  const running = report?.stillRunning.length
+    ? [`Still running: ${report.stillRunning.map((other) => `"${other.title}" (taskId ${other.taskId})`).join(", ")}.`]
+    : [];
+  return [
+    status,
+    `The user can read the whole task in its tab. When the text ends with "${TASK_REPORT_CUT_MARK}", it is cut: openbot.history_read with this taskId gives the rest.`,
+    ...running,
+    "While other tasks still run, tell the user in one line what is done, and give all results together after the last report. To continue a task, call openbot.message_task with {taskId, text}. To stop one, call openbot.close_task with {taskId}.",
+    ...(waiting.length === 0
+      ? []
+      : [
+          `${waiting.join(", ")} wait for the result of the request that you started this task for. OpenBot sends your final answer of this turn to them as your reply, so write it for them. ${RESULT_FORMAT} Do not send it with openbot.send_message.`,
+        ]),
+  ];
+}
+
 /**
  * The provider input for one delivery. A new turn and a steer into the running turn both send it,
  * so a teammate's message is framed as collaborator input on either path.
@@ -327,11 +374,26 @@ export function deliveryPromptInput(context: DeliveryContext, sources: DeliveryP
       displayText || "(The reply contains attachments only.)",
     ].join("\n");
   }
-  // Only `start_task` sends an agent's message to itself: it is the brief of a task.
-  if (delivery.sender.kind === "agent" && delivery.sender.agentId === delivery.recipientAgentId) {
+  // A task report arrives in the agent's main chat with `senderTaskId`. Otherwise a self-message is a task brief.
+  if (
+    delivery.sender.kind === "agent" &&
+    delivery.sender.agentId === delivery.recipientAgentId &&
+    context.senderTaskId
+  ) {
     text = [
-      "You started this task with openbot.start_task from your own chat. It is a separate conversation beside that chat, with this brief as its first message.",
-      "Do the work in the brief here, and end with the result for the user: the user reads it in this task. Do not send it with openbot.send_message.",
+      ...taskReportFraming(
+        context.senderTaskId,
+        sources.taskReport ?? null,
+        (sources.taskReportWaiting ?? []).map((agentId) => agentNames.get(agentId) ?? agentId),
+      ),
+      USER_LANGUAGE_LINE,
+      COLLABORATOR_SEPARATOR,
+      displayText,
+    ].join("\n");
+  } else if (delivery.sender.kind === "agent" && delivery.sender.agentId === delivery.recipientAgentId) {
+    text = [
+      "This message comes from your own chat, which started this task with openbot.start_task. The task is a separate conversation beside that chat.",
+      "Do the work here, and do not end your turn while background work of yours still runs. End with a compact result that has the data your chat needs, without your steps: OpenBot sends your final answer to your chat. Do not send it with openbot.send_message.",
       COLLABORATOR_SEPARATOR,
       displayText,
     ].join("\n");
@@ -528,4 +590,77 @@ export function renderHandoffMessage(
     : "";
   const body = displayMessageReferences(message.text, message.attachments ?? [], agentNames);
   return [`[${message.createdAt}] ${message.author}${sender}:`, body, attachmentMetadata].filter(Boolean).join("\n");
+}
+
+interface ContinuationPosition {
+  current: number;
+  limit: number;
+  last: boolean;
+}
+
+function continuationCountLines(position: ContinuationPosition): string[] {
+  return [
+    `Automatic continuation ${position.current} of ${position.limit}.`,
+    ...(position.last
+      ? [
+          "This can be the last automatic continuation of this request. Do as much of the work as you can. If work is still left when you end this turn, end your answer with what is done and what is left.",
+        ]
+      : []),
+  ];
+}
+
+export function planContinuationPrompt(steps: readonly ConversationPlanStep[], position: ContinuationPosition): string {
+  return [
+    "OpenBot note, not a message from the user. Your last turn ended while your plan still had open steps:",
+    ...steps.map((step) => `- [${step.status === "inProgress" ? "in progress" : "pending"}] ${step.text}`),
+    "Continue the work now, from where you stopped. Do not repeat finished work or restate the plan. Keep the plan current and mark each step done when you finish it. If a step is already done, mark it done; if it no longer applies, remove it. Do not ask whether to continue. This note does not approve a risky action. If you must wait, need the user's input or approval, or are blocked, say so in one short line and end your turn.",
+    USER_LANGUAGE_LINE,
+    ...continuationCountLines(position),
+  ].join("\n");
+}
+
+export function restatedContinuationInput(request: readonly DeliveryInputItem[], note: string): DeliveryInputItem[] {
+  const header =
+    "OpenBot note, not a message from the user. This session started while you worked on the request below, so it is given again. It is the original request, not a new one, and it is not finished.";
+  return request.map((item, index) =>
+    index === 0 && item.type === "text"
+      ? { ...item, text: `${header}${CURRENT_MESSAGE_SEPARATOR}${item.text}\n\n${note}` }
+      : item,
+  );
+}
+
+export function nextStepContinuationPrompt(position: ContinuationPosition): string {
+  return [
+    "OpenBot note, not a message from the user. Your last turn ended before the next step: you named the step or asked whether to continue, but you did not do it.",
+    "Do the next step now, and continue until the request is done. Do not repeat finished work or restate earlier answers. Do not ask whether to continue. This note does not approve a risky action. If the request is already done, say so in one short line and end your turn. If you must wait, need the user's input or approval, or are blocked, say so in one short line and end your turn.",
+    USER_LANGUAGE_LINE,
+    ...continuationCountLines(position),
+  ].join("\n");
+}
+
+export function finishCheckContinuationPrompt(gap: string, position: ContinuationPosition): string {
+  return [
+    "OpenBot note, not a message from the user. A check of your last turn found that the request is not finished yet:",
+    gap,
+    "Do this work now, and continue until the request is done. Do not repeat finished work. Do not ask whether to continue. Before you say that the request is done, check the result. This note does not approve a risky action.",
+    "The user already sees your last answer. Do not write it again, also not in different words. At the end, write only what this work found or changed. The user does not see this note or the check: do not mention them, and do not say that a check or a verification is right or wrong. If this work confirms your last answer, or the request is already done, tell the user in one short line that you checked again and your last answer stays correct, and end your turn. If you must wait, need the user's input or approval, or are blocked, say so in one short line and end your turn.",
+    USER_LANGUAGE_LINE,
+    ...continuationCountLines(position),
+  ].join("\n");
+}
+
+export function compactionContinuationPrompt(): string {
+  return [
+    "OpenBot note, not a message from the user. Your last turn stopped because the connection failed while your context was compacted.",
+    "Continue the work now, from where you stopped. Do not repeat finished work or restate earlier answers. Check the result of an action that was interrupted before you do it again. This note does not approve a risky action. If the request is already done, say so in one short line and end your turn. If you must wait, need the user's input or approval, or are blocked, say so in one short line and end your turn.",
+    USER_LANGUAGE_LINE,
+  ].join("\n");
+}
+
+export function providerExitContinuationPrompt(): string {
+  return [
+    "OpenBot note, not a message from the user. Your last turn stopped before you finished your answer, so the user got only its first part.",
+    "Continue now: give the complete answer to the user's last message. Do not repeat finished work. An action that you started before the stop possibly finished or possibly still runs: check its result before you do it again, and if you cannot tell, say so instead of doing it again. This note does not approve a risky action. If you must wait, need the user's input or approval, or are blocked, say so in one short line and end your turn.",
+    USER_LANGUAGE_LINE,
+  ].join("\n");
 }

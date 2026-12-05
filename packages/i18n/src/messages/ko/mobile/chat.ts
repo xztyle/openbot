@@ -432,4 +432,6 @@ export const messages = {
     "{host}에서 {server}의 로그인을 차단했어요. 컴퓨터의 Atelier에서 직접 로그인하거나 여기 브라우저에서 시도하세요. 그런 다음 완료했어요를 누르면 {name}이(가) 이어서 진행해요.",
   "mobile.chat.browserSecret.hostFallback": "이 사이트",
   "mobile.chat.browserSecret.serverFallback": "서버",
+  "mobile.chat.keepWorking": "계속 작업",
+  "mobile.chat.keepWorkingMessage": "멈춘 곳부터 요청 작업을 계속해 주세요.",
 } as const satisfies PartialTranslation<typeof source>;

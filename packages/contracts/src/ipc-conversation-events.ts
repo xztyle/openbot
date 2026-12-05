@@ -357,6 +357,26 @@ export function isVaultChangeMarker(message: ConversationMessage): boolean {
 }
 
 /**
+ * The item type of the note that OpenBot continued a turn automatically (open plan steps, an
+ * announced next step, or a failed compaction/provider exit), or stopped after hitting its limit.
+ */
+export const PLAN_CONTINUATION_ITEM_TYPE = "plan-continuation";
+export const PLAN_STOPPED_ID_SUFFIX = ":plan-stopped";
+
+export function isPlanContinuationMarker(message: ConversationMessage): boolean {
+  return (
+    message.author === "system" &&
+    message.source === "system" &&
+    message.status === "completed" &&
+    message.itemType === PLAN_CONTINUATION_ITEM_TYPE
+  );
+}
+
+export function isPlanStoppedNotice(message: ConversationMessage): boolean {
+  return isPlanContinuationMarker(message) && message.id.endsWith(PLAN_STOPPED_ID_SUFFIX);
+}
+
+/**
  * The item type of a message that one agent sends to another, in the sender's thread and in the
  * recipient's thread. It is traffic between agents, not a message to the user.
  */

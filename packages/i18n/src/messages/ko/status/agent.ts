@@ -48,4 +48,11 @@ export const messages = {
     "{address}에 보내는 첫 메일입니다. 승인하면 보내지며, 이후 이 사람에게 보내는 메일은 승인이 필요 없습니다.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from}에서 이 메일을 {address}(으)로 보내려고 합니다. 이 주소의 모든 메일은 승인을 기다리며, 승인하지 않으면 아무것도 보내지지 않습니다.",
+  "status.agent.nextStepContinues": "에이전트가 다음 단계 전에 멈췄어요. 계속해요 ({current}/{limit}).",
+  "status.agent.planContinues": "계획에 남은 단계가 있어요. 에이전트가 계속해요 ({current}/{limit}).",
+  "status.agent.planStopped": "계획에 남은 단계가 있는데 에이전트가 멈췄어요. 계속하려면 메시지를 보내세요.",
+  "status.agent.continuationLimitReached":
+    "요청이 끝나기 전에 에이전트가 멈췄어요. 에이전트가 더 이상 스스로 계속할 수 없어요. 계속하려면 메시지를 보내세요.",
+  "status.agent.compactionContinues": "에이전트가 컨텍스트를 압축하는 동안 연결이 끊겼어요. 에이전트가 계속해요.",
+  "status.agent.providerExitContinues": "에이전트가 답변을 끝내기 전에 멈췄어요. 에이전트가 계속해요.",
 } as const satisfies PartialTranslation<typeof source>;

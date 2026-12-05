@@ -120,6 +120,7 @@ import { isStreamingReply } from "../model/reply-reveal";
 import { uploadProgressAt } from "../model/upload-progress";
 import { type AttachmentTint, ChatAttachmentView } from "./chat-attachment";
 import { ChatAgentNoteRow, ChatCondensedNote } from "./chat-condensed-note";
+import { NoticeRow, PlanStoppedNotice } from "./chat-event-rows";
 import { ChatImageGallery } from "./chat-image-gallery";
 import { ChatImageGeneration, imageGenerationStatus } from "./chat-image-generation";
 import { ChatImageViewerProvider, isViewableImage } from "./chat-image-viewer";
@@ -1052,6 +1053,7 @@ const MessageRow = memo(function MessageRow({
   saved = false,
   followedThread = false,
   backgroundFoldExpanded = false,
+  canKeepWorking = false,
   questionForm,
   upload,
   outbox,
@@ -1075,6 +1077,8 @@ const MessageRow = memo(function MessageRow({
   followedThread?: boolean;
   /** True when a `background-fold` row is currently expanded. */
   backgroundFoldExpanded?: boolean;
+  /** True on the latest `plan-stopped` notice when the reader can tap Keep working. */
+  canKeepWorking?: boolean;
   /** Set only on the row of the question it controls. */
   questionForm?: QuestionPromptController;
   /** Set only on the row whose files are uploading. */
@@ -1324,6 +1328,19 @@ const MessageRow = memo(function MessageRow({
       />
     ) : message.kind === "context-reset" ? (
       <ContextResetMarkerRow key={message.id} muted={muted} />
+    ) : message.kind === "plan-stopped" ? (
+      <PlanStoppedNotice
+        key={message.id}
+        text={message.text}
+        muted={muted}
+        onKeepWorking={
+          canKeepWorking && shared.canSendMessage
+            ? () => actions.sendMessage(t("mobile.chat.keepWorkingMessage"))
+            : undefined
+        }
+      />
+    ) : message.kind === "notice" ? (
+      <NoticeRow key={message.id} message={message} muted={muted} />
     ) : message.kind === "mcp-sign-in" ? (
       <McpSignInChatCard
         key={message.id}
@@ -1780,6 +1797,7 @@ interface RowContextValue {
   savedMessageIds: ReadonlySet<string> | undefined;
   followedThreadIds: ReadonlySet<string> | undefined;
   expandedBackgroundFolds: ReadonlySet<string>;
+  keepWorkingRowId: string | null;
   highlightedMessageId: string | null;
   promptController: QuestionPromptController | undefined;
   upload: ChatUpload | null | undefined;
@@ -1835,6 +1853,7 @@ function ChatRow({ message }: { message: VisibleMessage }) {
         backgroundFoldExpanded={
           message.kind === "background-fold" ? row.expandedBackgroundFolds.has(message.foldKey) : false
         }
+        canKeepWorking={message.id === row.keepWorkingRowId}
         questionForm={message.id === row.promptController?.messageId ? row.promptController : undefined}
         upload={row.upload?.messageId === message.id ? row.upload : undefined}
         outbox={row.outboxStatuses?.get(message.id)}
@@ -2482,6 +2501,11 @@ export const ChatMessageList = memo(function ChatMessageList({
   const firstContentIndex = rows.findIndex((row) => row.kind !== "day-divider" && row.kind !== "unread-divider");
   const firstUserId =
     rowsShown && tailIndex >= 0 && tailIndex === firstContentIndex && !hasOlder ? (rows[tailIndex]?.id ?? null) : null;
+  const lastContentMessage = messages.findLast((message) => message.kind !== "notice");
+  const keepWorkingRowId =
+    canSend && !activeTurnId && !sending && !awaitingTurn && lastContentMessage?.kind === "plan-stopped"
+      ? lastContentMessage.id
+      : null;
   const rowContext = useMemo<RowContextValue>(
     () => ({
       shared,
@@ -2495,6 +2519,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       savedMessageIds,
       followedThreadIds,
       expandedBackgroundFolds,
+      keepWorkingRowId,
       highlightedMessageId,
       promptController,
       upload,
@@ -2513,6 +2538,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       savedMessageIds,
       followedThreadIds,
       expandedBackgroundFolds,
+      keepWorkingRowId,
       highlightedMessageId,
       promptController,
       upload,

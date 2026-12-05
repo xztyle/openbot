@@ -1,4 +1,4 @@
-import { isXlsxMimeType, playableMediaKind } from "./attachment-files";
+import { isDocxMimeType, isXlsxMimeType, playableMediaKind } from "./attachment-files";
 import { fileViewKind } from "./file-view-kind";
 import { INPUT_LIMITS } from "./input-limits";
 import { isBoundedString, isIdentifier, isNullableBoundedString } from "./ipc-bounded-values";
@@ -34,7 +34,7 @@ export function isAttachmentSummary(value: unknown): value is AttachmentSummary 
 
 /**
  * Whether a surface can show the attachment itself, instead of opening it in another application.
- * Audio, video, and XLSX keep `previewKind: "none"` on the wire, because the released Team API
+ * Audio, video, XLSX, and DOCX keep `previewKind: "none"` on the wire, because the released Team API
  * validators accept only image, pdf, text, and none. Their MIME types carry the local preview kind.
  */
 export function canPreviewAttachment(attachment: AttachmentSummary): boolean {
@@ -42,6 +42,7 @@ export function canPreviewAttachment(attachment: AttachmentSummary): boolean {
     attachment.previewKind !== "none" ||
     playableMediaKind(attachment.mimeType) !== null ||
     isXlsxMimeType(attachment.mimeType) ||
+    isDocxMimeType(attachment.mimeType) ||
     // Office files and archives show from what the host makes of them (`attachment-renditions-v1`).
     fileViewKind(attachment.name, attachment.mimeType) !== "unknown"
   );
@@ -213,6 +214,7 @@ export const FILE_PREVIEW_KINDS = [
   "audio",
   "video",
   "spreadsheet",
+  "document",
   /** A ZIP or TAR listing (`ArchiveListing` JSON in `bytes`), made by the host. Renderer only. */
   "archive",
   "none",
@@ -251,6 +253,7 @@ export function filePreviewKindForFile(name: string, mimeType: string): FilePrev
   if (mimeType.startsWith("image/")) return "image";
   if (mimeType === "application/pdf") return "pdf";
   if (isXlsxMimeType(mimeType)) return "spreadsheet";
+  if (isDocxMimeType(mimeType)) return "document";
   const media = playableMediaKind(mimeType);
   if (media) return media;
   // An email is RFC 822 text. The panel shows the headers and the body without a parser.

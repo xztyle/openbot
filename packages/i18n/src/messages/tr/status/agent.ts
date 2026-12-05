@@ -41,4 +41,11 @@ export const messages = {
     "{address} adresine ilk e-posta. Göndermek için onaylayın; bu kişiye sonraki e-postalar onay gerektirmez.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} bu e-postayı {address} adresine göndermek istiyor. Bu adresten giden her e-posta onayınızı bekler: onaylamadıkça hiçbir şey gönderilmez.",
+  "status.agent.nextStepContinues": "Ajan bir sonraki adımdan önce durdu. Devam ediyor ({current}/{limit}).",
+  "status.agent.planContinues": "Planda açık adımlar var. Ajan devam ediyor ({current}/{limit}).",
+  "status.agent.planStopped": "Ajan, planında açık adımlar varken durdu. Devam etmesi için bir mesaj gönderin.",
+  "status.agent.continuationLimitReached":
+    "Ajan, istek bitmeden durdu. Kendi başına tekrar devam edemez. Devam etmesi için bir mesaj gönderin.",
+  "status.agent.compactionContinues": "Ajan bağlamını sıkıştırırken bağlantı kesildi. Ajan devam ediyor.",
+  "status.agent.providerExitContinues": "Ajan yanıtını bitirmeden durdu. Ajan devam ediyor.",
 } as const satisfies PartialTranslation<typeof source>;

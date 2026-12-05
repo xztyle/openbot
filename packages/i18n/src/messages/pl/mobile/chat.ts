@@ -469,4 +469,6 @@ export const messages = {
     "Witryna {host} zablokowała logowanie z {server}. Otwórz Atelier na komputerze, aby zalogować się lokalnie, lub spróbuj tutaj w przeglądarce. Następnie wybierz Gotowe, aby {name} mógł kontynuować.",
   "mobile.chat.browserSecret.hostFallback": "Ta witryna",
   "mobile.chat.browserSecret.serverFallback": "serwer",
+  "mobile.chat.keepWorking": "Pracuj dalej",
+  "mobile.chat.keepWorkingMessage": "Pracuj dalej nad moją prośbą od miejsca, w którym praca się zatrzymała.",
 } as const satisfies PartialTranslation<typeof source>;

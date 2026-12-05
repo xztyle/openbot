@@ -42,4 +42,15 @@ export const messages = {
     "Erste Mail an {address}. Gib sie frei, damit sie rausgeht; spätere Mails an diese Person brauchen kein OK.",
   "status.agent.mailOwnerApprovesEverySend":
     "{from} möchte diese E-Mail an {address} senden. Jede E-Mail von dieser Adresse wartet auf dein OK: Ohne deine Zustimmung geht nichts raus.",
+  "status.agent.nextStepContinues":
+    "Der Agent hat vor dem nächsten Schritt angehalten. Er macht weiter ({current} von {limit}).",
+  "status.agent.planContinues": "Der Plan hat offene Schritte. Der Agent macht weiter ({current} von {limit}).",
+  "status.agent.planStopped":
+    "Der Agent hat mit offenen Schritten im Plan aufgehört. Sende eine Nachricht, damit er weitermacht.",
+  "status.agent.continuationLimitReached":
+    "Der Agent hat aufgehört, bevor die Anfrage fertig war. Er kann nicht noch einmal selbst weitermachen. Sende eine Nachricht, damit er weitermacht.",
+  "status.agent.compactionContinues":
+    "Die Verbindung brach ab, während der Agent seinen Kontext komprimierte. Der Agent macht weiter.",
+  "status.agent.providerExitContinues":
+    "Der Agent hat aufgehört, bevor seine Antwort fertig war. Der Agent macht weiter.",
 } as const satisfies PartialTranslation<typeof source>;

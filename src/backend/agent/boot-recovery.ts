@@ -1,4 +1,5 @@
-import type { ConversationMessage } from "@openbot/contracts/ipc";
+import { type ConversationMessage, PLAN_CONTINUATION_ITEM_TYPE } from "@openbot/contracts/ipc";
+import { sourceText } from "@openbot/i18n/source";
 import { Cause, Effect, Schema } from "effect";
 import type { AgentProvider } from "../agent-client";
 import type { AgentStore } from "../agent-store";
@@ -15,6 +16,7 @@ import type { DelegationFollowUp } from "./delegation-follow-up";
 import { conversationContentSignature } from "./delivery-content";
 import { markIncompleteImageGeneration } from "./image-generation";
 import type { MailboxSync } from "./mailbox-sync";
+import { earlierPlanOf, type PlanContinuation } from "./plan-continuation";
 import type { ProviderRuntime } from "./provider-runtime";
 import { stopRunningSubagents } from "./subagent-updates";
 import { isCodexMissingRollout, providerForAgent } from "./thread-items";
@@ -34,6 +36,9 @@ export interface BootRecoveryHooks {
    * routine, whose record is gone. A Test, script or webhook run cannot.
    */
   quietRoutineDelivery(deliveryId: string): boolean;
+  /** Whether an own-chat delivery lost to a provider process exit may continue automatically. */
+  continuesAfterProviderExit?(agentId: string, turnId: string, deliveryIds: readonly string[]): boolean;
+  scheduleDrain?(agentId: string): void;
   emitError(code: string, error: unknown, agentId?: string): void;
 }
 
@@ -45,6 +50,7 @@ export interface BootRecoveryOptions {
   mailboxSync: MailboxSync;
   threads: ThreadLifecycle;
   followUp: DelegationFollowUp;
+  planContinuation?: PlanContinuation;
   hooks: BootRecoveryHooks;
 }
 
@@ -76,6 +82,7 @@ export class BootRecovery {
   readonly #mailboxSync: MailboxSync;
   readonly #threads: ThreadLifecycle;
   readonly #followUp: DelegationFollowUp;
+  readonly #planContinuation: PlanContinuation | undefined;
   readonly #hooks: BootRecoveryHooks;
   /**
    * Readiness also follows a provider restart, and startup readiness can come after the user's
@@ -84,6 +91,10 @@ export class BootRecovery {
    * no active turn, and `markTerminal` cannot correct a terminal status.
    */
   readonly #orphanedDeliveryIds = new Set<string>();
+  /** Deliveries orphaned by a live provider process exit (eligible for automatic provider-exit continuation). */
+  readonly #lostToProviderExit = new Set<string>();
+  /** Whether queued plan continuations left from before this process started have been settled. */
+  #settledBootContinuations = false;
   /**
    * Do not read again, after the provider restarts, a history that is too large or that the
    * process has no rollout for.
@@ -98,6 +109,7 @@ export class BootRecovery {
     this.#mailboxSync = options.mailboxSync;
     this.#threads = options.threads;
     this.#followUp = options.followUp;
+    this.#planContinuation = options.planContinuation;
     this.#hooks = options.hooks;
   }
 
@@ -131,6 +143,7 @@ export class BootRecovery {
       const agent = agents.find((candidate) => candidate.id === delivery.recipientAgentId);
       if (agent && providerForAgent(agent) === provider && !runsOnOwnProcess(agent.id)) {
         this.#orphanedDeliveryIds.add(delivery.id);
+        this.#lostToProviderExit.add(delivery.id);
       }
     }
   }
@@ -138,7 +151,10 @@ export class BootRecovery {
   /** Like `orphanDeliveriesOf`, for one agent whose own provider process exited. */
   orphanDeliveriesOfAgent(agentId: string): void {
     for (const { delivery } of this.#mailbox.unresolvedDeliveries()) {
-      if (delivery.recipientAgentId === agentId) this.#orphanedDeliveryIds.add(delivery.id);
+      if (delivery.recipientAgentId === agentId) {
+        this.#orphanedDeliveryIds.add(delivery.id);
+        this.#lostToProviderExit.add(delivery.id);
+      }
     }
   }
 
@@ -169,7 +185,19 @@ export class BootRecovery {
     // A delivery settled by another path never becomes unresolved again, so its mark goes too.
     const unresolvedIds = new Set(unresolved.map(({ delivery }) => delivery.id));
     for (const id of this.#orphanedDeliveryIds) {
-      if (!unresolvedIds.has(id)) this.#orphanedDeliveryIds.delete(id);
+      if (!unresolvedIds.has(id)) {
+        this.#orphanedDeliveryIds.delete(id);
+        this.#lostToProviderExit.delete(id);
+      }
+    }
+    if (!this.#settledBootContinuations) {
+      this.#settledBootContinuations = true;
+      for (const agent of yield* recoveryStep(() => this.#store.list())) {
+        const settled = yield* this.#mailbox
+          .settlePlanContinuations(agent.id)
+          .pipe(Effect.catch(() => Effect.succeed<string[]>([])));
+        if (settled.length > 0) this.#mailboxSync.emitQueue(agent.id);
+      }
     }
     // Each lane of an agent (its own chat, or one task) starts one turn at a time, so the unconfirmed
     // deliveries of a lane are one batch. The turn names only the first of them as its client id, and
@@ -273,6 +301,52 @@ export class BootRecovery {
       return interrupted;
     }).pipe(Effect.catch(() => Effect.succeed(interrupted)));
     // A failed provider read keeps the conservative interrupted result; never replay side effects.
+    const lostToExit = this.#lostToProviderExit.delete(delivery.id);
+    const continued = yield* recoveryStep(() => {
+      if (!lostToExit || terminal !== "interrupted" || !this.#planContinuation || !delivery.turnId) return null;
+      if (this.#hooks.deliveryThreadId?.(delivery.id)) return null;
+      const agent = this.#store.list().find((candidate) => candidate.id === delivery.recipientAgentId);
+      if (!agent?.threadId) return null;
+      if (!this.#hooks.continuesAfterProviderExit?.(agent.id, delivery.turnId, [delivery.id])) return null;
+      const { messages } = this.#conversation.ensureSnapshot(agent.id, agent.threadId);
+      const next = this.#planContinuation.afterProviderExit({
+        agentId: agent.id,
+        taskId: null,
+        deliveryIds: [delivery.id],
+        plan: messages.find((message) => message.id === `${delivery.turnId}:plan`)?.plan ?? null,
+        earlierPlan: earlierPlanOf(messages, delivery.turnId),
+      });
+      return next ? { agentId: agent.id, threadId: agent.threadId, turnId: delivery.turnId } : null;
+    });
+    if (continued) {
+      yield* this.#mailbox.requeueForPlan(delivery.id, continued.turnId).pipe(toBootRecoveryFailed);
+      yield* recoveryStep(() => {
+        const snapshot = structuredClone(this.#conversation.ensureSnapshot(continued.agentId, continued.threadId));
+        snapshot.activeTurnId = null;
+        snapshot.messages.push({
+          id: `${continued.turnId}:plan-continuation`,
+          author: "system",
+          source: "system",
+          status: "completed",
+          createdAt: new Date().toISOString(),
+          itemType: PLAN_CONTINUATION_ITEM_TYPE,
+          text: sourceText("status.agent.providerExitContinues"),
+        });
+        snapshot.revision = this.#store.database.persistConversationChanges({
+          agentId: continued.agentId,
+          threadId: continued.threadId,
+          activeTurnId: null,
+          changedMessages: snapshot.messages.slice(-1),
+          eventType: "turn.reconciled-after-restart",
+          detail: { turnId: continued.turnId, status: "interrupted" },
+        });
+        this.#conversation.setSnapshot(continued.agentId, snapshot);
+        this.#conversation.publishConversation(snapshot);
+        this.#mailboxSync.emitQueue(continued.agentId);
+        this.#hooks.scheduleDrain?.(continued.agentId);
+      });
+      return;
+    }
     yield* this.#mailbox.markTerminal(delivery.id, terminal, reason).pipe(toBootRecoveryFailed);
     yield* recoveryStep(() => {
       const agent = this.#store.list().find((candidate) => candidate.id === delivery.recipientAgentId);

@@ -60,6 +60,8 @@ interface ChatActionMarkerProps {
   agentMessageText?: ((messageId: string) => JSX.Element) | undefined;
   /** Why a run failed, needs attention or stopped, in the host's words, once the host has said it. */
   routineRunReason?: ((marker: RoutineRunMarkerModel) => string | null | undefined) | undefined;
+  /** Sends a follow-up to continue work from a stopped plan-continuation marker. */
+  onKeepWorking?: (() => void) | undefined;
 }
 
 /** The parts of a marker that open the text of an agent message, for the markers in a group. */
@@ -139,6 +141,7 @@ export function ChatActionMarker(props: ChatActionMarkerProps) {
                   onToggleAgentMessage={props.onToggleAgentMessage}
                   routineRunReason={props.routineRunReason}
                   agentMessageText={props.agentMessageText}
+                  onKeepWorking={props.onKeepWorking}
                 />
               )}
             </Show>
@@ -530,6 +533,17 @@ function SingleChatActionMarker(
                 name={marker().skillName}
                 icon={Puzzle}
                 onOpen={props.onOpenSkill ? () => props.onOpenSkill?.({ skillId: marker().skillId }) : undefined}
+              />
+            )}
+          </Show>
+          <Show when={props.marker.kind === "plan-continuation" && props.marker.stopped && props.onKeepWorking}>
+            {(keepWorking) => (
+              <ActionTarget
+                available
+                actionLabel={t("chat.marker.keepWorking")}
+                name={t("chat.marker.keepWorking")}
+                icon={Play}
+                onOpen={keepWorking()}
               />
             )}
           </Show>
@@ -990,7 +1004,12 @@ function markerLabel(
       return agent ? t("chat.marker.notice.inboundMail", { agent }) : t("chat.marker.notice.inboundMailUnnamed");
     return agent ? t("chat.marker.notice.operatorNote", { agent }) : t("chat.marker.notice.operatorNoteUnnamed");
   }
-  if (marker.kind === "model-switch" || marker.kind === "channel-change" || marker.kind === "vault-change")
+  if (
+    marker.kind === "model-switch" ||
+    marker.kind === "channel-change" ||
+    marker.kind === "vault-change" ||
+    marker.kind === "plan-continuation"
+  )
     return sourceText(marker.text);
   if (marker.kind === "context-reset") return t("chat.marker.contextReset");
   if (marker.kind === "marketplace-suggestion") return t("chat.marker.marketplaceSuggestion");
@@ -1072,7 +1091,8 @@ function markerAccessibleLabel(
     marker.kind === "mcp-sign-in" ||
     marker.kind === "model-switch" ||
     marker.kind === "channel-change" ||
-    marker.kind === "vault-change"
+    marker.kind === "vault-change" ||
+    marker.kind === "plan-continuation"
   )
     return label;
   if (marker.kind === "skill-lifecycle") return t("chat.marker.accessible.named", { label, name: marker.skillName });

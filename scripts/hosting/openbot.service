@@ -23,7 +23,7 @@ ExecStart=/opt/OpenBot/hosted/openbot-hosted-server
 ExecStop=/opt/OpenBot/hosted/openbot-hosted-server --stop
 Restart=always
 RestartSec=10
-TimeoutStopSec=60
+TimeoutStopSec=120
 # Memory guards. The machine is small, and this unit holds OpenBot, its browser tabs and every agent
 # process. The OOM killer of the unit acts before the kernel's own, so the desktop, sshd and the boat
 # agent keep running. systemd sets -500 as root, before it changes the user; main then gives each

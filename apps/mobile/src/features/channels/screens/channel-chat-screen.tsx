@@ -26,7 +26,7 @@ import Check from "lucide-react-native/icons/check";
 import Square from "lucide-react-native/icons/square";
 import SquareCheck from "lucide-react-native/icons/square-check";
 import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, TextInput, View, type ViewStyle } from "react-native";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
@@ -72,6 +72,7 @@ const MAX_FOCUS_SEARCH_PAGES = 25;
 const FOCUS_NOT_FOUND_NOTICE_MS = 4_000;
 const EMPTY_CHANNEL_MESSAGES: ChannelMessage[] = [];
 const EMPTY_CHANNEL_TASKS: ChannelTask[] = [];
+const EMPTY_ACTIVITIES: MobileAgentActivity[] = [];
 
 function sameAgentIdentity(left: MobileAgent, right: MobileAgent): boolean {
   return (
@@ -151,6 +152,51 @@ const InlineMessageEditor = memo(function InlineMessageEditor({
         </Button>
       </View>
     </View>
+  );
+});
+
+interface LiveChannelTypingBarProps {
+  serverId: string;
+  channelId: string;
+  threadRootId: string | null;
+  messages: readonly ChannelMessage[];
+  allMessages: readonly (readonly ChannelMessage[] | undefined)[];
+  tasks: readonly ChannelTask[];
+  leadAgentId: string | null;
+  directory: ChannelDirectory;
+  agentsById: ReadonlyMap<string, MobileAgent>;
+  stoppingAgentIds: ReadonlySet<string>;
+  onStopAgent: (agentId: string, taskIds: string[]) => void;
+}
+
+/** Isolates typing subscriptions from `ChannelChat` and `ChatView` so typing events only re-render the bar. */
+const LiveChannelTypingBar = memo(function LiveChannelTypingBar({
+  serverId,
+  channelId,
+  threadRootId,
+  messages,
+  allMessages,
+  tasks,
+  leadAgentId,
+  directory,
+  agentsById,
+  stoppingAgentIds,
+  onStopAgent,
+}: LiveChannelTypingBarProps) {
+  const typingEntries = useChannelTyping(serverId, channelId);
+  return (
+    <ChannelTypingBar
+      typingEntries={typingEntries}
+      threadRootId={threadRootId}
+      messages={messages}
+      allMessages={allMessages}
+      tasks={tasks}
+      leadAgentId={leadAgentId}
+      directory={directory}
+      agentsById={agentsById}
+      stoppingAgentIds={stoppingAgentIds}
+      onStopAgent={onStopAgent}
+    />
   );
 });
 
@@ -518,11 +564,24 @@ function ChannelChat({
   // Outbound throttled typing signal (~every 3s while typing).
   const lastTypingSentAt = useRef(0);
   const typingActiveRef = useRef(false);
+  const isFocusedRef = useRef(isFocused);
+  const mountedRef = useRef(true);
+  // Sync focus and mount refs before passive child effects flush drafts on blur or unmount.
+  useLayoutEffect(() => {
+    isFocusedRef.current = isFocused;
+  }, [isFocused]);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const sendTypingSignal = useCallback(
     (typing: boolean) => {
       if (!online || archived || !joined || !forkHost) return;
       const now = Date.now();
       if (typing) {
+        if (!mountedRef.current || !isFocusedRef.current) return;
         if (typingActiveRef.current && now - lastTypingSentAt.current < CHANNEL_TYPING_INTERVAL_MS) return;
         lastTypingSentAt.current = now;
         typingActiveRef.current = true;
@@ -541,6 +600,9 @@ function ChannelChat({
     },
     [online, archived, joined, forkHost, channelsApi, serverId, channelId, rootId],
   );
+  useEffect(() => {
+    if (!isFocused) sendTypingSignal(false);
+  }, [isFocused, sendTypingSignal]);
   useEffect(() => () => sendTypingSignal(false), [sendTypingSignal]);
 
   const handleDraftChange = useCallback(
@@ -664,12 +726,11 @@ function ChannelChat({
     return serverApprovals.filter((approval) => workers.has(approval.agentId));
   }, [serverApprovals, archived, threadIds, page?.tasks]);
   const serverBrowserRequests = useBrowserRequests(serverId);
-  const typingEntries = useChannelTyping(serverId, channelId);
 
   // A member that asks in this channel waits for the person, and its row says what for.
   // Fork hosts render live thinking/working/routing/waiting in `ChannelTypingBar` instead of duplicate rows.
   const activities = useMemo(() => {
-    if (!online || archived || forkHost) return [];
+    if (!online || archived || forkHost) return EMPTY_ACTIVITIES;
     const working = channelTaskActivities(page?.tasks ?? [], page?.messages ?? [], channel?.leadAgentId ?? null);
     const waits = new Map<string, MobileAgentWaitReason>();
     for (const approval of approvals) waits.set(approval.agentId, "approval");
@@ -683,7 +744,7 @@ function ChannelChat({
         !entry.message.questionPrompt.resolution
       )
         waits.set(entry.author.id, "question");
-    if (waits.size === 0) return working;
+    if (waits.size === 0) return working.length === 0 ? EMPTY_ACTIVITIES : working;
     const waiting = (activity: MobileAgentActivity, reason: MobileAgentWaitReason): MobileAgentActivity => ({
       ...activity,
       phase: "waiting",
@@ -758,13 +819,14 @@ function ChannelChat({
   );
 
   // Channel message actions (4.1 reactions + 4.4 edit, delete, mark unread, pin, save, copy link).
+  const isDirectConversation = channel ? channelKind(channel) !== "channel" : false;
   const channelActions = useMemo<ChannelMessageHandlers>(() => {
     const canMutate = forkHost && online && !archived && joined;
     return {
       savedMessageIds: savedIds,
       followedThreadIds,
       canDeleteAny: isAdmin,
-      isDirectConversation: channel ? channelKind(channel) !== "channel" : false,
+      isDirectConversation,
       showSteps: forkHost && online,
       onOpenThreadRoot: rootId ? undefined : openThread,
       onCopyLink: (message: ChatBubbleMessage) => {
@@ -960,7 +1022,7 @@ function ChannelChat({
     isAdmin,
     savedIds,
     followedThreadIds,
-    channel,
+    isDirectConversation,
     rootId,
     openThread,
     serverId,
@@ -1049,14 +1111,15 @@ function ChannelChat({
   );
 
   const composerAccessory = useMemo(() => {
-    const showTyping = forkHost && online && !archived && joined;
+    const showTyping = isFocused && forkHost && online && !archived && joined;
     const showAlsoSend = Boolean(rootId) && forkHost && !archived && joined;
     if (!showTyping && !showAlsoSend && !editingMessage) return null;
     return (
       <View className="gap-1.5">
         {showTyping ? (
-          <ChannelTypingBar
-            typingEntries={typingEntries}
+          <LiveChannelTypingBar
+            serverId={serverId}
+            channelId={channelId}
             threadRootId={rootId}
             messages={pageMessages}
             allMessages={allMessages}
@@ -1107,13 +1170,15 @@ function ChannelChat({
       </View>
     );
   }, [
+    isFocused,
     forkHost,
     online,
     archived,
     joined,
+    serverId,
+    channelId,
     rootId,
     editingMessage,
-    typingEntries,
     pageMessages,
     pageTasks,
     allMessages,

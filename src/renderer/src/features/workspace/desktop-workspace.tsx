@@ -43,7 +43,7 @@ import { createOwnerAwayStore, ownerAwayWelcomeParts } from "./owner-away-store"
 import { workspaceAttention } from "./workspace-attention";
 import { WorkspaceProvider } from "./workspace-context";
 import { createWorkspaceController, desktopMessageLink } from "./workspace-controller";
-import { workspacePersonName } from "./workspace-model";
+import { sameAgentStates, samePeople, type WorkspacePerson, workspacePersonName } from "./workspace-model";
 import { desktopArtifactThumbnailUrl } from "./workspace-sources";
 import { createWorkspaceSupport } from "./workspace-support";
 
@@ -71,6 +71,20 @@ export function useDesktopWorkspaceMode() {
     // serves; only a server without the workspace (an older version) keeps the agent sidebar.
     on: () => supported() || activeServer()?.state === "connecting",
   };
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
+}
+
+function sameReader(
+  left: { id: string | null; name: string; avatarUrl: string | null; role: "owner" | "admin" | "member" },
+  right: { id: string | null; name: string; avatarUrl: string | null; role: "owner" | "admin" | "member" },
+): boolean {
+  return (
+    left === right ||
+    (left.id === right.id && left.name === right.name && left.avatarUrl === right.avatarUrl && left.role === right.role)
+  );
 }
 
 /** The desktop workspace: its environment comes from the app's contexts. */
@@ -102,23 +116,39 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
       if (event?.type === "browser-takeover-requested") requests.push(event.request);
     return requests;
   });
-  const reader = createMemo(() => {
-    const state = centralAuth();
-    const member = currentTeamMember();
-    const id = member?.id ?? (local() && accountId() ? `local-user:${accountId()}` : null);
-    const server = activeServer();
-    return {
-      id,
-      // The member's name, else the account's, as the account menu names it; the start of the email last.
-      name: workspacePersonName({
-        name: member?.name?.trim() || (state.status === "signed_in" ? state.user.name : null),
-        email: member?.email ?? (state.status === "signed_in" ? state.user.email : null),
-        username: member?.username,
-      }),
-      avatarUrl: (state.status === "signed_in" ? state.user.avatarUrl : null) ?? member?.avatarUrl ?? null,
-      role: local() ? ("owner" as const) : (server?.role ?? "member"),
-    };
-  });
+  const reader = createMemo(
+    () => {
+      const state = centralAuth();
+      const member = currentTeamMember();
+      const id = member?.id ?? (local() && accountId() ? `local-user:${accountId()}` : null);
+      const server = activeServer();
+      return {
+        id,
+        // The member's name, else the account's, as the account menu names it; the start of the email last.
+        name: workspacePersonName({
+          name: member?.name?.trim() || (state.status === "signed_in" ? state.user.name : null),
+          email: member?.email ?? (state.status === "signed_in" ? state.user.email : null),
+          username: member?.username,
+        }),
+        avatarUrl: (state.status === "signed_in" ? state.user.avatarUrl : null) ?? member?.avatarUrl ?? null,
+        role: local() ? ("owner" as const) : (server?.role ?? "member"),
+      };
+    },
+    { equals: sameReader },
+  );
+  const people = createMemo<WorkspacePerson[]>(
+    () =>
+      teamPresence()
+        .members.filter((member) => !member.disabled)
+        .map((member) => ({
+          id: member.id,
+          name: workspacePersonName(member),
+          avatarUrl: member.avatarUrl ?? null,
+          role: member.role,
+          online: member.online,
+        })),
+    { equals: samePeople },
+  );
   /** Every request that waits for the reader on this server: the host's list, and the ones this window holds. */
   const needsYou = createMemo(() =>
     needsYouItems({
@@ -128,23 +158,30 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
       takeovers: takeovers(),
     }),
   );
-  const agentStates = createMemo(() =>
-    computeSidebarAgentStates({
-      agentIds: agentList().map((agent) => agent.id),
-      activeTurns: activeTurns(),
-      queues: queues(),
-      unreadReplies: unreadReplies(),
-      recentReplies: recentReplies(),
-      // A request that only the host's list names (the snapshot holds four) marks its agent too.
-      ...withAttentionItems(
-        agentThreadAttention({ agents: agentList(), pendingPrompts: pendingPrompts(), approvals: approvals() }),
-        needsYou(),
-        agentList(),
-        t,
-      ),
-      failedTurns: failedTurns(),
-      usageLimits: usageLimits(),
-    }),
+  const agentIds = createMemo(() => agentList().map((agent) => agent.id), { equals: sameStringList });
+  // Keep attention derivation separate from turn/queue/unread updates so hot runtime events do not rescan all agents' prompts and approvals.
+  const agentAttention = createMemo(() =>
+    withAttentionItems(
+      agentThreadAttention({ agents: agentList(), pendingPrompts: pendingPrompts(), approvals: approvals() }),
+      needsYou(),
+      agentList(),
+      t,
+    ),
+  );
+  const agentStates = createMemo(
+    () =>
+      computeSidebarAgentStates({
+        agentIds: agentIds(),
+        activeTurns: activeTurns(),
+        queues: queues(),
+        unreadReplies: unreadReplies(),
+        recentReplies: recentReplies(),
+        // A request that only the host's list names (the snapshot holds four) marks its agent too.
+        ...agentAttention(),
+        failedTurns: failedTurns(),
+        usageLimits: usageLimits(),
+      }),
+    { equals: sameAgentStates },
   );
   const menu = createMemo((): WorkspaceMenuItem[] => {
     const server = activeServer();
@@ -222,16 +259,7 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
     hiddenAgentIds: userHiddenAgentIds,
     agentStates,
     markAgentsRead: markAllAgentMessagesRead,
-    people: () =>
-      teamPresence()
-        .members.filter((member) => !member.disabled)
-        .map((member) => ({
-          id: member.id,
-          name: workspacePersonName(member),
-          avatarUrl: member.avatarUrl ?? null,
-          role: member.role,
-          online: member.online,
-        })),
+    people,
     reader,
     isReader: (id) =>
       isReaderAuthor(id, {

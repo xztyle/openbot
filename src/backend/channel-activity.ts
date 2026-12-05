@@ -21,11 +21,10 @@ import {
   workspaceActivityLimit,
 } from "@openbot/contracts/ipc";
 import type { DynamicRecord } from "@openbot/contracts/runtime-values";
-import { type ChannelReadState, threadKey } from "./channel-read-state";
+import { type ChannelReadState, type ChannelThreadKey, threadKey } from "./channel-read-state";
 import { ACTIVITY_ITEM_TYPES, type ChannelStore, channelPreviewText } from "./channel-store";
 import { type ChannelViewer, canSeeChannel, isChannelPerson } from "./channel-visibility";
 import {
-  databaseRow,
   databaseRows,
   optionalNumberColumn,
   optionalStringColumn,
@@ -109,6 +108,31 @@ export class ChannelActivity {
     const channels = this.#visibleChannels(viewer);
     const followed = this.readState.followedSet(channels, viewer);
     const own = (row: ActivityRow) => row.author.kind === "member" && !row.external && viewer.ids.has(row.author.id);
+    const { allByKey: recentByKey, inWindowByChannel } = this.#recentRows(
+      channels.map((channel) => channel.id),
+      since,
+    );
+    const followedThreadKeys = this.readState.followedThreads(channels, viewer, WORKSPACE_ACTIVITY_THREAD_LIMIT);
+    const missingRootKeys: ChannelThreadKey[] = [];
+    const missingRootSet = new Set<string>();
+    const needRoot = (channelId: string, rootId: string) => {
+      const key = threadKey(channelId, rootId);
+      if (recentByKey.has(key) || missingRootSet.has(key)) return;
+      missingRootSet.add(key);
+      missingRootKeys.push({ channelId, rootId });
+    };
+    for (const channel of channels) {
+      for (const row of inWindowByChannel.get(channel.id) ?? []) {
+        if (row.noise || row.deleted || own(row)) continue;
+        if (row.threadRootId !== null && followed(channel.id, row.threadRootId)) needRoot(channel.id, row.threadRootId);
+      }
+    }
+    for (const { channelId, rootId } of followedThreadKeys) needRoot(channelId, rootId);
+    const loadedRoots = this.#rowsByKeys(missingRootKeys);
+    const rootRow = (channelId: string, rootId: string): ActivityRow | null => {
+      const key = threadKey(channelId, rootId);
+      return recentByKey.get(key) ?? loadedRoots.get(key) ?? null;
+    };
     const memberNames = new Map<string, string>();
     const candidates: ItemCandidate[] = [];
     for (const channel of channels) {
@@ -119,13 +143,7 @@ export class ChannelActivity {
           ? row.sequence > through
           : row.sequence > (threadReads.get(threadKey(channel.id, row.threadRootId)) ?? 0) &&
             (!row.alsoInChannel || row.sequence > through);
-      const rows = this.#rows(channel.id).filter((row) => row.time >= since);
-      const byId = new Map(rows.map((row) => [row.id, row]));
-      const roots = new Map<string, ActivityRow | null>();
-      const root = (rootId: string) => {
-        if (!roots.has(rootId)) roots.set(rootId, byId.get(rootId) ?? this.#row(channel.id, rootId));
-        return roots.get(rootId) ?? null;
-      };
+      const rows = inWindowByChannel.get(channel.id) ?? [];
       const person = isChannelPerson(channel, viewer);
       const direct = channelKind(channel) !== "channel";
       /**
@@ -166,7 +184,10 @@ export class ChannelActivity {
             ? mention.id !== undefined && viewer.ids.has(mention.id)
             : (mention.kind === "channel" || mention.kind === "here") && person,
         );
-        const threadRoot = row.threadRootId ? root(row.threadRootId) : null;
+        const threadRoot =
+          row.threadRootId !== null && followed(channel.id, row.threadRootId)
+            ? rootRow(channel.id, row.threadRootId)
+            : null;
         const firstOwn = row.threadRootId ? firstOwnReply.get(row.threadRootId) : undefined;
         const reply =
           row.threadRootId !== null &&
@@ -193,44 +214,54 @@ export class ChannelActivity {
     }
     const newest = (left: ItemCandidate, right: ItemCandidate) =>
       right.time - left.time || right.sequence - left.sequence || left.item.id.localeCompare(right.item.id);
-    const texts = new Map<string, string>();
-    const preview = (channelId: string, messageId: string) => {
-      const key = `${channelId}\n${messageId}`;
-      if (!texts.has(key)) texts.set(key, this.#preview(channelId, messageId));
-      return texts.get(key) ?? "";
+    const selectedCandidates = candidates.sort(newest).slice(0, limit);
+    const byChannel = new Map(channels.map((channel) => [channel.id, channel]));
+    const validThreads: { channel: Channel; root: ActivityRow; summary: ChannelThreadSummary; through: number }[] = [];
+    for (const { channelId, rootId } of followedThreadKeys) {
+      const channel = byChannel.get(channelId);
+      const root = rootRow(channelId, rootId);
+      const summary = root?.threadSummary;
+      if (!channel || !root || root.noise || !summary || summary.replyCount === 0) continue;
+      validThreads.push({
+        channel,
+        root,
+        summary,
+        through: threadReads.get(threadKey(channelId, rootId)) ?? 0,
+      });
+    }
+    const previewKeys: { channelId: string; messageId: string }[] = [];
+    const previewKeySet = new Set<string>();
+    const needPreview = (channelId: string, messageId: string) => {
+      const key = threadKey(channelId, messageId);
+      if (previewKeySet.has(key)) return;
+      previewKeySet.add(key);
+      previewKeys.push({ channelId, messageId });
     };
+    for (const { item } of selectedCandidates) needPreview(item.channelId, item.messageId);
+    for (const { channel, root } of validThreads) if (!root.deleted) needPreview(channel.id, root.id);
+    const texts = this.#previews(previewKeys);
+    const preview = (channelId: string, messageId: string) => texts.get(threadKey(channelId, messageId)) ?? "";
     const actorName = (actor: WorkspaceActivityActor) =>
       actor.name || (actor.kind === "agent" ? agentName(actor.id) : memberNames.get(actor.id)) || actor.id;
-    const items = candidates
-      .sort(newest)
-      .slice(0, limit)
-      .map(({ item }) => ({
-        ...item,
-        actor: { ...item.actor, name: actorName(item.actor) },
-        preview: preview(item.channelId, item.messageId),
-      }));
-    const byChannel = new Map(channels.map((channel) => [channel.id, channel]));
-    const threadItems: WorkspaceThreadActivity[] = this.readState
-      .followedThreads(channels, viewer, WORKSPACE_ACTIVITY_THREAD_LIMIT)
-      .flatMap(({ channelId, rootId }) => {
-        const channel = byChannel.get(channelId);
-        const root = this.#row(channelId, rootId);
-        const summary = root?.threadSummary;
-        if (!channel || !root || root.noise || !summary || summary.replyCount === 0) return [];
-        const through = threadReads.get(threadKey(channelId, rootId)) ?? 0;
-        return [
-          {
-            channelId,
-            rootId: root.id,
-            rootAuthor: { kind: root.author.kind, id: root.author.id, name: root.external?.name ?? root.author.name },
-            rootText: root.deleted ? "" : preview(channelId, root.id),
-            replyCount: summary.replyCount,
-            lastReplyAt: summary.lastReplyAt,
-            participantIds: summary.participantIds,
-            unreadCount: this.readState.unreadReplies(channel, root.id, through, viewer),
-          },
-        ];
-      });
+    const items = selectedCandidates.map(({ item }) => ({
+      ...item,
+      actor: { ...item.actor, name: actorName(item.actor) },
+      preview: preview(item.channelId, item.messageId),
+    }));
+    const unreadCounts = this.readState.unreadRepliesBatch(
+      validThreads.map(({ channel, root, through }) => ({ channel, rootId: root.id, through })),
+      viewer,
+    );
+    const threadItems: WorkspaceThreadActivity[] = validThreads.map(({ channel, root, summary }) => ({
+      channelId: channel.id,
+      rootId: root.id,
+      rootAuthor: { kind: root.author.kind, id: root.author.id, name: root.external?.name ?? root.author.name },
+      rootText: root.deleted ? "" : preview(channel.id, root.id),
+      replyCount: summary.replyCount,
+      lastReplyAt: summary.lastReplyAt,
+      participantIds: summary.participantIds,
+      unreadCount: unreadCounts.get(threadKey(channel.id, root.id)) ?? 0,
+    }));
     return { items, threads: threadItems };
   }
 
@@ -260,39 +291,101 @@ export class ChannelActivity {
     return new Map(rows.map((row) => [requiredStringColumn(row, "channel_id"), requiredNumberColumn(row, "through")]));
   }
 
-  /** The newest messages of a channel, oldest first. */
-  #rows(channelId: string): ActivityRow[] {
-    return databaseRows(
+  /**
+   * The newest `ACTIVITY_WINDOW_MESSAGES` messages of each channel, oldest first, in one batched
+   * query. `allByKey` holds every loaded row (for root lookups without re-querying);
+   * `inWindowByChannel` holds only rows with `time >= since`.
+   */
+  #recentRows(
+    channelIds: readonly string[],
+    since: number,
+  ): { allByKey: Map<string, ActivityRow>; inWindowByChannel: Map<string, ActivityRow[]> } {
+    const allByKey = new Map<string, ActivityRow>();
+    const inWindowByChannel = new Map<string, ActivityRow[]>();
+    if (!channelIds.length) return { allByKey, inWindowByChannel };
+    const rows = databaseRows(
       this.store.database.connection
         .prepare(
-          `SELECT ${ACTIVITY_COLUMNS} FROM projection_channel_messages
-            WHERE channel_id = ? ORDER BY sequence DESC, message_id DESC LIMIT ?`,
+          `WITH cutoffs AS MATERIALIZED (
+             SELECT c.value AS channel_id,
+                    (SELECT json_array(m.sequence, m.message_id) FROM projection_channel_messages AS m
+                      WHERE m.channel_id = c.value
+                      ORDER BY m.sequence DESC, m.message_id DESC
+                      LIMIT 1 OFFSET ?) AS cutoff
+               FROM json_each(?) AS c
+           )
+           SELECT m.channel_id, ${ACTIVITY_COLUMNS}
+             FROM cutoffs AS c
+             JOIN projection_channel_messages AS m
+               ON m.channel_id = c.channel_id
+              AND m.sequence >= COALESCE(json_extract(c.cutoff, '$[0]'), -9223372036854775808)
+            WHERE c.cutoff IS NULL
+               OR m.sequence > json_extract(c.cutoff, '$[0]')
+               OR m.message_id >= json_extract(c.cutoff, '$[1]')
+            ORDER BY m.channel_id, m.sequence ASC, m.message_id ASC`,
         )
-        .all(channelId, ACTIVITY_WINDOW_MESSAGES),
-    )
-      .reverse()
-      .flatMap((row) => activityRow(row) ?? []);
+        .all(ACTIVITY_WINDOW_MESSAGES - 1, JSON.stringify(channelIds)),
+    );
+    for (const row of rows) {
+      const parsed = activityRow(row);
+      if (!parsed) continue;
+      const channelId = requiredStringColumn(row, "channel_id");
+      allByKey.set(threadKey(channelId, parsed.id), parsed);
+      if (parsed.time < since) continue;
+      const list = inWindowByChannel.get(channelId);
+      if (list) list.push(parsed);
+      else inWindowByChannel.set(channelId, [parsed]);
+    }
+    return { allByKey, inWindowByChannel };
   }
 
-  #row(channelId: string, messageId: string): ActivityRow | null {
-    const row = databaseRow(
+  /** Batched primary-key lookup of activity rows by `(channelId, rootId)`. */
+  #rowsByKeys(keys: readonly ChannelThreadKey[]): Map<string, ActivityRow> {
+    const byKey = new Map<string, ActivityRow>();
+    if (!keys.length) return byKey;
+    const rows = databaseRows(
       this.store.database.connection
-        .prepare(`SELECT ${ACTIVITY_COLUMNS} FROM projection_channel_messages WHERE channel_id = ? AND message_id = ?`)
-        .get(channelId, messageId),
+        .prepare(
+          `SELECT m.channel_id, ${ACTIVITY_COLUMNS}
+             FROM json_each(?) AS k
+             JOIN projection_channel_messages AS m
+               ON m.channel_id = json_extract(k.value, '$[0]')
+              AND m.message_id = json_extract(k.value, '$[1]')`,
+        )
+        .all(JSON.stringify(keys.map(({ channelId, rootId }) => [channelId, rootId]))),
     );
-    return row ? activityRow(row) : null;
+    for (const row of rows) {
+      const parsed = activityRow(row);
+      if (!parsed) continue;
+      byKey.set(threadKey(requiredStringColumn(row, "channel_id"), parsed.id), parsed);
+    }
+    return byKey;
   }
 
-  #preview(channelId: string, messageId: string): string {
-    const row = databaseRow(
+  /** Batched primary-key lookup of preview texts by `(channelId, messageId)`. */
+  #previews(keys: readonly { channelId: string; messageId: string }[]): Map<string, string> {
+    const texts = new Map<string, string>();
+    if (!keys.length) return texts;
+    const rows = databaseRows(
       this.store.database.connection
-        .prepare("SELECT message_json FROM projection_channel_messages WHERE channel_id = ? AND message_id = ?")
-        .get(channelId, messageId),
+        .prepare(
+          `SELECT m.channel_id, m.message_id, m.message_json
+             FROM json_each(?) AS k
+             JOIN projection_channel_messages AS m
+               ON m.channel_id = json_extract(k.value, '$[0]')
+              AND m.message_id = json_extract(k.value, '$[1]')`,
+        )
+        .all(JSON.stringify(keys.map(({ channelId, messageId }) => [channelId, messageId]))),
     );
-    if (!row) return "";
-    const message = JSON.parse(requiredStringColumn(row, "message_json"));
-    if (!isChannelMessage(message) || message.deletedAt !== undefined) return "";
-    return channelPreviewText(message).replace(/\s+/gu, " ").trim().slice(0, WORKSPACE_ACTIVITY_PREVIEW_LIMIT);
+    for (const row of rows) {
+      const message = JSON.parse(requiredStringColumn(row, "message_json"));
+      if (!isChannelMessage(message) || message.deletedAt !== undefined) continue;
+      texts.set(
+        threadKey(requiredStringColumn(row, "channel_id"), requiredStringColumn(row, "message_id")),
+        channelPreviewText(message).replace(/\s+/gu, " ").trim().slice(0, WORKSPACE_ACTIVITY_PREVIEW_LIMIT),
+      );
+    }
+    return texts;
   }
 }
 

@@ -133,10 +133,23 @@ export function useLiveActivity({
   const secretRef = useRef(secret);
   secretRef.current = secret;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Nothing is known before the first event. Publishing then would end the activity from the last launch.
-  const received = useRef(false);
+  // Tracks cold-start and post-resume readiness so stale state never overwrites or prematurely ends an activity.
+  const receivedTeamEventRef = useRef(false);
+  const snapshotServersRef = useRef(new Set<string>());
+  const unreadSyncedRef = useRef(false);
+  const hasPublishedNonNullRef = useRef(false);
+  const wasBackgroundedRef = useRef(false);
+  const awaitingResumeSyncRef = useRef(false);
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+  const activeServerIdRef = useRef(activeServerId);
+  activeServerIdRef.current = activeServerId;
   const serverIdsKey = servers.map((server) => server.id).join("\0");
   const serverIds = useMemo(() => (serverIdsKey ? serverIdsKey.split("\0") : []), [serverIdsKey]);
+  const onlineServersKey = servers
+    .filter((server) => server.state === "online")
+    .map((server) => server.id)
+    .join("\0");
   const serverOrder = useRef<string[]>([]);
   serverOrder.current = activeServerId
     ? [activeServerId, ...serverIds.filter((id) => id !== activeServerId)]
@@ -213,12 +226,59 @@ export function useLiveActivity({
     return sync.current;
   }, []);
 
+  /** Whether the active server's agents and photo avatars have finished initial resolution. */
+  const canPruneAvatars = useCallback((): boolean => {
+    const currentActiveServerId = activeServerIdRef.current;
+    if (!currentActiveServerId) return false;
+    if (
+      photoQueueRef.current.length > 0 ||
+      photoInFlightRef.current > 0 ||
+      faceWarmQueueRef.current.length > 0 ||
+      faceWarmTimer.current !== null ||
+      faceWarmFrame.current !== null
+    ) {
+      return false;
+    }
+    let hasActiveAgents = false;
+    for (const agent of agentsRef.current) {
+      if (agent.serverId !== currentActiveServerId) continue;
+      hasActiveAgents = true;
+      if (agent.avatarUrl && !avatars.current.has(photoName(agent.serverId, agent.id, agent.avatarUrl))) {
+        return false;
+      }
+    }
+    return hasActiveAgents;
+  }, []);
+
   /** The number of pictures when old files were last deleted. */
   const keptAvatars = useRef(0);
   const keepAvatars = useCallback(() => {
+    if (!live || !canPruneAvatars()) return;
+    const keep = new Set<string>();
+    for (const file of avatars.current.values()) {
+      if (file !== null) keep.add(file);
+    }
+    // Preserve cached face files on disk for all current non-photo agents even if they have not
+    // entered the Live Activity yet during this launch.
+    const appearances = new Map<string, ReturnType<typeof readLiveActivityWorkspaceAppearance>>();
+    for (const agent of agentsRef.current) {
+      if (agent.avatarUrl) continue;
+      let appearance = appearances.get(agent.serverId);
+      if (!appearances.has(agent.serverId)) {
+        appearance = readLiveActivityWorkspaceAppearance(agent.serverId);
+        appearances.set(agent.serverId, appearance);
+      }
+      const profile = resolveLiveActivityFaceProfile(
+        { faceStyle: agent.faceStyle, faceSkin: agent.faceSkin },
+        appearance,
+      );
+      for (const mood of LIVE_ACTIVITY_MOODS) {
+        keep.add(liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin));
+      }
+    }
     keptAvatars.current = avatars.current.size;
-    live?.native.removeAvatars(new Set([...avatars.current.values()].filter((file) => file !== null)));
-  }, [live]);
+    live.native.removeAvatars(keep);
+  }, [live, canPruneAvatars]);
 
   /** The file of a rasterized Atelier face. Renders lazily when an agent enters the Live Activity. */
   const faceFile = useCallback(
@@ -286,12 +346,16 @@ export function useLiveActivity({
       warmedFacesRef.current.add(key);
       for (const mood of LIVE_ACTIVITY_MOODS) {
         if (mood === renderedMood) continue;
-        if (
-          avatars.current.has(
-            liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin),
-          )
-        )
-          continue;
+        const file = liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin);
+        if (avatars.current.has(file)) continue;
+        try {
+          if (live.native.hasAvatar(file)) {
+            avatars.current.set(file, file);
+            continue;
+          }
+        } catch {
+          // Fall through to lazy warming if the App Group check fails.
+        }
         faceWarmQueueRef.current.push({ serverId, agent, mood });
       }
       if (faceWarmTimer.current !== null || faceWarmFrame.current !== null || faceWarmQueueRef.current.length === 0) {
@@ -334,7 +398,7 @@ export function useLiveActivity({
     (force = false) => {
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
-      if (!live || !received.current || disposed.current) return;
+      if (!live || disposed.current) return;
       const preference = useLiveActivitiesPreference.getState();
       // Wait for the stored choice, so a user who turned them off sees no activity at launch.
       if (!preference.ready) return;
@@ -349,8 +413,17 @@ export function useLiveActivity({
       const phoneSecret = secretRef.current;
       if (!phoneSecret) return;
       const shownOrder = serverOrder.current.filter((serverId) => !hiddenServers.has(serverId));
+      // Every known server is muted or routed through PushWard: end any running activity at once
+      // without waiting for a team event or post-resume snapshot.
+      if (serverOrder.current.length > 0 && shownOrder.length === 0) {
+        void syncFor(live.native).show(null);
+        return;
+      }
+      // After returning from the background, wait for post-resume snapshot sync so stale
+      // pre-suspend coordinator state does not overwrite an APNs update or resurrect an ended activity.
+      if (awaitingResumeSyncRef.current) return;
       const presentation = live.coordinator.presentation(shownOrder);
-      const { unreadAgentIds, unreadCounts } = liveState.get();
+      const { unreadAgentIds, unreadCounts, attentionItems } = liveState.get();
       const unread = new Set(unreadAgentIds);
       const visibleServers = new Set(shownOrder);
       const { t } = currentText();
@@ -398,9 +471,27 @@ export function useLiveActivity({
       });
       // The Needs you count (chat cards and pinned cards) of the server the activity shows, in the
       // footer when the view has no other line there.
-      const needsYou = liveState.get().attentionItems[presentation.serverId]?.length ?? 0;
+      const needsYou = attentionItems[presentation.serverId]?.length ?? 0;
       if (props && !props.footer && needsYou > 0)
         props.footer = t("mobile.workspace.needsYou.footer", { count: needsYou });
+      if (props === null) {
+        // Gate cold-start dismissal on both snapshot and unread/agent readiness so a running
+        // activity from a previous launch is not ended before unread replies and snapshots arrive.
+        const hasSnapshot = shownOrder.some((serverId) => snapshotServersRef.current.has(serverId));
+        const hasOnlineVisibleServer = serversRef.current.some(
+          (server) => visibleServers.has(server.id) && server.state === "online",
+        );
+        const hasVisibleAgents = agentsRef.current.some((agent) => visibleServers.has(agent.serverId));
+        const hasUnreadState =
+          unreadSyncedRef.current || Object.keys(unreadCounts).length > 0 || hasOnlineVisibleServer;
+        const hasAgentState = hasVisibleAgents || hasOnlineVisibleServer;
+        const coldStartReady = hasSnapshot && hasUnreadState && hasAgentState;
+        if (!coldStartReady && !hasPublishedNonNullRef.current) return;
+      } else {
+        const hasLocalSignal = receivedTeamEventRef.current || unreadSyncedRef.current || unreadAgentIds.length > 0;
+        if (!hasLocalSignal) return;
+        hasPublishedNonNullRef.current = true;
+      }
       if (avatars.current.size !== keptAvatars.current) keepAvatars();
       const mode = props?.mode ?? null;
       const wait = lastPublish.current.at + BACKGROUND_PUBLISH_INTERVAL_MS - Date.now();
@@ -498,7 +589,13 @@ export function useLiveActivity({
   const applyTeamEvent = useCallback(
     (serverId: string, event: AgentEvent | TeamRealtimeEvent) => {
       if (!live || !isAgentEvent(event)) return;
-      received.current = true;
+      receivedTeamEventRef.current = true;
+      if (event.type === "runtime-snapshot") {
+        snapshotServersRef.current.add(serverId);
+        awaitingResumeSyncRef.current = false;
+      } else if (awaitingResumeSyncRef.current && isLiveRuntimeEvent(event)) {
+        awaitingResumeSyncRef.current = false;
+      }
       // Unread replies come from the host read state, so no server counts its own arrivals.
       live.coordinator.applyEvent({ serverId, event }, serverId);
       schedule();
@@ -541,23 +638,33 @@ export function useLiveActivity({
     publish(true);
   }, [live, secret, activeServerId, publish]);
 
-  const applyUnread = useCallback(() => {
-    if (!live) return;
-    const { unreadAgentIds, unreadCounts } = liveState.get();
-    const unread = new Set(unreadAgentIds);
-    live.coordinator.retainServers(serverIds);
-    for (const serverId of serverIds) {
-      live.coordinator.replaceUnreadReplies(
-        serverId,
-        Object.fromEntries(
-          agentsRef.current
-            .filter((agent) => agent.serverId === serverId && unread.has(agent.id))
-            .map((agent) => [agent.id, Math.max(1, unreadCounts[agent.id] ?? 1)]),
-        ),
-      );
-    }
-    schedule();
-  }, [live, liveState, serverIds, schedule]);
+  const applyUnread = useCallback(
+    (fromLiveState = false) => {
+      if (!live) return;
+      const { unreadAgentIds, unreadCounts } = liveState.get();
+      if (fromLiveState || unreadAgentIds.length > 0 || Object.keys(unreadCounts).length > 0) {
+        unreadSyncedRef.current = true;
+      }
+      const unread = new Set(unreadAgentIds);
+      const retained = new Set(serverIds);
+      for (const serverId of snapshotServersRef.current) {
+        if (!retained.has(serverId)) snapshotServersRef.current.delete(serverId);
+      }
+      live.coordinator.retainServers(serverIds);
+      for (const serverId of serverIds) {
+        live.coordinator.replaceUnreadReplies(
+          serverId,
+          Object.fromEntries(
+            agentsRef.current
+              .filter((agent) => agent.serverId === serverId && unread.has(agent.id))
+              .map((agent) => [agent.id, Math.max(1, unreadCounts[agent.id] ?? 1)]),
+          ),
+        );
+      }
+      schedule();
+    },
+    [live, liveState, serverIds, schedule],
+  );
 
   // Re-apply unread replies when the agent list populates or changes (e.g., agents arrive after
   // `conversationReads` on cold start) without tearing down the liveState subscription.
@@ -565,8 +672,14 @@ export function useLiveActivity({
   useEffect(() => {
     if (!live) return;
     void agentIdsKey;
-    applyUnread();
+    applyUnread(false);
   }, [live, agentIdsKey, applyUnread]);
+
+  // Re-check cold-start dismissal readiness when a server finishes initial sync and comes online.
+  useEffect(() => {
+    if (!live || !onlineServersKey) return;
+    schedule();
+  }, [live, onlineServersKey, schedule]);
 
   useEffect(() => {
     if (!live) return;
@@ -576,7 +689,7 @@ export function useLiveActivity({
       const next = liveState.get();
       if (next.unreadAgentIds !== shown.unreadAgentIds || next.unreadCounts !== shown.unreadCounts) {
         shown = next;
-        applyUnread();
+        applyUnread(true);
         return;
       }
       if (
@@ -710,10 +823,24 @@ export function useLiveActivity({
 
   // The app can be suspended at any moment after it leaves the foreground: publish the stale date now.
   useEffect(() => {
-    staleDate.current = foreground ? undefined : new Date(Date.now() + STALE_AFTER_BACKGROUND_MS);
-    // The host could update or end the activity while the app was away. Show the app state again.
-    if (foreground) sync.current?.forget();
-    publish(!foreground);
+    if (!foreground) {
+      wasBackgroundedRef.current = true;
+      staleDate.current = new Date(Date.now() + STALE_AFTER_BACKGROUND_MS);
+      publish(true);
+      return;
+    }
+    staleDate.current = undefined;
+    if (!wasBackgroundedRef.current) return;
+    wasBackgroundedRef.current = false;
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    // The host could update or end the activity while the app was away. Reconcile ActivityKit handles
+    // and wait for post-resume snapshot sync instead of publishing stale pre-suspend state immediately.
+    sync.current?.forget();
+    snapshotServersRef.current.clear();
+    awaitingResumeSyncRef.current = true;
   }, [foreground, publish]);
 
   // The active host gets the push token while the app runs, and a flag when the app goes away.
@@ -868,11 +995,6 @@ export function useLiveActivity({
     // Register right away with cached photos; newly downloaded photos trigger one debounced update.
     // Atelier face avatars render lazily when an agent actually enters Live Activity.
     schedulePushRegister(true);
-    for (const agent of agentsRef.current) {
-      if (agent.serverId === pushServerId && agent.avatarUrl) {
-        loadPhoto(pushServerId, agent.id, agent.avatarUrl);
-      }
-    }
     return () => {
       if (pushRegisterTimer.current !== null) {
         clearTimeout(pushRegisterTimer.current);
@@ -883,7 +1005,20 @@ export function useLiveActivity({
         registerRetryTimer.current = null;
       }
     };
-  }, [live, pushServerId, pushServerOnline, pushToken, secret, loadPhoto, enqueueRegistration, schedulePushRegister]);
+  }, [live, pushServerId, pushServerOnline, pushToken, secret, enqueueRegistration, schedulePushRegister]);
+
+  // Queue custom photo downloads for the active push server once its agent roster arrives,
+  // and run deferred App Group cleanup once all active server avatars are resolved.
+  useEffect(() => {
+    if (!live || !pushServerId || !pushServerOnline || !pushToken || !secret) return;
+    void agentIdsKey;
+    for (const agent of agentsRef.current) {
+      if (agent.serverId === pushServerId && agent.avatarUrl) {
+        loadPhoto(pushServerId, agent.id, agent.avatarUrl);
+      }
+    }
+    if (avatars.current.size !== keptAvatars.current) keepAvatars();
+  }, [live, pushServerId, pushServerOnline, pushToken, secret, agentIdsKey, loadPhoto, keepAvatars]);
 
   // Update the host immediately when the app moves between foreground and background.
   useEffect(() => {
@@ -925,6 +1060,12 @@ export function useLiveActivity({
       avatars.current.clear();
       keptAvatars.current = 0;
       photosRef.current = {};
+      receivedTeamEventRef.current = false;
+      snapshotServersRef.current.clear();
+      unreadSyncedRef.current = false;
+      hasPublishedNonNullRef.current = false;
+      wasBackgroundedRef.current = false;
+      awaitingResumeSyncRef.current = false;
       void syncFor(live.native).show(null);
     };
   }, [live, syncFor, enqueueRegistration]);
@@ -1017,4 +1158,24 @@ function isAgentEvent(event: AgentEvent | TeamRealtimeEvent): event is AgentEven
     event.type !== "team-direct-message" &&
     event.type !== "team-direct-typing"
   );
+}
+
+/** Live runtime events that prove post-resume host state is streaming again. */
+function isLiveRuntimeEvent(event: AgentEvent): boolean {
+  switch (event.type) {
+    case "runtime-snapshot":
+    case "conversation":
+    case "conversation-delta":
+    case "turn-started":
+    case "turn-progress":
+    case "turn-completed":
+    case "prompt":
+    case "approval":
+    case "agent-input-resolved":
+    case "browser-takeover-requested":
+    case "browser-takeover-resolved":
+      return true;
+    default:
+      return false;
+  }
 }

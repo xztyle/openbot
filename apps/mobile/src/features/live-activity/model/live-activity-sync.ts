@@ -65,8 +65,22 @@ export class LiveActivitySync<Props> {
     return this.#queue;
   }
 
-  /** The host updated or ended the activity while the app was away, so the app no longer knows what it shows. */
+  /**
+   * The host updated or ended the activity while the app was away, so the app no longer knows what
+   * it shows. Reconciles the local handle with ActivityKit so an ended activity is not treated as
+   * still running.
+   */
   forget(): void {
+    const [current = null, ...extra] = this.#starter.getInstances();
+    for (const activity of extra) void activity.end("immediate").catch(() => undefined);
+    if (!current) {
+      if (this.#activity) this.#setActivity(null);
+      this.#shown = stateKey(null, undefined);
+      return;
+    }
+    if (!this.#activity || this.#activity.startedAt !== current.startedAt) {
+      this.#setActivity(current);
+    }
     this.#shown = null;
   }
 

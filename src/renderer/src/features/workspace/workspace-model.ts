@@ -47,12 +47,105 @@ export interface WorkspacePerson {
 export interface WorkspaceDirectory {
   agents: readonly AgentProfile[];
   people: readonly WorkspacePerson[];
+  /** Optional O(1) index of `agents` by id. Falls back to a cached map when omitted. */
+  agentsById?: ReadonlyMap<string, AgentProfile> | undefined;
+  /** Optional O(1) index of `people` by id. Falls back to a cached map when omitted. */
+  peopleById?: ReadonlyMap<string, WorkspacePerson> | undefined;
   /** Whether an author or member id stands for the reader. */
   isReader: (id: string) => boolean;
   reader: { id: string | null; name: string; avatarUrl: string | null };
   agentStates: Readonly<Record<string, SidebarAgentState>>;
   /** Names that messages carry for people the roster does not list, such as people who left. */
   names?: Readonly<Record<string, string>> | undefined;
+}
+
+const agentIndexCache = new WeakMap<readonly AgentProfile[], ReadonlyMap<string, AgentProfile>>();
+const personIndexCache = new WeakMap<readonly WorkspacePerson[], ReadonlyMap<string, WorkspacePerson>>();
+
+/** Builds an O(1) lookup map from an agent roster, keeping the first entry per id. */
+export function indexAgents(agents: readonly AgentProfile[]): ReadonlyMap<string, AgentProfile> {
+  const byId = new Map<string, AgentProfile>();
+  for (const agent of agents) {
+    if (!byId.has(agent.id)) byId.set(agent.id, agent);
+  }
+  return byId;
+}
+
+/** Builds an O(1) lookup map from a people roster, keeping the first entry per id. */
+export function indexPeople(people: readonly WorkspacePerson[]): ReadonlyMap<string, WorkspacePerson> {
+  const byId = new Map<string, WorkspacePerson>();
+  for (const person of people) {
+    if (!byId.has(person.id)) byId.set(person.id, person);
+  }
+  return byId;
+}
+
+/** O(1) map of the directory's agents by id. */
+export function agentsById(directory: WorkspaceDirectory): ReadonlyMap<string, AgentProfile> {
+  if (directory.agentsById) return directory.agentsById;
+  const cached = agentIndexCache.get(directory.agents);
+  if (cached) return cached;
+  const built = indexAgents(directory.agents);
+  agentIndexCache.set(directory.agents, built);
+  return built;
+}
+
+/** O(1) map of the directory's people by id. */
+export function peopleById(directory: WorkspaceDirectory): ReadonlyMap<string, WorkspacePerson> {
+  if (directory.peopleById) return directory.peopleById;
+  const cached = personIndexCache.get(directory.people);
+  if (cached) return cached;
+  const built = indexPeople(directory.people);
+  personIndexCache.set(directory.people, built);
+  return built;
+}
+
+/** Field-by-field comparison for people rosters. */
+export function samePeople(left: readonly WorkspacePerson[], right: readonly WorkspacePerson[]): boolean {
+  if (left === right) return true;
+  return (
+    left.length === right.length &&
+    left.every((person, index) => {
+      const other = right[index];
+      return (
+        other !== undefined &&
+        person.id === other.id &&
+        person.name === other.name &&
+        person.avatarUrl === other.avatarUrl &&
+        person.role === other.role &&
+        person.online === other.online
+      );
+    })
+  );
+}
+
+/** Field-by-field comparison for one agent's live sidebar state. */
+export function sameAgentState(left: SidebarAgentState | undefined, right: SidebarAgentState | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.kind !== right.kind) return false;
+  switch (left.kind) {
+    case "working":
+    case "responded":
+      return true;
+    case "unread":
+      return right.kind === "unread" && left.count === right.count;
+    case "waiting":
+      return right.kind === "waiting" && left.reason === right.reason && left.detail === right.detail;
+    case "routine":
+      return right.kind === "routine" && left.phase === right.phase && left.count === right.count;
+    case "limited":
+      return right.kind === "limited" && left.resetsAt === right.resetsAt;
+  }
+}
+
+/** Field-by-field comparison for a full map of live sidebar agent states. */
+export function sameAgentStates(
+  left: Readonly<Record<string, SidebarAgentState>>,
+  right: Readonly<Record<string, SidebarAgentState>>,
+): boolean {
+  if (left === right) return true;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => sameAgentState(left[key], right[key]));
 }
 
 /** The sidebar row id of an agent's DM that has no channel yet. */
@@ -119,9 +212,9 @@ export function workspacePersonName(person: {
  * the reader carries the account's name and photo.
  */
 export function memberById(directory: WorkspaceDirectory, id: string, fallbackName?: string): WorkspaceMember {
-  const agent = directory.agents.find((candidate) => candidate.id === id);
+  const agent = agentsById(directory).get(id);
   if (agent) return agentMember(agent, agentWorking(directory, id));
-  const person = directory.people.find((candidate) => candidate.id === id);
+  const person = peopleById(directory).get(id);
   if (directory.isReader(id))
     return {
       id,
@@ -146,7 +239,7 @@ export function messageAuthor(directory: WorkspaceDirectory, entry: ChannelMessa
       external: true,
     };
   if (entry.author.kind === "member") return memberById(directory, entry.author.id, entry.author.name);
-  const agent = directory.agents.find((candidate) => candidate.id === entry.author.id);
+  const agent = agentsById(directory).get(entry.author.id);
   return agent
     ? agentMember(agent, agentWorking(directory, agent.id))
     : { id: entry.author.id, kind: "agent", name: entry.author.name, avatarSeed: entry.author.id };
@@ -412,6 +505,11 @@ export function peopleNames(directory: WorkspaceDirectory): string[] {
   ].filter(Boolean);
 }
 
+interface AgentNoteLookup {
+  sorted?: readonly { id: string; name: string }[];
+  names?: readonly string[];
+}
+
 /** `agentNoteOf` for the messages of one page: the agents and the tasks it reads stay the same. */
 export function agentNotes(
   agents: readonly { id: string; name: string }[],
@@ -419,7 +517,8 @@ export function agentNotes(
   people: readonly string[] = [],
 ): (entry: ChannelMessage) => WorkspaceAgentNoteView | null {
   const byId = new Map(tasks.map((task) => [task.id, task]));
-  return (entry) => agentNoteOf(entry, agents, byId, people);
+  const lookup: AgentNoteLookup = {};
+  return (entry) => resolveAgentNote(entry, agents, byId, people, lookup);
 }
 
 /**
@@ -435,6 +534,16 @@ export function agentNoteOf(
   agents: readonly { id: string; name: string }[],
   tasks: ReadonlyMap<string, ChannelTask>,
   people: readonly string[] = [],
+): WorkspaceAgentNoteView | null {
+  return resolveAgentNote(entry, agents, tasks, people, {});
+}
+
+function resolveAgentNote(
+  entry: ChannelMessage,
+  agents: readonly { id: string; name: string }[],
+  tasks: ReadonlyMap<string, ChannelTask>,
+  people: readonly string[],
+  lookup: AgentNoteLookup,
 ): WorkspaceAgentNoteView | null {
   if (entry.author.kind !== "agent" || entry.deletedAt || entry.message.questionPrompt) return null;
   if (entry.audience === "people") return null;
@@ -453,9 +562,10 @@ export function agentNoteOf(
   if (entry.message.status === "streaming" || entry.message.itemType) return null;
   // A handoff written before the mark: "<recipient>: <task>", a system note of the assigning agent.
   if (entry.message.author === "system" && entry.taskId) {
-    const recipient = [...agents]
-      .sort((first, second) => second.name.length - first.name.length)
-      .find((agent) => agent.id !== entry.author.id && agent.name && text.startsWith(`${agent.name}: `));
+    lookup.sorted ??= [...agents].sort((first, second) => second.name.length - first.name.length);
+    const recipient = lookup.sorted.find(
+      (agent) => agent.id !== entry.author.id && agent.name && text.startsWith(`${agent.name}: `),
+    );
     if (recipient) {
       const task = text.slice(recipient.name.length + 2);
       return view([recipient.id], channelAgentNoteLine(task, [recipient.name]), task);
@@ -468,7 +578,8 @@ export function agentNoteOf(
   if (entry.message.author !== "assistant" || !assigner || assigner === entry.author.id) return null;
   // A result that opens with a person's name, "Alejandro, rehice el copy…", answers the people.
   const briefs = [task?.instruction ?? "", parent.instruction];
-  if (addressesPerson(text, { people, agents: agents.map((agent) => agent.name), briefs })) return null;
+  lookup.names ??= agents.map((agent) => agent.name);
+  if (addressesPerson(text, { people, agents: lookup.names, briefs })) return null;
   return view([assigner], channelAgentNoteLine(text), text);
 }
 
@@ -982,7 +1093,7 @@ export function plainMessageSegments(directory: WorkspaceDirectory, entry: Chann
       else
         segments.push({
           kind: "mention",
-          label: kind === "agent" ? (directory.agents.find((agent) => agent.id === id)?.name ?? name) : name,
+          label: kind === "agent" ? (agentsById(directory).get(id)?.name ?? name) : name,
           memberId: id,
           self: kind === "member" && directory.isReader(id),
         });

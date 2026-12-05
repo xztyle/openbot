@@ -11,7 +11,7 @@ import { WorkspaceSelect } from "@openbot/ui/features/workspace/WorkspaceSelect"
 import { useText } from "@openbot/ui/text";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { useWorkspace } from "./workspace-context";
-import { channelMembers, readerJoined } from "./workspace-model";
+import { humanIds, readerJoined } from "./workspace-model";
 
 type BrowseSort = "name" | "name-desc" | "members" | "members-asc" | "newest" | "oldest";
 type BrowseType = "all" | "public" | "private";
@@ -24,17 +24,26 @@ export function ChannelBrowser(props: { onClose: () => void }) {
   const [type, setType] = createSignal<BrowseType>("all");
   const [hideMine, setHideMine] = createSignal(false);
   const [busy, setBusy] = createSignal<string | null>(null);
-  const count = (channel: Parameters<typeof channelMembers>[1]) => channelMembers(ws.directory(), channel).length;
+  const memberCounts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const channel of ws.channels.state.channels) {
+      counts.set(channel.id, humanIds(channel).length + channel.members.length);
+    }
+    return counts;
+  });
   const channels = createMemo(() => {
+    const directory = ws.directory();
     const text = query().trim().toLocaleLowerCase();
+    const currentType = type();
+    const hide = hideMine();
     const list = ws.channels.state.channels.filter((channel) => {
       if (channel.archived || channelKind(channel) !== "channel" || !ws.spaces.channelInCurrent(channel.id))
         return false;
-      const joined = readerJoined(ws.directory(), channel);
+      const joined = readerJoined(directory, channel);
       const visibility = channelVisibility(channel);
       if (visibility === "private" && !joined) return false;
-      if (type() !== "all" && visibility !== type()) return false;
-      if (hideMine() && joined) return false;
+      if (currentType !== "all" && visibility !== currentType) return false;
+      if (hide && joined) return false;
       return (
         !text ||
         channel.name.toLocaleLowerCase().includes(text) ||
@@ -43,9 +52,10 @@ export function ChannelBrowser(props: { onClose: () => void }) {
       );
     });
     const order = sort();
+    const counts = order === "members" || order === "members-asc" ? memberCounts() : null;
     return list.sort((left, right) => {
-      if (order === "members" || order === "members-asc") {
-        const difference = count(right) - count(left);
+      if (counts) {
+        const difference = (counts.get(right.id) ?? 0) - (counts.get(left.id) ?? 0);
         if (difference) return order === "members" ? difference : -difference;
       }
       if (order === "newest" || order === "oldest") {
@@ -158,7 +168,7 @@ export function ChannelBrowser(props: { onClose: () => void }) {
                       </Show>
                     </span>
                     <span class="ws-muted">
-                      {t("workspace.app.browse.members", { count: count(channel) })}
+                      {t("workspace.app.browse.members", { count: memberCounts().get(channel.id) ?? 0 })}
                       <Show when={channel.topic || channel.description}>{(about) => ` · ${about()}`}</Show>
                     </span>
                   </span>

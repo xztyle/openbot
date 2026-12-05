@@ -55,7 +55,16 @@ import { slugChannelName } from "@openbot/ui/features/workspace/workspace-format
 import type { AgentAnswerMode, WorkspaceMenuItem } from "@openbot/ui/features/workspace/workspace-types";
 import { currentText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, createStore, flush, onCleanup, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createProjection,
+  createSignal,
+  createStore,
+  flush,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import { actionToast } from "../../action-toast";
 import { setActiveSpaces } from "../../active-space";
 import { applyWorkspaceAppearance } from "../../atelier-theme";
@@ -73,8 +82,12 @@ import {
   AGENT_DM_PREFIX,
   activityGroupKey,
   humanIds,
+  indexAgents,
+  indexPeople,
   readerJoined,
   readerReacted,
+  sameAgentState,
+  samePeople,
   sidebarChannels,
   sidebarDirectMessages,
   soleAgentOf,
@@ -565,48 +578,61 @@ function sameRecord(left: Readonly<Record<string, string>>, right: Readonly<Reco
   return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
 }
 
-function samePeople(left: readonly WorkspacePerson[], right: readonly WorkspacePerson[]): boolean {
-  return (
-    left.length === right.length &&
-    left.every((person, index) => {
-      const other = right[index];
-      return (
-        other !== undefined &&
-        person.id === other.id &&
-        person.name === other.name &&
-        person.avatarUrl === other.avatarUrl &&
-        person.role === other.role &&
-        person.online === other.online
-      );
-    })
-  );
-}
-
-function sameAgentStates(
-  left: Readonly<Record<string, SidebarAgentState>>,
-  right: Readonly<Record<string, SidebarAgentState>>,
+function sameReader(
+  left: { id: string | null; name: string; avatarUrl: string | null; role: "owner" | "admin" | "member" },
+  right: { id: string | null; name: string; avatarUrl: string | null; role: "owner" | "admin" | "member" },
 ): boolean {
-  const keys = Object.keys(left);
   return (
-    keys.length === Object.keys(right).length &&
-    keys.every((key) => left[key] === right[key] || JSON.stringify(left[key]) === JSON.stringify(right[key]))
+    left === right ||
+    (left.id === right.id && left.name === right.name && left.avatarUrl === right.avatarUrl && left.role === right.role)
   );
 }
 
 /**
- * The directory changes only when what it says changes. The roster and the agent states are built
- * again on each presence or turn event; every row on screen reads the directory.
+ * Updates one agent's entry in the live state store without disturbing unchanged entries or
+ * mutating caller-owned constants. Updating fields in place when `kind` stays the same keeps
+ * readers of only `state?.kind` (such as working indicators) from re-running on count changes.
+ */
+function patchAgentState(draft: Record<string, SidebarAgentState>, id: string, value: SidebarAgentState): void {
+  const existing = draft[id];
+  if (sameAgentState(existing, value)) return;
+  if (existing && existing.kind === value.kind) {
+    if (existing.kind === "unread" && value.kind === "unread") {
+      existing.count = value.count;
+      return;
+    }
+    if (existing.kind === "waiting" && value.kind === "waiting") {
+      existing.reason = value.reason;
+      existing.detail = value.detail;
+      return;
+    }
+    if (existing.kind === "routine" && value.kind === "routine") {
+      existing.phase = value.phase;
+      existing.count = value.count;
+      return;
+    }
+    if (existing.kind === "limited" && value.kind === "limited") {
+      existing.resetsAt = value.resetsAt;
+      return;
+    }
+  }
+  draft[id] = { ...value };
+}
+
+/**
+ * The structural directory changes only when the roster, reader or message names change. Volatile
+ * per-agent live states live behind a fine-grained projection store on `directory.agentStates`, so
+ * one agent's turn/queue/unread change does not invalidate every directory consumer.
  */
 function sameDirectory(left: WorkspaceDirectory, right: WorkspaceDirectory): boolean {
   return (
     left.agents === right.agents &&
+    left.people === right.people &&
     left.isReader === right.isReader &&
     left.reader.id === right.reader.id &&
     left.reader.name === right.reader.name &&
     left.reader.avatarUrl === right.reader.avatarUrl &&
-    left.names === right.names &&
-    samePeople(left.people, right.people) &&
-    sameAgentStates(left.agentStates, right.agentStates)
+    left.names === right.names
   );
 }
 
@@ -700,21 +726,32 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     },
     { equals: sameRecord },
   );
+  const people = createMemo(() => env.people(), { equals: samePeople });
+  const reader = createMemo(() => env.reader(), { equals: sameReader });
+  const indexedAgents = createMemo(() => indexAgents(env.agents()));
+  const indexedPeople = createMemo(() => indexPeople(people()));
+  const agentStates = createProjection<Record<string, SidebarAgentState>>((draft) => {
+    const next = env.agentStates();
+    for (const id of Object.keys(draft)) if (!(id in next)) delete draft[id];
+    for (const [id, value] of Object.entries(next)) patchAgentState(draft, id, value);
+  }, {});
   const directory = createMemo(
     (): WorkspaceDirectory => ({
       agents: env.agents(),
-      people: env.people(),
+      people: people(),
+      agentsById: indexedAgents(),
+      peopleById: indexedPeople(),
       isReader: env.isReader,
-      reader: env.reader(),
-      agentStates: env.agentStates(),
+      reader: reader(),
+      agentStates,
       names: names(),
     }),
     { equals: sameDirectory },
   );
 
   const summaries = () => channels.state.channels;
-  const summary = (channelId: string): ChannelSummary | undefined =>
-    channels.state.channels.find((channel) => channel.id === channelId);
+  const channelsById = createMemo(() => new Map(channels.state.channels.map((channel) => [channel.id, channel])));
+  const summary = (channelId: string): ChannelSummary | undefined => channelsById().get(channelId);
 
   /** The workspace has no channel yet: the welcome shows. */
   const workspaceEmpty = createMemo(
@@ -1482,7 +1519,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     // the reader's choice, so the view and the space that show stay.
     const replaced =
       Boolean(previous) &&
-      untrack(() => !env.agents().some((agent) => agent.id === previous) || env.hiddenAgentIds().has(previous ?? ""));
+      untrack(() => !indexedAgents().has(previous ?? "") || env.hiddenAgentIds().has(previous ?? ""));
     if (replaced) return;
     if (
       previous !== undefined &&
@@ -2361,7 +2398,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     visibility: "public" | "private";
     memberIds: string[];
   }): Promise<void> {
-    const agents = new Set(env.agents().map((agent) => agent.id));
+    const agents = indexedAgents();
     const members = await Promise.all(input.memberIds.filter((id) => agents.has(id)).map(newMember));
     const channelId = crypto.randomUUID();
     await placeInSpace(channelId);
@@ -2385,7 +2422,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
    * failure rejects: the New message dialog shows it in place, and the other callers in a toast.
    */
   async function startDm(memberIds: readonly string[]): Promise<void> {
-    const agents = new Set(env.agents().map((agent) => agent.id));
+    const agents = indexedAgents();
     const agentIds = memberIds.filter((id) => agents.has(id));
     const people = memberIds.filter((id) => !agents.has(id));
     if (people.length === 0 && agentIds.length === 1 && agentIds[0] && dmIsMainChat(agentIds[0])) {
@@ -2533,7 +2570,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
   /** Adds people and agents. The dialog shows a failure in place: it gets the message instead of `false`. */
   async function invite(channelId: string, memberIds: readonly string[]): Promise<true | string> {
     try {
-      const agents = new Set(env.agents().map((agent) => agent.id));
+      const agents = indexedAgents();
       const members = await Promise.all(memberIds.filter((id) => agents.has(id)).map(newMember));
       await command({
         type: "invite",
@@ -2550,7 +2587,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
 
   /** Takes a person or an agent out of a channel. A failure comes back as its message, for the confirm. */
   async function removeMember(channelId: string, memberId: string): Promise<true | string> {
-    const agent = env.agents().some((candidate) => candidate.id === memberId);
+    const agent = indexedAgents().has(memberId);
     try {
       await command({
         type: "remove",
@@ -2634,7 +2671,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
 
   /** The DM channel of a person or an agent, for the profile's Message button. */
   function messageMember(memberId: string) {
-    const agent = env.agents().some((candidate) => candidate.id === memberId);
+    const agent = indexedAgents().has(memberId);
     if (agent) openAgent(memberId);
     else {
       const existing = existingDm([memberId], []);

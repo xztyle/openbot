@@ -23,6 +23,8 @@ const UNDO_MS = 6_000;
 const TITLE_LIMIT = 120;
 /** The agent last chosen on this page for each server, kept apart from the chat agent. */
 const TASK_AGENT_STORAGE_KEY = "openbot:task-agent:v1";
+/** Maximum concurrent task-list RPCs so a host with many agents does not flood the transport. */
+const MAX_CONCURRENT_LIST_REQUESTS = 6;
 
 /** What the voice of the composer can do on the page: read and change the draft, and start a task. */
 export interface TasksVoiceControls {
@@ -103,15 +105,26 @@ export function TasksView(props: TasksViewProps) {
   });
   let pending: PendingStart | null = null;
   let generation = 0;
+  let loadedServerId: string | null = null;
   const listRequests = new Map<string, number>();
   const readRequests = new Map<string, number>();
+  interface QueuedListRequest {
+    agentId: string;
+    serverId: string;
+    generation: number;
+    request: number;
+    onSettled: (failed: boolean, error?: unknown) => void;
+  }
+  const listQueue: QueuedListRequest[] = [];
+  let activeListWorkers = 0;
 
   // The agent chosen last on this server stays the default, so the user does not choose it again on each visit.
   const savedAgentId = createMemo(() => readAgentSelection(TASK_AGENT_STORAGE_KEY)[props.serverId] ?? "");
-  const isListed = (id: string) => props.agents.some((agent) => agent.id === id);
+  const agentsById = createMemo(() => new Map(props.agents.map((agent) => [agent.id, agent])));
+  const isListed = (id: string) => agentsById().has(id);
   const agentId = () =>
     isListed(state.agentId) ? state.agentId : isListed(savedAgentId()) ? savedAgentId() : (props.agents[0]?.id ?? "");
-  const agentOf = (id: string) => props.agents.find((agent) => agent.id === id);
+  const agentOf = (id: string) => agentsById().get(id);
 
   const tasks = createMemo<AgentTask[]>(() => {
     const listed = props.agents.flatMap((agent) => state.snapshots[agent.id]?.tasks ?? []);
@@ -168,24 +181,103 @@ export function TasksView(props: TasksViewProps) {
     });
   }
 
-  /** Reads the task lists of the agents. One toast tells of a failure, not one for each agent. */
-  function loadLists(agentIds: readonly string[]): void {
-    const serverId = props.serverId;
+  function clearListQueue(): void {
+    listQueue.length = 0;
+  }
+
+  async function runListJob(job: QueuedListRequest): Promise<void> {
+    let failed = false;
+    let failedError: unknown;
+    try {
+      const snapshot = await props.source.list(job.agentId, job.serverId);
+      if (job.generation === generation && listRequests.get(job.agentId) === job.request) {
+        setState((draft) => {
+          draft.snapshots[job.agentId] = snapshot;
+        });
+      }
+    } catch (error) {
+      if (job.generation === generation && listRequests.get(job.agentId) === job.request) {
+        failed = true;
+        failedError = error;
+      }
+    } finally {
+      job.onSettled(failed, failedError);
+      activeListWorkers -= 1;
+      drainListQueue();
+    }
+  }
+
+  function drainListQueue(): void {
+    while (activeListWorkers < MAX_CONCURRENT_LIST_REQUESTS && listQueue.length > 0) {
+      const job = listQueue.shift();
+      if (!job) break;
+      if (job.generation !== generation || listRequests.get(job.agentId) !== job.request) {
+        job.onSettled(false);
+        continue;
+      }
+      activeListWorkers += 1;
+      void runListJob(job);
+    }
+  }
+
+  /** Reads the task lists of the agents with bounded concurrency. One toast tells of a failure, not one for each agent. */
+  function loadLists(agentIds: readonly string[], serverId = props.serverId): void {
     const current = generation;
-    const loads = agentIds.map((id) => {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of agentIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    if (unique.length === 0) return;
+
+    const selectedTaskAgentId = state.selectedId ? taskOf(state.selectedId)?.agentId : undefined;
+    const activeAgentId = agentId();
+    const priority = new Set<string>();
+    if (selectedTaskAgentId) priority.add(selectedTaskAgentId);
+    if (activeAgentId) priority.add(activeAgentId);
+
+    const ordered = priority.size
+      ? [...unique.filter((id) => priority.has(id)), ...unique.filter((id) => !priority.has(id))]
+      : unique;
+
+    // Remove queued work from older generations or superseded requests for the same agents.
+    for (let index = listQueue.length - 1; index >= 0; index -= 1) {
+      const queued = listQueue[index];
+      if (queued && (queued.generation !== current || seen.has(queued.agentId))) {
+        listQueue.splice(index, 1);
+        queued.onSettled(false);
+      }
+    }
+
+    let remaining = ordered.length;
+    let hasError = false;
+    let firstError: unknown;
+    const onSettled = (failed: boolean, error?: unknown) => {
+      if (failed && !hasError) {
+        hasError = true;
+        firstError = error;
+      }
+      remaining -= 1;
+      if (remaining === 0 && hasError && current === generation) {
+        toastError(firstError, "conversation.tasks.error.load");
+      }
+    };
+
+    const prioritizedJobs: QueuedListRequest[] = [];
+    const regularJobs: QueuedListRequest[] = [];
+    for (const id of ordered) {
       const request = (listRequests.get(id) ?? 0) + 1;
       listRequests.set(id, request);
-      return props.source.list(id, serverId).then((snapshot) => {
-        if (current !== generation || listRequests.get(id) !== request) return;
-        setState((draft) => {
-          draft.snapshots[id] = snapshot;
-        });
-      });
-    });
-    void Promise.allSettled(loads).then((results) => {
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed && current === generation) toastError(failed.reason, "conversation.tasks.error.load");
-    });
+      const job: QueuedListRequest = { agentId: id, serverId, generation: current, request, onSettled };
+      if (priority.has(id)) prioritizedJobs.push(job);
+      else regularJobs.push(job);
+    }
+    if (prioritizedJobs.length > 0) listQueue.unshift(...prioritizedJobs);
+    if (regularJobs.length > 0) listQueue.push(...regularJobs);
+    drainListQueue();
   }
 
   function readTask(task: AgentTask): void {
@@ -358,8 +450,12 @@ export function TasksView(props: TasksViewProps) {
 
   // The page stays open when the user switches the server, so the tasks clear, load and listen again.
   createEffect(
-    () => props.serverId,
-    (serverId) => {
+    () => ({ serverId: props.serverId, source: untrack(() => props.source) }),
+    ({ serverId, source }) => {
+      clearListQueue();
+      listRequests.clear();
+      readRequests.clear();
+      loadedServerId = null;
       setState((draft) => {
         draft.snapshots = {};
         draft.conversations = {};
@@ -369,25 +465,40 @@ export function TasksView(props: TasksViewProps) {
         // Agent IDs can repeat on two servers, so the new server starts from its own saved agent.
         draft.agentId = "";
       });
-      untrack(() => loadLists(props.agents.map((agent) => agent.id)));
-      const unsubscribe = props.source.onEvent(serverId, applyEvent, () =>
-        loadLists(props.agents.map((agent) => agent.id)),
-      );
+      const unsubscribe = source.onEvent(serverId, applyEvent, () => {
+        if (loadedServerId === serverId) {
+          loadLists(
+            untrack(() => props.agents.map((agent) => agent.id)),
+            serverId,
+          );
+        }
+      });
       return () => {
         // A waiting start goes to the server it was sent on.
         commitNow();
         generation++;
+        clearListQueue();
+        listRequests.clear();
+        readRequests.clear();
+        loadedServerId = null;
         unsubscribe();
       };
     },
   );
 
-  // A new agent loads its list; the agents that loaded keep theirs.
+  // A new agent loads its list; the agents that loaded keep theirs. After a server switch,
+  // wait for the new server's agents to arrive and load all of them against the new server.
   createEffect(
-    () => props.agents.map((agent) => agent.id),
-    (ids) => {
+    () => ({ ids: props.agents.map((agent) => agent.id), serverId: untrack(() => props.serverId) }),
+    ({ ids, serverId }) => {
+      if (ids.length === 0) return;
+      if (loadedServerId !== serverId) {
+        loadedServerId = serverId;
+        untrack(() => loadLists(ids, serverId));
+        return;
+      }
       const missing = ids.filter((id) => !untrack(() => state.snapshots[id]) && !listRequests.has(id));
-      if (missing.length > 0) untrack(() => loadLists(missing));
+      if (missing.length > 0) untrack(() => loadLists(missing, serverId));
     },
   );
 
@@ -409,6 +520,10 @@ export function TasksView(props: TasksViewProps) {
   onCleanup(() => {
     commitNow();
     generation++;
+    clearListQueue();
+    listRequests.clear();
+    readRequests.clear();
+    loadedServerId = null;
   });
 
   function panel(taskId: string) {

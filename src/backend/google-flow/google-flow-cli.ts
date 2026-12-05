@@ -1,7 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, rm } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type DynamicRecord, isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { createOpenBotLogger, registerSecretValue } from "@openbot/logging";
@@ -46,6 +46,8 @@ export interface GoogleFlowRun {
   /** gflow's JSON answer (`--json`), or null when stdout was not a JSON object. A list is `items`. */
   json: DynamicRecord | null;
   stdout: string;
+  timedOut?: boolean | undefined;
+  aborted?: boolean | undefined;
 }
 
 export interface GoogleFlowRunOptions {
@@ -69,6 +71,32 @@ export interface GoogleFlowCliOptions {
 
 const STDOUT_LIMIT = 8_000_000;
 const STDERR_LIMIT = 64_000;
+/** Remove orphaned run and temp entries older than 2 hours (longer than any gflow timeout). */
+const STALE_DIR_MAX_AGE_MS = 2 * 60 * 60_000;
+
+function abortedRun(): GoogleFlowRun {
+  return { code: 143, json: null, stdout: "", timedOut: false, aborted: true };
+}
+
+function killProcessGroup(
+  child: { pid?: number | undefined; kill(signal?: NodeJS.Signals | number): boolean },
+  signal: NodeJS.Signals,
+): void {
+  const pid = child.pid;
+  if (pid && process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Process group may already have exited; fall back to direct signal.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Already exited.
+  }
+}
 
 export class GoogleFlowCli {
   readonly root: string;
@@ -78,6 +106,9 @@ export class GoogleFlowCli {
   readonly #display: GoogleFlowDisplay;
   /** The end of the last session command: the next one starts after it. */
   #sessionQueue: Promise<unknown> = Promise.resolve();
+  readonly #activeRuns = new Set<string>();
+  readonly #activeStops = new Set<() => void>();
+  #pruned = false;
 
   constructor(options: GoogleFlowCliOptions) {
     this.root = options.root;
@@ -110,13 +141,17 @@ export class GoogleFlowCli {
   /** A new run folder, with `in` and `out`. Remove it with `removeRunDir`. */
   async makeRunDir(): Promise<string> {
     await this.#ensureRoot();
-    const dir = join(this.root, "runs", randomUUID());
+    const id = randomUUID();
+    const dir = join(this.root, "runs", id);
+    this.#activeRuns.add(id);
     await mkdir(join(dir, "in"), { recursive: true, mode: 0o700 });
     await mkdir(join(dir, "out"), { recursive: true, mode: 0o700 });
     return dir;
   }
 
   async removeRunDir(dir: string): Promise<void> {
+    const prefix = `${join(this.root, "runs")}/`;
+    if (dir.startsWith(prefix)) this.#activeRuns.delete(dir.slice(prefix.length));
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 
@@ -133,23 +168,44 @@ export class GoogleFlowCli {
 
   /** Runs gflow with `args`. Never throws for a gflow failure: read `code` and `json`. */
   run(args: readonly string[], options: GoogleFlowRunOptions = {}): Promise<GoogleFlowRun> {
+    if (options.signal?.aborted) return Promise.resolve(abortedRun());
     if (!options.session) return this.#run(this.#binary, args, options);
-    const next = this.#sessionQueue.then(
-      () => this.#run(this.#binary, args, options),
-      () => this.#run(this.#binary, args, options),
-    );
-    this.#sessionQueue = next.catch(() => undefined);
-    return next;
+    return this.#enqueue(options.signal, () => this.#run(this.#binary, args, options));
   }
 
   /** Runs a Python script with gflow's environment (the session import). */
   runPython(script: string, args: readonly string[], options: GoogleFlowRunOptions = {}): Promise<GoogleFlowRun> {
-    const next = this.#sessionQueue.then(
-      () => this.#run(this.python, ["-I", script, ...args], options),
-      () => this.#run(this.python, ["-I", script, ...args], options),
-    );
+    if (options.signal?.aborted) return Promise.resolve(abortedRun());
+    return this.#enqueue(options.signal, () => this.#run(this.python, ["-I", script, ...args], options));
+  }
+
+  #enqueue(signal: AbortSignal | undefined, task: () => Promise<GoogleFlowRun>): Promise<GoogleFlowRun> {
+    if (signal?.aborted) return Promise.resolve(abortedRun());
+    let started = false;
+    const runIfActive = () => {
+      if (signal?.aborted) return Promise.resolve(abortedRun());
+      started = true;
+      return task();
+    };
+    const next = this.#sessionQueue.then(runIfActive, runIfActive);
     this.#sessionQueue = next.catch(() => undefined);
-    return next;
+    if (!signal) return next;
+    return new Promise<GoogleFlowRun>((resolve, reject) => {
+      const onAbort = () => {
+        if (!started) resolve(abortedRun());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      next.then(
+        (result) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(result);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   /**
@@ -162,7 +218,9 @@ export class GoogleFlowCli {
   }
 
   async close(): Promise<void> {
+    for (const stop of this.#activeStops) stop();
     await this.#display.stop();
+    await this.#cleanDir(join(this.root, "tmp"), 0);
   }
 
   async #ensureRoot(): Promise<void> {
@@ -175,6 +233,25 @@ export class GoogleFlowCli {
     ]) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       await chmod(dir, 0o700).catch(() => undefined);
+    }
+    if (!this.#pruned) {
+      this.#pruned = true;
+      await this.#cleanDir(join(this.root, "runs"), STALE_DIR_MAX_AGE_MS, this.#activeRuns);
+      await this.#cleanDir(join(this.root, "tmp"), STALE_DIR_MAX_AGE_MS);
+    }
+  }
+
+  async #cleanDir(dir: string, maxAgeMs: number, keep?: ReadonlySet<string>): Promise<void> {
+    const cutoff = maxAgeMs > 0 ? Date.now() - maxAgeMs : Number.POSITIVE_INFINITY;
+    const entries = await readdir(dir).catch(() => []);
+    for (const name of entries) {
+      if (keep?.has(name)) continue;
+      const full = join(dir, name);
+      if (maxAgeMs > 0) {
+        const info = await stat(full).catch(() => null);
+        if (!info || info.mtimeMs >= cutoff) continue;
+      }
+      await rm(full, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
@@ -224,13 +301,23 @@ export class GoogleFlowCli {
   }
 
   async #run(command: string, args: readonly string[], options: GoogleFlowRunOptions): Promise<GoogleFlowRun> {
+    if (options.signal?.aborted) return abortedRun();
     const env = await this.#env(options.runDir);
+    if (options.signal?.aborted) return abortedRun();
     const cwd = options.runDir ?? join(this.root, "home");
     return await new Promise<GoogleFlowRun>((resolve) => {
-      const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(command, args, {
+        cwd,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
       let stdout = "";
       let stderr = "";
       let settled = false;
+      let timedOut = false;
+      let aborted = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
@@ -241,27 +328,44 @@ export class GoogleFlowCli {
       });
       const stop = () => {
         if (child.exitCode !== null || child.signalCode !== null) return;
-        child.kill("SIGTERM");
-        setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        }, 5_000).unref();
+        killProcessGroup(child, "SIGTERM");
+        if (!killTimer) {
+          killTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) killProcessGroup(child, "SIGKILL");
+          }, 5_000);
+          killTimer.unref();
+        }
       };
-      const timer = options.timeoutMs ? setTimeout(stop, options.timeoutMs) : null;
+      const onTimeout = () => {
+        timedOut = true;
+        stop();
+      };
+      const onAbort = () => {
+        aborted = true;
+        stop();
+      };
+      this.#activeStops.add(stop);
+      const timer = options.timeoutMs ? setTimeout(onTimeout, options.timeoutMs) : null;
       timer?.unref();
-      options.signal?.addEventListener("abort", stop, { once: true });
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
       const finish = (code: number) => {
         if (settled) return;
         settled = true;
+        this.#activeStops.delete(stop);
         if (timer) clearTimeout(timer);
-        options.signal?.removeEventListener("abort", stop);
+        if (killTimer) clearTimeout(killTimer);
+        options.signal?.removeEventListener("abort", onAbort);
         // Only the names of gflow's own log events: its text can hold a page, a path or a cookie.
         if (code !== 0)
           logger.warn("gflow ended with an error.", {
             command: args.slice(0, 2).join(" "),
             code,
+            timedOut,
+            aborted,
             events: logEvents(stderr),
           });
-        resolve({ code, json: parseJson(stdout), stdout });
+        resolve({ code, json: parseJson(stdout), stdout, timedOut, aborted });
       };
       child.on("error", () => finish(127));
       child.on("close", (code, signal) => finish(code ?? (signal ? 143 : 1)));
@@ -309,8 +413,9 @@ function parseJson(stdout: string): DynamicRecord | null {
 class GoogleFlowDisplay {
   readonly #dir: string;
   readonly #environment: NodeJS.ProcessEnv;
-  #running: { display: string; authority: string; stop: () => void } | null = null;
+  #running: { display: string; authority: string; stop: () => Promise<void> } | null = null;
   #starting: Promise<{ display: string; authority: string } | null> | null = null;
+  #stopping = false;
 
   constructor(dir: string, environment: NodeJS.ProcessEnv) {
     this.#dir = dir;
@@ -318,6 +423,7 @@ class GoogleFlowDisplay {
   }
 
   ensure(): Promise<{ display: string; authority: string } | null> {
+    if (this.#stopping) return Promise.resolve(null);
     if (this.#running) return Promise.resolve(this.#running);
     this.#starting ??= this.#start().finally(() => {
       this.#starting = null;
@@ -326,16 +432,21 @@ class GoogleFlowDisplay {
   }
 
   async stop(): Promise<void> {
-    this.#running?.stop();
+    this.#stopping = true;
+    await this.#starting?.catch(() => null);
+    const running = this.#running;
     this.#running = null;
+    if (running) await running.stop();
   }
 
   async #start(): Promise<{ display: string; authority: string } | null> {
+    if (this.#stopping) return null;
     if (this.#environment.OPENBOT_GFLOW_NO_DISPLAY === "1") return null;
     if (!existsSync("/usr/bin/Xvfb") || !existsSync("/usr/bin/xauth")) return null;
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     const authority = join(this.#dir, "Xauthority");
     for (let number = 140; number < 180; number += 1) {
+      if (this.#stopping) return null;
       if (existsSync(`/tmp/.X11-unix/X${number}`) || existsSync(`/tmp/.X${number}-lock`)) continue;
       const display = `:${number}`;
       await rm(authority, { force: true });
@@ -348,7 +459,7 @@ class GoogleFlowDisplay {
         "MIT-MAGIC-COOKIE-1",
         randomBytes(16).toString("hex"),
       ]);
-      if (added !== 0) return null;
+      if (added !== 0 || this.#stopping) return null;
       await chmod(authority, 0o600).catch(() => undefined);
       const child = spawn(
         "/usr/bin/Xvfb",
@@ -363,12 +474,32 @@ class GoogleFlowDisplay {
       child.on("error", () => {
         exited = true;
       });
-      const ready = await waitFor(() => exited || existsSync(`/tmp/.X11-unix/X${number}`), 5_000);
+      const stopChild = async () => {
+        if (exited || child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          return;
+        }
+        const stopped = await waitFor(() => exited || child.exitCode !== null || child.signalCode !== null, 2_000);
+        if (!stopped) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+      };
+      const ready = await waitFor(() => this.#stopping || exited || existsSync(`/tmp/.X11-unix/X${number}`), 5_000);
+      if (this.#stopping) {
+        await stopChild();
+        return null;
+      }
       if (exited || !ready) {
         child.kill("SIGKILL");
         continue;
       }
-      this.#running = { display, authority, stop: () => child.kill("SIGTERM") };
+      this.#running = { display, authority, stop: stopChild };
       return this.#running;
     }
     return null;

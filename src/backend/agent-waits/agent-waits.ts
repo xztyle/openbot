@@ -86,6 +86,19 @@ export class AgentWaits {
   }
 
   /**
+   * Called after a routine of `agentId` is deleted: emits `waits-changed` and removes unreachable
+   * waits when the agent has no remaining routines to wake them.
+   */
+  onRoutineDeleted(agentId: string): void {
+    const waits = this.#store.list(agentId);
+    if (waits.length === 0) return;
+    if (!this.#hooks.hasRoutine(agentId)) {
+      for (const wait of waits) this.#store.delete(agentId, wait.id);
+    }
+    this.#changed(agentId);
+  }
+
+  /**
    * Marks the waits that a routine run wakes, after its delivery is queued. A script event that
    * names a wait wakes only that wait. Any other run wakes every wait of its agent that has no
    * routine or has this routine. A wait whose last wake has not ended yet stays with that run.
@@ -130,17 +143,27 @@ export class AgentWaits {
     const { note, routineId } = parsed.data;
     if (caller.inExecutionThread) return openBotToolFailure(sourceText("error.backend.agentWaitOwnChatOnly"));
     const deliveries = this.#mailbox.findDeliveriesByTurn(caller.agentId, params.turnId);
-    // A run that continues waits keeps them: leaving a wait open waits for the next run again.
+    // The user's message comes first; a routine run that waits serves its own instruction.
+    const userRequest = deliveries.findLast((context) => context.delivery.sender.kind === "user") ?? null;
+    const request = userRequest ?? deliveries.at(0) ?? null;
+    // A run that continues waits keeps them unless a new coalesced user message arrived without its own open wait.
     const continued = deliveries.flatMap((context) => this.#store.wokenBy(context.delivery.id));
-    if (continued.length > 0)
+    if (continued.length > 0 && !userRequest)
       return openBotToolResult({
         waitIds: continued.map((wait) => wait.id),
         note: "This run continues these open waits. To wait again, leave them open and end your turn. Open a new wait only for a different request.",
       });
-    // The user's message comes first; a routine run that waits serves its own instruction.
-    const request =
-      deliveries.findLast((context) => context.delivery.sender.kind === "user") ?? deliveries.at(0) ?? null;
     if (!request) return openBotToolFailure(sourceText("error.backend.agentWaitNoRequest"));
+    if (continued.length > 0) {
+      const sameRequest = this.#store
+        .list(caller.agentId)
+        .filter((wait) => wait.requestMessageId === request.delivery.id);
+      if (sameRequest.length > 0)
+        return openBotToolResult({
+          waitIds: sameRequest.map((wait) => wait.id),
+          note: "This request already has an open wait. To wait again, leave it open and end your turn. Open a new wait only for a different request.",
+        });
+    }
     if (routineId && !this.#hooks.ownsRoutine(caller.agentId, routineId))
       return openBotToolFailure(sourceText("error.backend.agentWaitRoutineGone"));
     if (!this.#hooks.hasRoutine(caller.agentId))

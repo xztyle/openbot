@@ -1201,9 +1201,9 @@ export class HostService extends EventEmitter<HostEvents> {
       if (persistPreference)
         yield* remoteDecode(() => this.#options.store.assertOwnerAccount(this.#options.getSignedInUser()));
       this.#setStatus({ phase: "stopping", message: sourceText("status.host.stopping") });
-      yield* this.#stopRuntime();
-      if (this.#startOperation) yield* Fiber.join(this.#startOperation);
-      yield* this.#stopRuntime();
+      yield* this.#attemptTeardown(this.#stopRuntime());
+      yield* this.#attemptTeardown(this.#startOperation ? Fiber.join(this.#startOperation) : Effect.void);
+      yield* this.#attemptTeardown(this.#stopRuntime());
       // The awaits above can outlive this host. An account switch in between makes both the
       // preference and the status below the previous account's, and the account that just
       // became active already has its own status from `applySignedInAccount`.
@@ -1744,13 +1744,13 @@ export class HostService extends EventEmitter<HostEvents> {
     ).pipe(Effect.onExit((exit) => Effect.sync(() => Deferred.doneUnsafe(stopped, exit))));
   }, Effect.uninterruptible).bind(this);
 
-  /** Keep later teardown steps running so an account switch cannot retain the old listener. */
+  /** Keep later teardown steps running so a failed start or runtime stop cannot skip cleanup. */
   #attemptTeardown<A>(step: Effect.Effect<A, RemoteWorkflowError>): Effect.Effect<void> {
     return step.pipe(
       Effect.asVoid,
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          logger.error("Unable to stop the host runtime while switching accounts:", toLogValue(Cause.squash(cause)));
+          logger.error("Unable to stop the host runtime:", toLogValue(Cause.squash(cause)));
         }),
       ),
     );

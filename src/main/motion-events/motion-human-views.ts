@@ -320,8 +320,8 @@ export class MotionHumanViews {
   #wants(item: HumanQueueItem, linked: ReadonlySet<string>): boolean {
     if (!ownerFacing(item, linked)) return false;
     const key = objectKey(item.kind, item.objectId);
-    if (item.human?.requested) return true;
     if (this.#failedTooOften(key)) return false;
+    if (item.human?.requested) return true;
     if (item.human?.origin === "written") return false;
     if (item.human && item.human.sourceRev === item.rev) return false;
     return this.#state.fresh[key] !== item.rev;
@@ -329,7 +329,12 @@ export class MotionHumanViews {
 
   /** A linked page or issue key: its page, written when it has no human version for its revision. */
   async #handleReference(reference: string): Promise<HumanOutcome | null> {
-    const source = await this.#source("page", reference).catch(() => null);
+    let source: HumanSource | null;
+    try {
+      source = await this.#source("page", reference);
+    } catch (error) {
+      return this.#failed({ kind: "page", objectId: reference, title: reference }, error);
+    }
     if (!source) {
       if (/^[A-Z][A-Z0-9]*-\d+$/u.test(reference)) {
         delete this.#state.linked[reference];
@@ -624,7 +629,12 @@ export class MotionHumanViews {
   async #resolveLinkedKeys(): Promise<void> {
     for (const reference of Object.keys(this.#state.linked)) {
       if (!/^[A-Z][A-Z0-9]*-\d+$/u.test(reference)) continue;
-      const source = await this.#source("page", reference).catch(() => null);
+      let source: HumanSource | null;
+      try {
+        source = await this.#source("page", reference);
+      } catch {
+        continue;
+      }
       if (source) this.#state.linked[source.objectId] = this.#state.linked[reference] ?? this.#now();
       else {
         delete this.#state.linked[reference];

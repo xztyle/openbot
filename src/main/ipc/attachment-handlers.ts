@@ -428,6 +428,25 @@ async function chooseSavePath(
   return result.canceled ? undefined : result.filePath || undefined;
 }
 
+const assertRemotePathSizes = Effect.fn("AttachmentIpc.assertRemotePathSizes")(function* (
+  paths: readonly string[],
+  extraBytes = 0,
+) {
+  const sizes = yield* Effect.forEach(
+    paths,
+    (path) => remoteCall(() => stat(path)).pipe(Effect.map((info) => info.size)),
+    { concurrency: "unbounded" },
+  );
+  yield* remoteDecode(() => {
+    if (sizes.some((size) => size > ATTACHMENT_LIMITS.fileBytes)) {
+      throw new Error(sourceText("error.attachment.fileTooLarge"));
+    }
+    if (sizes.reduce((sum, size) => sum + size, extraBytes) > ATTACHMENT_LIMITS.totalBytes) {
+      throw new Error(sourceText("error.attachment.totalTooLarge"));
+    }
+  });
+});
+
 const uploadRemotePaths = Effect.fn("AttachmentIpc.uploadRemotePaths")(function* (
   remoteServers: AttachmentIpcDependencies["remoteServers"],
   serverId: string,
@@ -444,6 +463,7 @@ const uploadRemotePaths = Effect.fn("AttachmentIpc.uploadRemotePaths")(function*
     );
     for (const path of paths) assertSupportedAttachmentName(basename(path));
   });
+  yield* assertRemotePathSizes(paths);
   const files = yield* Effect.forEach(
     paths,
     (path) =>
@@ -468,11 +488,18 @@ const uploadRemoteImports = Effect.fn("AttachmentIpc.uploadRemoteImports")(funct
     if (input.paths.length + input.data.length > INPUT_LIMITS.attachments) {
       throw new Error(sourceText("error.attachment.tooMany", { limit: INPUT_LIMITS.attachments }));
     }
-    assertRemoteAttachmentSupport(remoteServers, serverId, [
-      ...input.paths.map((path) => basename(path)),
-      ...input.data.map((item) => basename(item.name)),
-    ]);
+    const names = [...input.paths.map((path) => basename(path)), ...input.data.map((item) => basename(item.name))];
+    assertRemoteAttachmentSupport(remoteServers, serverId, names);
+    for (const name of names) assertSupportedAttachmentName(name);
+    if (input.data.some((item) => item.bytes.byteLength > ATTACHMENT_LIMITS.fileBytes)) {
+      throw new Error(sourceText("error.attachment.fileTooLarge"));
+    }
+    if (input.data.reduce((sum, item) => sum + item.bytes.byteLength, 0) > ATTACHMENT_LIMITS.totalBytes) {
+      throw new Error(sourceText("error.attachment.totalTooLarge"));
+    }
   });
+  const dataBytes = input.data.reduce((sum, item) => sum + item.bytes.byteLength, 0);
+  yield* assertRemotePathSizes(input.paths, dataBytes);
   const pathFiles = yield* Effect.forEach(
     input.paths,
     (path) =>

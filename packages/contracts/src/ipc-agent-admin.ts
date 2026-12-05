@@ -200,7 +200,11 @@ export function decodeAgentBackupModelSettings(value: unknown): AgentBackupModel
   if (back !== null && !isAgentUsageLimitReturn(back)) throw new Error("Invalid backup models.");
   return {
     backupModels: decodeBackupModels(value.backupModels),
-    usageLimitReturn: back && { ...copyModelChoice(back), reasoningEffort: back.reasoningEffort },
+    usageLimitReturn: back && {
+      ...copyModelChoice(back),
+      reasoningEffort: back.reasoningEffort,
+      ...(back.cause === undefined ? {} : { cause: back.cause }),
+    },
   };
 }
 

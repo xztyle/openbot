@@ -653,6 +653,7 @@ export class ContextCompaction {
       this.#precompacting.delete(threadId);
       if (budget?.phase === "requested") this.observeCompaction(threadId, "failed");
       this.#release(agentId, threadId);
+      this.#scheduleDrain(agentId);
       return;
     }
     if (client.contextCompaction === "handoff") {

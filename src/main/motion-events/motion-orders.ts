@@ -190,9 +190,7 @@ export class MotionOrders implements OrderCardsPort {
   observeToolCall(agentId: string, tool: string, args: unknown): void {
     const name = tool.replace(/^.*__/u, "");
     const reference =
-      name === "issues_request_review" && isDynamicRecord(args) && isString(args.issue)
-        ? args.issue.trim().toUpperCase()
-        : ticketOfToolCall(tool, args);
+      name === "issues_request_review" ? ticketOfToolCall("issues_update", args) : ticketOfToolCall(tool, args);
     if (!reference) return;
     let changed = false;
     for (const order of this.#orders) {
@@ -247,6 +245,9 @@ export class MotionOrders implements OrderCardsPort {
           this.#orders = this.#orders.filter((entry) => entry !== order);
           continue;
         }
+        if (!this.#orders.includes(order)) continue;
+        if (order.inReview || now - order.progressAt < STALL_MS) continue;
+        if (order.nudgedAt !== null && (order.escalatedAt !== null || now - order.nudgedAt < STALL_MS)) continue;
         const assignee = agents.find((agent) => agent.id === order.assigneeId);
         const hours = Math.round((now - order.progressAt) / 3_600_000);
         const card = `${order.key} “${order.title}”`;

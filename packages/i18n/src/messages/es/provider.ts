@@ -5,20 +5,20 @@ export const messages = {
   "provider.availableHere": "Disponible en este equipo",
   "provider.availableOnHost": "Se ejecuta en {name}",
   "provider.custom.name": "Proveedor personalizado",
-  "provider.custom.description": "Tu propio endpoint de modelos",
+  "provider.custom.description": "Tu propio punto de conexión de modelos",
   "provider.custom.addLabel": "Agregar proveedor personalizado",
   "provider.custom.installLabel": "Instalar proveedor personalizado",
   "provider.endpointCount": {
-    one: "1 endpoint",
-    other: "{count} endpoints",
+    one: "1 punto de conexión",
+    other: "{count} puntos de conexión",
   },
   "provider.customAgentCount": {
     one: "1 agente personalizado",
     other: "{count} agentes personalizados",
   },
   "provider.manageEndpoints": {
-    one: "Gestionar 1 endpoint",
-    other: "Gestionar {count} endpoints",
+    one: "Gestionar 1 punto de conexión",
+    other: "Gestionar {count} puntos de conexión",
   },
   "provider.refresh": "Actualizar",
   "provider.refreshLabel": "Actualizar proveedores",
@@ -103,7 +103,7 @@ export const messages = {
   "provider.useApp.description":
     "El inicio de sesión de {name} vuelve al equipo que lo inició, y una pestaña del navegador no puede recibirlo. Conecta {name} en la app de Atelier. La app termina el inicio de sesión sola.",
   "provider.useApp.download": "Descargar la app",
-  "provider.picker.noEndpoints": "Aún no hay endpoints",
+  "provider.picker.noEndpoints": "Aún no hay puntos de conexión",
   "provider.picker.customCounts": "{endpoints} · {agents}",
   "provider.picker.agentModel": "Modelo del agente",
   "provider.picker.model": "Modelo",
@@ -119,7 +119,7 @@ export const messages = {
   "provider.picker.noMatches": "Ningún modelo coincide con tu búsqueda.",
   "provider.picker.noModels": "No hay modelos disponibles de {name}.",
   "provider.picker.customEmpty":
-    "Agrega un endpoint compatible con OpenAI: un servidor de modelos en este equipo o cualquier servicio con una URL base y una clave.",
+    "Agrega un punto de conexión compatible con OpenAI: un servidor de modelos en este equipo o cualquier servicio con una URL base y una clave.",
   "provider.picker.defaultModelLabel": "{name}, predeterminado",
   "provider.picker.effort": "Esfuerzo",
   "provider.picker.effortLabel": "Esfuerzo de razonamiento del agente",
@@ -305,7 +305,7 @@ export const messages = {
   "provider.settings.turnOnFirst": "Primero activa {name}.",
   "provider.settings.makeDefault": "Hacer predeterminado",
   "provider.settings.useTitle": "Usar {name}",
-  "provider.settings.endpoints": "Endpoints",
-  "provider.settings.noEndpoints": "Sin endpoints.",
+  "provider.settings.endpoints": "Puntos de conexión",
+  "provider.settings.noEndpoints": "Sin puntos de conexión.",
   "provider.settings.endpointModels": { one: "{url} · 1 modelo", other: "{url} · {count} modelos" },
 } as const satisfies PartialTranslation<typeof source>;

@@ -66,31 +66,46 @@ function decodeStored(value: unknown): StoredQuality | null {
   };
 }
 
-function average(values: readonly number[]): number | null {
-  if (values.length === 0) return null;
-  return Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10;
+function averageOf(sum: number, count: number): number | null {
+  if (count === 0) return null;
+  return Math.round((sum / count) * 10) / 10;
 }
 
 /** The 7-day averages, the fall between them and the daily trend of one agent's samples. */
 export function agentQuality(agentId: string, samples: readonly QualitySample[], now: number): AgentQuality {
-  const week = samples.filter((sample) => Date.parse(sample.at) >= now - 7 * DAY_MS).map((sample) => sample.score);
-  const before = samples
-    .filter((sample) => {
-      const at = Date.parse(sample.at);
-      return at < now - 7 * DAY_MS && at >= now - 14 * DAY_MS;
-    })
-    .map((sample) => sample.score);
-  const average7 = average(week);
-  const previous7 = average(before);
-  const days = new Map<string, number[]>();
+  const weekCutoff = now - 7 * DAY_MS;
+  const previousCutoff = now - 14 * DAY_MS;
+  const trendCutoff = now - 30 * DAY_MS;
+  let weekSum = 0;
+  let weekCount = 0;
+  let previousSum = 0;
+  let previousCount = 0;
+  const days = new Map<string, { sum: number; count: number }>();
   for (const sample of samples) {
-    if (Date.parse(sample.at) < now - 30 * DAY_MS) continue;
-    const date = sample.at.slice(0, 10);
-    days.set(date, [...(days.get(date) ?? []), sample.score]);
+    const at = Date.parse(sample.at);
+    if (at >= weekCutoff) {
+      weekSum += sample.score;
+      weekCount += 1;
+    } else if (at >= previousCutoff) {
+      previousSum += sample.score;
+      previousCount += 1;
+    }
+    if (at >= trendCutoff) {
+      const date = sample.at.slice(0, 10);
+      const bucket = days.get(date);
+      if (bucket) {
+        bucket.sum += sample.score;
+        bucket.count += 1;
+      } else {
+        days.set(date, { sum: sample.score, count: 1 });
+      }
+    }
   }
+  const average7 = averageOf(weekSum, weekCount);
+  const previous7 = averageOf(previousSum, previousCount);
   const trend: QualityPoint[] = [...days]
     .sort((left, right) => left[0].localeCompare(right[0]))
-    .map(([date, scores]) => ({ date, average: average(scores) ?? 0, count: scores.length }));
+    .map(([date, bucket]) => ({ date, average: averageOf(bucket.sum, bucket.count) ?? 0, count: bucket.count }));
   return {
     agentId,
     average7,
@@ -130,20 +145,33 @@ export class LiveQuality {
     this: LiveQuality,
     change: Partial<QualitySettings> | undefined,
     agentIds: readonly string[],
+    pagination?: { offset?: number; limit?: number },
   ) {
     if (change && Object.keys(change).length > 0)
       yield* this.#store.update((stored) => ({ ...stored, settings: { ...stored.settings, ...change } }));
     const stored = yield* this.#store.load();
     const now = Date.now();
+    const offset = Math.max(0, pagination?.offset ?? 0);
+    const targetIds =
+      pagination?.limit !== undefined
+        ? agentIds.slice(offset, offset + Math.max(0, pagination.limit))
+        : offset > 0
+          ? agentIds.slice(offset)
+          : agentIds;
+    const wanted = new Set(targetIds);
+    const byAgent = new Map<string, StoredSample[]>();
+    for (const sample of stored.samples) {
+      if (!wanted.has(sample.agentId)) continue;
+      let list = byAgent.get(sample.agentId);
+      if (!list) {
+        list = [];
+        byAgent.set(sample.agentId, list);
+      }
+      list.push(sample);
+    }
     return {
       settings: stored.settings,
-      agents: agentIds.map((agentId) =>
-        agentQuality(
-          agentId,
-          stored.samples.filter((sample) => sample.agentId === agentId),
-          now,
-        ),
-      ),
+      agents: targetIds.map((agentId) => agentQuality(agentId, byAgent.get(agentId) ?? [], now)),
     };
   });
 

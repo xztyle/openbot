@@ -76,17 +76,40 @@ export function foldedSearchText(text: string): string {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
 }
 
+const SEARCH_MODIFIER_PREFIX = /^(?:in|from|before|after|on|during|is):/iu;
+
 /** Splits a query string on whitespace while keeping double-quoted segments intact. */
 export function searchTokens(query: string): string[] {
   const tokens: string[] = [];
   let current = "";
   let quoted = false;
-  for (const char of query) {
-    if (char === '"') quoted = !quoted;
-    if (!quoted && /\s/u.test(char)) {
-      if (current) tokens.push(current);
-      current = "";
+  let unclosedQuote = false;
+  for (let index = 0; index < query.length; index += 1) {
+    const char = query[index] ?? "";
+    if (char === '"') {
+      if (quoted) {
+        quoted = false;
+      } else if (!unclosedQuote) {
+        if (query.indexOf('"', index + 1) !== -1) quoted = true;
+        else unclosedQuote = true;
+      }
+      current += char;
       continue;
+    }
+    if (!quoted && /\s/u.test(char)) {
+      if (unclosedQuote) {
+        const remainder = query.slice(index + 1).trimStart();
+        if (SEARCH_MODIFIER_PREFIX.test(remainder)) {
+          unclosedQuote = false;
+          if (current) tokens.push(current);
+          current = "";
+          continue;
+        }
+      } else {
+        if (current) tokens.push(current);
+        current = "";
+        continue;
+      }
     }
     current += char;
   }
@@ -94,19 +117,29 @@ export function searchTokens(query: string): string[] {
   return tokens;
 }
 
-function modifierOf(token: string): { key: SearchModifier; value: string } | null {
+function unquoteModifierValue(raw: string): string {
+  if (raw.startsWith('"')) {
+    return (raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1) : raw.slice(1)).trim();
+  }
+  return raw.trim();
+}
+
+function classifyModifier(
+  token: string,
+): { kind: "value"; key: SearchModifier; value: string } | { kind: "empty"; key: SearchModifier } | null {
   const colon = token.indexOf(":");
   if (colon <= 0) return null;
   const key = SEARCH_MODIFIERS.find((name) => name === token.slice(0, colon).toLocaleLowerCase());
   if (!key) return null;
-  const value = token
-    .slice(colon + 1)
-    .replace(/^"(.*)"$/u, "$1")
-    .trim();
-  if (!value) return null;
-  if (key === "from" && !value.replace(/^@/u, "").trim()) return null;
-  if (key === "in" && !value.replace(/^[#@]/u, "").trim()) return null;
-  return { key, value };
+  const value = unquoteModifierValue(token.slice(colon + 1));
+  if (!value) return { kind: "empty", key };
+  if (key === "from" && !value.replace(/^@/u, "").trim()) return { kind: "empty", key };
+  if (key === "in" && !value.replace(/^[#@]/u, "").trim()) return { kind: "empty", key };
+  if (key === "is") {
+    const lower = value.toLocaleLowerCase();
+    if (lower !== "thread" && lower !== "threads") return null;
+  }
+  return { kind: "value", key, value };
 }
 
 /** Parses a workspace search bar string into clean query terms and structured modifiers. */
@@ -123,21 +156,17 @@ export function parseSearchQuery(query: string): ParsedWorkspaceSearchQuery {
   };
   const words: string[] = [];
   for (const token of searchTokens(query)) {
-    const modifier = modifierOf(token);
-    if (!modifier) {
+    const classified = classifyModifier(token);
+    if (!classified) {
       words.push(token);
       continue;
     }
-    const { key, value } = modifier;
+    if (classified.kind === "empty") continue;
+    const { key, value } = classified;
     if (key === "in") parsed.in.push(value);
     else if (key === "from") parsed.from.push(value.replace(/^@/u, "").trim());
-    else if (key === "is") {
-      const lower = value.toLocaleLowerCase();
-      if (lower === "thread" || lower === "threads") parsed.threads = true;
-      else words.push(token);
-    } else {
-      parsed[key] = value;
-    }
+    else if (key === "is") parsed.threads = true;
+    else parsed[key] = value;
   }
   parsed.text = words.join(" ");
   return parsed;
@@ -150,7 +179,7 @@ export function searchHasTerms(parsed: ParsedWorkspaceSearchQuery): boolean {
 
 /** Replaces or removes all instances of one search modifier key in a query string. */
 export function withSearchModifier(query: string, key: SearchModifier, value: string | null): string {
-  const kept = searchTokens(query).filter((token) => modifierOf(token)?.key !== key);
+  const kept = searchTokens(query).filter((token) => classifyModifier(token)?.key !== key);
   if (value) kept.push(`${key}:${/\s/u.test(value) ? `"${value}"` : value}`);
   return kept.join(" ");
 }

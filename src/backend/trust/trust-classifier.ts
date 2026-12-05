@@ -698,6 +698,36 @@ export function classifyOpenBotTool(tool: string, args: unknown): TrustClassific
     deletes,
   });
   switch (tool) {
+    case "publish_site":
+      return {
+        action: "publish",
+        label: "openbot.publish_site",
+        summary: trustSummary(`Publish site ${text("title") || text("sourcePath")}`),
+        sandbox: "landings",
+      };
+    case "replace_site":
+      return {
+        action: "publish",
+        label: "openbot.replace_site",
+        summary: trustSummary(`Replace site ${text("title") || text("siteId")}`),
+        sandbox: "landings",
+      };
+    case "delete_site":
+      return deletion("Delete a hosted site", "owner");
+    case "email_send":
+      return {
+        action: "email",
+        label: "openbot.email_send",
+        summary: trustSummary(`Send email to ${text("to")}${text("subject") ? `: ${text("subject")}` : ""}`),
+        sandbox: "emails",
+      };
+    case "email_reply":
+      return {
+        action: "email",
+        label: "openbot.email_reply",
+        summary: trustSummary(`Reply to email thread ${text("threadId")}`),
+        sandbox: "emails",
+      };
     case "delete_channel":
       // Without userAsked the tool refuses the call itself.
       return record.userAsked === true ? deletion("Delete a channel", "owner") : null;

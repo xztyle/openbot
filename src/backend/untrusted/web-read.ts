@@ -271,11 +271,19 @@ export function checkUrl(
     throw new WebReadRefused(`You may read only these sites: ${policy.allowDomains.join(", ")}.`);
   if (guard && !guard.hostLinks.has(url.href)) {
     if (url.search.length > MAX_QUERY_STRING) throw new WebReadRefused("That address carries too much data.");
+    const hostLabels = host.split(".");
+    const subdomainJoined = hostLabels.length > 2 ? hostLabels.slice(0, -2).join("") : "";
     const carriers = [...url.pathname.split("/").map(decoded), ...[...url.searchParams.entries()].flat()];
     const joined = carriers.join(" ");
-    if (hasEncodedBlob(url.pathname + url.search) || carriers.some(hasEncodedBlob))
+    if (
+      hasEncodedBlob(host) ||
+      hostLabels.some(hasEncodedBlob) ||
+      (subdomainJoined.length > 0 && hasEncodedBlob(subdomainJoined)) ||
+      hasEncodedBlob(url.pathname + url.search) ||
+      carriers.some(hasEncodedBlob)
+    )
       throw new WebReadRefused("That address carries a long encoded value. Refused, to protect the owner's data.");
-    const why = guard.index.carried(joined, true);
+    const why = guard.index.carried(host, true) ?? guard.index.carried(joined, true);
     if (why)
       throw new WebReadRefused(
         `That address carries ${why}. Refused, to protect the owner's data. Use web_search with general words, then read a result's link.`,

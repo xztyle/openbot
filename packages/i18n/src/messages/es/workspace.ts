@@ -1084,7 +1084,7 @@ export const messages = {
   "workspace.connections.hint.openbot":
     "Cualquier sistema que firme con el secreto de la rutina, como explica la documentación de webhooks.",
   "workspace.connections.hint.stripe":
-    "En Stripe, agrega un endpoint con esta dirección en Desarrolladores, Webhooks, y pega su secreto de firma (whsec_…).",
+    "En Stripe, agrega un punto de conexión con esta dirección en Desarrolladores, Webhooks, y pega su secreto de firma (whsec_…).",
   "workspace.connections.hint.hotmart":
     "En Hotmart, agrega un webhook (versión 2.0.0) con esta dirección en Herramientas, Webhook, y pega el hottok de la cuenta.",
   "workspace.connections.hint.youtube":
@@ -1205,7 +1205,7 @@ export const messages = {
   "workspace.today.learning": "Aprendizaje",
   "workspace.today.apply": "Aplicar",
   "workspace.today.proposal.learning": "Revisa lo que aprendió",
-  "workspace.today.proposal.playbook": "Revisa un cambio del playbook",
+  "workspace.today.proposal.playbook": "Revisa un cambio de la guía",
   "workspace.today.proposal.review": "Revisa una instrucción nueva",
   "workspace.today.pausedAgent": "En pausa por un límite",
   "workspace.today.pausedSpace": "Espacio en pausa por un límite",
@@ -1219,9 +1219,9 @@ export const messages = {
   "workspace.learned.change.update": "Memoria: “{before}” → “{after}”",
   "workspace.learned.change.forget": "Olvidó: “{before}”",
   "workspace.learned.change.instructions": "Agregar a sus instrucciones: {text}",
-  "workspace.learned.change.playbook": "Agregar al playbook {name}: {text}",
-  "workspace.learned.change.skill": "Agregar a la skill {name}: {text}",
-  "workspace.learned.change.skillCopy": "Instalar la skill “{name}”",
+  "workspace.learned.change.playbook": "Agregar a la guía {name}: {text}",
+  "workspace.learned.change.skill": "Agregar a la habilidad {name}: {text}",
+  "workspace.learned.change.skillCopy": "Instalar la habilidad “{name}”",
   "workspace.today.injectionSummary":
     "El control de seguridad de Atelier detuvo {action} después de que el agente leyó contenido externo.",
   "workspace.today.injectionDetail": "Qué se detuvo: {action}\nQué había leído el agente: {sources}\nPor qué: {reason}",
@@ -1267,7 +1267,7 @@ export const messages = {
   "workspace.mailboxes.copyInbox": "Copiar dirección de entrada",
   "workspace.mailboxes.linkWorker": "Vincular el Worker",
   "workspace.mailboxes.linkWorkerDescription":
-    "La dirección que mostró wrangler deploy. Atelier envía el correo de los agentes por su /send.",
+    "Pega la dirección de tu servicio de correo. Atelier envía el correo de tus agentes por ahí.",
   "workspace.mailboxes.workerUrl": "Dirección del Worker",
   "workspace.mailboxes.workerUrlPlaceholder": "https://atelier-mail.example.workers.dev",
   "workspace.mailboxes.secretSet": "Secreto de correo configurado",
@@ -1275,7 +1275,7 @@ export const messages = {
   "workspace.mailboxes.newSecret": "Nuevo secreto de correo",
   "workspace.mailboxes.newSecretTitle": "Nuevo secreto de correo",
   "workspace.mailboxes.newSecretDescription":
-    "Ponlo en el Worker con wrangler secret put MAIL_SECRET. Atelier lo muestra una sola vez y el secreto anterior deja de funcionar ya.",
+    "Guarda este secreto en los ajustes de tu servicio de correo. Atelier lo muestra una sola vez y el secreto anterior deja de funcionar ahora.",
   "workspace.mailboxes.secret": "Secreto",
   "workspace.mailboxes.copySecret": "Copiar secreto",
   "workspace.mailboxes.lastMail": "Último correo {time}, estado {status}",

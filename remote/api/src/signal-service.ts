@@ -301,6 +301,9 @@ const TURN_CREDENTIAL_REUSE_MILLISECONDS = 5 * 60_000;
 // The older sockets of a host stay registered. This limits them, because host sockets are not in the
 // account's connection limit.
 const MAXIMUM_SOCKETS_PER_HOST = 4;
+// Evicted host sockets that do not finish the WebSocket close handshake in time are terminated so
+// half-open connections cannot hold per-IP slots until the idle timeout.
+const EVICTED_SOCKET_TERMINATE_MILLISECONDS = 5_000;
 // See `#hostSeenAt`. A live host answers a ping within a round trip; three missed checks end it.
 const HOST_PING_MILLISECONDS = 10_000;
 const HOST_DEAD_AFTER_MILLISECONDS = 30_000;
@@ -365,6 +368,7 @@ export class SignalService {
   readonly #connectionDropTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #peerExpirationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #helloTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #evictedCloseTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * When each host socket last sent a message or a pong. A host that restarted or lost its network can
    * leave its socket half open: Signal saw no close, kept it as the host's current socket and gave it
@@ -496,9 +500,11 @@ export class SignalService {
     for (const timer of this.#connectionDropTimers.values()) clearTimeout(timer);
     for (const timer of this.#peerExpirationTimers.values()) clearTimeout(timer);
     for (const timer of this.#helloTimers.values()) clearTimeout(timer);
+    for (const timer of this.#evictedCloseTimers.values()) clearTimeout(timer);
     this.#connectionDropTimers.clear();
     this.#peerExpirationTimers.clear();
     this.#helloTimers.clear();
+    this.#evictedCloseTimers.clear();
     for (const requestId of [...this.#pendingDeliveries.keys()]) this.#settleDelivery(requestId, null);
     this.#queue.close();
   }
@@ -522,129 +528,141 @@ export class SignalService {
     return true;
   }
 
-  readonly receive = Effect.fn("Signal.receive")((socket: SignalSocket, input: string | Uint8Array) =>
-    Effect.gen({ self: this }, function* () {
-      const tokens = yield* SignalTokens;
-      if (this.#hostSeenAt.has(socket.id)) this.#hostSeenAt.set(socket.id, Date.now());
-      if (!this.#acceptMessage(socket)) {
-        this.#fail(socket, "rate_limited", "Too many signal messages.", 1008);
-        return;
-      }
-      const text = input instanceof Uint8Array ? new TextDecoder().decode(input) : input;
-      if (new TextEncoder().encode(text).byteLength > SIGNAL_MESSAGE_BYTES_LIMIT) {
-        this.#fail(socket, "invalid_message", "Signal message is too large.", 1009);
-        return;
-      }
-      let message: DecodedSignalClientMessage;
-      try {
-        message = decodeSignalClientMessage(JSON.parse(text));
-      } catch {
-        this.#metrics.protocolFailures += 1;
-        this.#fail(socket, "invalid_message", "Signal message is invalid.", 1003);
-        return;
-      }
-      if (message.type === "hello") {
-        // The deadline is for the hello only. Verification has its own request deadlines.
-        this.#clearHelloTimer(socket.id);
-        yield* this.#authenticate(socket, message);
-        return;
-      }
-      const peer = this.#peers.get(socket.id);
-      if (!peer) {
-        this.#fail(socket, "authentication_required", "Authenticate before sending signal messages.", 1008);
-        return;
-      }
-      if (message.type === "turn-refresh") {
-        if (peer.claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000)) {
-          this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+  readonly receive = Effect.fn("Signal.receive")(
+    (socket: SignalSocket, input: string | Uint8Array | { readonly parsed: unknown }) =>
+      Effect.gen({ self: this }, function* () {
+        const tokens = yield* SignalTokens;
+        if (this.#hostSeenAt.has(socket.id)) this.#hostSeenAt.set(socket.id, Date.now());
+        if (!this.#acceptMessage(socket)) {
+          this.#fail(socket, "rate_limited", "Too many signal messages.", 1008);
           return;
         }
-        if (message.connectionId !== null && !this.#ownsConnection(peer, message.connectionId)) {
-          this.#fail(socket, "permission_denied", "The connection does not belong to this peer.");
+        let message: DecodedSignalClientMessage;
+        if (typeof input === "string" || input instanceof Uint8Array) {
+          const byteLength = input instanceof Uint8Array ? input.byteLength : Buffer.byteLength(input, "utf8");
+          if (byteLength > SIGNAL_MESSAGE_BYTES_LIMIT) {
+            this.#fail(socket, "invalid_message", "Signal message is too large.", 1009);
+            return;
+          }
+          const text = input instanceof Uint8Array ? new TextDecoder().decode(input) : input;
+          try {
+            message = decodeSignalClientMessage(JSON.parse(text));
+          } catch {
+            this.#metrics.protocolFailures += 1;
+            this.#fail(socket, "invalid_message", "Signal message is invalid.", 1003);
+            return;
+          }
+        } else {
+          try {
+            message = decodeSignalClientMessage(input.parsed);
+          } catch {
+            this.#metrics.protocolFailures += 1;
+            this.#fail(socket, "invalid_message", "Signal message is invalid.", 1003);
+            return;
+          }
+        }
+        if (message.type === "hello") {
+          // The deadline is for the hello only. Verification has its own request deadlines.
+          this.#clearHelloTimer(socket.id);
+          yield* this.#authenticate(socket, message);
           return;
         }
-        const resumeToken = yield* tokens.issueResumeToken(peer.claims);
-        if (this.#peers.get(socket.id) !== peer) return;
-        const now = Date.now();
-        if (peer.claims.sessionExpiresAt <= Math.floor(now / 1_000)) {
-          this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+        const peer = this.#peers.get(socket.id);
+        if (!peer) {
+          this.#fail(socket, "authentication_required", "Authenticate before sending signal messages.", 1008);
           return;
         }
-        if (!peer.turnCredentials || now - peer.turnCredentials.issuedAt >= TURN_CREDENTIAL_REUSE_MILLISECONDS) {
-          const iceServers = this.#iceServers(peer.claims);
-          if (!iceServers) {
+        if (message.type === "turn-refresh") {
+          if (peer.claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000)) {
             this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
             return;
           }
-          peer.turnCredentials = { iceServers, issuedAt: now };
-        }
-        this.#send(socket, {
-          type: "ready",
-          version: 1,
-          connectionId: message.connectionId,
-          resumeToken,
-          iceServers: peer.turnCredentials.iceServers,
-          ...this.#capabilities(peer.peer),
-        });
-        return;
-      }
-      if (message.type === "disconnect") {
-        if (this.#ownsConnection(peer, message.connectionId)) this.#dropConnection(message.connectionId, socket.id);
-        return;
-      }
-      if (message.type === "discord-listen") {
-        // Only a guild of this socket's own Discord route ticket. A guild whose route moved to
-        // another socket since keeps its list here, and `discordListens` ignores it.
-        if (peer.peer !== "ingress" || !peer.discordGuilds.includes(message.guildId)) {
-          this.#fail(socket, "permission_denied", "The guild is not routed to this socket.");
+          if (message.connectionId !== null && !this.#ownsConnection(peer, message.connectionId)) {
+            this.#fail(socket, "permission_denied", "The connection does not belong to this peer.");
+            return;
+          }
+          const resumeToken = yield* tokens.issueResumeToken(peer.claims);
+          if (this.#peers.get(socket.id) !== peer) return;
+          const now = Date.now();
+          if (peer.claims.sessionExpiresAt <= Math.floor(now / 1_000)) {
+            this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+            return;
+          }
+          if (!peer.turnCredentials || now - peer.turnCredentials.issuedAt >= TURN_CREDENTIAL_REUSE_MILLISECONDS) {
+            const iceServers = this.#iceServers(peer.claims);
+            if (!iceServers) {
+              this.#fail(socket, "authentication_required", "The remote session expired.", 1008);
+              return;
+            }
+            peer.turnCredentials = { iceServers, issuedAt: now };
+          }
+          this.#send(socket, {
+            type: "ready",
+            version: 1,
+            connectionId: message.connectionId,
+            resumeToken,
+            iceServers: peer.turnCredentials.iceServers,
+            ...this.#capabilities(peer.peer),
+          });
           return;
         }
-        if (message.channelIds.length === 0) peer.discordListen.delete(message.guildId);
-        else peer.discordListen.set(message.guildId, new Set(message.channelIds));
-        const listening = message.channelIds.length > 0;
-        if (listening && message.changes === true) peer.discordListenChanges.add(message.guildId);
-        else peer.discordListenChanges.delete(message.guildId);
-        if (listening && message.reactions === true) peer.discordListenReactions.add(message.guildId);
-        else peer.discordListenReactions.delete(message.guildId);
-        if (listening && message.threads === true) peer.discordListenThreads.add(message.guildId);
-        else peer.discordListenThreads.delete(message.guildId);
-        if (listening && message.reactionClears === true) peer.discordListenReactionClears.add(message.guildId);
-        else peer.discordListenReactionClears.delete(message.guildId);
-        return;
-      }
-      if (message.type === "queued-delivery-ack") {
-        if (peer.peer === "ingress") {
-          this.#queue.acknowledge(peer.claims.hostId, message.id);
-          this.#flushQueue(peer);
-        }
-        return;
-      }
-      if (message.type === "slack-delivery-result" || message.type === "webhook-delivery-result") {
-        const pending = this.#pendingDeliveries.get(message.requestId);
-        if (!pending || pending.socketId !== socket.id || `${pending.kind}-delivery-result` !== message.type) {
-          this.#fail(socket, "permission_denied", "The delivery does not belong to this peer.");
+        if (message.type === "disconnect") {
+          if (this.#ownsConnection(peer, message.connectionId)) this.#dropConnection(message.connectionId, socket.id);
           return;
         }
-        this.#settleDelivery(message.requestId, message);
-        return;
-      }
-      if (message.type === "telegram-call") {
-        if (peer.peer !== "ingress") {
-          this.#fail(socket, "permission_denied", "Only an ingress socket can call the Bot API.");
+        if (message.type === "discord-listen") {
+          // Only a guild of this socket's own Discord route ticket. A guild whose route moved to
+          // another socket since keeps its list here, and `discordListens` ignores it.
+          if (peer.peer !== "ingress" || !peer.discordGuilds.includes(message.guildId)) {
+            this.#fail(socket, "permission_denied", "The guild is not routed to this socket.");
+            return;
+          }
+          if (message.channelIds.length === 0) peer.discordListen.delete(message.guildId);
+          else peer.discordListen.set(message.guildId, new Set(message.channelIds));
+          const listening = message.channelIds.length > 0;
+          if (listening && message.changes === true) peer.discordListenChanges.add(message.guildId);
+          else peer.discordListenChanges.delete(message.guildId);
+          if (listening && message.reactions === true) peer.discordListenReactions.add(message.guildId);
+          else peer.discordListenReactions.delete(message.guildId);
+          if (listening && message.threads === true) peer.discordListenThreads.add(message.guildId);
+          else peer.discordListenThreads.delete(message.guildId);
+          if (listening && message.reactionClears === true) peer.discordListenReactionClears.add(message.guildId);
+          else peer.discordListenReactionClears.delete(message.guildId);
           return;
         }
-        yield* this.#startTelegramCall(peer, message);
-        return;
-      }
-      const connection = this.#connections.get(message.connectionId);
-      if (!connection || (connection.client.id !== socket.id && connection.host.id !== socket.id)) {
-        this.#fail(socket, "permission_denied", "The connection does not belong to this peer.");
-        return;
-      }
-      const target = connection.client.id === socket.id ? connection.host : connection.client;
-      this.#send(target, message);
-      this.#metrics.relayedMessages += 1;
-    }),
+        if (message.type === "queued-delivery-ack") {
+          if (peer.peer === "ingress") {
+            this.#queue.acknowledge(peer.claims.hostId, message.id);
+            this.#flushQueue(peer);
+          }
+          return;
+        }
+        if (message.type === "slack-delivery-result" || message.type === "webhook-delivery-result") {
+          const pending = this.#pendingDeliveries.get(message.requestId);
+          if (!pending || pending.socketId !== socket.id || `${pending.kind}-delivery-result` !== message.type) {
+            this.#fail(socket, "permission_denied", "The delivery does not belong to this peer.");
+            return;
+          }
+          this.#settleDelivery(message.requestId, message);
+          return;
+        }
+        if (message.type === "telegram-call") {
+          if (peer.peer !== "ingress") {
+            this.#fail(socket, "permission_denied", "Only an ingress socket can call the Bot API.");
+            return;
+          }
+          yield* this.#startTelegramCall(peer, message);
+          return;
+        }
+        const connection = this.#connections.get(message.connectionId);
+        if (!connection || (connection.client.id !== socket.id && connection.host.id !== socket.id)) {
+          this.#fail(socket, "permission_denied", "The connection does not belong to this peer.");
+          return;
+        }
+        const target = connection.client.id === socket.id ? connection.host : connection.client;
+        this.#send(target, message);
+        this.#metrics.relayedMessages += 1;
+      }),
   );
 
   readonly disconnect = Effect.fn("Signal.disconnect")((socket: SignalSocket) =>
@@ -654,6 +672,7 @@ export class SignalService {
       const peer = this.#peers.get(socket.id);
       this.#clearPeerExpiration(socket.id);
       this.#clearHelloTimer(socket.id);
+      this.#clearEvictedCloseTimer(socket.id);
       if (!peer) {
         this.#metrics.activeSockets = this.#sockets.size;
         return;
@@ -796,7 +815,7 @@ export class SignalService {
     const ingress = socketId ? this.#peers.get(socketId) : undefined;
     const frame = { type: "discord-delivery", version: 1, guildId, delivery } as const;
     const message = encodeSignalServerMessage(frame);
-    const frameBytes = new TextEncoder().encode(message).byteLength;
+    const frameBytes = Buffer.byteLength(message, "utf8");
     if (frameBytes > SIGNAL_MESSAGE_BYTES_LIMIT) {
       this.#metrics.discordDeliveriesUnavailable += 1;
       return false;
@@ -1019,7 +1038,7 @@ export class SignalService {
         }
         const requestId = randomIdentifier();
         const message = encodeSignalServerMessage(frame(requestId, Buffer.from(body).toString("base64")));
-        const frameBytes = new TextEncoder().encode(message).byteLength;
+        const frameBytes = Buffer.byteLength(message, "utf8");
         if (!this.#canSendBytes(ingress.socket, frameBytes)) return this.#undelivered(kind);
         return yield* Effect.callback<IngressDeliveryResult | null>((resume) => {
           const resolve = (result: IngressDeliveryResult | null) => resume(Effect.succeed(result));
@@ -1105,7 +1124,7 @@ export class SignalService {
       return false;
     }
     const message = encodeSignalServerMessage(frame);
-    const frameBytes = new TextEncoder().encode(message).byteLength;
+    const frameBytes = Buffer.byteLength(message, "utf8");
     if (!this.#canSendBytes(ingress.socket, frameBytes) || this.#sendRaw(ingress.socket, message) === 0) {
       this.#metrics.telegramDeliveriesUnrouted += 1;
       return false;
@@ -1145,7 +1164,7 @@ export class SignalService {
       return;
     }
     const message = encodeSignalServerMessage(frame);
-    const frameBytes = new TextEncoder().encode(message).byteLength;
+    const frameBytes = Buffer.byteLength(message, "utf8");
     if (!this.#canSendBytes(peer.socket, frameBytes) || this.#sendRaw(peer.socket, message) === 0) {
       this.#metrics.telegramDeliveriesUnrouted += 1;
       return;
@@ -1328,7 +1347,7 @@ export class SignalService {
           id: frame.id,
           sealed: frame.sealed,
         });
-        const frameBytes = new TextEncoder().encode(message).byteLength;
+        const frameBytes = Buffer.byteLength(message, "utf8");
         if (!this.#canSendBytes(peer.socket, frameBytes)) return "stop";
         const status = this.#sendRaw(peer.socket, message);
         if (status === 0) return "stop";
@@ -1437,6 +1456,21 @@ export class SignalService {
               }
             }
           }
+          // Check revocation, replay, session expiry, and connection limits before signing a resume token.
+          if (this.#isRevoked(claims))
+            return yield* new RemoteTokenError({ message: "Revoked ticket or ended session." });
+          this.#pruneReplayCache();
+          if (usedInitialTicket && this.#usedTicketIds.has(claims.jti))
+            return yield* new RemoteTokenError({ message: "Ticket was already used." });
+          if (claims.sessionExpiresAt <= Math.floor(Date.now() / 1_000))
+            return yield* new RemoteTokenError({ message: "The remote session expired." });
+          if (
+            message.peer === "client" &&
+            this.#userClientCount(claims.userId, this.#clientForSession(claims)?.socket.id) >=
+              this.#maximumConnectionsPerUser
+          ) {
+            return { rateLimited: true as const };
+          }
           // Finish signing before admission. No quota slot is held while signing waits or fails.
           const resumeToken = yield* tokens.issueResumeToken(claims);
           if (this.#isRevoked(claims))
@@ -1444,7 +1478,15 @@ export class SignalService {
           this.#pruneReplayCache();
           if (usedInitialTicket && this.#usedTicketIds.has(claims.jti))
             return yield* new RemoteTokenError({ message: "Ticket was already used." });
-          return { claims, slackRoute, telegramRoute, discordRoute, webhookRoute, resumeToken };
+          return {
+            rateLimited: false as const,
+            claims,
+            slackRoute,
+            telegramRoute,
+            discordRoute,
+            webhookRoute,
+            resumeToken,
+          };
         }).pipe(Effect.result);
         if (Result.isFailure(authentication)) {
           // After a restart every resume asks the account service. When it does not answer, the
@@ -1464,6 +1506,10 @@ export class SignalService {
         if (!this.#sockets.has(socket.id)) return;
         if (this.#peers.has(socket.id)) {
           this.#fail(socket, "protocol_error", "This socket is already authenticated.", 1008);
+          return;
+        }
+        if (authentication.success.rateLimited) {
+          this.#fail(socket, "rate_limited", "Too many active remote connections.", 1008);
           return;
         }
         const { claims, slackRoute, telegramRoute, discordRoute, webhookRoute, resumeToken } = authentication.success;
@@ -1486,7 +1532,6 @@ export class SignalService {
         }
         const host = message.peer === "client" ? this.#currentHost(claims.hostId) : null;
         if (message.peer === "client" && !host && message.waitForHost !== true) {
-          if (usedInitialTicket) this.#usedTicketIds.set(claims.jti, claims.exp);
           this.#metrics.activeSockets = this.#sockets.size;
           this.#fail(socket, "host_unavailable", "The host is offline.", 1013);
           return;
@@ -1503,7 +1548,6 @@ export class SignalService {
             (connection) => connection.hostId === claims.hostId && connection !== existing,
           )
         ) {
-          if (usedInitialTicket) this.#usedTicketIds.set(claims.jti, claims.exp);
           this.#fail(socket, "host_busy", "The host already has an active remote session.", 1013);
           return;
         }
@@ -1618,7 +1662,8 @@ export class SignalService {
           // the other one takes the clients again when this socket closes.
           for (const socketId of this.#hosts.get(claims.hostId) ?? []) this.#releaseHostClients(socketId);
           const hostSockets = this.#hosts.get(claims.hostId) ?? new Set<string>();
-          // Close the oldest sockets with a code that lets a live host connect again.
+          // Close the oldest sockets with a code that lets a live host connect again. Terminate
+          // sockets that have already missed heartbeats, or that do not complete close in time.
           for (const socketId of [...hostSockets].slice(
             0,
             Math.max(0, hostSockets.size - MAXIMUM_SOCKETS_PER_HOST + 1),
@@ -1626,7 +1671,29 @@ export class SignalService {
             hostSockets.delete(socketId);
             this.#peers.delete(socketId);
             this.#clearPeerExpiration(socketId);
-            this.#sockets.get(socketId)?.close(1013, "Host has too many Signal connections.");
+            const seenAt = this.#hostSeenAt.get(socketId);
+            this.#hostSeenAt.delete(socketId);
+            const evicted = this.#sockets.get(socketId);
+            if (!evicted) continue;
+            if (
+              seenAt !== undefined &&
+              Date.now() - seenAt >= this.#hostLiveness.pingMilliseconds &&
+              evicted.terminate
+            ) {
+              evicted.terminate();
+              continue;
+            }
+            evicted.close(1013, "Host has too many Signal connections.");
+            if (evicted.terminate) {
+              this.#clearEvictedCloseTimer(socketId);
+              const timer = setTimeout(() => {
+                this.#evictedCloseTimers.delete(socketId);
+                const lingering = this.#sockets.get(socketId);
+                if (lingering && !this.#peers.has(socketId)) lingering.terminate?.();
+              }, EVICTED_SOCKET_TERMINATE_MILLISECONDS);
+              timer.unref?.();
+              this.#evictedCloseTimers.set(socketId, timer);
+            }
           }
           hostSockets.add(socket.id);
           this.#hosts.set(claims.hostId, hostSockets);
@@ -1858,6 +1925,12 @@ export class SignalService {
     const timer = this.#helloTimers.get(socketId);
     if (timer) clearTimeout(timer);
     this.#helloTimers.delete(socketId);
+  }
+
+  #clearEvictedCloseTimer(socketId: string): void {
+    const timer = this.#evictedCloseTimers.get(socketId);
+    if (timer) clearTimeout(timer);
+    this.#evictedCloseTimers.delete(socketId);
   }
 
   #clearPeerExpiration(socketId: string): void {

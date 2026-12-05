@@ -42,6 +42,59 @@ function appPath(value) {
   return /^\/app(?:\/[\w%.~-]+)*$/u.test(path) ? path : "";
 }
 
+function isAppWindow(client) {
+  try {
+    return /^\/app(?:\/.*)?$/u.test(new URL(client.url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function windowHostId(client) {
+  try {
+    const match = /^\/app\/s\/([^/]+)/u.exec(new URL(client.url).pathname);
+    return match ? decodeURIComponent(match[1]) : "";
+  } catch {
+    return "";
+  }
+}
+
+function targetChatUrl(hostId, agentId, threadId, path) {
+  if (path) return new URL(path, self.location.origin).href;
+  const url = new URL("/app", self.location.origin);
+  if (hostId && agentId) {
+    url.searchParams.set("host", hostId);
+    url.searchParams.set("chat", agentId);
+    if (threadId) url.searchParams.set("thread", threadId);
+  }
+  return url.href;
+}
+
+function postOpenChat(page, payload) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => {
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(false);
+    }, 250);
+    channel.port1.onmessage = (event) => {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(Boolean(event.data?.handled));
+    };
+    try {
+      page.postMessage(payload, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(false);
+    }
+  });
+}
+
 async function showNotification(event) {
   let message = {};
   try {
@@ -49,9 +102,14 @@ async function showNotification(event) {
   } catch {
     // A message that is not JSON still shows the app name.
   }
+  const hostId = text(message.hostId, 128);
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  // A page that the user looks at shows the event itself, with its own sound.
-  const watched = windows.some((client) => client.visibilityState === "visible" && client.focused);
+  // Only a focused /app window for this host (or an unscoped /app window) suppresses the system notice.
+  const watched = windows.some((client) => {
+    if (client.visibilityState !== "visible" || !client.focused || !isAppWindow(client)) return false;
+    const clientHost = windowHostId(client);
+    return !hostId || !clientHost || clientHost === hostId;
+  });
   const agentId = text(message.agentId, 128);
   // One notification for each conversation, as the host names it: a newer event of the same conversation
   // replaces the older one. A host from before conversation tags names the agent only.
@@ -65,7 +123,7 @@ async function showNotification(event) {
     renotify: !watched && !update,
     silent: watched || update,
     data: {
-      hostId: text(message.hostId, 128),
+      hostId,
       agentId,
       threadId: text(message.threadId, 128),
       path: appPath(message.path),
@@ -87,23 +145,38 @@ async function openChat(data) {
   const agentId = text(data.agentId, 128);
   const threadId = text(data.threadId, 128);
   const path = appPath(data.path);
+  const targetUrl = targetChatUrl(hostId, agentId, threadId, path);
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  // The web client shows its place in the path, `/app/<space>/c/<channel>`, so any page under /app is one.
-  const page = windows.find((client) => /^\/app(?:\/.*)?$/u.test(new URL(client.url).pathname));
+  // Prefer a focused/visible /app window already on this host.
+  const scoreWindow = (client) => {
+    const clientHost = windowHostId(client);
+    const hostScore = hostId && clientHost === hostId ? 4 : !clientHost ? 2 : 0;
+    const visibilityScore = client.focused ? 2 : client.visibilityState === "visible" ? 1 : 0;
+    return hostScore + visibilityScore;
+  };
+  const page = windows.filter(isAppWindow).sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
   if (page) {
-    await page.focus();
-    page.postMessage({ type: "openbot:open-chat", hostId, agentId, threadId, path });
-    return;
+    let focused = false;
+    try {
+      await page.focus();
+      focused = true;
+    } catch {
+      // Focus can reject if the tab is closing or cannot be foregrounded; fall back below.
+    }
+    if (focused) {
+      const handled = await postOpenChat(page, { type: "openbot:open-chat", hostId, agentId, threadId, path });
+      if (handled) return;
+      if (typeof page.navigate === "function" && (path || (hostId && agentId))) {
+        try {
+          await page.navigate(targetUrl);
+          return;
+        } catch {
+          // Fall back to opening a new window if navigation fails.
+        }
+      } else {
+        return;
+      }
+    }
   }
-  if (path) {
-    await self.clients.openWindow(new URL(path, self.location.origin).href);
-    return;
-  }
-  const url = new URL("/app", self.location.origin);
-  if (hostId && agentId) {
-    url.searchParams.set("host", hostId);
-    url.searchParams.set("chat", agentId);
-    if (threadId) url.searchParams.set("thread", threadId);
-  }
-  await self.clients.openWindow(url.href);
+  await self.clients.openWindow(targetUrl);
 }

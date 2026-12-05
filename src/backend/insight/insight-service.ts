@@ -27,7 +27,7 @@ import {
   type WorkspaceWhySlow,
   type WorkspaceWhySlowInput,
 } from "@openbot/contracts/ipc";
-import { isDynamicRecord } from "@openbot/contracts/runtime-values";
+import { type DynamicRecord, isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { createOpenBotLogger } from "@openbot/logging";
 import { Effect, Result, Schema } from "effect";
 import type { InsightQueries } from "../database/insight-queries";
@@ -124,6 +124,7 @@ export interface InsightServiceOptions {
   usageLimit: (agentId: string) => { resetsAt: number | null } | null;
   routines: {
     list: (agentId: string) => readonly Routine[];
+    listAll?: () => readonly Routine[];
     setActive: (agentId: string, routineId: string, active: boolean) => void;
   };
   artifacts: () => readonly WorkspaceArtifactRecord[];
@@ -175,6 +176,23 @@ function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+/** Short TTL for repeated report cost and routine scans (for example, per-space callers in one pass). */
+const REPORT_CACHE_TTL_MS = 10_000;
+
+interface CachedCostSnapshot {
+  at: number;
+  costs: ReturnType<typeof computeCosts>;
+  previousWeekBySpace: ReadonlyMap<string, number>;
+}
+
+interface TickContext {
+  now: number;
+  since: string;
+  deliveries: ReturnType<InsightQueries["deliveriesSince"]> | null;
+  costs: CachedCostSnapshot | null;
+  motionIssuesBySpace: Map<string, readonly DynamicRecord[] | null>;
+}
+
 /**
  * Goals, money, costs and the daily briefing of the host (`ipc-workspace-insight.ts`). It reads what
  * the host stores and the two money helpers; it never wakes an agent. One cheap-model call writes
@@ -184,7 +202,9 @@ export class InsightService {
   readonly #options: InsightServiceOptions;
   #timer: ReturnType<typeof setInterval> | null = null;
   #busy = false;
-  #syncing: Promise<void> | null = null;
+  readonly #syncing = new Map<string, Promise<void>>();
+  readonly #costCache = new Map<string, CachedCostSnapshot>();
+  #routinesCache: { at: number; routines: readonly Routine[] } | null = null;
 
   constructor(options: InsightServiceOptions) {
     this.#options = options;
@@ -227,16 +247,28 @@ export class InsightService {
     // No reader saved a zone yet: the zone most of the owner's routines use is theirs, more often
     // than the server's own, which is UTC on most servers.
     const zones = new Map<string, number>();
-    for (const agent of this.#options.agents())
-      for (const routine of this.#options.routines.list(agent.id))
-        if (routine.timezone && routine.timezone !== "UTC")
-          zones.set(routine.timezone, (zones.get(routine.timezone) ?? 0) + 1);
+    for (const routine of this.#allRoutines())
+      if (routine.timezone && routine.timezone !== "UTC")
+        zones.set(routine.timezone, (zones.get(routine.timezone) ?? 0) + 1);
     const common = [...zones].sort((a, b) => b[1] - a[1])[0]?.[0];
     return common ? safeZone(common, host) : host;
   }
 
+  #allRoutines(): readonly Routine[] {
+    const now = Date.now();
+    if (this.#routinesCache && now - this.#routinesCache.at < REPORT_CACHE_TTL_MS) {
+      return this.#routinesCache.routines;
+    }
+    const routines = this.#options.routines.listAll
+      ? this.#options.routines.listAll()
+      : this.#options.agents().flatMap((agent) => this.#options.routines.list(agent.id));
+    this.#routinesCache = { at: now, routines };
+    return routines;
+  }
+
   /** The daily work: the money sync after 06:00, the goals and alerts, and the briefings that are due. */
   readonly tick = Effect.fn("InsightService.tick")(function* (this: InsightService) {
+    yield* this.#options.store.load();
     const now = Date.now();
     const settings = this.#state.briefing;
     const clock = localClock(now, this.#zone());
@@ -248,13 +280,20 @@ export class InsightService {
         draft.syncedDay = clock.date;
       });
     }
-    yield* this.#refreshGoalsAndAlerts(now);
+    const tickContext: TickContext = {
+      now,
+      since: new Date(now - DAY_MS).toISOString(),
+      deliveries: null,
+      costs: null,
+      motionIssuesBySpace: new Map(),
+    };
+    yield* this.#refreshGoalsAndAlerts(now, tickContext.motionIssuesBySpace);
     // A host that was down at the time sends the briefing when it comes back, but not after noon of a
     // morning briefing: an old summary late in the day is noise. The next day's goes out as usual.
     if (!settings.enabled || clock.minutes < due || clock.minutes > due + BRIEFING_LATE_MINUTES) return;
     for (const scope of this.#scopes(settings)) {
       if (this.#state.sentDays[scope] === clock.date) continue;
-      yield* this.#sendBriefing(scope === "all" ? null : scope, clock.date);
+      yield* this.#sendBriefing(scope === "all" ? null : scope, clock.date, tickContext);
     }
   });
 
@@ -320,17 +359,50 @@ export class InsightService {
     };
   }
 
+  /** Lightweight money-only read for callers that do not need cost or routine aggregates. */
+  readonly moneyRows = Effect.fn("InsightService.moneyRows")(function* (
+    this: InsightService,
+    spaceId?: string,
+    since?: string,
+  ) {
+    yield* this.#options.store.load();
+    return this.#state.money.filter(
+      (entry) => (!spaceId || entry.spaceId === spaceId) && (!since || entry.date >= since),
+    );
+  });
+
   #costs(days: number, timeZone: string, now: number) {
+    return this.#costsSnapshot(days, timeZone, now).costs;
+  }
+
+  #costsSnapshot(days: number, timeZone: string, now: number): CachedCostSnapshot {
+    const key = `${days}:${timeZone}`;
+    const cached = this.#costCache.get(key);
+    if (cached && now - cached.at < REPORT_CACHE_TTL_MS) return cached;
     const list = reportDays(days, timeZone, now);
     const window = usageWindow(reportDays(Math.max(days, 15), timeZone, now));
-    return computeCosts({
-      rows: this.#options.queries.usage(window.since, window.until),
+    const rows = this.#options.queries.usage(window.since, window.until);
+    const weekStart = now - 7 * DAY_MS;
+    const previousStart = now - 14 * DAY_MS;
+    const previousWeekBySpace = new Map<string, number>();
+    for (const row of rows) {
+      const at = Date.parse(row.occurredAt);
+      if (at >= previousStart && at < weekStart) {
+        const rowSpace = this.#options.agentSpaceId(row.agentId);
+        previousWeekBySpace.set(rowSpace, (previousWeekBySpace.get(rowSpace) ?? 0) + (row.costUsd ?? 0));
+      }
+    }
+    const costs = computeCosts({
+      rows,
       answered: this.#options.queries.answeredTurns(window.since),
       days: list,
       timeZone,
       now,
       spaceOf: (agentId) => this.#options.agentSpaceId(agentId),
     });
+    const snapshot: CachedCostSnapshot = { at: now, costs, previousWeekBySpace };
+    this.#costCache.set(key, snapshot);
+    return snapshot;
   }
 
   #openAlerts() {
@@ -343,9 +415,7 @@ export class InsightService {
   #reportRoutines(): InsightRoutineReport[] {
     const named = new Set(this.#state.briefing.replaceRoutineIds);
     const paused = new Set(this.#state.pausedRoutineIds);
-    return this.#options
-      .agents()
-      .flatMap((agent) => this.#options.routines.list(agent.id))
+    return this.#allRoutines()
       .filter((routine) => named.has(routine.id) || paused.has(routine.id) || REPORT_ROUTINE.test(routine.name))
       .slice(0, 200)
       .map((routine) => ({
@@ -501,7 +571,8 @@ export class InsightService {
   ) {
     const replace = new Set(settings.enabled ? settings.replaceRoutineIds : []);
     const paused = new Set(this.#state.pausedRoutineIds);
-    const routines = this.#options.agents().flatMap((agent) => this.#options.routines.list(agent.id));
+    this.#routinesCache = null;
+    const routines = this.#allRoutines();
     for (const routine of routines) {
       if (replace.has(routine.id) && routine.active) {
         this.#options.routines.setActive(routine.agentId, routine.id, false);
@@ -511,6 +582,7 @@ export class InsightService {
         paused.delete(routine.id);
       }
     }
+    this.#routinesCache = null;
     yield* this.#options.store.change((state) => {
       state.briefing = { ...settings, timeZone: settings.timeZone ? safeZone(settings.timeZone, "") : "" };
       state.pausedRoutineIds = [...paused].filter((id) => routines.some((routine) => routine.id === id));
@@ -579,12 +651,18 @@ export class InsightService {
   // ---------- money ----------
 
   #sync(spaceId: string | undefined): Effect.Effect<void> {
-    // One sync at a time; a second request waits for the first and reads its result.
+    // Coalesce concurrent syncs for the same scope (or onto an in-flight full sync), never dropping another space.
     return Effect.promise(() => {
-      this.#syncing ??= Effect.runPromise(this.#syncNow(spaceId)).finally(() => {
-        this.#syncing = null;
+      const allSync = this.#syncing.get("__all__");
+      if (allSync) return allSync;
+      const key = spaceId ?? "__all__";
+      const existing = this.#syncing.get(key);
+      if (existing) return existing;
+      const running = Effect.runPromise(this.#syncNow(spaceId)).finally(() => {
+        this.#syncing.delete(key);
       });
-      return this.#syncing;
+      this.#syncing.set(key, running);
+      return running;
     });
   }
 
@@ -672,17 +750,43 @@ export class InsightService {
   readonly #refreshGoalsAndAlerts = Effect.fn("InsightService.refreshGoalsAndAlerts")(function* (
     this: InsightService,
     now: number,
+    motionCache?: Map<string, readonly DynamicRecord[] | null>,
   ) {
     const state = this.#state;
-    const today = analyticsDate(new Date(now), this.#zone());
-    const spaceName = (id: string) => this.#options.spaces().find((space) => space.id === id)?.name ?? id;
+    const zone = this.#zone();
+    const today = analyticsDate(new Date(now), zone);
+    const spaces = this.#options.spaces();
+    const spaceName = (id: string) => spaces.find((space) => space.id === id)?.name ?? id;
     const language = state.briefing.language;
+    const motionGoalSpaceIds = new Set(
+      state.goals.filter((goal) => goal.source === "motion-closed").map((goal) => goal.spaceId),
+    );
+    const motionSpaces = spaces.filter((space) => motionGoalSpaceIds.has(space.id));
+    const resolvedMotionCache = motionCache ?? new Map<string, readonly DynamicRecord[] | null>();
+    if (motionSpaces.length > 0) {
+      yield* this.#loadMotionIssues(motionSpaces, resolvedMotionCache);
+    }
     const goals = state.goals.map((goal) => {
-      if (goal.source === "manual" || goal.source === "motion-closed") return goal;
+      if (goal.source === "manual") return goal;
       // The day the goal began in the briefing's zone, as the money rows are dated: the UTC day is a
       // day later in the evening of a zone west of UTC, and the day's sales were then left out.
-      const from = analyticsDate(new Date(goal.createdAt), this.#zone());
+      const from = analyticsDate(new Date(goal.createdAt), zone);
       const until = goal.deadline ?? today;
+      if (goal.source === "motion-closed") {
+        const issues = resolvedMotionCache.get(goal.spaceId);
+        if (!issues) return goal;
+        let closed = 0;
+        for (const issue of issues) {
+          if (issue.status_category !== "done") continue;
+          const updatedAt = motionTime(issue.updated_at);
+          if (updatedAt <= 0) continue;
+          const issueDate = analyticsDate(new Date(updatedAt), zone);
+          if (issueDate >= from && issueDate <= until) closed += 1;
+        }
+        return closed === goal.current
+          ? goal
+          : { ...goal, current: closed, history: withPoint(goal.history, today, closed) };
+      }
       const rows = state.money.filter(
         (entry) => entry.spaceId === goal.spaceId && entry.date >= from && entry.date <= until,
       );
@@ -775,12 +879,13 @@ export class InsightService {
     this: InsightService,
     spaceId: string | null,
     today: string,
+    tickContext?: TickContext,
   ) {
     const owner = this.#options.owner();
     if (!owner) return yield* new InsightRefused({ message: "This host has no owner to brief yet." });
     const scope = spaceId ?? "all";
     const channelId = yield* this.#briefingChannel(scope, owner);
-    const facts = yield* this.#facts(spaceId, today);
+    const facts = yield* this.#facts(spaceId, today, tickContext);
     const name = owner.name.split(/\s+/u)[0] || owner.name;
     const written = yield* this.#options.generate(briefingPrompt(facts, name), Date.now() + BRIEFING_MODEL_MS).pipe(
       Effect.map((text) => checkedBriefing(text, facts)),
@@ -838,16 +943,19 @@ export class InsightService {
     this: InsightService,
     spaceId: string | null,
     today: string,
+    tickContext?: TickContext,
   ) {
-    const now = Date.now();
-    const since = new Date(now - DAY_MS).toISOString();
+    const now = tickContext?.now ?? Date.now();
+    const since = tickContext?.since ?? new Date(now - DAY_MS).toISOString();
     const agents = this.#options.agents();
     const inScope = (agentId: string) => !spaceId || this.#options.agentSpaceId(agentId) === spaceId;
     const name = (agentId: string) => agents.find((agent) => agent.id === agentId)?.name ?? agentId;
-    const deliveries = this.#options.queries.deliveriesSince(since).filter((row) => inScope(row.agentId));
+    const allDeliveries = tickContext?.deliveries ?? this.#options.queries.deliveriesSince(since);
+    if (tickContext && tickContext.deliveries === null) tickContext.deliveries = allDeliveries;
+    const deliveries = allDeliveries.filter((row) => inScope(row.agentId));
     const spaces = this.#options.spaces().filter((space) => !spaceId || space.id === spaceId);
     const language = this.#state.briefing.language;
-    const tickets = yield* this.#motionTickets(spaces, since);
+    const tickets = yield* this.#motionTickets(spaces, since, tickContext?.motionIssuesBySpace);
     const landings = this.#options
       .artifacts()
       .filter(
@@ -945,7 +1053,9 @@ export class InsightService {
         });
       }
     }
-    const costs = this.#costs(7, this.#zone(), now);
+    const costSnapshot = tickContext?.costs ?? this.#costsSnapshot(7, this.#zone(), now);
+    if (tickContext && tickContext.costs === null) tickContext.costs = costSnapshot;
+    const { costs, previousWeekBySpace } = costSnapshot;
     const scopedCosts = costs.agents.filter((agent) => inScope(agent.agentId));
     const facts: BriefingFacts = {
       scope: spaceId ? (spaces[0]?.name ?? spaceId) : language === "es" ? "todos los espacios" : "all spaces",
@@ -969,7 +1079,7 @@ export class InsightService {
       decisions,
       costs: {
         weekUsd: round(scopedCosts.reduce((sum, agent) => sum + agent.costUsd, 0)),
-        previousWeekUsd: spaceId ? 0 : costs.previousWeekUsd,
+        previousWeekUsd: spaceId ? round(previousWeekBySpace.get(spaceId) ?? 0) : costs.previousWeekUsd,
         idleUsd: round(scopedCosts.reduce((sum, agent) => sum + agent.idleCostUsd, 0)),
         top: scopedCosts.slice(0, 3).map((agent) => ({ agent: name(agent.agentId), usd: round(agent.costUsd) })),
       },
@@ -986,6 +1096,68 @@ export class InsightService {
     return channels.exists(channelId) ? channels.get(channelId).name || "dm" : "channel";
   }
 
+  /** Loads Motion issues once per space into `cache` so goals and multi-scope briefings share one fetch. */
+  #loadMotionIssues(
+    spaces: readonly WorkspaceSpace[],
+    cache: Map<string, readonly DynamicRecord[] | null>,
+  ): Effect.Effect<void> {
+    const motion = this.#options.motion?.();
+    if (!motion) return Effect.void;
+    const missing = spaces.filter((space) => !cache.has(space.id));
+    if (missing.length === 0) return Effect.void;
+    const agents = this.#options.agents();
+    return Effect.promise(async () => {
+      await Promise.all(
+        missing.map(async (space) => {
+          const agent = agents.find((item) => this.#options.agentSpaceId(item.id) === space.id);
+          if (!agent) {
+            cache.set(space.id, null);
+            return;
+          }
+          const call = async (op: string, body: unknown) => {
+            const response = await fetch(`${motion.baseUrl}/api/v1/${op}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${motion.token}`,
+                "x-motion-agent": agent.id,
+                "x-motion-agent-name": encodeURIComponent(agent.name),
+                "x-motion-workspace-key": space.id,
+                "x-motion-workspace-name": encodeURIComponent(space.name),
+              },
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (!response.ok) throw new Error(`Motion ${op} ${response.status}`);
+            return await response.json();
+          };
+          try {
+            const me = await call("auth.me", {});
+            const workspaces = isDynamicRecord(me) && Array.isArray(me.workspaces) ? me.workspaces : [];
+            const first = workspaces[0];
+            const workspace = isDynamicRecord(first) && typeof first.id === "string" ? first.id : null;
+            if (!workspace) {
+              cache.set(space.id, null);
+              return;
+            }
+            const issues = await call("issues.search", { workspace_id: workspace, limit: 500 });
+            if (!Array.isArray(issues)) {
+              cache.set(space.id, null);
+              return;
+            }
+            cache.set(
+              space.id,
+              issues.filter((issue): issue is DynamicRecord => isDynamicRecord(issue)),
+            );
+          } catch (error) {
+            cache.set(space.id, null);
+            logger.info("Motion did not answer the briefing's ticket count.", { space: space.id, error });
+          }
+        }),
+      );
+    });
+  }
+
   /**
    * The Motion issues of the scope that were created, and that were done, in the last day: one
    * search per space, as one of the space's agents (Motion knows each agent, and scopes it to its
@@ -994,52 +1166,23 @@ export class InsightService {
   #motionTickets(
     spaces: readonly WorkspaceSpace[],
     since: string,
+    cache?: Map<string, readonly DynamicRecord[] | null>,
   ): Effect.Effect<{ created: number; closed: number } | null> {
-    const motion = this.#options.motion?.();
-    if (!motion) return Effect.succeed(null);
-    const agents = this.#options.agents();
-    return Effect.promise(async () => {
+    if (!this.#options.motion?.()) return Effect.succeed(null);
+    const resolvedCache = cache ?? new Map<string, readonly DynamicRecord[] | null>();
+    return Effect.gen({ self: this }, function* () {
+      yield* this.#loadMotionIssues(spaces, resolvedCache);
       let created = 0;
       let closed = 0;
       let answered = false;
       const cutoff = Date.parse(since);
       for (const space of spaces) {
-        const agent = agents.find((item) => this.#options.agentSpaceId(item.id) === space.id);
-        if (!agent) continue;
-        const call = async (op: string, body: unknown) => {
-          const response = await fetch(`${motion.baseUrl}/api/v1/${op}`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${motion.token}`,
-              "x-motion-agent": agent.id,
-              "x-motion-agent-name": encodeURIComponent(agent.name),
-              "x-motion-workspace-key": space.id,
-              "x-motion-workspace-name": encodeURIComponent(space.name),
-            },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(15_000),
-          });
-          if (!response.ok) throw new Error(`Motion ${op} ${response.status}`);
-          const answer = await response.json();
-          return answer;
-        };
-        try {
-          const me = await call("auth.me", {});
-          const workspaces = isDynamicRecord(me) && Array.isArray(me.workspaces) ? me.workspaces : [];
-          const first = workspaces[0];
-          const workspace = isDynamicRecord(first) && typeof first.id === "string" ? first.id : null;
-          if (!workspace) continue;
-          const issues = await call("issues.search", { workspace_id: workspace, limit: 500 });
-          if (!Array.isArray(issues)) continue;
-          answered = true;
-          for (const issue of issues) {
-            if (!isDynamicRecord(issue)) continue;
-            if (motionTime(issue.created_at) >= cutoff) created += 1;
-            if (issue.status_category === "done" && motionTime(issue.updated_at) >= cutoff) closed += 1;
-          }
-        } catch (error) {
-          logger.info("Motion did not answer the briefing's ticket count.", { space: space.id, error });
+        const issues = resolvedCache.get(space.id);
+        if (!issues) continue;
+        answered = true;
+        for (const issue of issues) {
+          if (motionTime(issue.created_at) >= cutoff) created += 1;
+          if (issue.status_category === "done" && motionTime(issue.updated_at) >= cutoff) closed += 1;
         }
       }
       return answered ? { created, closed } : null;

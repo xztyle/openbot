@@ -118,12 +118,18 @@ export class AgentInterruptTool {
 
     // The turn can end, or the user can steer a message into it, while the stop is on its way. The
     // check then runs again on the deliveries the turn has at that moment. No stop, no notice.
-    const mayStop = () => ownedBy(this.#mailbox.findDeliveriesByTurn(agentId, turnId), callerAgentId);
-    // The caller asks for this stop, so the end of the turn is no news to it: it gets no note.
-    this.#followUp.noteRequesterStop(turnId);
+    let notedStop = false;
+    const mayStop = () => {
+      if (!ownedBy(this.#mailbox.findDeliveriesByTurn(agentId, turnId), callerAgentId)) return false;
+      // The caller asks for this stop, so the end of the turn is no news to it: it gets no note.
+      notedStop = true;
+      this.#followUp.noteRequesterStop(turnId);
+      return true;
+    };
     if (!(yield* this.#hooks.interrupt(agentId, turnId, mayStop).pipe(toToolOperationFailed))) {
       return openBotToolResult({ interruptedTurnId: null, cancelledMessages });
     }
+    if (!notedStop) this.#followUp.noteRequesterStop(turnId);
     yield* this.#notifyEffect(
       params,
       callerAgentId,

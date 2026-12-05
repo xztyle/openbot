@@ -71,10 +71,12 @@ export class AgentTaskStore {
     ).map(decodeTask);
   }
 
-  /** The agent id and thread id of every task, for boot recovery. */
+  /** The agent id and thread id of every open task, for boot recovery. */
   executionThreads(): Array<{ id: string; threadId: string }> {
     return databaseRows(
-      this.#database.connection.prepare("SELECT agent_id, thread_id FROM projection_agent_tasks").all(),
+      this.#database.connection
+        .prepare("SELECT agent_id, thread_id FROM projection_agent_tasks WHERE closed_at IS NULL")
+        .all(),
     ).map((row) => ({ id: requiredStringColumn(row, "agent_id"), threadId: requiredStringColumn(row, "thread_id") }));
   }
 
@@ -163,11 +165,60 @@ export class AgentTaskStore {
 
   close(taskId: string): void {
     const now = new Date().toISOString();
-    this.#database.connection
+    const result = this.#database.connection
       .prepare(
         "UPDATE projection_agent_tasks SET closed_at = ?, updated_at = ? WHERE task_id = ? AND closed_at IS NULL",
       )
       .run(now, now, taskId);
+    if (Number(result.changes) > 0) {
+      const task = this.task(taskId);
+      if (task) this.#pruneClosed(task.agentId);
+    }
+  }
+
+  #pruneClosed(agentId: string): void {
+    const stale = databaseRows(
+      this.#database.connection
+        .prepare(
+          `SELECT task_id, thread_id FROM projection_agent_tasks
+           WHERE agent_id = ? AND closed_at IS NOT NULL
+             AND task_id NOT IN (
+               SELECT task_id FROM projection_agent_tasks
+               WHERE agent_id = ? AND closed_at IS NOT NULL
+               ORDER BY updated_at DESC, task_id DESC
+               LIMIT ?
+             )`,
+        )
+        .all(agentId, agentId, INPUT_LIMITS.agentTasks),
+    ).map((row) => ({
+      taskId: requiredStringColumn(row, "task_id"),
+      threadId: requiredStringColumn(row, "thread_id"),
+    }));
+    if (stale.length === 0) return;
+    this.#database.dispatch(
+      `agent-tasks-pruned:${agentId}:${randomUUID()}`,
+      [
+        {
+          aggregateType: "agent-tasks",
+          aggregateId: agentId,
+          eventType: "agent-task.pruned",
+          payload: { threadIds: stale.map((task) => task.threadId) },
+        },
+      ],
+      (db) => {
+        deleteAggregateHistory(
+          db,
+          "agent-task",
+          stale.map((task) => task.taskId),
+        );
+        for (const { threadId } of stale) {
+          deleteAggregateHistory(db, "thread", [threadId]);
+          deleteThreadAttachments(db, threadId);
+          db.prepare("DELETE FROM projection_threads WHERE thread_id = ?").run(threadId);
+        }
+        return null;
+      },
+    );
   }
 
   reopen(taskId: string): void {

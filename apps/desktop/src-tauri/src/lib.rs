@@ -4,10 +4,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindow,
@@ -31,13 +31,22 @@ const ZOOM_MIN: f64 = 0.7;
 const ZOOM_MAX: f64 = 1.6;
 const ZOOM_STEP: f64 = 0.1;
 
+#[cfg(target_os = "windows")]
+const OFFLINE_FALLBACK_URL: &str = "http://tauri.localhost/index.html";
+#[cfg(not(target_os = "windows"))]
+const OFFLINE_FALLBACK_URL: &str = "tauri://localhost/index.html";
+const LOAD_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
+
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 struct AppState {
     exit_requested: AtomicBool,
     zoom: Mutex<f64>,
+    preview_zoom: Mutex<f64>,
     downloads: Mutex<HashMap<String, PathBuf>>,
     preview_token: Mutex<Option<String>>,
+    load_generation: AtomicU64,
+    target_url: Mutex<String>,
 }
 
 fn generate_preview_token() -> String {
@@ -102,6 +111,76 @@ fn is_http_or_https(url: &Url) -> bool {
 
 fn is_allowed_external_scheme(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "mailto")
+}
+
+fn is_offline_fallback_url(url: &Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+}
+
+fn record_target_url(app: &AppHandle, url: &Url) {
+    if url.scheme() == "https"
+        && url
+            .host_str()
+            .map(|h| h.eq_ignore_ascii_case(APP_HOST))
+            .unwrap_or(false)
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state
+            .target_url
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *guard = url.as_str().to_string();
+    }
+}
+
+fn current_target_url(app: &AppHandle) -> Url {
+    let state = app.state::<AppState>();
+    let raw = state
+        .target_url
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    Url::parse(&raw)
+        .ok()
+        .filter(is_allowed_in_app_url)
+        .unwrap_or_else(|| Url::parse(APP_HOME_URL).expect("valid start URL"))
+}
+
+fn cancel_load_watchdog(app: &AppHandle) {
+    app.state::<AppState>()
+        .load_generation
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+fn arm_load_watchdog(app: &AppHandle) {
+    let generation = app
+        .state::<AppState>()
+        .load_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(LOAD_WATCHDOG_TIMEOUT);
+        let current = app_handle
+            .state::<AppState>()
+            .load_generation
+            .load(Ordering::SeqCst);
+        if current != generation {
+            return;
+        }
+        if let Some(window) = app_handle.get_webview_window(MAIN_LABEL) {
+            let already_fallback = window
+                .url()
+                .ok()
+                .map(|u| is_offline_fallback_url(&u))
+                .unwrap_or(false);
+            if !already_fallback {
+                if let Ok(fallback) = Url::parse(OFFLINE_FALLBACK_URL) {
+                    let _ = window.navigate(fallback);
+                }
+            }
+        }
+    });
 }
 
 fn assert_trusted_caller(window: &WebviewWindow) -> Result<(), String> {
@@ -233,6 +312,11 @@ fn open_preview_window(app: &AppHandle, target: Url) -> Result<(), String> {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         *guard = Some(token.clone());
+        let mut zoom_guard = state
+            .preview_zoom
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *zoom_guard = 1.0;
     }
     let init_script = PREVIEW_SCRIPT.replace("__ATELIER_PREVIEW_TOKEN__", &token);
 
@@ -293,6 +377,11 @@ fn open_preview_window(app: &AppHandle, target: Url) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             *guard = None;
+            let mut zoom_guard = state
+                .preview_zoom
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            *zoom_guard = 1.0;
             show_and_focus_main(&app_close);
         }
     });
@@ -485,6 +574,24 @@ fn map_deep_link_to_web_url(raw: &Url) -> Option<Url> {
 
 fn apply_zoom(app: &AppHandle, delta: Option<f64>) {
     let state = app.state::<AppState>();
+    if let Some(preview) = app.get_webview_window(PREVIEW_LABEL) {
+        if preview.is_focused().unwrap_or(false) {
+            let next_zoom = {
+                let mut guard = state
+                    .preview_zoom
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let updated = match delta {
+                    Some(step) => (*guard + step).clamp(ZOOM_MIN, ZOOM_MAX),
+                    None => 1.0,
+                };
+                *guard = (updated * 100.0).round() / 100.0;
+                *guard
+            };
+            let _ = preview.set_zoom(next_zoom);
+            return;
+        }
+    }
     let next_zoom = {
         let mut guard = state.zoom.lock().unwrap_or_else(|err| err.into_inner());
         let updated = match delta {
@@ -573,8 +680,11 @@ pub fn run() {
         .manage(AppState {
             exit_requested: AtomicBool::new(false),
             zoom: Mutex::new(1.0),
+            preview_zoom: Mutex::new(1.0),
             downloads: Mutex::new(HashMap::new()),
             preview_token: Mutex::new(None),
+            load_generation: AtomicU64::new(0),
+            target_url: Mutex::new(APP_HOME_URL.to_string()),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -609,6 +719,7 @@ pub fn run() {
             let app_handle_nav = app.handle().clone();
             let app_handle_new = app.handle().clone();
             let app_handle_dl = app.handle().clone();
+            let app_handle_load = app.handle().clone();
 
             let initial_deep_link = app
                 .deep_link()
@@ -618,6 +729,7 @@ pub fn run() {
                 .and_then(|urls| urls.into_iter().find_map(|u| map_deep_link_to_web_url(&u)));
             let start_url =
                 initial_deep_link.unwrap_or_else(|| Url::parse(APP_HOME_URL).expect("valid start URL"));
+            record_target_url(app.handle(), &start_url);
 
             let window = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::External(start_url))
                 .title("Atelier")
@@ -635,6 +747,8 @@ pub fn run() {
                         return true;
                     }
                     if is_allowed_in_app_url(url) {
+                        record_target_url(&app_handle_nav, url);
+                        arm_load_watchdog(&app_handle_nav);
                         if let Some(host) = url.host_str() {
                             if !host.eq_ignore_ascii_case(APP_HOST) {
                                 clear_main_badge(&app_handle_nav);
@@ -648,6 +762,36 @@ pub fn run() {
                         let _ = app_handle_nav.opener().open_url(url.as_str(), None::<&str>);
                     }
                     false
+                })
+                .on_page_load(move |window, payload| {
+                    if is_offline_fallback_url(payload.url()) {
+                        if matches!(payload.event(), PageLoadEvent::Finished) {
+                            let target = current_target_url(&app_handle_load);
+                            if let Ok(target_json) = serde_json::to_string(target.as_str()) {
+                                let script = format!(
+                                    "(() => {{\
+                                        const target = {target_json};\
+                                        const msg = document.querySelector('p');\
+                                        if (msg) msg.textContent = 'Unable to reach Atelier. Check your connection and try again.';\
+                                        const btn = document.querySelector('button');\
+                                        if (btn) {{\
+                                            btn.textContent = 'Retry';\
+                                            btn.onclick = () => {{ window.location.href = target; }};\
+                                        }}\
+                                        if (!window.__atelierOfflineRetryBound) {{\
+                                            window.__atelierOfflineRetryBound = true;\
+                                            window.addEventListener('online', () => {{ window.location.href = target; }});\
+                                        }}\
+                                    }})();"
+                                );
+                                let _ = window.eval(&script);
+                            }
+                        }
+                        return;
+                    }
+                    if payload.url().scheme() == "https" {
+                        cancel_load_watchdog(&app_handle_load);
+                    }
                 })
                 .on_new_window(move |url, _features| {
                     let on_auth_host = app_handle_new
@@ -673,6 +817,8 @@ pub fn run() {
                 .on_download(move |_webview, event| handle_download_event(&app_handle_dl, event))
                 .build()?;
 
+            arm_load_watchdog(app.handle());
+
             let window_handle = window.clone();
             let app_handle_close = app.handle().clone();
             window.on_window_event(move |event| {
@@ -696,6 +842,8 @@ pub fn run() {
                 show_and_focus_main(&app_handle_dl_open);
                 if let Some(first) = event.urls().first() {
                     if let Some(target) = map_deep_link_to_web_url(first) {
+                        record_target_url(&app_handle_dl_open, &target);
+                        arm_load_watchdog(&app_handle_dl_open);
                         if let Some(main_window) = app_handle_dl_open.get_webview_window(MAIN_LABEL) {
                             let _ = main_window.navigate(target);
                         }
@@ -715,13 +863,25 @@ pub fn run() {
                 }
                 clear_main_badge(app);
                 if let Some(window) = app.get_webview_window(MAIN_LABEL) {
-                    let _ = window.reload();
+                    let on_fallback = window
+                        .url()
+                        .ok()
+                        .map(|u| is_offline_fallback_url(&u))
+                        .unwrap_or(false);
+                    arm_load_watchdog(app);
+                    if on_fallback {
+                        let _ = window.navigate(current_target_url(app));
+                    } else {
+                        let _ = window.reload();
+                    }
                 }
             }
             "home" => {
                 clear_main_badge(app);
                 if let Some(window) = app.get_webview_window(MAIN_LABEL) {
                     if let Ok(home) = Url::parse(APP_HOME_URL) {
+                        record_target_url(app, &home);
+                        arm_load_watchdog(app);
                         let _ = window.navigate(home);
                     }
                 }

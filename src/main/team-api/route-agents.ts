@@ -136,8 +136,11 @@ export async function routeAgents(
     if (!capabilities.has("agent-profile-generation"))
       throw new HttpError(400, sourceText("error.team.profileGenerationUnsupported"));
     const body = await readJson(request);
-    if (typeof body.agentId === "string") requireVisible(body.agentId);
-    else {
+    if (typeof body.agentId === "string") {
+      requireVisible(body.agentId);
+      if (context.agentLevel(body.agentId) === "none") throw new HttpError(404, sourceText("error.team.agentNotFound"));
+      requireAgentLevel(context, body.agentId, "manage");
+    } else {
       requireCompatibleDefault();
       requireVisibleProvider();
     }
@@ -278,7 +281,9 @@ export async function routeAgents(
         if (!isAvatarMimeType(mimeType)) {
           throw new HttpError(415, sourceText("error.team.avatarType"));
         }
-        const bytes = await readBinary(request, AVATAR_IMAGE_LIMITS.storedBytes);
+        const bytes = await readBinary(request, AVATAR_IMAGE_LIMITS.storedBytes, {
+          tooLargeMessage: sourceText("error.team.logoInvalid"),
+        });
         return json(200, await runCauseEffect(agents.setAvatar(agentId, { mimeType, bytes })));
       }
       if (method === "DELETE") {

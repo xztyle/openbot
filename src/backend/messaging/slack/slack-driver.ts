@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { type DynamicRecord, isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { SLACK_BOT_SCOPES } from "@openbot/contracts/slack-app";
 import { sourceText } from "@openbot/i18n/source";
@@ -202,6 +202,8 @@ class SlackAdapter implements MessagingAdapter {
     for (const file of files) {
       const attempt = yield* Effect.result(
         Effect.gen({ self: this }, function* () {
+          const info = yield* adapterIo(() => stat(file.path));
+          if (info.size > UPLOAD_BYTES || info.size === 0) return null;
           const bytes = yield* adapterIo(() => readFile(file.path));
           if (bytes.byteLength > UPLOAD_BYTES || bytes.byteLength === 0) return null;
           const ticket = yield* this.#api.call("files.getUploadURLExternal", {
@@ -234,14 +236,18 @@ class SlackAdapter implements MessagingAdapter {
     beforeId: string,
   ): Effect.fn.Return<ContextEntry[], MessagingAdapterError> {
     // Every conversation is a thread, in a direct message too.
-    const response = yield* this.#api.call("conversations.replies", {
-      channel: platformChannelId,
-      ts: threadKey,
-      latest: beforeId,
-      oldest: afterId ?? undefined,
-      inclusive: false,
-      limit: HISTORY_LIMIT,
-    });
+    const response = yield* this.#api.call(
+      "conversations.replies",
+      {
+        channel: platformChannelId,
+        ts: threadKey,
+        latest: beforeId,
+        oldest: afterId ?? undefined,
+        inclusive: false,
+        limit: HISTORY_LIMIT,
+      },
+      { rateLimitRetries: 0 },
+    );
     const messages = Array.isArray(response.messages) ? response.messages.filter(isDynamicRecord) : [];
     const kept = messages.filter((message) => {
       const ts = message.ts;

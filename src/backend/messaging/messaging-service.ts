@@ -170,6 +170,10 @@ interface PendingApproval {
   decline: string;
   /** True while the post is on its way, so a settle does not post it a second time. */
   posting: boolean;
+  /** True when the host resolved the approval while the initial post was still in flight. */
+  resolvedOnHost: boolean;
+  /** How many times posting the approval failed. */
+  attempts: number;
 }
 
 const FATAL_STATES = new Set<MessagingConnectionState>(["invalid_token", "removed"]);
@@ -1418,8 +1422,7 @@ export class MessagingService {
             : this.#connect?.unlink(live.record.workspaceId);
       if (unlink) yield* unlink.pipe(Effect.catch((error) => Effect.sync(() => this.#warn(error.cause))));
       // The summary then shows the stored state, which a reconnect of the socket cannot change.
-      if (state === "removed" && this.#live.get(live.record.connectionId) === live)
-        yield* this.#stopConnection(live.record.connectionId);
+      if (this.#live.get(live.record.connectionId) === live) yield* this.#stopConnection(live.record.connectionId);
     }
   });
 
@@ -2008,7 +2011,7 @@ export class MessagingService {
     }
     const unposted = new Set([...this.#approvals.values()].filter((pending) => pending.connectionId === connectionId));
     for (const pending of unposted) {
-      if (pending.messageId === null && !pending.answered && !pending.posting)
+      if (pending.messageId === null && !pending.answered && !pending.posting && pending.attempts < FINAL_POST_ATTEMPTS)
         this.#dispatch(this.#postApproval(live, pending));
     }
   });
@@ -2096,6 +2099,8 @@ export class MessagingService {
       accept,
       decline,
       posting: false,
+      resolvedOnHost: false,
+      attempts: 0,
     };
     this.#approvals.set(accept, pending);
     this.#approvals.set(decline, pending);
@@ -2113,6 +2118,7 @@ export class MessagingService {
     live: LiveConnection,
     pending: PendingApproval,
   ) {
+    if (pending.answered || pending.attempts >= FINAL_POST_ATTEMPTS) return;
     pending.posting = true;
     yield* live.adapter
       .post(pending.target, {
@@ -2125,11 +2131,29 @@ export class MessagingService {
       .pipe(
         toMessagingOperationFailed,
         Effect.tap((messageId) =>
-          Effect.sync(() => {
+          Effect.gen({ self: this }, function* () {
             pending.messageId = messageId;
+            // If the host resolved this approval while adapter.post was in flight, clear the buttons now.
+            if (pending.resolvedOnHost) {
+              yield* live.adapter
+                .edit(pending.target, messageId, {
+                  text: `${pending.text}\n${sourceText("status.messaging.answeredOnHost")}`,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            }
           }),
         ),
-        Effect.tapError(() => Effect.sync(() => this.#settleLater(pending.connectionId))),
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            pending.attempts += 1;
+            if (pending.answered || pending.attempts >= FINAL_POST_ATTEMPTS) {
+              this.#approvals.delete(pending.accept);
+              this.#approvals.delete(pending.decline);
+              return;
+            }
+            this.#settleLater(pending.connectionId);
+          }),
+        ),
         Effect.ensuring(
           Effect.sync(() => {
             pending.posting = false;
@@ -2146,6 +2170,8 @@ export class MessagingService {
     const pending = entries[0]?.[1];
     for (const [key] of entries) this.#approvals.delete(key);
     if (!pending || pending.answered) return;
+    pending.answered = true;
+    pending.resolvedOnHost = true;
     const live = this.#live.get(pending.connectionId);
     const messageId = pending.messageId;
     if (!messageId || !live) return;

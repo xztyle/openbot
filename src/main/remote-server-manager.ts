@@ -704,11 +704,14 @@ export class RemoteServerManager extends EventEmitter<RemoteServerEvents> {
   #scheduleMuteExpiry(): void {
     if (this.#muteExpiryTimer) clearTimeout(this.#muteExpiryTimer);
     this.#muteExpiryTimer = null;
+    if (this.#stopping || this.#stopped) return;
     const expiry = this.#store.nextMuteExpiry();
     if (expiry === null) return;
     // setTimeout overflows above 2^31-1 ms; a later run reschedules until the end is reached.
     const delay = Math.min(Math.max(expiry - Date.now(), 0) + 1, 2_147_483_647);
     this.#muteExpiryTimer = setTimeout(() => {
+      this.#muteExpiryTimer = null;
+      if (this.#stopping || this.#stopped) return;
       this.#scheduleMuteExpiry();
       this.#emitChanged();
     }, delay);
@@ -2037,6 +2040,8 @@ export class RemoteServerManager extends EventEmitter<RemoteServerEvents> {
     if (this.#stopping) return yield* Deferred.await(this.#stopping);
     const done = Deferred.makeUnsafe<void, RemoteWorkflowError>();
     this.#stopping = done;
+    if (this.#muteExpiryTimer) clearTimeout(this.#muteExpiryTimer);
+    this.#muteExpiryTimer = null;
     return yield* Effect.gen({ self: this }, function* () {
       for (const serverId of [...this.#hostedStartAt.keys()]) this.#clearHostedStart(serverId);
       this.#focusUse.dispose();

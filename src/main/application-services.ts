@@ -517,20 +517,20 @@ const TEARDOWN_ORDER = {
   providerAccountsHost: 27,
   providerHostSignIns: 28,
   mcpHostSignIns: 29,
-  browser: 30,
   browserPictureInPicture: 40,
   localSignIn: 41,
   browserDock: 42,
   browserView: 45,
   providerDetection: 48,
-  providerRuntimes: 50,
-  cuaDriver: 55,
+  // Before remoteServers, so active remote desktop sessions close while remote transport is live.
+  remoteDesktop: 58,
   remoteServers: 60,
   voice: 70,
   speech: 71,
-  remoteDesktop: 80,
   // Before messaging, so no routine answer starts a post while the connections stop.
   routineResults: 84,
+  // Before messaging and the agent service, so no workflow step posts or hands off during teardown.
+  workflows: 84.2,
   // Before messaging, so no bridged post starts while the connections stop.
   channelBridge: 84.5,
   // Before the host and the service: no new external message arrives while they stop.
@@ -546,8 +546,6 @@ const TEARDOWN_ORDER = {
   teamWebRtcBridge: 100,
   // Before the agent service, so no handoff is sent to an agent while the service stops.
   routineFlows: 103,
-  // Before the agent service, so no workflow step is sent to an agent while the service stops.
-  workflows: 103.5,
   // Before the agent service, so no calendar read finds it stopping.
   routineFeed: 104,
   mcpOAuthRedirect: 105,
@@ -566,6 +564,12 @@ const TEARDOWN_ORDER = {
   // Before the agent service: no briefing or sync starts while the service stops.
   insight: 109.8,
   service: 110,
+  // After browser dependents, host, and AgentService stop using browser tabs.
+  browser: 110.5,
+  // After AgentService stops live agent provider processes.
+  providerRuntimes: 110.6,
+  // After AgentService and providerRuntimes stop CUA MCP children.
+  cuaDriver: 110.7,
   mcpOAuth: 111,
   analytics: 112,
   // After all account consumers have stopped.
@@ -1082,6 +1086,8 @@ export async function createApplicationServices({
         profileRefreshAgain = false;
         await runCauseEffect(centralAuth.refreshProfile());
       } while (profileRefreshAgain && profileRefreshActive);
+    } catch (error) {
+      logger.warn("The account profile did not refresh.", toLogValue(error));
     } finally {
       profileRefreshing = false;
     }
@@ -1146,14 +1152,15 @@ export async function createApplicationServices({
     // A new server is running, but the joined list has no entry for it yet: read the list again.
     (serverId) => {
       if (!remoteServers.list().some((server) => server.id === serverId))
-        void Effect.runPromise(remoteServers.invalidateDirectory());
+        void Effect.runPromise(remoteServers.invalidateDirectory()).catch((error) =>
+          logger.warn("The joined server list did not refresh.", toLogValue(error)),
+        );
     },
     (serverId, server) => remoteServers.hostedServerStarting(serverId, server),
   );
   const sidebarLayout = new SidebarLayoutStore(join(app.getPath("userData"), SIDEBAR_LAYOUT_FILE));
-  await runCauseEffect(sidebarLayout.initialize());
   const mailbox = new MailboxStore(app.getPath("userData"), store.sharedRoot, store.database, store.spaces);
-  await runCauseEffect(mailbox.initialize());
+  await Promise.all([runCauseEffect(sidebarLayout.initialize()), runCauseEffect(mailbox.initialize())]);
   configureApplicationProtocol();
   const developmentUrl = process.env.ELECTRON_RENDERER_URL;
   const teamWebRtcBridge = new TeamWebRtcBridge({
@@ -1276,88 +1283,103 @@ export async function createApplicationServices({
   const analyticsPreferenceFile = join(app.getPath("userData"), ANALYTICS_PREFERENCE_FILE);
   const updatePreferenceFile = join(app.getPath("userData"), UPDATE_PREFERENCE_FILE);
   const routineHoldFile = join(app.getPath("userData"), ROUTINE_HOLD_FILE);
-  const setupState = await runCauseEffect(readSetupState(setupFile));
-  const analyticsPreference = await Effect.runPromise(readAnalyticsPreference(analyticsPreferenceFile));
+  const approvalAutomationFile = join(app.getPath("userData"), APPROVAL_AUTOMATION_FILE);
   // Loaded before the first window and before the application menu is built, so every native
   // surface draws in the saved language on the first frame rather than switching after startup.
   const language = new LanguageService({
     path: join(app.getPath("userData"), LANGUAGE_PREFERENCE_FILE),
     systemLocale: app.getLocale(),
   });
-  await runCauseEffect(language.load());
   const logoColor = new LogoColorService({ path: join(app.getPath("userData"), LOGO_COLOR_PREFERENCE_FILE) });
-  await runCauseEffect(logoColor.load());
   // Before the renderer loads, so the window background takes the saved colors.
   const appearance = new AppearanceService({
     path: join(app.getPath("userData"), APPEARANCE_PREFERENCE_FILE),
     supportsTransparentWindow: process.platform === "darwin",
   });
-  await runCauseEffect(appearance.load());
   // Before the renderer loads, so its first navigation applies the saved size.
   const interfaceSize = new InterfaceSizeService({
     path: join(app.getPath("userData"), INTERFACE_SIZE_PREFERENCE_FILE),
   });
-  await runCauseEffect(interfaceSize.load());
   const notificationPreference = new NotificationPreferenceStore(
     join(app.getPath("userData"), NOTIFICATION_PREFERENCE_FILE),
   );
-  await runCauseEffect(notificationPreference.load());
   const busyMessageMode = new BusyMessageModePreferenceStore(
     join(app.getPath("userData"), BUSY_MESSAGE_MODE_PREFERENCE_FILE),
   );
-  await runCauseEffect(busyMessageMode.load());
   const agentMemoryLimit = new AgentMemoryLimitPreferenceStore(
     join(app.getPath("userData"), AGENT_MEMORY_LIMIT_PREFERENCE_FILE),
   );
-  await runCauseEffect(agentMemoryLimit.load());
   const agentCreationLimit = new AgentCreationLimitPreferenceStore(
     join(app.getPath("userData"), AGENT_CREATION_LIMIT_PREFERENCE_FILE),
   );
-  await runCauseEffect(agentCreationLimit.load());
   const agentAccess = new AgentAccessStore(join(app.getPath("userData"), AGENT_ACCESS_FILE));
-  if (!(await runCauseEffect(agentAccess.load())))
-    logger.warn("The roles file did not load. Members get no access to agents until an admin saves the roles.");
   const serverTimezone = new ServerTimezonePreferenceStore(
     join(app.getPath("userData"), SERVER_TIMEZONE_PREFERENCE_FILE),
   );
-  await runCauseEffect(serverTimezone.load());
   const hostTurnLimits = new HostTurnLimitsPreferenceStore(
     join(app.getPath("userData"), HOST_TURN_LIMITS_PREFERENCE_FILE),
     () => hostMemory?.turnLimit() ?? null,
   );
-  await runCauseEffect(hostTurnLimits.load());
   const promptCacheTtl = new PromptCacheTtlPreferenceStore(
     join(app.getPath("userData"), PROMPT_CACHE_TTL_PREFERENCE_FILE),
   );
-  await runCauseEffect(promptCacheTtl.load());
   const claudeContext = new ClaudeContextPreferenceStore(join(app.getPath("userData"), CLAUDE_CONTEXT_PREFERENCE_FILE));
-  await runCauseEffect(claudeContext.load());
   const workspaceSettings = createWorkspaceSettingsStore(join(app.getPath("userData"), WORKSPACE_SETTINGS_FILE));
-  await runCauseEffect(workspaceSettings.load());
   const workspaceSidebar = new WorkspaceSidebarStore(join(app.getPath("userData"), WORKSPACE_SIDEBAR_FILE));
-  await runCauseEffect(workspaceSidebar.load());
   const providerEnvironment = createProviderEnvironmentPreferenceStore(
     join(app.getPath("userData"), PROVIDER_ENVIRONMENT_PREFERENCE_FILE),
   );
-  await runCauseEffect(providerEnvironment.load());
   const remoteSessionReuse = createRemoteSessionReusePreferenceStore(
     join(app.getPath("userData"), REMOTE_SESSION_REUSE_PREFERENCE_FILE),
   );
-  await runCauseEffect(remoteSessionReuse.load());
-  await runCauseEffect(externalLinkPreference.load());
   const remoteNetworkRoute = createRemoteNetworkRoutePreferenceStore(
     join(app.getPath("userData"), REMOTE_NETWORK_ROUTE_PREFERENCE_FILE),
   );
-  await runCauseEffect(remoteNetworkRoute.load());
   const remoteControlPolicy = createRemoteControlPolicyStore(join(app.getPath("userData"), REMOTE_CONTROL_POLICY_FILE));
-  await runCauseEffect(remoteControlPolicy.load());
   const appBehavior = new AppBehaviorService({
     path: join(app.getPath("userData"), APP_BEHAVIOR_PREFERENCE_FILE),
     loginItem: createLoginItem({ appVariant, server: Boolean(hostedServer || serverModeEnvironment) }),
     offersBackground: process.platform !== "darwin" && !hostedServer && !serverModeEnvironment,
     offersKeepAwake: process.platform !== "linux" && !hostedServer && !serverModeEnvironment,
   });
-  await runCauseEffect(appBehavior.load());
+  const [setupState, analyticsPreference, agentAccessLoaded, updatePreference, approvalAutomationInitial] =
+    await Promise.all([
+      runCauseEffect(readSetupState(setupFile)),
+      Effect.runPromise(readAnalyticsPreference(analyticsPreferenceFile)),
+      runCauseEffect(agentAccess.load()),
+      runCauseEffect(readUpdatePreference(updatePreferenceFile)),
+      runCauseEffect(
+        readApprovalAutomation(
+          approvalAutomationFile,
+          store.list().map((agent) => agent.id),
+          [V2_APPROVAL_AUTOMATION_FILE, LEGACY_APPROVAL_AUTOMATION_FILE].map((file) =>
+            join(app.getPath("userData"), file),
+          ),
+        ),
+      ),
+      runCauseEffect(language.load()),
+      runCauseEffect(logoColor.load()),
+      runCauseEffect(appearance.load()),
+      runCauseEffect(interfaceSize.load()),
+      runCauseEffect(notificationPreference.load()),
+      runCauseEffect(busyMessageMode.load()),
+      runCauseEffect(agentMemoryLimit.load()),
+      runCauseEffect(agentCreationLimit.load()),
+      runCauseEffect(serverTimezone.load()),
+      runCauseEffect(hostTurnLimits.load()),
+      runCauseEffect(promptCacheTtl.load()),
+      runCauseEffect(claudeContext.load()),
+      runCauseEffect(workspaceSettings.load()),
+      runCauseEffect(workspaceSidebar.load()),
+      runCauseEffect(providerEnvironment.load()),
+      runCauseEffect(remoteSessionReuse.load()),
+      runCauseEffect(externalLinkPreference.load()),
+      runCauseEffect(remoteNetworkRoute.load()),
+      runCauseEffect(remoteControlPolicy.load()),
+      runCauseEffect(appBehavior.load()),
+    ]);
+  if (!agentAccessLoaded)
+    logger.warn("The roles file did not load. Members get no access to agents until an admin saves the roles.");
   void Effect.runPromise(appBehavior.refreshLoginItem()).catch((error) =>
     logger.warn("The login item did not refresh.", toLogValue(error)),
   );
@@ -1369,26 +1391,19 @@ export async function createApplicationServices({
   // A kept session is useless without an account, and it names the last one. The listener also
   // covers a sign-out that settles before the remote services exist.
   const forgetSignedOutSessions = (state: CentralAuthState) => {
-    if (state.status === "signed_out") void Effect.runPromise(remoteSessionCache.clear());
+    if (state.status === "signed_out")
+      void Effect.runPromise(remoteSessionCache.clear()).catch((error) =>
+        logger.warn("Could not clear cached remote sessions.", toLogValue(error)),
+      );
   };
   forgetSignedOutSessions(centralAuth.getState());
   centralAuth.on("changed", forgetSignedOutSessions);
-  const updatePreference = await runCauseEffect(readUpdatePreference(updatePreferenceFile));
-  const approvalAutomationFile = join(app.getPath("userData"), APPROVAL_AUTOMATION_FILE);
   // Names of changes that move trust, never values. Kept apart from logs so a log level cannot hide them.
   const securityAudit = new SecurityAuditLog(join(app.getPath("userData"), "security-audit.jsonl"));
   const approvalAutomation = new ApprovalAutomation({
     audit: securityAudit,
     path: approvalAutomationFile,
-    initial: await runCauseEffect(
-      readApprovalAutomation(
-        approvalAutomationFile,
-        store.list().map((agent) => agent.id),
-        [V2_APPROVAL_AUTOMATION_FILE, LEGACY_APPROVAL_AUTOMATION_FILE].map((file) =>
-          join(app.getPath("userData"), file),
-        ),
-      ),
-    ),
+    initial: approvalAutomationInitial,
     knownAgentIds: () => store.list().map((agent) => agent.id),
   });
   /*
@@ -1402,16 +1417,18 @@ export async function createApplicationServices({
    * point, which this file may not reach into; both readers read the same immutable value.
    */
   const providerUse = new ProviderUseSettingsStore(join(app.getPath("userData"), "openbot-provider-use-v1.json"));
-  await runCauseEffect(providerUse.load());
   const providerAccounts = new ProviderAccountStore(
     join(app.getPath("userData"), "openbot-provider-accounts-v1.json"),
     join(app.getPath("userData"), "provider-accounts"),
   );
-  await runCauseEffect(providerAccounts.load());
   const providerCliAppVersion = createProviderCliAppVersionStore(
     join(app.getPath("userData"), PROVIDER_CLI_APP_VERSION_FILE),
   );
-  await runCauseEffect(providerCliAppVersion.load());
+  await Promise.all([
+    runCauseEffect(providerUse.load()),
+    runCauseEffect(providerAccounts.load()),
+    runCauseEffect(providerCliAppVersion.load()),
+  ]);
   const providerRuntimes = new ProviderRuntimeManager({
     isProviderOn: (provider) => !providerUse.off().includes(provider),
     root: providerRuntimeRoot({
@@ -1446,30 +1463,12 @@ export async function createApplicationServices({
     path: join(app.getPath("userData"), CUSTOM_PROVIDERS_FILE),
     cipher: secretCipher,
   });
-  // Before the service, which reads the endpoints at its first provider spawn. A file this build
-  // cannot read leaves the list empty and every write refused; it does not stop the app.
-  await runCauseEffect(customProviders.load());
-  // The same reasons as the endpoints: before the service, and a file this build cannot read only
-  // refuses the writes.
   const customAgents = new CustomAgentStore({
     path: join(app.getPath("userData"), CUSTOM_AGENTS_FILE),
     cipher: secretCipher,
   });
-  await runCauseEffect(customAgents.load());
   const providerDetectionSettings = new ProviderDetectionSettingsStore(
     join(app.getPath("userData"), PROVIDER_DETECTION_SETTINGS_FILE),
-  );
-  performance.mark("openbot:services.preferences");
-  await runCauseEffect(providerDetectionSettings.load());
-  const providerDetection = await Effect.runPromise(
-    createProviderDetection({
-      settings: providerDetectionSettings,
-      customProviders,
-      customAgents,
-    }),
-  );
-  teardown.push(TEARDOWN_ORDER.providerDetection, "model server discovery", () =>
-    Effect.runPromise(providerDetection.close()),
   );
   /*
    * Loaded before the service, not on first use: a provider spawn reads its key synchronously, so
@@ -1480,11 +1479,43 @@ export async function createApplicationServices({
     join(app.getPath("userData"), PROVIDER_CREDENTIAL_FILE),
     secretCipher,
   );
+  /*
+   * The MCP sign-ins, in their own file with the same cipher. `mcp-remote` used to keep these where
+   * OpenBot could not redact them; here they are covered by the same rule as every other secret.
+   *
+   * Unreadable is not fatal, for the same reason as the keys above: every signed-in server asks for
+   * a sign-in again, and nothing else on this machine stops working.
+   */
+  const mcpOAuthStore = new McpOAuthStore(join(app.getPath("userData"), MCP_OAUTH_FILE), secretCipher);
+  // The OAuth proxy port, so a Codex session resumed after a restart reaches the same address.
+  const mcpOAuthProxySettings = new McpOAuthProxySettingsFile(
+    join(app.getPath("userData"), MCP_OAUTH_PROXY_FILE),
+    secretCipher,
+  );
+  performance.mark("openbot:services.preferences");
+  // Before the service, which reads endpoints, agents, keys, and MCP sign-ins at spawn.
+  const [, , , credentialLoadError, mcpOAuthLoadError, mcpOAuthProxyLoadError] = await Promise.all([
+    runCauseEffect(customProviders.load()),
+    runCauseEffect(customAgents.load()),
+    runCauseEffect(providerDetectionSettings.load()),
+    Effect.runPromise(providerCredentials.load()),
+    Effect.runPromise(mcpOAuthStore.load()),
+    Effect.runPromise(mcpOAuthProxySettings.load()),
+  ]);
+  const providerDetection = await Effect.runPromise(
+    createProviderDetection({
+      settings: providerDetectionSettings,
+      customProviders,
+      customAgents,
+    }),
+  );
+  teardown.push(TEARDOWN_ORDER.providerDetection, "model server discovery", () =>
+    Effect.runPromise(providerDetection.close()),
+  );
   // An unreadable key file is reported, not fatal: the app starts, OpenCode runs on the free models,
   // and Settings tells the user to save the key again. Only the error's class is logged, because a
   // parse message quotes the file.
   performance.mark("openbot:services.provider-detection");
-  const credentialLoadError = await Effect.runPromise(providerCredentials.load());
   if (credentialLoadError) {
     logger.warn(`OpenBot could not read the provider key file (${credentialLoadError.name}). It was left unchanged.`);
   }
@@ -1501,24 +1532,9 @@ export async function createApplicationServices({
       Effect.asVoid,
     ),
   );
-  /*
-   * The MCP sign-ins, in their own file with the same cipher. `mcp-remote` used to keep these where
-   * OpenBot could not redact them; here they are covered by the same rule as every other secret.
-   *
-   * Unreadable is not fatal, for the same reason as the keys above: every signed-in server asks for
-   * a sign-in again, and nothing else on this machine stops working.
-   */
-  const mcpOAuthStore = new McpOAuthStore(join(app.getPath("userData"), MCP_OAUTH_FILE), secretCipher);
-  const mcpOAuthLoadError = await Effect.runPromise(mcpOAuthStore.load());
   if (mcpOAuthLoadError) {
     logger.warn(`OpenBot could not read the MCP sign-in file (${mcpOAuthLoadError.name}). It was left unchanged.`);
   }
-  // The OAuth proxy port, so a Codex session resumed after a restart reaches the same address.
-  const mcpOAuthProxySettings = new McpOAuthProxySettingsFile(
-    join(app.getPath("userData"), MCP_OAUTH_PROXY_FILE),
-    secretCipher,
-  );
-  const mcpOAuthProxyLoadError = await Effect.runPromise(mcpOAuthProxySettings.load());
   if (mcpOAuthProxyLoadError) {
     logger.warn(
       `OpenBot could not read the MCP sign-in proxy file (${mcpOAuthProxyLoadError.name}). A new port is used.`,
@@ -1603,7 +1619,6 @@ export async function createApplicationServices({
     apiUrl: centralAuthApiUrl,
     openExternal: openLink,
   });
-  await runCauseEffect(githubConnector.load());
   teardown.push(TEARDOWN_ORDER.githubConnector, "the GitHub connection", () =>
     runCauseEffect(githubConnector.dispose()),
   );
@@ -1627,7 +1642,6 @@ export async function createApplicationServices({
         : null,
     },
   });
-  await runCauseEffect(bitwardenConnector.load());
   teardown.push(TEARDOWN_ORDER.bitwardenConnector, "the Bitwarden connection", async () => {
     await runCauseEffect(bitwardenConnector.dispose());
   });
@@ -1640,7 +1654,6 @@ export async function createApplicationServices({
     store: new VaultStore(join(app.getPath("userData"), VAULT_FILE), secretCipher),
     canPersist: secretCipher.canPersist,
   });
-  await Effect.runPromise(vault.load());
 
   /*
    * The 1Password connection. The browser fills logins from it, so the agent service reads it. The
@@ -1657,11 +1670,16 @@ export async function createApplicationServices({
       : null,
     openExternal: openLink,
   });
-  await runCauseEffect(onePasswordConnector.load());
-  performance.mark("openbot:services.connectors");
   teardown.push(TEARDOWN_ORDER.onePasswordConnector, "the 1Password connection", () =>
     runCauseEffect(onePasswordConnector.dispose()),
   );
+  await Promise.all([
+    runCauseEffect(githubConnector.load()),
+    runCauseEffect(bitwardenConnector.load()),
+    Effect.runPromise(vault.load()),
+    runCauseEffect(onePasswordConnector.load()),
+  ]);
+  performance.mark("openbot:services.connectors");
   // Read by the resource monitor, which starts after the analytics that needs the services.
   const statementTimings = new StatementTimings();
   // One shared database per space, in the space's shared folder.
@@ -1694,8 +1712,19 @@ export async function createApplicationServices({
       applicationsDirectory: "/Applications",
     });
   };
+  const [cuaDriverExecutable, cuaDriverEndpoint] = await Promise.all([
+    Effect.runPromise(resolveCuaDriverExecutable()),
+    runCauseEffect(
+      resolveCuaDriverEndpoint({
+        platform: process.platform,
+        userDataPath: app.getPath("userData"),
+        temporaryDirectory: tmpdir(),
+        runtimeDirectory: process.env.XDG_RUNTIME_DIR ?? null,
+      }),
+    ),
+  ]);
   const cuaDriver = new CuaDriverRuntime({
-    executable: await Effect.runPromise(resolveCuaDriverExecutable()),
+    executable: cuaDriverExecutable,
     resolveExecutable: resolveCuaDriverExecutable,
     // Linux ships as an AppImage, whose mount is somewhere else at each launch, so the command the
     // proxies are given is a link below the profile rather than the path inside the mount.
@@ -1705,14 +1734,7 @@ export async function createApplicationServices({
       appImagePath: process.env.APPIMAGE ?? null,
       userDataPath: app.getPath("userData"),
     }),
-    endpoint: await runCauseEffect(
-      resolveCuaDriverEndpoint({
-        platform: process.platform,
-        userDataPath: app.getPath("userData"),
-        temporaryDirectory: tmpdir(),
-        runtimeDirectory: process.env.XDG_RUNTIME_DIR ?? null,
-      }),
-    ),
+    endpoint: cuaDriverEndpoint,
     supported: isSupportedCuaDriverTarget(process.platform, process.arch),
     hostBundleId: app.isPackaged ? PACKAGED_BUNDLE_IDENTIFIER : DEVELOPMENT_BUNDLE_IDENTIFIER,
     platform: process.platform,
@@ -1902,7 +1924,7 @@ export async function createApplicationServices({
     log: (message) => logger.info(message),
   });
   trust.attachApprovals(approvals);
-  void approvals.start();
+  void approvals.start().catch((error) => logger.warn("The approval router did not start.", toLogValue(error)));
   teardown.push(TEARDOWN_ORDER.motionEvents, "the approval router", () => approvals.dispose());
   // Guardrails: budgets, run breakers, the stuck watch, the injection monitor and the failover.
   const guardrails = new GuardrailsService({
@@ -2326,7 +2348,9 @@ export async function createApplicationServices({
     } else {
       computerUseHighlight.stop();
       // The daemon this connection was opened to is gone, so the socket behind it is too.
-      void Effect.runPromise(computerUseReads.close());
+      void Effect.runPromise(computerUseReads.close()).catch((error) =>
+        logger.warn("The Computer Use daemon reader did not close.", toLogValue(error)),
+      );
     }
   });
   // A user who granted the permissions expects the tools after a restart without opening the panel,
@@ -2598,26 +2622,28 @@ export async function createApplicationServices({
         }),
       ),
     );
-  if (hostedServer) {
-    await runCauseEffect(signInHostedServer(hostedServer, centralAuthInitialization)).catch((error) =>
-      logger.error("The hosted server could not sign in:", toLogValue(error)),
-    );
-  }
+  const [remoteDesktopRuntime] = await Promise.all([
+    Effect.runPromise(
+      resolveRemoteDesktopRuntime({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        sourceRoot: resolve(__dirname, "../.."),
+        platform: process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux",
+        architecture: process.arch,
+        ...(process.env.OPENBOT_REMOTE_DESKTOP_RUNTIME_PATH === undefined
+          ? {}
+          : { overrideRoot: process.env.OPENBOT_REMOTE_DESKTOP_RUNTIME_PATH }),
+      }),
+    ),
+    hostedServer
+      ? runCauseEffect(signInHostedServer(hostedServer, centralAuthInitialization)).catch((error) =>
+          logger.error("The hosted server could not sign in:", toLogValue(error)),
+        )
+      : Promise.resolve(),
+  ]);
 
   const teamChatStore = new TeamChatStore(store.database);
   performance.mark("openbot:services.hosted");
-  const remoteDesktopRuntime = await Effect.runPromise(
-    resolveRemoteDesktopRuntime({
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath,
-      sourceRoot: resolve(__dirname, "../.."),
-      platform: process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux",
-      architecture: process.arch,
-      ...(process.env.OPENBOT_REMOTE_DESKTOP_RUNTIME_PATH === undefined
-        ? {}
-        : { overrideRoot: process.env.OPENBOT_REMOTE_DESKTOP_RUNTIME_PATH }),
-    }),
-  );
   const agentAdminSettings = createAgentAdminSettings({ agents: service, approvalAutomation });
   const agentHostSettings = createAgentHostSettings({ agents: service, busyMessageMode, agentDefaults });
   const browserProfiles = createBrowserProfileService({ store: browserProfileStore, agents: service, browser });
@@ -2795,7 +2821,9 @@ export async function createApplicationServices({
     taskDone: ({ agentIds, key, title, priority }) => {
       const known = agentIds.filter((agentId) => service.listAgents().some((agent) => agent.id === agentId));
       if (service.portfolio)
-        void Effect.runPromise(service.portfolio.cardDone({ key, title, agentIds: known, priority: priority ?? null }));
+        void Effect.runPromise(
+          service.portfolio.cardDone({ key, title, agentIds: known, priority: priority ?? null }),
+        ).catch((error) => logger.warn("Could not record completed card in portfolio.", toLogValue(error)));
       return service.learning.taskFinished(known, { source: "task", ref: key, title });
     },
     evidence: (agentId) => service.recentWork(agentId),
@@ -3333,30 +3361,32 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.insight, "the portfolio service", async () => {
     portfolio.dispose();
   });
-  const signedInState = centralAuth.getState();
-  if (signedInState.status === "signed_in") {
-    await runCauseEffect(host.applySignedInAccount(signedInState.user));
-  } else if (signedInState.status === "signed_out") {
-    // Sign-out can settle before this service exists, leaving `forwardCentralAuth`
-    // nothing to deactivate. Unbinding here is what stops a persisted
-    // `activeAccountId` from keeping the last account's host configured - and
-    // unconfigurable - while nobody is signed in. A still-loading or failed account
-    // service keeps its host, and the event listener settles it.
-    await runCauseEffect(host.applySignedInAccount(null));
-  }
   const analyticsPlatform = process.platform;
   if (analyticsPlatform !== "darwin" && analyticsPlatform !== "win32" && analyticsPlatform !== "linux") {
     throw new Error(`Unsupported analytics platform: ${analyticsPlatform}`);
   }
+  const signedInState = centralAuth.getState();
   // Load the local catalog before telemetry starts so tool steps and inventory use the same names.
   performance.mark("openbot:services.remote-desktop");
-  const catalogPluginServers = await Effect.runPromise(
-    loadCatalogPluginServers(
-      app.isPackaged
-        ? join(process.resourcesPath, "plugin-catalog")
-        : resolve(__dirname, "../../resources/plugin-catalog"),
+  const [catalogPluginServers] = await Promise.all([
+    Effect.runPromise(
+      loadCatalogPluginServers(
+        app.isPackaged
+          ? join(process.resourcesPath, "plugin-catalog")
+          : resolve(__dirname, "../../resources/plugin-catalog"),
+      ),
     ),
-  );
+    signedInState.status === "signed_in"
+      ? runCauseEffect(host.applySignedInAccount(signedInState.user))
+      : signedInState.status === "signed_out"
+        ? // Sign-out can settle before this service exists, leaving `forwardCentralAuth`
+          // nothing to deactivate. Unbinding here is what stops a persisted
+          // `activeAccountId` from keeping the last account's host configured - and
+          // unconfigurable - while nobody is signed in. A still-loading or failed account
+          // service keeps its host, and the event listener settles it.
+          runCauseEffect(host.applySignedInAccount(null))
+        : Promise.resolve(),
+  ]);
   const analyticsEnabled = (app.isPackaged && appVariant === "production") || analyticsCaptureUrl !== null;
   const failureReports = analyticsEnabled
     ? new ReportQueue(
@@ -3500,7 +3530,11 @@ export async function createApplicationServices({
   // the account holds, so the phone's join reaches this computer in the second it happens rather
   // than at the next account check. The refresh itself belongs to the entry point, which owns the
   // account check and its coalescing; this only forwards the notice to it.
-  teamWebRtcBridge.on("accountServersChanged", () => void Effect.runPromise(remoteServers.invalidateDirectory()));
+  teamWebRtcBridge.on("accountServersChanged", () => {
+    void Effect.runPromise(remoteServers.invalidateDirectory()).catch((error) =>
+      logger.warn("The joined server list did not refresh.", toLogValue(error)),
+    );
+  });
   teardown.push(TEARDOWN_ORDER.remoteServers, "the remote servers", () => runCauseEffect(remoteServers.stop()));
   performance.mark("openbot:services.plugin-catalog");
   await runCauseEffect(remoteServers.initialize());
@@ -3549,12 +3583,16 @@ export async function createApplicationServices({
   });
   teardown.push(TEARDOWN_ORDER.remoteDesktop, "remote desktop", () => Effect.runPromise(remoteDesktop.stop()));
   const voicePreferences = new VoicePreferenceStore(join(app.getPath("userData"), "voice-preference.json"));
-  await runCauseEffect(voicePreferences.load());
   const voiceApiKeys = new VoiceApiKeyStore({
     path: join(app.getPath("userData"), "voice-api-key.json"),
     cipher: secretCipher,
   });
-  await runCauseEffect(voiceApiKeys.load());
+  const speechPreferences = new SpeechPreferenceStore(join(app.getPath("userData"), "speech-preference.json"));
+  await Promise.all([
+    runCauseEffect(voicePreferences.load()),
+    runCauseEffect(voiceApiKeys.load()),
+    runCauseEffect(speechPreferences.load()),
+  ]);
   const voice = new VoiceTranscriptionService({
     resourcesRoot: app.isPackaged ? join(process.resourcesPath, "voice") : resolve(".openbot-build/voice"),
     // `voice:prepare` puts Parakeet in `.openbot-build/voice/model` for development. In development
@@ -3584,8 +3622,6 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.voice, "voice transcription", () => Effect.runPromise(voice.shutdown()));
   voice.on("modelStatus", forwardVoiceModelStatus);
   voice.on("streamTranscript", forwardVoiceStreamTranscript);
-  const speechPreferences = new SpeechPreferenceStore(join(app.getPath("userData"), "speech-preference.json"));
-  await runCauseEffect(speechPreferences.load());
   const speech = new VoiceSpeechService({
     resourcesRoot: app.isPackaged ? join(process.resourcesPath, "voice") : resolve(".openbot-build/voice"),
     modelDirectory: app.isPackaged

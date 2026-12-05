@@ -1278,7 +1278,7 @@ export const messages = defineMessages("workspace", {
   "workspace.mailboxes.copyInbox": "Copy inbox address",
   "workspace.mailboxes.linkWorker": "Link the Worker",
   "workspace.mailboxes.linkWorkerDescription":
-    "The address that wrangler deploy printed. Atelier sends the agents' mail through its /send.",
+    "Paste the address of your mail service. Atelier sends your agents' mail through it.",
   "workspace.mailboxes.workerUrl": "Worker address",
   "workspace.mailboxes.workerUrlPlaceholder": "https://atelier-mail.example.workers.dev",
   "workspace.mailboxes.secretSet": "Mail secret set",
@@ -1286,7 +1286,7 @@ export const messages = defineMessages("workspace", {
   "workspace.mailboxes.newSecret": "New mail secret",
   "workspace.mailboxes.newSecretTitle": "New mail secret",
   "workspace.mailboxes.newSecretDescription":
-    "Put it in the Worker with wrangler secret put MAIL_SECRET. Atelier shows it once, and the old secret stops working now.",
+    "Save this secret in your mail service settings. Atelier shows it once, and the old secret stops working now.",
   "workspace.mailboxes.secret": "Secret",
   "workspace.mailboxes.copySecret": "Copy secret",
   "workspace.mailboxes.lastMail": "Last mail {time}, status {status}",

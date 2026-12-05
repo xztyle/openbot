@@ -60,6 +60,8 @@ export function isOpenStep(step: Pick<WorkflowStep, "status">): boolean {
   return isOneOf(OPEN_STEP_STATUSES, step.status);
 }
 const OPEN_RUN_STATUSES = ["running", "approval", "stopping"] as const satisfies readonly WorkflowRunStatus[];
+const MAX_TERMINAL_RUNS_PER_WORKFLOW = 200;
+const MAX_TERMINAL_SOLO_STEPS_PER_WORKFLOW = 200;
 
 /** One delivery that a webhook trigger received: the run it started, or why it started none. */
 export interface WorkflowWebhookReceipt {
@@ -243,15 +245,22 @@ export class WorkflowRunStore {
   /** Changes an open run's status. Answers whether it changed. */
   setRunStatus(runId: string, status: WorkflowRunStatus, error: string | null, now = new Date()): boolean {
     const at = now.toISOString();
-    const ended = isOneOf(OPEN_RUN_STATUSES, status) ? null : at;
-    return (
+    const terminal = !isOneOf(OPEN_RUN_STATUSES, status);
+    const ended = terminal ? at : null;
+    const changed =
       this.#database.connection
         .prepare(
           `UPDATE workflow_runs SET status = ?, error = ?, ended_at = ?, updated_at = ?
            WHERE run_id = ? AND status IN (${placeholders(OPEN_RUN_STATUSES)}) AND (status <> ? OR error IS NOT ?)`,
         )
-        .run(status, error, ended, at, runId, ...OPEN_RUN_STATUSES, status, error).changes > 0
-    );
+        .run(status, error, ended, at, runId, ...OPEN_RUN_STATUSES, status, error).changes > 0;
+    if (changed && terminal) {
+      const row = databaseRow(
+        this.#database.connection.prepare("SELECT workflow_id FROM workflow_runs WHERE run_id = ?").get(runId),
+      );
+      if (row) this.#pruneTerminalRuns(requiredStringColumn(row, "workflow_id"));
+    }
+    return changed;
   }
 
   /** Opens an ended run again, for a retried step. */
@@ -296,7 +305,18 @@ export class WorkflowRunStore {
   latestDone(workflowId: string): Map<string, StoredWorkflowStep> {
     const rows = databaseRows(
       this.#database.connection
-        .prepare(`${STEP_SELECT} WHERE workflow_id = ? AND status = 'done' ORDER BY created_at, attempt, step_id`)
+        .prepare(
+          `SELECT step_id, workflow_id, run_id, node_id, attempt, kind, agent_id, status, delivery_id, turn_id, input,
+             output, branch, error, started_at, ended_at, created_at, sequence
+           FROM (
+             SELECT step_id, workflow_id, run_id, node_id, attempt, kind, agent_id, status, delivery_id, turn_id, input,
+               output, branch, error, started_at, ended_at, created_at, rowid AS sequence,
+               ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY created_at DESC, attempt DESC, step_id DESC) AS rn
+             FROM workflow_steps
+             WHERE workflow_id = ? AND status = 'done'
+           )
+           WHERE rn = 1`,
+        )
         .all(workflowId),
     ).map(toStep);
     return new Map(rows.map((step) => [step.nodeId, step]));
@@ -359,6 +379,7 @@ export class WorkflowRunStore {
       );
       const step = this.step(stepId);
       if (!step) throw new Error("A new workflow step was not stored.");
+      if (input.runId === null) this.#pruneTerminalSoloSteps(input.workflowId);
       return step;
     });
   }
@@ -489,6 +510,36 @@ export class WorkflowRunStore {
       soloSteps: soloSteps.map(publicStep),
       nextBefore: rows.length > limit && last ? `${last.startedAt}|${last.id}` : null,
     };
+  }
+
+  #pruneTerminalRuns(workflowId: string): void {
+    this.#database.connection
+      .prepare(
+        `DELETE FROM workflow_runs
+         WHERE workflow_id = ? AND status IN ('done', 'failed', 'stopped')
+           AND run_id NOT IN (
+             SELECT run_id FROM workflow_runs
+             WHERE workflow_id = ? AND status IN ('done', 'failed', 'stopped')
+             ORDER BY started_at DESC, run_id DESC
+             LIMIT ?
+           )`,
+      )
+      .run(workflowId, workflowId, MAX_TERMINAL_RUNS_PER_WORKFLOW);
+  }
+
+  #pruneTerminalSoloSteps(workflowId: string): void {
+    this.#database.connection
+      .prepare(
+        `DELETE FROM workflow_steps
+         WHERE workflow_id = ? AND run_id IS NULL AND status IN ('done', 'failed', 'stopped', 'skipped')
+           AND step_id NOT IN (
+             SELECT step_id FROM workflow_steps
+             WHERE workflow_id = ? AND run_id IS NULL AND status IN ('done', 'failed', 'stopped', 'skipped')
+             ORDER BY created_at DESC, step_id DESC
+             LIMIT ?
+           )`,
+      )
+      .run(workflowId, workflowId, MAX_TERMINAL_SOLO_STEPS_PER_WORKFLOW);
   }
 
   #transaction<T>(work: () => T): T {

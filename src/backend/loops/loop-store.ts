@@ -175,12 +175,44 @@ export class LoopStore {
     });
   }
 
-  items(loopIds: readonly string[]): LoopItem[] {
+  items(
+    loopIds: readonly string[],
+    pagination?: { limit?: number; offset?: number; afterEnteredAt?: number },
+  ): LoopItem[] {
     if (loopIds.length === 0) return [];
+    const inClause = loopIds.map(() => "?").join(", ");
+    if (pagination) {
+      const limit = Math.max(1, pagination.limit ?? LOOP_LIMITS.items);
+      const offset = Math.max(0, pagination.offset ?? 0);
+      if (pagination.afterEnteredAt !== undefined) {
+        return databaseRows(
+          this.#db
+            .prepare(
+              `SELECT * FROM loop_items WHERE loop_id IN (${inClause}) AND entered_at > ? ORDER BY entered_at, item_id LIMIT ?`,
+            )
+            .all(...loopIds, pagination.afterEnteredAt, limit),
+        ).map(itemRow);
+      }
+      return databaseRows(
+        this.#db
+          .prepare(
+            `SELECT * FROM loop_items WHERE loop_id IN (${inClause}) ORDER BY entered_at, item_id LIMIT ? OFFSET ?`,
+          )
+          .all(...loopIds, limit, offset),
+      ).map(itemRow);
+    }
     return databaseRows(
       this.#db
         .prepare(
-          `SELECT * FROM loop_items WHERE loop_id IN (${loopIds.map(() => "?").join(", ")}) ORDER BY entered_at LIMIT ?`,
+          `SELECT item_id, loop_id, title, stage_id, owner_agent_id, values_json, checks_json, external_id,
+             pending_decision_id, entered_at, created_at, updated_at
+           FROM (
+             SELECT *, ROW_NUMBER() OVER (PARTITION BY loop_id ORDER BY entered_at, item_id) AS rn
+             FROM loop_items
+             WHERE loop_id IN (${inClause})
+           )
+           WHERE rn <= ?
+           ORDER BY entered_at, item_id`,
         )
         .all(...loopIds, LOOP_LIMITS.items),
     ).map(itemRow);
@@ -294,12 +326,28 @@ export class LoopStore {
 
   experiments(loopIds: readonly string[]): LoopExperiment[] {
     if (loopIds.length === 0) return [];
+    const inClause = loopIds.map(() => "?").join(", ");
     return databaseRows(
       this.#db
         .prepare(
-          `SELECT * FROM loop_experiments WHERE loop_id IN (${loopIds.map(() => "?").join(", ")}) ORDER BY updated_at DESC LIMIT ?`,
+          `SELECT experiment_id, loop_id, item_id, experiment_json, status, updated_at
+           FROM (
+             SELECT *, ROW_NUMBER() OVER (PARTITION BY loop_id ORDER BY updated_at DESC, experiment_id DESC) AS rn
+             FROM loop_experiments
+             WHERE loop_id IN (${inClause})
+           )
+           WHERE rn <= ?
+           ORDER BY updated_at DESC, experiment_id DESC`,
         )
         .all(...loopIds, LOOP_LIMITS.experiments),
+    ).map(experimentRow);
+  }
+
+  itemExperiments(itemId: string): LoopExperiment[] {
+    return databaseRows(
+      this.#db
+        .prepare("SELECT * FROM loop_experiments WHERE item_id = ? ORDER BY updated_at DESC LIMIT ?")
+        .all(itemId, LOOP_LIMITS.experiments),
     ).map(experimentRow);
   }
 
@@ -340,9 +388,7 @@ export class LoopStore {
 
   pendingDecisions(): LoopDecision[] {
     return databaseRows(
-      this.#db
-        .prepare("SELECT * FROM loop_decisions WHERE status = 'pending' ORDER BY created_at LIMIT ?")
-        .all(LOOP_LIMITS.decisions),
+      this.#db.prepare("SELECT * FROM loop_decisions WHERE status = 'pending' ORDER BY created_at").all(),
     ).map(decisionRow);
   }
 

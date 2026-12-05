@@ -13,6 +13,7 @@ const SLACK_API_ORIGIN = "https://slack.com";
 const AUTH_ERRORS = new Set(["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"]);
 const RATE_LIMIT_RETRIES = 3;
 const RATE_LIMIT_NOTICE_MS = 5_000;
+const RATE_LIMIT_WAIT_LIMIT_MS = 60_000;
 const REDIRECT_LIMIT = 3;
 
 const SlackEnvelope = Schema.Record(Schema.String, Schema.Unknown);
@@ -124,10 +125,14 @@ export class SlackWebApi {
         (response) =>
           Effect.gen(function* () {
             if (response.status === 429 && attempt < retries) {
-              const waitMs = Math.max(1, Number(response.headers.get("retry-after") ?? "1")) * 1000;
+              const rawRetry = Number(response.headers.get("retry-after") ?? "1");
+              const waitSeconds = Number.isFinite(rawRetry) && rawRetry > 0 ? Math.max(1, rawRetry) : 1;
+              const waitMs = waitSeconds * 1000;
               yield* slackIo(async () => {
                 await response.body?.cancel();
               });
+              if (waitMs > RATE_LIMIT_WAIT_LIMIT_MS)
+                return yield* slackFailure(new SlackApiError(method, "ratelimited"));
               return { retry: true as const, waitMs };
             }
             const payload = yield* slackPayload(method, response);

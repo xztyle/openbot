@@ -138,6 +138,7 @@ export class InsightStore {
   readonly #path: string;
   #state: StoredInsight = emptyInsight();
   readonly #writes = Semaphore.makeUnsafe(1);
+  readonly #loadLock = Semaphore.makeUnsafe(1);
   #loaded = false;
 
   constructor(path: string) {
@@ -146,23 +147,30 @@ export class InsightStore {
 
   readonly load = Effect.fn("InsightStore.load")(function* (this: InsightStore) {
     if (this.#loaded) return;
-    this.#loaded = true;
-    const contents = yield* Effect.tryPromise(() => readFile(this.#path, "utf8")).pipe(
-      Effect.catch((failure) =>
-        Effect.sync(() => {
-          if (!isMissingFileError(failure.cause)) logger.warn("Could not read the insight file.", { error: failure });
-          return null;
-        }),
-      ),
-    );
-    if (contents === null || isEmptyStoredFile(contents)) return;
-    this.#state = yield* Effect.try(() => parseStoredJson(this.#path, contents, decodeStored)).pipe(
-      Effect.catch((failure) =>
-        Effect.sync(() => {
-          logger.warn("Could not read the insight file.", { error: failure });
-          return emptyInsight();
-        }),
-      ),
+    yield* this.#loadLock.withPermit(
+      Effect.gen({ self: this }, function* () {
+        if (this.#loaded) return;
+        const contents = yield* Effect.tryPromise(() => readFile(this.#path, "utf8")).pipe(
+          Effect.catch((failure) =>
+            Effect.sync(() => {
+              if (!isMissingFileError(failure.cause))
+                logger.warn("Could not read the insight file.", { error: failure });
+              return null;
+            }),
+          ),
+        );
+        if (contents !== null && !isEmptyStoredFile(contents)) {
+          this.#state = yield* Effect.try(() => parseStoredJson(this.#path, contents, decodeStored)).pipe(
+            Effect.catch((failure) =>
+              Effect.sync(() => {
+                logger.warn("Could not read the insight file.", { error: failure });
+                return emptyInsight();
+              }),
+            ),
+          );
+        }
+        this.#loaded = true;
+      }),
     );
   });
 
@@ -175,6 +183,7 @@ export class InsightStore {
     this: InsightStore,
     apply: (draft: StoredInsight) => void,
   ) {
+    yield* this.load();
     const draft = structuredClone(this.#state);
     apply(draft);
     this.#state = draft;

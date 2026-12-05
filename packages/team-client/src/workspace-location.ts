@@ -427,7 +427,8 @@ export function formatWebLocation(target: WorkspaceLocationTarget, options: Form
   if (hostId && (includeHost || space === SERVER_SEGMENT || !space)) {
     parts.push(SERVER_SEGMENT, encodePart(hostId));
   }
-  if (space) parts.push(encodePart(space));
+  // Percent-encode an unprefixed leading `"s"` space so `parseWebLocation` does not read it as `SERVER_SEGMENT`.
+  if (space) parts.push(parts.length === 0 && space === SERVER_SEGMENT ? "%73" : encodePart(space));
 
   const queryPairs: [string, string][] = [];
 

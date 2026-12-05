@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SetAgentsSleepingInput, SetAgentsSleepingResult, SleepTarget } from "@openbot/contracts/agent-efficiency";
 import { agentManagers } from "@openbot/contracts/agent-org";
 import { chatVisualItemType } from "@openbot/contracts/chat-visual";
@@ -207,7 +207,12 @@ import {
   type ScreenCaptureRequest,
 } from "./screen-capture";
 import { type AgentSidebar, handleSidebarTool } from "./sidebar-tools";
-import { LOCAL_SKILL_TOOL_DEFINITIONS, type LocalSkillTools, runLocalSkillTool } from "./skill-tools";
+import {
+  installLocalSkillSchema,
+  LOCAL_SKILL_TOOL_DEFINITIONS,
+  type LocalSkillTools,
+  runLocalSkillTool,
+} from "./skill-tools";
 import { isDynamicToolCall } from "./thread-items";
 import { toolCallIdempotencyKey } from "./tool-call-idempotency";
 import { discoverTools, resolveDeferredTool, ToolDiscoveryError } from "./tool-catalog";
@@ -1121,7 +1126,7 @@ export class OpenBotToolRouter {
   ) {
     const agentId = this.#conversation.agentForThread(params.threadId);
     if (!agentId) throw new Error("The calling Atelier agent is unknown.");
-    if (MINIMAX_INFO_TOOLS.has(params.tool)) return yield* this.#minimaxInfoTool(params);
+    if (MINIMAX_INFO_TOOLS.has(params.tool)) return yield* this.#minimaxInfoTool(params, request.signal);
     let media: MediaRequest;
     try {
       media = parseMediaRequest(params.tool, params.arguments);
@@ -1192,24 +1197,31 @@ export class OpenBotToolRouter {
         "The owner did not approve this MiniMax generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
       );
     }
+    if (request.signal?.aborted) {
+      cover.reservation?.refund();
+      return yield* Effect.interrupt;
+    }
     const outcome = decision;
     const agent = own;
     const pollMs = Number.parseInt(process.env.OPENBOT_MINIMAX_POLL_MS ?? "", 10);
     const run = yield* Effect.result(
-      Effect.tryPromise({
-        try: async (signal) =>
-          runMediaRequest(media, {
-            key,
-            // A media folder that is a link out of the workspace is refused: the host writes only there.
-            folder: await workspaceMediaFolder(agent.workspacePath),
-            workspacePath: agent.workspacePath,
-            agentId,
-            signal,
-            ...(Number.isFinite(pollMs) && pollMs > 0 ? { pollMs } : {}),
-          }),
-        catch: (cause) => cause,
-      }),
-    );
+      withAbortSignal(
+        Effect.tryPromise({
+          try: async (signal) =>
+            runMediaRequest(media, {
+              key,
+              // A media folder that is a link out of the workspace is refused: the host writes only there.
+              folder: await workspaceMediaFolder(agent.workspacePath),
+              workspacePath: agent.workspacePath,
+              agentId,
+              signal,
+              ...(Number.isFinite(pollMs) && pollMs > 0 ? { pollMs } : {}),
+            }),
+          catch: (cause) => cause,
+        }),
+        request.signal,
+      ),
+    ).pipe(Effect.onInterrupt(() => Effect.sync(() => cover.reservation?.refund())));
     if (Result.isFailure(run)) {
       cover.reservation?.refund();
       const cause = run.failure;
@@ -1223,6 +1235,10 @@ export class OpenBotToolRouter {
           ? cause.message
           : "MiniMax did not make it. Try again later.",
       );
+    }
+    if (request.signal?.aborted) {
+      cover.reservation?.refund();
+      return yield* Effect.interrupt;
     }
     cover.reservation?.settle();
     record(outcome, outcome === "approved", cover.note);
@@ -1427,10 +1443,13 @@ export class OpenBotToolRouter {
       );
     if (params.tool === "flow_status" || params.tool === "flow_models") {
       const info = yield* Effect.result(
-        Effect.tryPromise({
-          try: (signal) => runFlowInfoTool(cli, params.tool, params.arguments, signal),
-          catch: (cause) => cause,
-        }),
+        withAbortSignal(
+          Effect.tryPromise({
+            try: (signal) => runFlowInfoTool(cli, params.tool, params.arguments, signal),
+            catch: (cause) => cause,
+          }),
+          request.signal,
+        ),
       );
       return Result.isFailure(info) ? correctable(info.failure) : openBotToolResult(info.success);
     }
@@ -1448,10 +1467,13 @@ export class OpenBotToolRouter {
     const place = { agentId, workspacePath: own.workspacePath };
     // The files must be the agent's own: a wrong path fails before the owner is asked.
     const staged = yield* Effect.result(
-      Effect.tryPromise({
-        try: () => stageFlowInputs(cli, params.tool, input, place),
-        catch: (cause) => cause,
-      }),
+      withAbortSignal(
+        Effect.tryPromise({
+          try: () => stageFlowInputs(cli, params.tool, input, place),
+          catch: (cause) => cause,
+        }),
+        request.signal,
+      ),
     );
     if (Result.isFailure(staged)) return correctable(staged.failure);
     const runDir = staged.success.runDir;
@@ -1514,13 +1536,20 @@ export class OpenBotToolRouter {
         }
         outcome = decision;
       }
+      if (request.signal?.aborted) {
+        covered.cover?.reservation?.refund();
+        return yield* Effect.interrupt;
+      }
       const run = yield* Effect.result(
-        Effect.tryPromise({
-          try: (signal) =>
-            runFlowTool(cli, params.tool, input, staged.success, { ...place, signal }, paid?.purpose ?? params.tool),
-          catch: (cause) => cause,
-        }),
-      );
+        withAbortSignal(
+          Effect.tryPromise({
+            try: (signal) =>
+              runFlowTool(cli, params.tool, input, staged.success, { ...place, signal }, paid?.purpose ?? params.tool),
+            catch: (cause) => cause,
+          }),
+          request.signal,
+        ),
+      ).pipe(Effect.onInterrupt(() => Effect.sync(() => covered.cover?.reservation?.refund())));
       if (Result.isFailure(run)) {
         const cause = run.failure;
         if (!(cause instanceof GoogleFlowError))
@@ -1531,6 +1560,10 @@ export class OpenBotToolRouter {
           });
         covered.cover?.reservation?.refund();
         return correctable(cause);
+      }
+      if (request.signal?.aborted) {
+        covered.cover?.reservation?.refund();
+        return yield* Effect.interrupt;
       }
       const done = run.success;
       covered.cover?.reservation?.settle(done.credits);
@@ -1558,6 +1591,7 @@ export class OpenBotToolRouter {
   readonly #minimaxInfoTool = Effect.fn("OpenBotToolRouter.minimaxInfoTool")(function* (
     this: OpenBotToolRouter,
     params: DynamicToolCallParams,
+    requestSignal?: AbortSignal,
   ) {
     const key = this.#apiKeys?.readNow("shared", null, MINIMAX_KEY_NAME, { kind: "host", name: "MiniMax" }) ?? null;
     if (!key)
@@ -1565,10 +1599,13 @@ export class OpenBotToolRouter {
         "MiniMax is not connected: the owner has not saved the MiniMax plan key (MINIMAX_API_KEY) in Keys and passwords. Tell the owner in plain words; never ask for the key in the chat.",
       );
     const run = yield* Effect.result(
-      Effect.tryPromise({
-        try: (signal) => runMinimaxInfoTool(params.tool, params.arguments, { key, signal }),
-        catch: (cause) => cause,
-      }),
+      withAbortSignal(
+        Effect.tryPromise({
+          try: (signal) => runMinimaxInfoTool(params.tool, params.arguments, { key, signal }),
+          catch: (cause) => cause,
+        }),
+        requestSignal,
+      ),
     );
     if (Result.isFailure(run)) {
       const cause = run.failure;
@@ -1728,7 +1765,11 @@ export class OpenBotToolRouter {
       client.respond(
         request.id,
         request.method === "execCommandApproval"
-          ? { decision: allowed ? "approved" : { denied: { rejection: "The owner did not approve this payment." } } }
+          ? {
+              decision: allowed
+                ? "approved"
+                : { denied: { rejection: "The trust policy or approver did not approve this command." } },
+            }
           : { decision: allowed ? "accept" : "decline" },
       );
     return true;
@@ -1889,18 +1930,42 @@ export class OpenBotToolRouter {
         });
       return yield* Effect.gen({ self: this }, function* () {
         if (!this.#localSkillTools) throw new Error("Local skill tools are unavailable.");
+        const tools = this.#localSkillTools();
+        let alreadyInstalled = false;
+        if (params.tool === "install_local_skill") {
+          const parsedInstall = installLocalSkillSchema.safeParse(params.arguments);
+          if (parsedInstall.success) {
+            const targetId = parsedInstall.data.agentId ?? senderAgentId;
+            if (this.#store.list().some((agent) => agent.id === targetId)) {
+              const installedBefore = yield* tools.listInstalled(targetId);
+              alreadyInstalled = installedBefore.some(
+                (skill) =>
+                  skill.skillId === parsedInstall.data.skillId &&
+                  skill.installedVersion === parsedInstall.data.revision &&
+                  skill.origin !== "workspace",
+              );
+            }
+          }
+        }
         const result = openBotToolResult(
           yield* runLocalSkillTool(
-            this.#localSkillTools(),
+            tools,
             senderAgentId,
             params.tool,
             params.arguments,
             (agentId) => this.#requireAgent(agentId ?? senderAgentId).id,
             (event) => {
+              if (event.action === "installed" && alreadyInstalled) return;
               const executionThreadId = this.#conversation.publicThreadId(senderAgentId, params.threadId);
+              const digest = createHash("sha256")
+                .update(`${executionThreadId}\0${params.turnId}\0${params.callId}\0${event.action}`)
+                .digest("hex")
+                .slice(0, 32);
+              const messageId = `skill-event:${digest}`;
               const snapshot = structuredClone(this.#conversation.ensureSnapshot(senderAgentId, executionThreadId));
+              if (snapshot.messages.some((existing) => existing.id === messageId)) return;
               const message: ConversationMessage = {
-                id: randomUUID(),
+                id: messageId,
                 turnId: params.turnId,
                 author: "system",
                 source: "system",
@@ -1917,6 +1982,7 @@ export class OpenBotToolRouter {
                 changedMessages: [message],
                 eventType: `skill.${event.action}`,
                 detail: event,
+                commandId: `conversation:skill.${event.action}:${digest}`,
               });
               const persisted = snapshot;
               this.#conversation.setSnapshot(senderAgentId, persisted);
@@ -2642,15 +2708,19 @@ export class OpenBotToolRouter {
         // Tier 1 (docs/approvals.md): the agent's manager answers a first contact; the owner only when
         // no agent may, a manager escalates it, or nobody answered up to the top.
         const manager = this.#approvals
-          ? yield* this.#approvals.awaitAnswer({
-              id: `gate:${agentId}:${String(request.id)}`,
-              source: "gate",
-              askerId: agentId,
-              title: `First mail to ${plan.to}: ${plan.subject}`,
-              reason: `A first mail from ${plan.from} to a new address, within the mail rate caps.`,
-              evidence: body,
-            })
+          ? yield* withAbortSignal(
+              this.#approvals.awaitAnswer({
+                id: `gate:${agentId}:${String(request.id)}`,
+                source: "gate",
+                askerId: agentId,
+                title: `First mail to ${plan.to}: ${plan.subject}`,
+                reason: `A first mail from ${plan.from} to a new address, within the mail rate caps.`,
+                evidence: body,
+              }),
+              request.signal,
+            )
           : ({ answer: "owner", why: null } as const);
+        if (request.signal?.aborted) return yield* Effect.interrupt;
         const decision =
           manager.answer === "owner" ? yield* ownerCard(withEscalation(reason, manager.why)) : manager.answer;
         if (decision !== "accept")
@@ -2661,6 +2731,7 @@ export class OpenBotToolRouter {
           );
       }
     }
+    if (request.signal?.aborted) return yield* Effect.interrupt;
     const sent = yield* Effect.promise(() =>
       port
         .send(agentId, call, { approved: plan.needsApproval, key: `${params.turnId}:${params.callId}` })
@@ -3400,6 +3471,21 @@ export class OpenBotToolRouter {
     Effect.catchDefect((cause) => Effect.fail(new ToolOperationFailed({ cause }))),
     Effect.uninterruptible,
   );
+}
+
+/** Interrupts `effect` when `signal` aborts, so cancelled or timed-out tool calls stop work. */
+function withAbortSignal<A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  signal: AbortSignal | undefined,
+): Effect.Effect<A, E, R> {
+  if (!signal) return effect;
+  const cancelled = Effect.callback<never>((resume) => {
+    const abort = () => resume(Effect.interrupt);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", abort));
+  });
+  return Effect.suspend(() => (signal.aborted ? Effect.interrupt : effect.pipe(Effect.raceFirst(cancelled))));
 }
 
 /** The engine's request from the arguments of `restrict_agent` or `create_agent`. */

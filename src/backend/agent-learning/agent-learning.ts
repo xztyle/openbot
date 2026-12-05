@@ -663,17 +663,32 @@ export class AgentLearning {
       );
     }
     const instructions = agent.description.split("\n");
+    const existingForAgent = (yield* this.#store.load()).items.filter(
+      (item) =>
+        item.agentId === agentId &&
+        (item.state === "pending" || item.state === "dismissed" || item.state === "applied"),
+    );
+    const proposedRules: string[] = [];
     for (const mistake of decoded.mistakes ?? []) {
-      if (instructions.some((line) => overlap(line, mistake.rule) >= 0.8)) continue;
+      const rule = cut(mistake.rule, LEARNING_LIMITS.text);
+      if (instructions.some((line) => overlap(line, rule) >= 0.8)) continue;
+      if (proposedRules.some((existing) => overlap(existing, rule) >= 0.8)) continue;
+      if (
+        existingForAgent.some((item) =>
+          item.changes.some((other) => other.type === "instructions-add" && overlap(other.text, rule) >= 0.8),
+        )
+      )
+        continue;
+      proposedRules.push(rule);
       items.push({
         kind: "instructions",
         source: "dreaming",
         agentId,
         spaceId,
-        title: cut(`Rule after a repeated mistake: ${mistake.rule}`, LEARNING_LIMITS.title),
+        title: cut(`Rule after a repeated mistake: ${rule}`, LEARNING_LIMITS.title),
         note: cut(mistake.why, LEARNING_LIMITS.note),
         ref: null,
-        changes: [{ type: "instructions-add", text: cut(mistake.rule, LEARNING_LIMITS.text) }],
+        changes: [{ type: "instructions-add", text: rule }],
         risk: "review",
       });
     }
@@ -749,12 +764,19 @@ export class AgentLearning {
         ? { type: "skill-add", skillId: skill.skillId, name: skill.name, text }
         : { type: "instructions-add", text };
     const kind: LearningKind = playbook ? "playbook" : skill ? "skill" : "instructions";
-    if (kind === "instructions" && agent.description.split("\n").some((line) => overlap(line, text) >= 0.8)) return;
-    const pending = (yield* this.#store.load()).items.filter(
-      (item) => item.state === "pending" && item.agentId === agentId,
+    const existingLines =
+      kind === "instructions"
+        ? agent.description.split("\n")
+        : kind === "playbook"
+          ? (playbook?.content ?? "").split("\n")
+          : (skill?.description ?? "").split("\n");
+    if (existingLines.some((line) => overlap(line, text) >= 0.8)) return;
+    const prior = (yield* this.#store.load()).items.filter(
+      (item) =>
+        item.agentId === agentId &&
+        (item.state === "pending" || item.state === "dismissed" || item.state === "applied"),
     );
-    if (pending.some((item) => item.changes.some((other) => "text" in other && overlap(other.text, text) >= 0.8)))
-      return;
+    if (prior.some((item) => item.changes.some((other) => "text" in other && overlap(other.text, text) >= 0.8))) return;
     const target = playbook ? `playbook ${playbook.slug}` : skill ? `skill ${skill.name}` : "instructions";
     yield* this.#add([
       {
@@ -819,6 +841,7 @@ export class AgentLearning {
       Effect.orElseSucceed(() => null),
     );
     const known = (yield* this.#store.load()).items.filter((item) => item.kind === "cross-space");
+    const seenPairs = new Set<string>();
     const items: NewItem[] = [];
     for (const suggestion of decoded?.suggestions ?? []) {
       const from = agents.find((agent) => agent.id === suggestion.fromAgentId);
@@ -826,6 +849,8 @@ export class AgentLearning {
       const skill = (skillsOf.get(suggestion.fromAgentId) ?? []).find((item) => item.skillId === suggestion.skillId);
       if (!from || !to || !skill || !isLocalLibrarySkill(skill.skillId)) continue;
       if (hooks.agentSpace(from.id) === hooks.agentSpace(to.id)) continue;
+      const pairKey = `${skill.skillId}:${to.id}`;
+      if (seenPairs.has(pairKey)) continue;
       const theirs = skillsOf.get(to.id) ?? [];
       if (
         theirs.some(
@@ -842,6 +867,7 @@ export class AgentLearning {
         )
       )
         continue;
+      seenPairs.add(pairKey);
       const fromSpace = spaces.find((space) => space.id === hooks.agentSpace(from.id))?.name ?? "";
       items.push({
         kind: "cross-space",

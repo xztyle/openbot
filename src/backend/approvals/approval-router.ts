@@ -304,6 +304,7 @@ export class ApprovalRouter {
         const state = decodeState(JSON.parse(text));
         // A decision or a gated action ended with the tool call that a restart stopped.
         state.pending = state.pending.filter((entry) => PERSISTENT.has(entry.source));
+        state.decided = state.decided.filter((entry) => entry.verdict !== "escalate");
         this.#state = state;
       })
       .catch(() => {
@@ -346,7 +347,7 @@ export class ApprovalRouter {
 
   /** Whether an agent decided this request (and the owner did not reopen it). */
   isDecided(id: string): boolean {
-    return this.#state.decided.some((entry) => entry.id === id && !entry.reopened);
+    return this.#state.decided.some((entry) => entry.id === id && entry.verdict !== "escalate" && !entry.reopened);
   }
 
   /** The owner's view: what waits on agents, and what they decided in the last two weeks. */
@@ -354,6 +355,7 @@ export class ApprovalRouter {
     return {
       pending: this.#state.pending.slice(-AGENT_APPROVALS_LIMIT).map((entry) => approvalView(entry, false)),
       decided: this.#state.decided
+        .filter((entry) => entry.verdict !== "escalate")
         .slice(0, AGENT_APPROVALS_LIMIT)
         .map((entry) =>
           approvalView(entry, !entry.reopened && !entry.notice && this.#handler(entry)?.reopen !== undefined),
@@ -367,11 +369,40 @@ export class ApprovalRouter {
    * lesson uses the handler of its source.
    */
   route(input: ApprovalRequestInput, handler?: ApprovalHandler): Promise<RouteResult> {
+    return this.#route(input, handler);
+  }
+
+  #route(input: ApprovalRequestInput, handler?: ApprovalHandler, isCancelled?: () => boolean): Promise<RouteResult> {
     return this.#run(async () => {
+      if (isCancelled?.()) return { approver: "owner" };
       const known = this.#state.pending.find((entry) => entry.id === input.id);
       if (known) {
-        if (handler) this.#live.set(known.id, handler);
-        return { approver: "manager", agentId: known.approverId };
+        if (this.#candidates(known.askerId, known.chain, []).includes(known.approverId)) {
+          if (handler) this.#live.set(known.id, handler);
+          return { approver: "manager", agentId: known.approverId };
+        }
+        const next = this.#candidates(known.askerId, known.chain, known.tried)[0];
+        if (next) {
+          const now = this.#now();
+          const climbed: PendingApproval = {
+            ...known,
+            approverId: next,
+            tried: [...known.tried, next],
+            routedAt: now,
+          };
+          if (handler) this.#live.set(known.id, handler);
+          this.#state.pending = this.#state.pending.map((entry) => (entry.id === known.id ? climbed : entry));
+          await this.#save();
+          this.#deps.changed?.();
+          if (isCancelled?.()) return { approver: "owner" };
+          await this.#wake(climbed, true);
+          return { approver: "manager", agentId: next };
+        }
+        this.#live.delete(known.id);
+        this.#state.pending = this.#state.pending.filter((entry) => entry.id !== known.id);
+        await this.#save();
+        this.#deps.changed?.();
+        return { approver: "owner" };
       }
       const chain = [...new Set([...(input.chain ?? []), ...this.#inheritedChain(input.askerId)])];
       const candidates = this.#candidates(input.askerId, chain, []);
@@ -395,10 +426,12 @@ export class ApprovalRouter {
         routedAt: now,
         createdAt: new Date(now).toISOString(),
       };
+      if (isCancelled?.()) return { approver: "owner" };
       if (handler) this.#live.set(request.id, handler);
       this.#state.pending = [...this.#state.pending, request];
       await this.#save();
       this.#deps.changed?.();
+      if (isCancelled?.()) return { approver: "owner" };
       await this.#wake(request, false);
       return { approver: "manager", agentId: first };
     });
@@ -510,8 +543,10 @@ export class ApprovalRouter {
             message: `Write the reason in note: the owner reads it on the card. Escalate only for money, a deletion, credentials, a legal commitment or security (${OWNER_ONLY_CLASSES.join(", ")}), or for a reason the owner must see.`,
           };
         const handler = this.#handler(request);
+        if (!(await this.#toOwner(request, { kind: "escalated", byId: callerId, byName, reason: note }, handler))) {
+          return { ok: false, message: "Your escalation could not reach the owner. Try again in a minute." };
+        }
         await this.#settle(request, { verdict: "escalate", note, byId: callerId, byName });
-        await this.#toOwner(request, { kind: "escalated", byId: callerId, byName, reason: note }, handler);
         return { ok: true, message: "Escalated: the owner decides it now. Do not act on it meanwhile." };
       }
       if (input.verdict === "decline" && !note)
@@ -551,20 +586,23 @@ export class ApprovalRouter {
     request: PendingApproval,
     answer: { verdict: ApprovalVerdict; note: string; option?: number | undefined; byId: string; byName: string },
   ): Promise<void> {
-    const decidedAt = new Date(this.#now()).toISOString();
-    const decided: DecidedApproval = {
-      ...request,
-      verdict: answer.verdict,
-      note: answer.note,
-      ...(answer.option === undefined ? {} : { option: answer.option }),
-      decidedAt,
-    };
     this.#state.pending = this.#state.pending.filter((entry) => entry.id !== request.id);
     this.#live.delete(request.id);
-    const cutoff = this.#now() - DECIDED_KEPT_MS;
-    this.#state.decided = [decided, ...this.#state.decided.filter((entry) => entry.id !== request.id)]
-      .filter((entry) => Date.parse(entry.decidedAt) >= cutoff)
-      .slice(0, DECIDED_LIMIT);
+    let decided: DecidedApproval | null = null;
+    if (answer.verdict !== "escalate") {
+      const decidedAt = new Date(this.#now()).toISOString();
+      decided = {
+        ...request,
+        verdict: answer.verdict,
+        note: answer.note,
+        ...(answer.option === undefined ? {} : { option: answer.option }),
+        decidedAt,
+      };
+      const cutoff = this.#now() - DECIDED_KEPT_MS;
+      this.#state.decided = [decided, ...this.#state.decided.filter((entry) => entry.id !== request.id)]
+        .filter((entry) => Date.parse(entry.decidedAt) >= cutoff)
+        .slice(0, DECIDED_LIMIT);
+    }
     const asker = this.#name(request.askerId);
     const what =
       answer.verdict === "escalate"
@@ -587,7 +625,7 @@ export class ApprovalRouter {
     });
     await this.#save();
     this.#deps.changed?.();
-    void this.#summarize(decided, asker, answer.byName);
+    if (decided) void this.#summarize(decided, asker, answer.byName);
   }
 
   /**
@@ -642,14 +680,15 @@ export class ApprovalRouter {
     request: PendingApproval,
     why: ToOwnerReason,
     handler: ApprovalHandler | undefined = this.#handler(request),
-  ): Promise<void> {
-    this.#live.delete(request.id);
+  ): Promise<boolean> {
     try {
       await handler?.toOwner(request, why);
+      return true;
     } catch (error) {
       this.#deps.log(
         `Approval request ${request.id} did not reach the owner: ${error instanceof Error ? error.message : "failed"}`,
       );
+      return false;
     }
   }
 
@@ -670,7 +709,9 @@ export class ApprovalRouter {
    */
   reopen(id: string): Promise<boolean> {
     return this.#run(async () => {
-      const decision = this.#state.decided.find((entry) => entry.id === id && !entry.reopened && !entry.notice);
+      const decision = this.#state.decided.find(
+        (entry) => entry.id === id && entry.verdict !== "escalate" && !entry.reopened && !entry.notice,
+      );
       const reopen = decision ? this.#handler(decision)?.reopen : undefined;
       if (!decision || !reopen) return false;
       const done = await reopen(decision);
@@ -684,15 +725,21 @@ export class ApprovalRouter {
     });
   }
 
-  /** Sends each request that waited `APPROVAL_CLIMB_MS` on its approver one level up. */
+  /** Sends each request that waited `APPROVAL_CLIMB_MS` on its approver, or lost its approver, one level up. */
   tick(): Promise<void> {
     return this.#run(async () => {
       const now = this.#now();
-      const late = this.#state.pending.filter((entry) => now - entry.routedAt >= APPROVAL_CLIMB_MS);
-      if (late.length === 0) return;
-      for (const request of late) {
+      const due = this.#state.pending.filter(
+        (entry) =>
+          now - entry.routedAt >= APPROVAL_CLIMB_MS ||
+          !this.#candidates(entry.askerId, entry.chain, []).includes(entry.approverId),
+      );
+      if (due.length === 0) return;
+      let changed = false;
+      for (const request of due) {
         const next = this.#candidates(request.askerId, request.chain, request.tried)[0];
         if (next) {
+          const timedOut = now - request.routedAt >= APPROVAL_CLIMB_MS;
           const climbed: PendingApproval = {
             ...request,
             approverId: next,
@@ -700,17 +747,25 @@ export class ApprovalRouter {
             routedAt: now,
           };
           this.#state.pending = this.#state.pending.map((entry) => (entry.id === request.id ? climbed : entry));
-          this.#deps.log(`Approval request ${request.id} climbed to ${next} after 2 hours without an answer.`);
+          this.#deps.log(
+            timedOut
+              ? `Approval request ${request.id} climbed to ${next} after 2 hours without an answer.`
+              : `Approval request ${request.id} moved to ${next} because ${request.approverId} is no longer an eligible approver.`,
+          );
           await this.#save();
           await this.#wake(climbed, true);
+          changed = true;
         } else {
+          const handler = this.#handler(request);
+          if (!(await this.#toOwner(request, { kind: "unanswered" }, handler))) continue;
+          this.#live.delete(request.id);
           this.#state.pending = this.#state.pending.filter((entry) => entry.id !== request.id);
           this.#deps.log(`Approval request ${request.id} goes to the owner: no agent answered it.`);
           await this.#save();
-          await this.#toOwner(request, { kind: "unanswered" });
+          changed = true;
         }
       }
-      this.#deps.changed?.();
+      if (changed) this.#deps.changed?.();
     });
   }
 
@@ -730,27 +785,33 @@ export class ApprovalRouter {
       | { answer: "owner"; why: ToOwnerReason | null };
     return Effect.callback<Outcome>((resume) => {
       let done = false;
+      let cancelled = false;
       const finish = (outcome: Outcome) => {
         if (done) return;
         done = true;
         resume(Effect.succeed(outcome));
       };
-      void this.route(input, {
-        settle: (_request, answer) =>
-          finish({
-            answer: answer.verdict === "approve" ? "accept" : "decline",
-            byName: answer.byName,
-            note: answer.note,
-            ...(answer.option === undefined ? {} : { option: answer.option }),
-          }),
-        toOwner: (_request, why) => finish({ answer: "owner", why }),
-      }).then(
+      void this.#route(
+        input,
+        {
+          settle: (_request, answer) =>
+            finish({
+              answer: answer.verdict === "approve" ? "accept" : "decline",
+              byName: answer.byName,
+              note: answer.note,
+              ...(answer.option === undefined ? {} : { option: answer.option }),
+            }),
+          toOwner: (_request, why) => finish({ answer: "owner", why }),
+        },
+        () => cancelled,
+      ).then(
         (result) => {
           if (result.approver === "owner") finish({ answer: "owner", why: null });
         },
         () => finish({ answer: "owner", why: null }),
       );
       return Effect.sync(() => {
+        cancelled = true;
         if (!done) void this.cancel(input.id);
       });
     });

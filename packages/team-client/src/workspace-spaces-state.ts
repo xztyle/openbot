@@ -435,9 +435,10 @@ export function computeSpaceUnreadCounts(input: SpaceUnreadCountsInput): SpaceUn
 
   for (const row of input.rows) {
     if (row.muted === true || mutedSet.has(row.id) || nothingSet.has(row.id)) continue;
-    const mentions = Math.max(0, row.mentionCount ?? 0);
+    const mentions =
+      typeof row.mentionCount === "number" && Number.isFinite(row.mentionCount) ? Math.max(0, row.mentionCount) : 0;
     const mentionsOnly = mentionsOnlySet.has(row.id);
-    const rowUnread = mentionsOnly ? mentions > 0 : row.unread === true;
+    const rowUnread = mentions > 0 || (!mentionsOnly && row.unread === true);
     if (!rowUnread && mentions === 0) continue;
     const existing = bySpace[row.spaceId];
     if (existing) {

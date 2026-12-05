@@ -44,6 +44,8 @@ export interface RoutineResultPendingRun {
 const ROUTINE_RESULT_EXPIRY_MS = 24 * 60 * 60 * 1000;
 /** The newest deliveries the editor shows, which is more than its run history lists. */
 const DELIVERY_LIST_LIMIT = 50;
+/** Keep terminal/quiet rows at least 14 days (past the 7-day sweep window) so runs are never re-sent. */
+const DELIVERY_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 export class RoutineResultStore {
   readonly #database: OpenBotDatabase;
@@ -178,6 +180,25 @@ export class RoutineResultStore {
         now,
         now,
       );
+    this.#pruneDeliveries(run.routineId, now);
+  }
+
+  #pruneDeliveries(routineId: string, now: string): void {
+    const cutoff = new Date(Date.parse(now) - DELIVERY_RETENTION_MS).toISOString();
+    const db = this.#database.connection;
+    db.prepare(
+      "DELETE FROM routine_result_deliveries WHERE routine_id = ? AND status = 'quiet' AND created_at < ?",
+    ).run(routineId, cutoff);
+    db.prepare(
+      `DELETE FROM routine_result_deliveries
+       WHERE routine_id = ? AND status IN ('sent', 'failed', 'uncertain') AND created_at < ?
+         AND run_id NOT IN (
+           SELECT run_id FROM routine_result_deliveries
+           WHERE routine_id = ? AND status <> 'quiet'
+           ORDER BY created_at DESC, run_id
+           LIMIT ?
+         )`,
+    ).run(routineId, cutoff, routineId, DELIVERY_LIST_LIMIT);
   }
 
   /** Pending deliveries whose time came, oldest first. */

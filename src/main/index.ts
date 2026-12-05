@@ -980,7 +980,11 @@ function acceptDeepLink(link: DeepLink): void {
   }
   pendingDeepLink = link;
   const window = windowHolder.current;
-  if (!window || window.isDestroyed() || !deepLinkReceiverReady) return;
+  if (!window || window.isDestroyed()) {
+    if (services !== null && !isQuitting && !systemSessionEnding) reopenMainWindow();
+    return;
+  }
+  if (!deepLinkReceiverReady) return;
   showMainWindow(window);
   const delivered =
     link.kind === "invite"

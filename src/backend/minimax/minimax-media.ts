@@ -436,7 +436,16 @@ export function parseMediaRequest(tool: string, args: unknown): MediaRequest {
 }
 
 /** A failure that the agent reads, in plain words, with no key and no address. */
-export class MiniMaxMediaError extends Error {}
+export class MiniMaxMediaError extends Error {
+  readonly transient: boolean;
+  readonly aborted: boolean;
+
+  constructor(message: string, options?: { transient?: boolean; aborted?: boolean }) {
+    super(message);
+    this.transient = options?.transient ?? false;
+    this.aborted = options?.aborted ?? false;
+  }
+}
 
 interface MediaApi {
   key: string;
@@ -542,19 +551,59 @@ async function readPictures(request: MediaRequest, api: MediaApi) {
   return out;
 }
 
-async function callJson(url: string, api: MediaApi, init: { method: "GET" | "POST"; body?: unknown }) {
+const DEFAULT_JSON_TIMEOUT_MS = 180_000;
+const POLL_REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 180_000;
+
+function combinedSignal(
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): {
+  signal: AbortSignal;
+  timeout: AbortSignal;
+} {
+  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+  return { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, timeout };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function callJson(
+  url: string,
+  api: MediaApi,
+  init: { method: "GET" | "POST"; body?: unknown; timeoutMs?: number },
+) {
+  if (api.signal?.aborted) throw new MiniMaxMediaError("The MiniMax request was stopped.", { aborted: true });
+  const { signal, timeout } = combinedSignal(api.signal, init.timeoutMs ?? DEFAULT_JSON_TIMEOUT_MS);
   let response: Response;
+  let text: string;
   try {
     response = await fetch(url, {
       method: init.method,
       headers: { authorization: `Bearer ${api.key}`, "content-type": "application/json" },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-      ...(api.signal ? { signal: api.signal } : {}),
+      signal,
     });
+    text = await response.text();
   } catch {
-    throw new MiniMaxMediaError("MiniMax could not be reached. Try again later.");
+    if (api.signal?.aborted) throw new MiniMaxMediaError("The MiniMax request was stopped.", { aborted: true });
+    if (timeout.aborted)
+      throw new MiniMaxMediaError("MiniMax took too long to respond. Try again later.", { transient: true });
+    throw new MiniMaxMediaError("MiniMax could not be reached. Try again later.", { transient: true });
   }
-  const text = await response.text();
   let json: unknown = null;
   try {
     json = JSON.parse(text);
@@ -569,7 +618,8 @@ async function callJson(url: string, api: MediaApi, init: { method: "GET" | "POS
     (base && typeof base.status_code === "number" && base.status_code !== 0 && isString(base.status_msg)
       ? base.status_msg
       : null);
-  if (!response.ok || message)
+  if (!response.ok || message) {
+    const transient = response.status >= 500 || response.status === 408;
     throw new MiniMaxMediaError(
       response.status === 401 || response.status === 403
         ? "MiniMax refused the key. The owner must check the MINIMAX_API_KEY in Keys and passwords."
@@ -578,19 +628,29 @@ async function callJson(url: string, api: MediaApi, init: { method: "GET" | "POS
           : /\(2068\)/u.test(message ?? "")
             ? "The owner's MiniMax plan does not include this model. Do not retry it; use the default settings."
             : `MiniMax did not make it: ${clip(message ?? `HTTP ${response.status}`, 200)}`,
+      { transient },
     );
+  }
   return record;
 }
 
 async function download(url: string, api: MediaApi): Promise<Buffer> {
-  let response: Response;
+  if (api.signal?.aborted) throw new MiniMaxMediaError("The download from MiniMax was stopped.", { aborted: true });
+  const { signal, timeout } = combinedSignal(api.signal, DOWNLOAD_TIMEOUT_MS);
   try {
-    response = await fetch(url, api.signal ? { signal: api.signal } : {});
-  } catch {
-    throw new MiniMaxMediaError("The generated file could not be downloaded from MiniMax.");
+    const response = await fetch(url, { signal });
+    if (!response.ok)
+      throw new MiniMaxMediaError("The generated file could not be downloaded from MiniMax.", {
+        transient: response.status >= 500 || response.status === 408,
+      });
+    return Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    if (error instanceof MiniMaxMediaError) throw error;
+    if (api.signal?.aborted) throw new MiniMaxMediaError("The download from MiniMax was stopped.", { aborted: true });
+    if (timeout.aborted)
+      throw new MiniMaxMediaError("Downloading the generated file from MiniMax timed out.", { transient: true });
+    throw new MiniMaxMediaError("The generated file could not be downloaded from MiniMax.", { transient: true });
   }
-  if (!response.ok) throw new MiniMaxMediaError("The generated file could not be downloaded from MiniMax.");
-  return Buffer.from(await response.arrayBuffer());
 }
 
 function stamp(): string {
@@ -714,10 +774,44 @@ export async function runMediaRequest(request: MediaRequest, api: MediaApi): Pro
     if (!taskId) throw new MiniMaxMediaError("MiniMax did not start the video.");
     const pollMs = api.pollMs ?? 10_000;
     const deadline = Date.now() + (api.timeoutMs ?? 30 * 60_000);
+    let consecutiveFailures = 0;
     for (;;) {
-      const read = await callJson(`${host}/v2/query/video_generation/${encodeURIComponent(taskId)}`, api, {
-        method: "GET",
-      });
+      if (api.signal?.aborted)
+        throw new MiniMaxMediaError(
+          `The video was stopped while waiting for MiniMax (task ${taskId}). Do not retry without checking with the owner; MiniMax may still finish it.`,
+          { aborted: true },
+        );
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0)
+        throw new MiniMaxMediaError(
+          `The video took too long (task ${taskId}). MiniMax may still finish it; do not retry without checking with the owner.`,
+        );
+      let read: DynamicRecord;
+      try {
+        read = await callJson(`${host}/v2/query/video_generation/${encodeURIComponent(taskId)}`, api, {
+          method: "GET",
+          timeoutMs: Math.min(POLL_REQUEST_TIMEOUT_MS, remainingMs),
+        });
+        consecutiveFailures = 0;
+      } catch (error) {
+        if (api.signal?.aborted || (error instanceof MiniMaxMediaError && error.aborted))
+          throw new MiniMaxMediaError(
+            `The video was stopped while waiting for MiniMax (task ${taskId}). Do not retry without checking with the owner; MiniMax may still finish it.`,
+            { aborted: true },
+          );
+        if (error instanceof MiniMaxMediaError && error.transient) {
+          consecutiveFailures += 1;
+          const retryAfterMs = Math.min(pollMs * 2 ** Math.min(consecutiveFailures - 1, 4), 60_000);
+          const leftMs = deadline - Date.now();
+          if (leftMs <= 0)
+            throw new MiniMaxMediaError(
+              `MiniMax could not be reached while checking video task ${taskId}. Do not retry right away; MiniMax may still finish it.`,
+            );
+          await sleepAbortable(Math.min(retryAfterMs, leftMs), api.signal);
+          continue;
+        }
+        throw error;
+      }
       const task = isDynamicRecord(read.task) ? read.task : read;
       const status = isString(task.status) ? task.status : "";
       if (status === "succeeded") {
@@ -729,9 +823,12 @@ export async function runMediaRequest(request: MediaRequest, api: MediaApi): Pro
         const error = isDynamicRecord(task.error) && isString(task.error.message) ? task.error.message : status;
         throw new MiniMaxMediaError(`MiniMax did not make the video: ${clip(error, 200)}`);
       }
-      if (Date.now() > deadline) throw new MiniMaxMediaError("The video took too long. MiniMax may still finish it.");
-      await new Promise<void>((resolve) => setTimeout(resolve, pollMs));
-      if (api.signal?.aborted) throw new MiniMaxMediaError("The video was stopped.");
+      const leftMs = deadline - Date.now();
+      if (leftMs <= 0)
+        throw new MiniMaxMediaError(
+          `The video took too long (task ${taskId}). MiniMax may still finish it; do not retry without checking with the owner.`,
+        );
+      await sleepAbortable(Math.min(pollMs, leftMs), api.signal);
     }
   }
   const input = run.input;

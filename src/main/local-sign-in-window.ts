@@ -170,6 +170,7 @@ export class LocalSignInWindows {
     if (!pending) return;
     this.#pending = null;
     if (pending.check) clearTimeout(pending.check);
+    pending.check = null;
     // The popups that the site opened have the same session.
     for (const window of BrowserWindow.getAllWindows())
       if (!window.isDestroyed() && window.webContents.session === pending.session) window.destroy();
@@ -254,6 +255,8 @@ export class LocalSignInWindows {
     pending.window = window;
     window.on("closed", () => {
       if (pending.window !== window) return;
+      if (pending.check) clearTimeout(pending.check);
+      pending.check = null;
       pending.window = null;
       Deferred.doneUnsafe(pending.ended, Exit.succeed("closed"));
     });

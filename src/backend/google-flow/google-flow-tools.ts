@@ -594,8 +594,10 @@ function slug(text: string): string {
   );
 }
 
+const PAID_VIDEO_TOOLS = new Set(["flow_generate_video", "flow_extend_video", "flow_upscale_video"]);
+
 /** The problem-details answer of a failed gflow command, in plain words for the agent. */
-function failureText(run: GoogleFlowRun, root: string): string {
+function failureText(run: GoogleFlowRun, root: string, tool?: string): string {
   const record = isDynamicRecord(run.json) ? run.json : {};
   const error = isDynamicRecord(record.error) ? record.error : record;
   const type = isString(error.type) ? error.type : "";
@@ -608,6 +610,16 @@ function failureText(run: GoogleFlowRun, root: string): string {
       : charged === "maybe"
         ? " Flow may have charged it: do not retry; tell the owner."
         : "";
+  const interruptedWarning =
+    charged === "no"
+      ? " Nothing was spent."
+      : tool && PAID_VIDEO_TOOLS.has(tool)
+        ? " Flow may still have charged credits: do not retry; tell the owner."
+        : tool === "flow_generate_image"
+          ? " Flow may still have used the daily allowance: do not retry; tell the owner."
+          : "";
+  if (run.aborted) return `Google Flow was stopped before finishing.${interruptedWarning}`;
+  if (run.timedOut) return `Google Flow timed out before finishing.${interruptedWarning}`;
   if (exit === 3 || /auth-expired|no-profile|reauth/u.test(type))
     return "Google Flow is signed out. Tell the owner in plain words to sign in again in Settings, Connectors, Google Flow. Do not retry.";
   if (exit === 10 || /waf|unusual/u.test(type))
@@ -790,7 +802,7 @@ export async function runFlowTool(
   const run = await cli.run(args, { runDir: staged.runDir, session, signal: place.signal, timeoutMs });
   const record = isDynamicRecord(run.json) ? run.json : null;
   const failed = run.code !== 0 || !record || record.status === "fail" || record.succeeded === false;
-  if (failed) throw new GoogleFlowError(failureText(run, cli.root));
+  if (failed) throw new GoogleFlowError(failureText(run, cli.root, tool));
   const made = await outputs(staged.runDir);
   // gflow can name a file it kept elsewhere in the run folder; only files inside the run count.
   const runRoot = await realpath(staged.runDir);
@@ -838,7 +850,10 @@ export async function runFlowInfoTool(cli: GoogleFlowCli, tool: string, args: un
   if (tool === "flow_models") {
     flowModelsSchema.parse(args ?? {});
     const run = await cli.run(["models", "list", "--json"], { signal, timeoutMs: 60_000 });
-    if (run.code !== 0 || run.json === null) throw new GoogleFlowError("Google Flow could not list its models now.");
+    if (run.code !== 0 || run.json === null)
+      throw new GoogleFlowError(
+        run.aborted || run.timedOut ? failureText(run, cli.root, tool) : "Google Flow could not list its models now.",
+      );
     return { models: run.json };
   }
   flowStatusSchema.parse(args ?? {});

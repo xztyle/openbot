@@ -176,11 +176,63 @@ function personAuthorView(person: ChannelDirectoryPerson): ChannelMessageAuthorV
   };
 }
 
+const agentMapCache = new WeakMap<
+  readonly ChannelDirectoryAgent[],
+  { length: number; byId: Map<string, ChannelDirectoryAgent> }
+>();
+const personMapCache = new WeakMap<
+  readonly ChannelDirectoryPerson[],
+  { length: number; byId: Map<string, ChannelDirectoryPerson> }
+>();
+const agentNoteListCache = new WeakMap<
+  readonly { id: string; name: string }[],
+  { length: number; sorted: readonly { id: string; name: string }[]; names: readonly string[] }
+>();
+
+function agentById(agents: readonly ChannelDirectoryAgent[], id: string): ChannelDirectoryAgent | undefined {
+  let cached = agentMapCache.get(agents);
+  if (!cached || cached.length !== agents.length) {
+    const byId = new Map<string, ChannelDirectoryAgent>();
+    for (const agent of agents) {
+      if (!byId.has(agent.id)) byId.set(agent.id, agent);
+    }
+    cached = { length: agents.length, byId };
+    agentMapCache.set(agents, cached);
+  }
+  return cached.byId.get(id);
+}
+
+function personById(people: readonly ChannelDirectoryPerson[], id: string): ChannelDirectoryPerson | undefined {
+  let cached = personMapCache.get(people);
+  if (!cached || cached.length !== people.length) {
+    const byId = new Map<string, ChannelDirectoryPerson>();
+    for (const person of people) {
+      if (!byId.has(person.id)) byId.set(person.id, person);
+    }
+    cached = { length: people.length, byId };
+    personMapCache.set(people, cached);
+  }
+  return cached.byId.get(id);
+}
+
+function indexedAgentNoteList(agents: readonly { id: string; name: string }[]) {
+  let cached = agentNoteListCache.get(agents);
+  if (!cached || cached.length !== agents.length) {
+    cached = {
+      length: agents.length,
+      sorted: [...agents].sort((first, second) => second.name.length - first.name.length),
+      names: agents.map((agent) => agent.name),
+    };
+    agentNoteListCache.set(agents, cached);
+  }
+  return cached;
+}
+
 /** Resolves a member id to an agent, the signed-in reader, a roster person, or a fallback name. */
 export function memberById(directory: ChannelDirectory, id: string, fallbackName?: string): ChannelMessageAuthorView {
-  const agent = directory.agents.find((candidate) => candidate.id === id);
+  const agent = agentById(directory.agents, id);
   if (agent) return agentAuthorView(agent, isDirectoryAgentWorking(directory, id));
-  const person = directory.people.find((candidate) => candidate.id === id);
+  const person = personById(directory.people, id);
   if (directory.isReader(id)) {
     return {
       id,
@@ -215,7 +267,7 @@ export function messageAuthor(directory: ChannelDirectory, entry: ChannelMessage
   if (entry.author.kind === "member") {
     return memberById(directory, entry.author.id, entry.author.name);
   }
-  const agent = directory.agents.find((candidate) => candidate.id === entry.author.id);
+  const agent = agentById(directory.agents, entry.author.id);
   if (agent) return agentAuthorView(agent, isDirectoryAgentWorking(directory, agent.id));
   if (entry.author.kind === "coordinator" || entry.author.id === "system") {
     return { id: entry.author.id, kind: "system", name: entry.author.name };
@@ -471,10 +523,11 @@ export function agentNoteOf(
   };
   if (entry.agentNote) return view(entry.agentNote.to, entry.agentNote.summary, text);
   if (entry.message.status === "streaming" || entry.message.itemType) return null;
+  const agentList = indexedAgentNoteList(agents);
   if (entry.message.author === "system" && entry.taskId) {
-    const recipient = [...agents]
-      .sort((first, second) => second.name.length - first.name.length)
-      .find((agent) => agent.id !== entry.author.id && agent.name && text.startsWith(`${agent.name}: `));
+    const recipient = agentList.sorted.find(
+      (agent) => agent.id !== entry.author.id && agent.name && text.startsWith(`${agent.name}: `),
+    );
     if (recipient) {
       const task = text.slice(recipient.name.length + 2);
       return view([recipient.id], channelAgentNoteLine(task, [recipient.name]), task);
@@ -485,7 +538,7 @@ export function agentNoteOf(
   const assigner = parent?.ownerAgentId;
   if (entry.message.author !== "assistant" || !assigner || assigner === entry.author.id) return null;
   const briefs = [task?.instruction ?? "", parent.instruction];
-  if (addressesPerson(text, { people, agents: agents.map((agent) => agent.name), briefs })) return null;
+  if (addressesPerson(text, { people, agents: agentList.names, briefs })) return null;
   return view([assigner], channelAgentNoteLine(text), text);
 }
 
@@ -495,6 +548,7 @@ export function agentNotes(
   tasks: readonly ChannelTask[],
   people: readonly string[] = [],
 ): (entry: ChannelMessage) => ChannelAgentNoteView | null {
+  indexedAgentNoteList(agents);
   const byId = new Map(tasks.map((task) => [task.id, task]));
   return (entry) => agentNoteOf(entry, agents, byId, people);
 }
@@ -613,6 +667,7 @@ export function workingAgents(
 /** Returns whether a channel message mentions the reader directly or via `@channel` / `@here`. */
 export function mentionsReader(directory: ChannelDirectory, entry: ChannelMessage): boolean {
   if (entry.author.kind === "member" && directory.isReader(entry.author.id)) return false;
+  if (entry.mentions === undefined && draftBroadcast(entry.message.text) !== null) return true;
   const mentions =
     entry.mentions ??
     chatTagReferences(entry.message.text)

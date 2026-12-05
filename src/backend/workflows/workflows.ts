@@ -366,6 +366,19 @@ class Workflows extends Context.Service<Workflows, WorkflowsShape>()("openbot/ba
             }
             yield* requestSweep();
           }).pipe(
+            // A defect settles the step as failed and triggers a sweep so the run does not stay stuck.
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)
+                ? Effect.void
+                : Effect.gen(function* () {
+                    logger.warn("A workflow generation stopped with a defect.", {
+                      stepId: step.id,
+                      cause: String(exit.cause),
+                    });
+                    settle(step, { status: "failed", error: sourceText("error.workflow.interrupted") });
+                    yield* requestSweep();
+                  }),
+            ),
             // The step ends before the fiber is forgotten, so a pass never sees it running without one.
             Effect.ensuring(Effect.sync(() => working.delete(step.id))),
           );
@@ -845,6 +858,11 @@ class Workflows extends Context.Service<Workflows, WorkflowsShape>()("openbot/ba
               const trigger = detail?.graph.nodes.find((node) => node.id === input.nodeId);
               if (!detail || trigger?.kind !== "trigger" || trigger.fields.trigger !== "schedule") return;
               if (runs.openRuns().some((run) => run.workflowId === input.workflowId)) return;
+              if (input.advance) {
+                const moved = yield* attempt(() => input.advance?.() ?? false);
+                // A save planned the trigger again after the read: the new plan decides.
+                if (!moved) return;
+              }
               yield* begin(detail, trigger, {
                 source: "schedule",
                 scheduledFor: input.scheduledFor,

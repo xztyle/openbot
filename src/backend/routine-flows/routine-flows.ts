@@ -127,6 +127,8 @@ class RoutineFlows extends Context.Service<RoutineFlows, RoutineFlowsShape>()("o
         const now = () => (dependencies.now ?? (() => new Date()))();
         /** Runs whose owner has the report, so a sweep does not look them up again. */
         const reported = new Set<string>();
+        /** Finished runs whose owner report failed transiently and must be retried on the next sweep. */
+        const pendingReports = new Set<string>();
 
         const attempt = <A>(work: () => A) =>
           Effect.try({ try: work, catch: (cause) => new RoutineFlowFailed({ cause }) });
@@ -357,14 +359,21 @@ class RoutineFlows extends Context.Service<RoutineFlows, RoutineFlowsShape>()("o
          * failed has only skipped steps, and the owner knows its own failure: nothing is reported then.
          */
         const reportToOwner = Effect.fn("RoutineFlows.reportToOwner")(function* (run: RoutineFlowRun) {
-          if (reported.has(run.id)) return;
+          if (reported.has(run.id)) {
+            pendingReports.delete(run.id);
+            return;
+          }
           const key = `routine-flow-report-${run.id}`;
           if (dependencies.handoffSent?.(key)) {
             reported.add(run.id);
+            pendingReports.delete(run.id);
             return;
           }
           const links = store.linksForRoutines([run.routineId]).filter((link) => link.createdAt <= run.createdAt);
-          if (links.length === 0) return;
+          if (links.length === 0) {
+            pendingReports.delete(run.id);
+            return;
+          }
           const steps = store.steps(run.id);
           const byAgent = new Map(steps.map((step) => [step.agentId, step]));
           const depths = routineFlowDepths(run.agentId, links);
@@ -372,6 +381,7 @@ class RoutineFlows extends Context.Service<RoutineFlows, RoutineFlowsShape>()("o
           if (steps.some((step) => step.status === "running")) return;
           if (!steps.some((step) => step.agentId !== run.agentId && step.status !== "skipped")) {
             reported.add(run.id);
+            pendingReports.delete(run.id);
             return;
           }
           const text = reportText(run, steps, links, dependencies.agentName);
@@ -380,9 +390,11 @@ class RoutineFlows extends Context.Service<RoutineFlows, RoutineFlowsShape>()("o
             .pipe(Effect.exit);
           if (Exit.isSuccess(sent)) {
             reported.add(run.id);
+            pendingReports.delete(run.id);
             return;
           }
-          // Tried again by the next sweep.
+          // Kept for the next sweep to retry.
+          pendingReports.add(run.id);
           logger.warn("A routine flow could not report to its owner.", {
             runId: run.id,
             cause: String(sent.cause),
@@ -416,9 +428,14 @@ class RoutineFlows extends Context.Service<RoutineFlows, RoutineFlowsShape>()("o
           }
           // Also every run with a handoff not sent yet: a restart between an answer and its handoff resumes here.
           for (const runId of store.runIdsWithPendingHandoff(since)) runIds.add(runId);
+          // Retry finished runs whose owner report failed transiently on an earlier sweep.
+          for (const runId of pendingReports) runIds.add(runId);
           for (const runId of runIds) {
             const run = store.run(runId);
-            if (!run) continue;
+            if (!run || (pendingReports.has(runId) && run.createdAt < since)) {
+              pendingReports.delete(runId);
+              continue;
+            }
             for (const agentId of yield* advance(run)) changed.add(agentId);
             yield* reportToOwner(run);
             if (changed.size > 0) for (const agentId of agentsOfRoutine(run.routineId)) changed.add(agentId);

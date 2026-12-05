@@ -251,6 +251,7 @@ export class AgentMail {
   readonly #now: () => number;
   readonly #fetch: (url: string, init: RequestInit) => Promise<Response>;
   #state: StoredFile;
+  #operations: Promise<void> = Promise.resolve();
   #writing: Promise<void> = Promise.resolve();
 
   constructor(options: {
@@ -302,67 +303,85 @@ export class AgentMail {
     };
   }
 
-  async saveMailbox(input: AgentMailboxInput): Promise<AgentMailboxesState> {
-    const address = normalizeMailAddress(input.address);
-    if (!address) throw new AgentMailboxRejected(sourceText("error.team.mailboxAddressInvalid"));
-    if (!this.#hooks.agent(input.agentId)) throw new AgentMailboxRejected(sourceText("error.team.mailboxAgentUnknown"));
-    const taken = this.#state.mailboxes.find((mailbox) => mailbox.address === address && mailbox.id !== input.id);
-    if (taken) throw new AgentMailboxRejected(sourceText("error.team.mailboxAddressTaken", { address }));
-    const existing = input.id ? this.#state.mailboxes.find((mailbox) => mailbox.id === input.id) : undefined;
-    if (input.id && !existing) throw new AgentMailboxRejected(sourceText("error.team.mailboxGone"));
-    if (!existing && this.#state.mailboxes.length >= AGENT_MAILBOX_LIMIT)
-      throw new AgentMailboxRejected(sourceText("error.team.mailboxLimit", { limit: String(AGENT_MAILBOX_LIMIT) }));
-    const next: StoredMailbox = {
-      id: existing?.id ?? `mbx_${randomUUID()}`,
-      address,
-      displayName: (input.displayName ?? "")
-        .replace(/[\r\n<>"]+/gu, " ")
-        .trim()
-        .slice(0, AGENT_MAILBOX_NAME_LIMIT),
-      agentId: input.agentId,
-      mode: input.mode,
-      // A save that does not name it (an older client) keeps it: only an explicit false turns it off.
-      ownerApprovesEverySend: input.ownerApprovesEverySend ?? existing?.ownerApprovesEverySend ?? false,
-      createdAt: existing?.createdAt ?? this.#now(),
-      lastMailAt: existing?.lastMailAt ?? null,
-      received: existing?.received ?? 0,
-    };
-    this.#state = {
-      ...this.#state,
-      mailboxes: existing
-        ? this.#state.mailboxes.map((mailbox) => (mailbox.id === next.id ? next : mailbox))
-        : [...this.#state.mailboxes, next],
-    };
-    await this.#save();
-    return this.state();
+  #serialize<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#operations.then(work, work);
+    this.#operations = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
-  async removeMailbox(id: string): Promise<AgentMailboxesState> {
-    this.#state = {
-      ...this.#state,
-      mailboxes: this.#state.mailboxes.filter((mailbox) => mailbox.id !== id),
-      threads: this.#state.threads.filter((thread) => thread.mailboxId !== id),
-      contacts: this.#state.contacts.filter((contact) => contact.mailboxId !== id),
-    };
-    await this.#save();
-    return this.state();
+  saveMailbox(input: AgentMailboxInput): Promise<AgentMailboxesState> {
+    return this.#serialize(async () => {
+      const address = normalizeMailAddress(input.address);
+      if (!address) throw new AgentMailboxRejected(sourceText("error.team.mailboxAddressInvalid"));
+      if (!this.#hooks.agent(input.agentId))
+        throw new AgentMailboxRejected(sourceText("error.team.mailboxAgentUnknown"));
+      const taken = this.#state.mailboxes.find((mailbox) => mailbox.address === address && mailbox.id !== input.id);
+      if (taken) throw new AgentMailboxRejected(sourceText("error.team.mailboxAddressTaken", { address }));
+      const existing = input.id ? this.#state.mailboxes.find((mailbox) => mailbox.id === input.id) : undefined;
+      if (input.id && !existing) throw new AgentMailboxRejected(sourceText("error.team.mailboxGone"));
+      if (!existing && this.#state.mailboxes.length >= AGENT_MAILBOX_LIMIT)
+        throw new AgentMailboxRejected(sourceText("error.team.mailboxLimit", { limit: String(AGENT_MAILBOX_LIMIT) }));
+      const next: StoredMailbox = {
+        id: existing?.id ?? `mbx_${randomUUID()}`,
+        address,
+        displayName: (input.displayName ?? "")
+          .replace(/[\r\n<>"]+/gu, " ")
+          .trim()
+          .slice(0, AGENT_MAILBOX_NAME_LIMIT),
+        agentId: input.agentId,
+        mode: input.mode,
+        // A save that does not name it (an older client) keeps it: only an explicit false turns it off.
+        ownerApprovesEverySend: input.ownerApprovesEverySend ?? existing?.ownerApprovesEverySend ?? false,
+        createdAt: existing?.createdAt ?? this.#now(),
+        lastMailAt: existing?.lastMailAt ?? null,
+        received: existing?.received ?? 0,
+      };
+      this.#state = {
+        ...this.#state,
+        mailboxes: existing
+          ? this.#state.mailboxes.map((mailbox) => (mailbox.id === next.id ? next : mailbox))
+          : [...this.#state.mailboxes, next],
+      };
+      await this.#save();
+      return this.state();
+    });
   }
 
-  async setWorker(value: string): Promise<AgentMailboxesState> {
-    const workerUrl = value.trim() ? workerOrigin(value) : null;
-    if (value.trim() && !workerUrl) throw new AgentMailboxRejected(sourceText("error.team.mailboxWorkerUrlInvalid"));
-    this.#state = { ...this.#state, workerUrl };
-    await this.#save();
-    return this.state();
+  removeMailbox(id: string): Promise<AgentMailboxesState> {
+    return this.#serialize(async () => {
+      this.#state = {
+        ...this.#state,
+        mailboxes: this.#state.mailboxes.filter((mailbox) => mailbox.id !== id),
+        threads: this.#state.threads.filter((thread) => thread.mailboxId !== id),
+        contacts: this.#state.contacts.filter((contact) => contact.mailboxId !== id),
+      };
+      await this.#save();
+      return this.state();
+    });
+  }
+
+  setWorker(value: string): Promise<AgentMailboxesState> {
+    return this.#serialize(async () => {
+      const workerUrl = value.trim() ? workerOrigin(value) : null;
+      if (value.trim() && !workerUrl) throw new AgentMailboxRejected(sourceText("error.team.mailboxWorkerUrlInvalid"));
+      this.#state = { ...this.#state, workerUrl };
+      await this.#save();
+      return this.state();
+    });
   }
 
   /** A new mail secret, shown once. The old one stops working at once. */
-  async newSecret(): Promise<{ state: AgentMailboxesState; secret: string }> {
-    const secret = `ams_${randomBytes(32).toString("base64url")}`;
-    registerSecretValue(secret);
-    this.#state = { ...this.#state, secretCiphertext: this.#cipher.encrypt(secret).toString("base64") };
-    await this.#save();
-    return { state: this.state(), secret };
+  newSecret(): Promise<{ state: AgentMailboxesState; secret: string }> {
+    return this.#serialize(async () => {
+      const secret = `ams_${randomBytes(32).toString("base64url")}`;
+      registerSecretValue(secret);
+      this.#state = { ...this.#state, secretCiphertext: this.#cipher.encrypt(secret).toString("base64") };
+      await this.#save();
+      return { state: this.state(), secret };
+    });
   }
 
   #secret(): string | null {
@@ -382,47 +401,53 @@ export class AgentMail {
   async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (request.method !== "POST") return answer(response, 405);
     const body = await readBodyWithin(request, AGENT_MAIL_LIMITS.body);
-    if (body === null) return await this.#answer(response, 413);
-    const status = await this.#receive(request, body.toString("utf8")).catch((error: unknown) => {
-      logger.warn("A mail did not reach its agent.", toLogValue(error));
-      return 503;
+    if (body === null) return await this.#serialize(() => this.#answer(response, 413, false));
+    await this.#serialize(async () => {
+      const outcome = await this.#receive(request, body.toString("utf8")).catch((error: unknown) => {
+        logger.warn("A mail did not reach its agent.", toLogValue(error));
+        return { status: 503, saved: false };
+      });
+      await this.#answer(response, outcome.status, outcome.saved);
     });
-    await this.#answer(response, status);
   }
 
   /** Answers after the status is saved, so nothing writes the file once the request is done. */
-  async #answer(response: ServerResponse, status: number): Promise<void> {
-    if (status !== 401) {
+  async #answer(response: ServerResponse, status: number, saved: boolean): Promise<void> {
+    if (!saved && status !== 401 && status !== 200) {
       this.#state = { ...this.#state, lastMailAt: this.#now(), lastStatus: status };
       await this.#save();
     }
     answer(response, status);
   }
 
-  async #receive(request: IncomingMessage, body: string): Promise<number> {
+  async #receive(request: IncomingMessage, body: string): Promise<{ status: number; saved: boolean }> {
     const secret = this.#secret();
-    if (!secret) return 503;
+    if (!secret) return { status: 503, saved: false };
     const header = (name: string) => {
       const raw = request.headers[name];
       return (Array.isArray(raw) ? raw[0] : raw) ?? null;
     };
-    if (!(await verifyAgentMail(secret, header, body, this.#now()))) return 401;
+    if (!(await verifyAgentMail(secret, header, body, this.#now()))) return { status: 401, saved: false };
     let value: unknown;
     try {
       value = JSON.parse(body);
     } catch {
-      return 400;
+      return { status: 400, saved: false };
     }
     const mail = decodeInboundMail(value);
-    if (!mail) return 400;
+    if (!mail) return { status: 400, saved: false };
     const deliveryId = header(WEBHOOK_DELIVERY_ID_HEADER) ?? "";
-    if (this.#state.seen.includes(deliveryId)) return 200;
+    if (this.#state.seen.includes(deliveryId)) return { status: 200, saved: false };
     const mailbox = this.#state.mailboxes.find((item) => item.address === mail.to);
-    if (!mailbox || !this.#hooks.agent(mailbox.agentId)) return 404;
+    if (!mailbox || !this.#hooks.agent(mailbox.agentId)) return { status: 404, saved: false };
     return this.#accept(mailbox, mail, deliveryId);
   }
 
-  async #accept(mailbox: StoredMailbox, mail: InboundMail, deliveryId: string): Promise<number> {
+  async #accept(
+    mailbox: StoredMailbox,
+    mail: InboundMail,
+    deliveryId: string,
+  ): Promise<{ status: number; saved: boolean }> {
     const now = this.#now();
     const known = this.#threadFor(mailbox, mail);
     const thread: StoredThread = known ?? {
@@ -467,6 +492,8 @@ export class AgentMail {
     };
     this.#state = {
       ...this.#state,
+      lastMailAt: now,
+      lastStatus: 202,
       mailboxes: this.#state.mailboxes.map((item) =>
         item.id === mailbox.id ? { ...item, lastMailAt: now, received: item.received + 1 } : item,
       ),
@@ -477,7 +504,7 @@ export class AgentMail {
       seen: [...this.#state.seen, deliveryId].slice(-SEEN_LIMIT),
     };
     await this.#save();
-    return 202;
+    return { status: 202, saved: true };
   }
 
   #threadFor(mailbox: StoredMailbox, mail: InboundMail): StoredThread | null {
@@ -504,9 +531,10 @@ export class AgentMail {
   }
 
   #withContact(mailboxId: string, address: string, change: Partial<StoredContact>): StoredContact[] {
-    const existing = this.#contact(mailboxId, address) ?? { mailboxId, address, approvedAt: null, optedOutAt: null };
+    const found = this.#contact(mailboxId, address);
+    const existing = found ?? { mailboxId, address, approvedAt: null, optedOutAt: null };
     return [
-      ...this.#state.contacts.filter((contact) => contact !== this.#contact(mailboxId, address)),
+      ...(found ? this.#state.contacts.filter((contact) => contact !== found) : this.#state.contacts),
       { ...existing, ...change },
     ].slice(-CONTACTS_LIMIT);
   }
@@ -518,7 +546,7 @@ export class AgentMail {
       const resolved = this.#resolve(agentId, call);
       return "message" in resolved ? { ok: false, message: resolved.message } : { ok: true, plan: resolved.plan };
     },
-    send: (agentId, call, options) => this.#send(agentId, call, options),
+    send: (agentId, call, options) => this.#serialize(() => this.#send(agentId, call, options)),
   };
 
   #resolve(

@@ -11,7 +11,7 @@ import type {
 import { isUpdateBusyPhase } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, toLogValue } from "@openbot/logging";
-import { Cause, Deferred, Effect, Result, Schema, Scope, Semaphore } from "effect";
+import { Cause, Deferred, Effect, Exit, Result, Schema, Scope, Semaphore } from "effect";
 import type { ProgressInfo, UpdateInfo } from "electron-updater";
 import type { HostUpdateState } from "../../packages/contracts/src/host-manager";
 import { causeHelpers } from "../backend/effect-boundary";
@@ -202,7 +202,7 @@ export class UpdateService extends EventEmitter<UpdateServiceEvents> {
   #operation: UpdateOperation = "check";
   #history: UpdateDiagnosticEvent[] = [];
   readonly #logLock = Semaphore.makeUnsafe(1);
-  readonly #workScope = Scope.makeUnsafe();
+  #workScope = Scope.makeUnsafe();
   #autoDownload: boolean;
   #downloadedVersion: string | null = null;
   #managedByHost = false;
@@ -611,16 +611,19 @@ export class UpdateService extends EventEmitter<UpdateServiceEvents> {
     return SIBLING_SESSION_MESSAGE;
   }
 
-  // A download in progress keeps running: a cancelled Windows logoff stops background work and
-  // leaves the app open, and a download or install after that must still work.
+  // A cancelled Windows logoff stops background work and leaves the app open, so the scope is
+  // recreated outside update installation to let a later check or download still run.
   stop(): Effect.Effect<void> {
-    return Effect.sync(() => {
+    return Effect.gen({ self: this }, function* () {
       if (this.#checkTimer) clearTimeout(this.#checkTimer);
       this.#checkTimer = null;
       // An install runs shutdown preparation, which stops background work through this method. The
       // install deadline has to survive that: it is the only thing that can release a restart which
       // never happens, and clearing it here would leave the app latched in "installing" forever.
       if (this.#status.phase !== "installing") this.#clearPhaseTimer();
+      const scope = this.#workScope;
+      if (!this.#teardownCommitted) this.#workScope = Scope.makeUnsafe();
+      yield* Scope.close(scope, Exit.void);
     });
   }
 

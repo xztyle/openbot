@@ -111,43 +111,73 @@ export function sectionOptions(
   return { sort: entry?.sort ?? "custom", show: entry?.show ?? "all" };
 }
 
-function needsReader(row: SidebarChannelRow | SidebarDirectRow): boolean {
-  return (row.unread === true && !row.muted) || (row.mentionCount ?? 0) > 0 || row.needsYou === true;
+const LABEL_COLLATOR = typeof Intl !== "undefined" && typeof Intl.Collator === "function" ? new Intl.Collator() : null;
+
+function compareLabels(left: string, right: string): number {
+  return LABEL_COLLATOR ? LABEL_COLLATOR.compare(left, right) : left.localeCompare(right);
+}
+
+interface RowAttention {
+  unread: boolean;
+  mentions: number;
+}
+
+function rowAttention(
+  row: SidebarChannelRow | SidebarDirectRow,
+  mutedSet: ReadonlySet<string>,
+  nothingSet: ReadonlySet<string>,
+  mentionsOnlySet: ReadonlySet<string>,
+): RowAttention {
+  if (row.muted === true || mutedSet.has(row.id) || nothingSet.has(row.id)) {
+    return { unread: false, mentions: 0 };
+  }
+  const mentions =
+    typeof row.mentionCount === "number" && Number.isFinite(row.mentionCount) ? Math.max(0, row.mentionCount) : 0;
+  const mentionsOnly = mentionsOnlySet.has(row.id);
+  const unread = mentions > 0 || (!mentionsOnly && row.unread === true);
+  return { unread, mentions };
 }
 
 function sorted<ChannelRow extends SidebarChannelRow, DirectRow extends SidebarDirectRow>(
   items: SidebarSectionItem<ChannelRow, DirectRow>[],
   sort: SidebarSort,
+  attentionById: ReadonlyMap<string, RowAttention>,
 ): SidebarSectionItem<ChannelRow, DirectRow>[] {
   if (sort === "custom") return items;
-  const label = (item: SidebarSectionItem<ChannelRow, DirectRow>) => sidebarSectionItemLabel(item).toLocaleLowerCase();
-  const byName = (left: SidebarSectionItem<ChannelRow, DirectRow>, right: SidebarSectionItem<ChannelRow, DirectRow>) =>
-    label(left).localeCompare(label(right));
-  const at = (item: SidebarSectionItem<ChannelRow, DirectRow>) => item.row.activityAt ?? 0;
-  const byRecent = (
-    left: SidebarSectionItem<ChannelRow, DirectRow>,
-    right: SidebarSectionItem<ChannelRow, DirectRow>,
-  ) => at(right) - at(left) || byName(left, right);
-  if (sort === "alpha") return [...items].sort(byName);
-  if (sort === "recent") return [...items].sort(byRecent);
   // Priority: what waits for the reader first, then mentions, then unread conversations, then the newest.
-  const rank = (item: SidebarSectionItem<ChannelRow, DirectRow>) =>
-    item.row.needsYou ? 0 : (item.row.mentionCount ?? 0) > 0 ? 1 : item.row.unread === true && !item.row.muted ? 2 : 3;
-  return [...items].sort((left, right) => rank(left) - rank(right) || byRecent(left, right));
+  const decorated = items.map((item) => {
+    const attention = attentionById.get(item.row.id);
+    const mentions = attention?.mentions ?? 0;
+    const unread = attention?.unread ?? false;
+    return {
+      item,
+      label: sidebarSectionItemLabel(item).toLocaleLowerCase(),
+      at: item.row.activityAt ?? 0,
+      rank: item.row.needsYou ? 0 : mentions > 0 ? 1 : unread ? 2 : 3,
+    };
+  });
+  const byName = (left: (typeof decorated)[number], right: (typeof decorated)[number]) =>
+    compareLabels(left.label, right.label);
+  const byRecent = (left: (typeof decorated)[number], right: (typeof decorated)[number]) =>
+    right.at - left.at || byName(left, right);
+  if (sort === "alpha") decorated.sort(byName);
+  else if (sort === "recent") decorated.sort(byRecent);
+  else decorated.sort((left, right) => left.rank - right.rank || byRecent(left, right));
+  return decorated.map((entry) => entry.item);
 }
 
 function shown<ChannelRow extends SidebarChannelRow, DirectRow extends SidebarDirectRow>(
   items: SidebarSectionItem<ChannelRow, DirectRow>[],
   show: SidebarShow,
   activeId: string | undefined,
+  attentionById: ReadonlyMap<string, RowAttention>,
 ): SidebarSectionItem<ChannelRow, DirectRow>[] {
   if (show === "all") return items;
-  return items.filter(
-    (item) =>
-      item.row.id === activeId ||
-      item.row.needsYou === true ||
-      (show === "mentions" ? (item.row.mentionCount ?? 0) > 0 : needsReader(item.row)),
-  );
+  return items.filter((item) => {
+    if (item.row.id === activeId || item.row.needsYou === true) return true;
+    const attention = attentionById.get(item.row.id);
+    return show === "mentions" ? (attention?.mentions ?? 0) > 0 : (attention?.unread ?? false);
+  });
 }
 
 /**
@@ -158,11 +188,21 @@ function shown<ChannelRow extends SidebarChannelRow, DirectRow extends SidebarDi
 export function sidebarSections<ChannelRow extends SidebarChannelRow, DirectRow extends SidebarDirectRow>(
   input: SidebarSectionsInput<ChannelRow, DirectRow>,
 ): SidebarSectionView<ChannelRow, DirectRow>[] {
+  const mutedSet = new Set(input.prefs.muted);
+  const nothingSet = new Set(input.prefs.notifyNothing ?? []);
+  const mentionsOnlySet = new Set(input.prefs.notifyMentions ?? []);
+  const attentionById = new Map<string, RowAttention>();
   const items = new Map<string, SidebarSectionItem<ChannelRow, DirectRow>>();
   const withDraft = <Row extends { id: string; draft?: boolean | undefined }>(row: Row): Row =>
     input.draftIds.has(row.id) ? { ...row, draft: true } : row;
-  for (const row of input.channels) items.set(row.id, { type: "channel", row: withDraft(row) });
-  for (const row of input.direct) items.set(row.id, { type: "direct", row: withDraft(row) });
+  for (const row of input.channels) {
+    attentionById.set(row.id, rowAttention(row, mutedSet, nothingSet, mentionsOnlySet));
+    items.set(row.id, { type: "channel", row: withDraft(row) });
+  }
+  for (const row of input.direct) {
+    attentionById.set(row.id, rowAttention(row, mutedSet, nothingSet, mentionsOnlySet));
+    items.set(row.id, { type: "direct", row: withDraft(row) });
+  }
   const claimed = new Set<string>();
   const take = (ids: readonly string[]) =>
     ids.flatMap((id) => {
@@ -182,7 +222,7 @@ export function sidebarSections<ChannelRow extends SidebarChannelRow, DirectRow 
       id,
       kind,
       ...(name === undefined ? {} : { name }),
-      items: shown(sorted(rows, sort), input.filtering ? "all" : show, input.activeId),
+      items: shown(sorted(rows, sort, attentionById), input.filtering ? "all" : show, input.activeId, attentionById),
       sort,
       show,
     };
@@ -232,11 +272,19 @@ export function withConversationIn(
   const home = target === null || target === "channels" || target === "direct";
   const next: WorkspaceSidebarPrefs = {
     ...prefs,
-    starred: target === STARRED_SECTION ? place(prefs.starred ?? []) : without(prefs.starred),
-    sections: (prefs.sections ?? []).map((section) => ({
-      ...section,
-      ids: section.id === target ? place(section.ids) : without(section.ids),
-    })),
+    ...(target === STARRED_SECTION
+      ? { starred: place(prefs.starred ?? []) }
+      : prefs.starred === undefined
+        ? {}
+        : { starred: without(prefs.starred) }),
+    ...(prefs.sections === undefined
+      ? {}
+      : {
+          sections: prefs.sections.map((section) => ({
+            ...section,
+            ids: section.id === target ? place(section.ids) : without(section.ids),
+          })),
+        }),
   };
   // Back in its group, a drop above a row places it there in the group's own order.
   if (home && target && beforeId) {
@@ -314,15 +362,16 @@ export function withSectionOptions(
 export function withSectionOrder(prefs: WorkspaceSidebarPrefs, id: string, ids: string[]): WorkspaceSidebarPrefs {
   const custom = withSectionOptions(prefs, id, { sort: "custom" });
   if (id === "channels" || id === "direct") return { ...custom, order: { ...custom.order, [id]: ids } };
+  const idSet = new Set(ids);
   if (id === STARRED_SECTION) {
     // Rows of another space keep their places after the ones that show.
-    const rest = (prefs.starred ?? []).filter((item) => !ids.includes(item));
+    const rest = (prefs.starred ?? []).filter((item) => !idSet.has(item));
     return { ...custom, starred: [...ids, ...rest] };
   }
   return {
     ...custom,
     sections: (custom.sections ?? []).map((section) =>
-      section.id === id ? { ...section, ids: [...ids, ...section.ids.filter((item) => !ids.includes(item))] } : section,
+      section.id === id ? { ...section, ids: [...ids, ...section.ids.filter((item) => !idSet.has(item))] } : section,
     ),
   };
 }
@@ -573,6 +622,8 @@ export function createWorkspaceSidebarController(
   options: WorkspaceSidebarControllerOptions,
 ): WorkspaceSidebarController {
   let prefs: WorkspaceSidebarPrefs = readLocalWorkspaceSidebar(options.storage, options.storageKey);
+  /** Local baseline before any edits in this session, used if edits precede the first host read. */
+  let initialLocalPrefs: WorkspaceSidebarPrefs = clonePrefs(prefs);
   let home: WorkspaceSidebarHome = "pending";
   let revision: number | undefined;
   let notifyLevelsSupported = false;
@@ -625,23 +676,22 @@ export function createWorkspaceSidebarController(
 
   function rebaseLocalOntoHost(hosted: WorkspaceSidebarPrefs, nextRevision: number | undefined): void {
     const localSpace = prefs.space;
-    if (lastHostPrefs) {
-      try {
-        const mergedHost = mergeHostSidebar(prefs, hosted);
-        const rebased = rebaseWorkspaceSidebar(
-          boundedWorkspaceSidebar(lastHostPrefs),
-          boundedWorkspaceSidebar(prefs),
-          boundedWorkspaceSidebar(mergedHost),
-        );
-        prefs = {
-          ...rebased,
-          ...(localSpace ? { space: localSpace } : {}),
-          notifyMentions: rebased.notifyMentions ?? [],
-          notifyNothing: rebased.notifyNothing ?? [],
-        };
-      } catch {
-        // Keep local prefs as-is; the next serialized write will send them.
-      }
+    const base = lastHostPrefs ?? initialLocalPrefs;
+    try {
+      const mergedHost = mergeHostSidebar(prefs, hosted);
+      const rebased = rebaseWorkspaceSidebar(
+        boundedWorkspaceSidebar(base),
+        boundedWorkspaceSidebar(prefs),
+        boundedWorkspaceSidebar(mergedHost),
+      );
+      prefs = {
+        ...rebased,
+        ...(localSpace ? { space: localSpace } : {}),
+        notifyMentions: rebased.notifyMentions ?? [],
+        notifyNothing: rebased.notifyNothing ?? [],
+      };
+    } catch {
+      // Keep local prefs as-is; the next serialized write will send them.
     }
     lastHostPrefs = clonePrefs(hosted);
     revision = nextRevision;
@@ -869,20 +919,26 @@ export function createWorkspaceSidebarController(
       if (channelId) candidates.push(channelId);
     }
 
+    const assigned = new Set<string>(prefs.starred ?? []);
+    for (const section of prefs.sections ?? []) {
+      for (const id of section.ids) assigned.add(id);
+    }
+
     const toAdd: string[] = [];
     const seenCandidates = new Set<string>();
     for (const id of candidates) {
       if (seenCandidates.has(id)) continue;
       seenCandidates.add(id);
       // Do not duplicate already-starred items or pull items out of a synced custom section.
-      if (sectionOf(prefs, id) !== null) continue;
+      if (assigned.has(id)) continue;
       toAdd.push(id);
     }
 
     if (toAdd.length > 0) {
       save((current) => {
         const existing = current.starred ?? [];
-        const merged = [...existing, ...toAdd.filter((id) => !existing.includes(id))];
+        const existingSet = new Set(existing);
+        const merged = [...existing, ...toAdd.filter((id) => !existingSet.has(id))];
         return { ...current, starred: merged };
       });
     }
@@ -900,6 +956,7 @@ export function createWorkspaceSidebarController(
     agentNoiseSupported = false;
     lastHostPrefs = null;
     prefs = readLocalWorkspaceSidebar(options.storage, options.storageKey);
+    initialLocalPrefs = clonePrefs(prefs);
     publish();
   }
 

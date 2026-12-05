@@ -251,16 +251,19 @@ void (() => {
     window.addEventListener("hashchange", syncUrlLabel);
   };
 
+  window.addEventListener("keydown", (event) => {
+    if (!event.isTrusted || event.defaultPrevented || event.isComposing) return;
+    if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (isEditableTarget(event.target)) return;
+      event.preventDefault();
+      sendPreviewAction("close");
+    }
+  });
+
   window.addEventListener(
     "keydown",
     (event) => {
-      if (!event.isTrusted) return;
-      if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-        if (isEditableTarget(event.target)) return;
-        event.preventDefault();
-        sendPreviewAction("close");
-        return;
-      }
+      if (!event.isTrusted || event.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         sendPreviewAction("open_browser");

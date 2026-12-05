@@ -640,7 +640,7 @@ export class GitHubConnectorService {
         cause: new GitHubDeviceFlowError(
           "unreachable",
           sourceText("error.connector.githubUnreachable", {
-            detail: cause instanceof Error ? cause.message : String(cause),
+            detail: redactText(cause instanceof Error ? cause.message : String(cause)),
           }),
         ),
       });

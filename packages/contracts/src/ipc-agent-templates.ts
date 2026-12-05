@@ -225,6 +225,7 @@ export function decodeAgentTemplateDetail(value: unknown): AgentTemplateDetail {
     creatorName: value.creatorName,
     updatedAt: value.updatedAt,
     avatarUrl: value.avatarUrl,
+    ...(value.cardUrl === undefined ? {} : { cardUrl: value.cardUrl }),
   };
 }
 

@@ -410,6 +410,7 @@ export class TrustToolGate {
         ...(gated.amount === undefined ? {} : { amount: gated.amount, currency: gated.currency ?? "USD" }),
         ...(gated.platform ? { platform: normalizeTrustPlatform(gated.platform) } : {}),
         agentId: subject.agentId,
+        spaceId: this.#trust.spaceOf(subject.agentId),
         threadId: subject.threadId,
         turnId: subject.turnId,
         outcome: answer === "accept" ? "approved" : "declined",
@@ -493,6 +494,7 @@ export class TrustToolGate {
       currency: entry.currency ?? "USD",
       platform: normalizeTrustPlatform(entry.platform ?? "minimax"),
       agentId: entry.agentId,
+      spaceId: this.#trust.spaceOf(entry.agentId),
       threadId: this.#options.publicThreadId(entry.agentId, entry.threadId),
       turnId: entry.turnId,
       outcome: entry.outcome,
@@ -629,8 +631,31 @@ export class TrustToolGate {
     // The guardrails check a high-impact command of a turn that read untrusted content.
     const guard = yield* this.#guard(agentId, turnId, "Bash", { command }, action);
     if (guard && !guard.allowed) return false;
-    if (!action || (action.action !== "pay" && action.action !== "launch_ads")) return null;
+    if (!action) return null;
     const subject = { agentId, threadId: this.#options.publicThreadId(agentId, threadId), turnId };
+    const money = action.action === "pay" || action.action === "launch_ads";
+    if (!money) {
+      const verdict = this.#trust.evaluate(subject, action);
+      if (verdict.kind === "allow") {
+        if (verdict.covered !== "pass") {
+          const name = this.#trust.agentName(agentId);
+          this.#trust.record({
+            actor: { kind: "agent", id: agentId, ...(name ? { name } : {}) },
+            category: trustCategory(action.action),
+            action: action.label,
+            summary: action.summary,
+            ...(action.amount === undefined ? {} : { amount: action.amount, currency: action.currency ?? "USD" }),
+            ...(action.platform ? { platform: normalizeTrustPlatform(action.platform) } : {}),
+            agentId,
+            spaceId: this.#trust.spaceOf(agentId),
+            threadId: subject.threadId,
+            turnId: subject.turnId,
+            outcome: "allowed",
+          });
+        }
+        return null;
+      }
+    }
     // Codex says why it runs a command in the approval's `reason` (its justification).
     const purpose =
       purposeLine(

@@ -190,6 +190,10 @@ export class TrustService {
     return this.#directory.agents().find((agent) => agent.id === agentId)?.name;
   }
 
+  spaceOf(agentId: string): string {
+    return this.#directory.spaceOf(agentId);
+  }
+
   attachApprovals(approvals: ApprovalRouter): void {
     this.#approvals = approvals;
   }
@@ -263,25 +267,51 @@ export class TrustService {
     this.#passes.set(this.#passKey(agentId, `go-live:${sandbox}`), this.#now() + minutes * 60_000);
   }
 
-  #covers(budget: TrustBudget): (entry: TrustAuditEntry) => boolean {
-    return (entry) => {
-      if (budget.platform !== "*" && entry.platform !== budget.platform) return false;
-      if (entry.currency && entry.currency !== budget.currency) return false;
-      switch (budget.scope) {
-        case "all":
-          return true;
-        case "space":
-          return entry.spaceId === budget.scopeId;
-        case "agent":
-          return entry.agentId === budget.scopeId;
-        case "team":
-          return (
-            entry.agentId !== undefined &&
-            budget.scopeId !== undefined &&
-            this.placement(entry.agentId).managers.includes(budget.scopeId)
-          );
+  #managerChains(): Map<string, readonly string[]> {
+    const bySpace = new Map<string, TrustDirectoryAgent[]>();
+    for (const agent of this.#directory.agents()) {
+      const spaceId = this.#directory.spaceOf(agent.id);
+      const list = bySpace.get(spaceId);
+      if (list) list.push(agent);
+      else bySpace.set(spaceId, [agent]);
+    }
+    const chains = new Map<string, readonly string[]>();
+    for (const sameSpace of bySpace.values()) {
+      const managers = agentManagers(sameSpace);
+      for (const agent of sameSpace) {
+        const chain: string[] = [];
+        let current = managers.get(agent.id) ?? null;
+        while (current && !chain.includes(current) && chain.length < 32) {
+          chain.push(current);
+          current = managers.get(current) ?? null;
+        }
+        chains.set(agent.id, chain);
       }
-    };
+    }
+    return chains;
+  }
+
+  #budgetCovers(
+    budget: TrustBudget,
+    entry: TrustAuditEntry,
+    managerChains: ReadonlyMap<string, readonly string[]> | null,
+  ): boolean {
+    if (budget.platform !== "*" && entry.platform !== budget.platform) return false;
+    if (entry.currency && entry.currency !== budget.currency) return false;
+    switch (budget.scope) {
+      case "all":
+        return true;
+      case "space":
+        return entry.spaceId === budget.scopeId;
+      case "agent":
+        return entry.agentId === budget.scopeId;
+      case "team":
+        return (
+          entry.agentId !== undefined &&
+          budget.scopeId !== undefined &&
+          (managerChains?.get(entry.agentId)?.includes(budget.scopeId) ?? false)
+        );
+    }
   }
 
   /** The policy's answer for one action, before any card. */
@@ -316,9 +346,10 @@ export class TrustService {
     const agent = this.agentName(subject.agentId) ?? subject.agentId;
     if (action.action === "pay" || action.action === "launch_ads") {
       const platform = normalizeTrustPlatform(action.platform ?? "unknown");
-      for (const budget of trustBudgetsFor(policy, placement, platform)) {
-        if (action.currency && action.currency !== budget.currency) continue;
-        const spent = this.#audit.spent(this.#covers(budget));
+      const budgets = trustBudgetsFor(policy, placement, platform).filter(
+        (budget) => !action.currency || action.currency === budget.currency,
+      );
+      if (budgets.length > 0) {
         if (action.amount === undefined)
           return {
             kind: "ask",
@@ -331,29 +362,48 @@ export class TrustService {
                   })
                 : sourceText("status.agent.trustAskUnknown", { agent, platform }),
           };
-        const amount = money(action.amount, budget.currency);
-        if (budget.perDay !== undefined && spent.today + action.amount > budget.perDay)
-          return {
-            kind: "ask",
-            reason: sourceText("status.agent.trustAskDaily", {
-              agent,
-              platform,
-              amount,
-              spent: money(spent.today, budget.currency),
-              limit: money(budget.perDay, budget.currency),
-            }),
-          };
-        if (budget.total !== undefined && spent.total + action.amount > budget.total)
-          return {
-            kind: "ask",
-            reason: sourceText("status.agent.trustAskTotal", {
-              agent,
-              platform,
-              amount,
-              spent: money(spent.total, budget.currency),
-              limit: money(budget.total, budget.currency),
-            }),
-          };
+        const managerChains = budgets.some((budget) => budget.scope === "team") ? this.#managerChains() : null;
+        const totals = budgets.map(() => ({ today: 0, total: 0 }));
+        const dayStart = this.#audit.todayStart;
+        for (const entry of this.#audit.spendLines()) {
+          const entryAmount = entry.amount ?? 0;
+          const isToday = entry.at >= dayStart;
+          for (let index = 0; index < budgets.length; index += 1) {
+            const budget = budgets[index];
+            const bucket = totals[index];
+            if (!budget || !bucket || !this.#budgetCovers(budget, entry, managerChains)) continue;
+            bucket.total += entryAmount;
+            if (isToday) bucket.today += entryAmount;
+          }
+        }
+        for (let index = 0; index < budgets.length; index += 1) {
+          const budget = budgets[index];
+          const spent = totals[index];
+          if (!budget || !spent) continue;
+          const amount = money(action.amount, budget.currency);
+          if (budget.perDay !== undefined && spent.today + action.amount > budget.perDay)
+            return {
+              kind: "ask",
+              reason: sourceText("status.agent.trustAskDaily", {
+                agent,
+                platform,
+                amount,
+                spent: money(spent.today, budget.currency),
+                limit: money(budget.perDay, budget.currency),
+              }),
+            };
+          if (budget.total !== undefined && spent.total + action.amount > budget.total)
+            return {
+              kind: "ask",
+              reason: sourceText("status.agent.trustAskTotal", {
+                agent,
+                platform,
+                amount,
+                spent: money(spent.total, budget.currency),
+                limit: money(budget.total, budget.currency),
+              }),
+            };
+        }
       }
     }
     if (goLive) return { kind: "allow", covered: "go-live" };

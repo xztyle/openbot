@@ -508,6 +508,9 @@ const DIRECT_REAUTH_RETRY_MS = 30_000;
 /** The direct socket holds this much unsent data at most before a send waits. */
 const DIRECT_BUFFER_HIGH_BYTES = 4 * 1024 * 1024;
 const DIRECT_BUFFER_LOW_BYTES = 1024 * 1024;
+/** Bulk file uploads pause earlier on a shared direct socket so RPC and event acks stay unblocked. */
+const DIRECT_BULK_BUFFER_HIGH_BYTES = 2 * 1024 * 1024;
+const DIRECT_BULK_BUFFER_LOW_BYTES = 512 * 1024;
 
 class RemotePeerIO extends Context.Service<
   RemotePeerIO,
@@ -822,6 +825,7 @@ export function createRemoteTeamPeer(
         );
         rejectRequests(new Error(sourceText("error.remote.appInBackground")), true);
         if (!state.authenticated) failPeer(state, new Error(sourceText("error.remote.appInBackground")), actions);
+        else rejectConnection(state, new Error(sourceText("error.remote.appInBackground")));
       } else {
         if (away >= REMOTE_PEER_LOST_AFTER_MS && state.authenticated) {
           // The host has dropped this connection. Close it without an offline update: the consumer
@@ -1311,6 +1315,7 @@ export function createRemoteTeamPeer(
             state,
             referenced(sourceText("error.remote.connectionDropped"), referenceFrom("direct", "close", close.code)),
             actions,
+            directCloseFailureCode(close),
           );
         },
       })
@@ -1342,6 +1347,13 @@ export function createRemoteTeamPeer(
     pending?.close();
   }
 
+  function directCloseFailureCode(close: DirectClose | null): RemoteTeamConnectionUpdate["code"] | undefined {
+    if (!close) return undefined;
+    if (close.code === DIRECT_CLOSE.revoked) return "session_revoked";
+    if (close.refusal === "protocol_error" || close.code === DIRECT_CLOSE.protocol) return "protocol_error";
+    return undefined;
+  }
+
   function directFailed(
     state: PeerState,
     pending: PendingDirectSocket | null,
@@ -1352,10 +1364,13 @@ export function createRemoteTeamPeer(
     if (state.closed || peer !== state || state.authenticated) return;
     if (pending !== null && state.directPending !== pending) return;
     clearDirect(state);
-    directFailedAt.set(state.hostId, Date.now());
+    if (!state.directOnly) directFailedAt.set(state.hostId, Date.now());
     diagnose(state, "direct", `failed: ${reason}`);
-    const refused = close?.refusal === "authentication_required" || close?.code === DIRECT_CLOSE.authentication;
-    if (state.directOnly && !refused && state.connectedTimer !== null) {
+    const authRefused = close?.refusal === "authentication_required" || close?.code === DIRECT_CLOSE.authentication;
+    const wrongHost = close?.refusal === "wrong_host" || close?.code === DIRECT_CLOSE.wrongHost;
+    const failureCode = directCloseFailureCode(close);
+    const permanentRefusal = authRefused || wrongHost || failureCode !== undefined;
+    if (state.directOnly && !permanentRefusal && state.connectedTimer !== null) {
       // A host that takes direct connections only is tried again over direct, quietly and with a
       // growing pause, until the connect deadline; never over WebRTC, which that host refuses.
       const url = state.directUrl;
@@ -1373,16 +1388,19 @@ export function createRemoteTeamPeer(
       return;
     }
     if (state.directOnly) {
-      failPeer(
-        state,
-        refused
-          ? referenced(sourceText("error.remote.ticketInvalidOrExpired"), "direct/authentication_required")
-          : referenced(
-              sourceText("error.remote.desktopDidNotConnect"),
-              referenceFrom("direct", close ? "close" : reason, close?.code),
-            ),
-        actions,
-      );
+      const error = authRefused
+        ? referenced(sourceText("error.remote.ticketInvalidOrExpired"), "direct/authentication_required")
+        : wrongHost
+          ? referenced(sourceText("error.remote.desktopDidNotConnect"), "direct/wrong_host")
+          : failureCode === "session_revoked"
+            ? referenced(sourceText("error.remote.connectionDropped"), referenceFrom("direct", "close", close?.code))
+            : failureCode === "protocol_error"
+              ? referenced(sourceText("error.remote.signalProtocolError"), "direct/protocol_error")
+              : referenced(
+                  sourceText("error.remote.desktopDidNotConnect"),
+                  referenceFrom("direct", close ? "close" : reason, close?.code),
+                );
+      failPeer(state, error, actions, failureCode);
       return;
     }
     // The fallback is quiet: the same session, a new authentication, a new connect deadline.
@@ -1964,7 +1982,14 @@ export function createRemoteTeamPeer(
         if (!(yield* downloads.receive(data)) && isString(data)) yield* peerDecode(() => files.receive(data));
         return;
       }
-      if (!isString(data)) return;
+      if (!isString(data)) {
+        if (!state.authenticated)
+          return yield* new RemotePeerError({ message: sourceText("error.remote.dataBeforeAuth") });
+        return yield* new RemotePeerError({
+          message: "The host sent unexpected binary data.",
+          reference: referenceFrom("protocol", "binary", kind),
+        });
+      }
       if (kind === "rpc" && !state.authenticated) {
         yield* handleAuthenticationFrameEffect(
           state,
@@ -2236,6 +2261,8 @@ export function createRemoteTeamPeer(
         const answer = Deferred.makeUnsafe<{ status: number; body: TeamProtocolV2Json }, RemotePeerError>();
         /** Starts the wait for the answer. The compatibility probe keeps its own path checks. */
         let answerDeadline = () => {};
+        let isWaiting = () => true;
+        let noteFrameSent = () => {};
         const response = yield* Effect.acquireUseRelease(
           // Registered before the send, so a fast response finds its request.
           Effect.sync(() => {
@@ -2313,13 +2340,21 @@ export function createRemoteTeamPeer(
             };
             // Until the frame leaves, a channel that sends what is queued ahead of it is progress too.
             const registeredAt = Date.now();
+            let framesSent = 0;
+            let lastFramesSent = 0;
             let channelBuffered = bufferedOn(state, "rpc");
+            isWaiting = waiting;
+            noteFrameSent = () => {
+              framesSent += 1;
+              channelBuffered = Math.max(channelBuffered, bufferedOn(state, "rpc"));
+            };
             const checkSend = () => {
               if (!waiting() || sentAt !== null) return;
               const buffered = bufferedOn(state, "rpc");
-              const draining = buffered < channelBuffered;
+              const progressed = framesSent > lastFramesSent || buffered < channelBuffered;
+              lastFramesSent = framesSent;
               channelBuffered = buffered;
-              if (draining && Date.now() - registeredAt < Math.max(timeoutMs, ANSWER_PROGRESS_LIMIT_MS))
+              if (progressed && Date.now() - registeredAt < Math.max(timeoutMs, ANSWER_PROGRESS_LIMIT_MS))
                 pending.timer = setTimeout(checkSend, ANSWER_PROGRESS_RECHECK_MS);
               else expire();
             };
@@ -2357,7 +2392,10 @@ export function createRemoteTeamPeer(
           () =>
             // The frame is sent in the work scope: a request that stops waiting does not cut a frame.
             Effect.forkIn(
-              sendPayload(state, "rpc", payload).pipe(
+              sendPayload(state, "rpc", payload, {
+                shouldSend: () => isWaiting(),
+                onFrameSent: () => noteFrameSent(),
+              }).pipe(
                 Effect.andThen(
                   Effect.sync(() => {
                     if (!checksConnection) answerDeadline();
@@ -2456,12 +2494,24 @@ export function createRemoteTeamPeer(
     })();
   }
 
-  function sendPayload(state: PeerState, kind: ChannelKind, data: string | ArrayBuffer) {
+  function sendPayload(
+    state: PeerState,
+    kind: ChannelKind,
+    data: string | ArrayBuffer,
+    sendOptions?: {
+      /** Checked before the first frame leaves, so expired requests do not transmit after backpressure clears. */
+      shouldSend?: () => boolean;
+      onFrameSent?: () => void;
+    },
+  ) {
     return Effect.fn("RemotePeer.sendPayload")(function* () {
       const link = state.direct;
       if (link) {
+        if (sendOptions?.shouldSend && !sendOptions.shouldSend()) return;
         // One whole payload per message: the socket has no message size limit to split for.
-        yield* waitForDirectWritable(state, link);
+        const bulk = kind === "files" && !isString(data);
+        yield* waitForDirectWritable(state, link, bulk);
+        if (sendOptions?.shouldSend && !sendOptions.shouldSend()) return;
         if (!link.open) return yield* new RemotePeerError({ message: sourceText("error.remote.channelNotOpen") });
         yield* Effect.try({
           try: () => link.send(kind, data),
@@ -2470,14 +2520,20 @@ export function createRemoteTeamPeer(
               message: error instanceof Error ? error.message : sourceText("error.remote.requestNotSent"),
             }),
         });
+        sendOptions?.onFrameSent?.();
         return;
       }
       const channel = state.channels[kind];
       if (channel?.readyState !== "open")
         return yield* new RemotePeerError({ message: sourceText("error.remote.channelNotOpen") });
       const maximumMessageSize = state.connection?.sctp?.maxMessageSize ?? Number.POSITIVE_INFINITY;
-      for (const frame of yield* peerDecode(() => encodeTeamWebRtcPayload(data, maximumMessageSize))) {
+      const frames = yield* peerDecode(() => encodeTeamWebRtcPayload(data, maximumMessageSize));
+      for (let index = 0; index < frames.length; index += 1) {
+        const frame = frames[index];
+        if (frame === undefined) continue;
+        if (index === 0 && sendOptions?.shouldSend && !sendOptions.shouldSend()) return;
         yield* waitForWritable(state, channel);
+        if (index === 0 && sendOptions?.shouldSend && !sendOptions.shouldSend()) return;
         yield* Effect.try({
           try: () => {
             if (frame instanceof ArrayBuffer) channel.send(frame);
@@ -2488,22 +2544,25 @@ export function createRemoteTeamPeer(
               message: error instanceof Error ? error.message : sourceText("error.remote.requestNotSent"),
             }),
         });
+        sendOptions?.onFrameSent?.();
       }
     })();
   }
 
   /** A WebSocket has no `bufferedamountlow` event, so the wait reads the buffer until it drains. */
-  function waitForDirectWritable(state: PeerState, link: DirectLink) {
+  function waitForDirectWritable(state: PeerState, link: DirectLink, bulk = false) {
     return Effect.fn("RemotePeer.waitForDirectWritable")(function* () {
       if (state.closed) return yield* new RemotePeerError({ message: sourceText("error.remote.serverDisconnected") });
-      if (link.bufferedAmount <= DIRECT_BUFFER_HIGH_BYTES) return;
+      const highBytes = bulk ? DIRECT_BULK_BUFFER_HIGH_BYTES : DIRECT_BUFFER_HIGH_BYTES;
+      const lowBytes = bulk ? DIRECT_BULK_BUFFER_LOW_BYTES : DIRECT_BUFFER_LOW_BYTES;
+      if (link.bufferedAmount <= highBytes) return;
       return yield* Effect.callback<void, RemotePeerError>((resume) => {
         const startedAt = Date.now();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const onAbort = () =>
           resume(Effect.fail(new RemotePeerError({ message: sourceText("error.remote.serverDisconnected") })));
         const check = () => {
-          if (link.bufferedAmount <= DIRECT_BUFFER_LOW_BYTES || !link.open) return resume(Effect.void);
+          if (link.bufferedAmount <= lowBytes || !link.open) return resume(Effect.void);
           if (Date.now() - startedAt >= 60_000)
             return resume(
               Effect.fail(new RemotePeerError({ message: sourceText("error.remote.channelBackpressure") })),
@@ -2851,7 +2910,7 @@ export function createRemoteTeamPeer(
   /** The connection deadline, with the step that did not finish: Signal, ICE, the channels, or authentication. */
   function connectTimeout(state: PeerState): RemotePeerError {
     const connection = state.connection;
-    if (state.direct || state.directPending)
+    if (state.direct || state.directPending || state.directOnly)
       return referenced(sourceText("error.remote.desktopDidNotConnect"), referenceFrom("timeout", "connect", "direct"));
     if (!connection && state.lastSignalClose !== null)
       return referenced(

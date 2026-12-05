@@ -260,9 +260,13 @@ export class McpOAuthStore implements McpOAuthStorage {
   });
 }
 
-/** A sign-in app's secret is masked in every log line, as the other stored credentials are. */
+/** Stored OAuth secrets and tokens are masked in every log line, as the other stored credentials are. */
 function registerAppSecret(record: McpOAuthRecord): void {
   if (record.app?.clientSecret) registerSecretValue(record.app.clientSecret);
+  if (record.client?.client_secret) registerSecretValue(record.client.client_secret);
+  if (record.tokens?.access_token) registerSecretValue(record.tokens.access_token);
+  if (record.tokens?.refresh_token) registerSecretValue(record.tokens.refresh_token);
+  if (record.tokens?.id_token) registerSecretValue(record.tokens.id_token);
 }
 
 /** Unread ciphertext that `next` does not replace with tokens or a sign-in app. */

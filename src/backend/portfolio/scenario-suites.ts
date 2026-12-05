@@ -193,6 +193,8 @@ export class ScenarioSuites {
   >();
   /** One run at a time on the host: each costs model calls. */
   #queue: Promise<unknown> = Promise.resolve();
+  #loaded = false;
+  #disposed = false;
 
   constructor(hooks: ScenarioSuitesHooks) {
     this.#hooks = hooks;
@@ -200,12 +202,19 @@ export class ScenarioSuites {
   }
 
   dispose(): void {
+    this.#disposed = true;
     for (const entry of this.#timers.values()) clearTimeout(entry.timer);
     this.#timers.clear();
   }
 
-  readonly page = Effect.fn("ScenarioSuites.page")(function* (this: ScenarioSuites, agentId: string) {
+  readonly #loadStore = Effect.fn("ScenarioSuites.loadStore")(function* (this: ScenarioSuites) {
     const stored = yield* this.#store.load();
+    this.#loaded = true;
+    return stored;
+  });
+
+  readonly page = Effect.fn("ScenarioSuites.page")(function* (this: ScenarioSuites, agentId: string) {
+    const stored = yield* this.#loadStore();
     return {
       suite: stored.suites.find((suite) => suite.agentId === agentId) ?? null,
       runs: stored.runs.filter((run) => run.agentId === agentId).slice(0, PORTFOLIO_LIMITS.runs),
@@ -213,7 +222,7 @@ export class ScenarioSuites {
   });
 
   readonly suite = Effect.fn("ScenarioSuites.suite")(function* (this: ScenarioSuites, agentId: string) {
-    return (yield* this.#store.load()).suites.find((suite) => suite.agentId === agentId) ?? null;
+    return (yield* this.#loadStore()).suites.find((suite) => suite.agentId === agentId) ?? null;
   });
 
   readonly save = Effect.fn("ScenarioSuites.save")(function* (this: ScenarioSuites, input: SaveSuiteInput) {
@@ -222,6 +231,7 @@ export class ScenarioSuites {
       ...stored,
       suites: [suite, ...stored.suites.filter((entry) => entry.agentId !== input.agentId)],
     }));
+    this.#loaded = true;
     return yield* this.page(input.agentId);
   });
 
@@ -266,8 +276,7 @@ export class ScenarioSuites {
    * change, when it runs by itself and the agent has runs left today.
    */
   settingsChanged(agentId: string, checkpointId: string, fields: readonly string[]): void {
-    const suite = this.#store.current.suites.find((entry) => entry.agentId === agentId);
-    if (!suite?.autoRun || suite.scenarios.length === 0) return;
+    if (this.#disposed) return;
     const followed = fields.filter((field) =>
       [
         "instructions",
@@ -281,18 +290,45 @@ export class ScenarioSuites {
       ].includes(field),
     );
     if (followed.length === 0) return;
+    if (this.#loaded) {
+      this.#scheduleSettingsRun(agentId, checkpointId, followed);
+      return;
+    }
+    void Effect.runPromise(
+      this.#loadStore().pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (!this.#disposed) this.#scheduleSettingsRun(agentId, checkpointId, followed);
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => logger.warn("Loading suites after a change failed.", { cause })),
+        ),
+      ),
+    );
+  }
+
+  #scheduleSettingsRun(agentId: string, checkpointId: string, followed: readonly string[]): void {
+    const suite = this.#store.current.suites.find((entry) => entry.agentId === agentId);
+    if (!suite?.autoRun || suite.scenarios.length === 0) return;
     const previous = this.#timers.get(agentId);
     if (previous) clearTimeout(previous.timer);
     const labels = new Set([...(previous?.labels ?? []), ...followed]);
     const timer = setTimeout(() => {
       this.#timers.delete(agentId);
       void Effect.runPromise(
-        this.#autoAllowed(agentId).pipe(
-          Effect.flatMap((allowed) =>
-            allowed
-              ? this.run(agentId, "settings", [...labels].join(", "), checkpointId).pipe(Effect.asVoid)
-              : Effect.void,
-          ),
+        this.#loadStore().pipe(
+          Effect.flatMap((stored) => {
+            const current = stored.suites.find((entry) => entry.agentId === agentId);
+            if (!current?.autoRun || current.scenarios.length === 0) return Effect.void;
+            return this.#autoAllowed(agentId).pipe(
+              Effect.flatMap((allowed) =>
+                allowed
+                  ? this.run(agentId, "settings", [...labels].join(", "), checkpointId).pipe(Effect.asVoid)
+                  : Effect.void,
+              ),
+            );
+          }),
           Effect.catchCause((cause) => Effect.sync(() => logger.warn("A suite run after a change failed.", { cause }))),
         ),
       );
@@ -337,7 +373,7 @@ export class ScenarioSuites {
     checkpointId: string | null,
     change: ProfileChange | undefined,
   ) {
-    const stored = yield* this.#store.load();
+    const stored = yield* this.#loadStore();
     const suite = stored.suites.find((entry) => entry.agentId === agentId);
     if (!suite || suite.scenarios.length === 0) return null;
     const base = yield* this.#hooks.profile(agentId);

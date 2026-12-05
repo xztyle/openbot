@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { AgentSummary } from "@openbot/contracts/ipc";
 import { revokeRoutineWebhooks } from "../webhook-route-store";
-import { type DatabaseCore, deleteReceiptsOf } from "./database-core";
+import { type DatabaseCore, deleteAggregateHistory, deleteReceiptsOf, deleteThreadAttachments } from "./database-core";
 import { databaseRow, databaseRows, requiredStringColumn } from "./database-rows";
 
 type AgentRuntime = Pick<AgentSummary, "provider" | "model" | "reasoningEffort">;
@@ -262,20 +262,21 @@ export class AgentRoster {
              AND event_type = 'hosted-site.terminal-pending'
              AND COALESCE(json_extract(payload_json, '$.agentId'), json_extract(payload_json, '$.botId')) = ?`,
         ).run(agentId);
-        const sensitiveFilter = threadId
-          ? `(aggregate_id = ? OR aggregate_id = ? OR
-              (aggregate_type = 'agents' AND aggregate_id = 'agents' AND sequence < ?))`
-          : `(aggregate_id = ? OR
-              (aggregate_type = 'agents' AND aggregate_id = 'agents' AND sequence < ?))`;
-        const sensitiveParameters = threadId
-          ? ([agentId, threadId, sequence] as const)
-          : ([agentId, sequence] as const);
-        db.prepare(
-          `DELETE FROM orchestration_command_receipts WHERE command_id IN (
-             SELECT DISTINCT command_id FROM orchestration_events WHERE ${sensitiveFilter}
-           )`,
-        ).run(...sensitiveParameters);
-        db.prepare(`DELETE FROM orchestration_events WHERE ${sensitiveFilter}`).run(...sensitiveParameters);
+        for (const aggregateType of [
+          "agent-profiles",
+          "agent-duplications",
+          "agent-tasks",
+          "hosted-site-terminal",
+          "hosted-site-operation",
+          "messaging-agent",
+          "agent",
+        ]) {
+          deleteAggregateHistory(db, aggregateType, [agentId]);
+        }
+        if (threadId) {
+          deleteAggregateHistory(db, "thread", [threadId]);
+        }
+        pruneRosterEvents(db, sequence);
         db.prepare("DELETE FROM projection_agents WHERE agent_id = ?").run(agentId);
         db.prepare("DELETE FROM projection_event_checks WHERE agent_id = ?").run(agentId);
         db.prepare("DELETE FROM projection_agent_memories WHERE agent_id = ?").run(agentId);
@@ -304,6 +305,7 @@ export class AgentRoster {
         db.prepare("DELETE FROM projection_deliveries WHERE recipient_agent_id = ?").run(agentId);
         db.prepare("DELETE FROM projection_queue_state WHERE agent_id = ?").run(agentId);
         if (threadId) {
+          deleteThreadAttachments(db, threadId);
           db.prepare("DELETE FROM projection_threads WHERE thread_id = ?").run(threadId);
         }
         return null;

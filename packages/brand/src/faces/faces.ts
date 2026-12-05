@@ -246,6 +246,14 @@ export const mix = (a: string, b: string, t: number) => {
 };
 const darken = (h: string, t: number) => mix(h, "#000000", t);
 const lighten = (h: string, t: number) => mix(h, "#ffffff", t);
+const luminance = (h: string) => {
+  const [r = 0, g = 0, b = 0] = toRgb(h).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const isDeepSkin = (h: string) => luminance(h) < 0.11;
 
 /* ───────────────────────────── traits ───────────────────────────── */
 
@@ -574,6 +582,7 @@ interface FeatureCtx {
   small: boolean;
   style: FaceStyle;
   ink: string;
+  deepSkin: boolean;
   skin: [string, string, string];
   hairHex: string;
   mouthY: number;
@@ -607,7 +616,9 @@ function eye(c: FeatureCtx, side: -1 | 1): string {
   if (state === "working") look = "translate(0 .55)";
   if (state === "waiting") look = `translate(${side === 1 ? 0.35 : 0.45} -.3)`;
   if (state === "failed") look = "translate(0 .35)";
-  let pupil = `<ellipse rx="${n(rx)}" ry="${n(ry)}" fill="${ink}"/>${gloss ? `<circle cx="${n(rx * 0.35)}" cy="${n(-ry * 0.4)}" r="${n(rx * 0.32)}" fill="#fff" opacity=".9"/>` : ""}`;
+  let pupil = c.deepSkin
+    ? `<ellipse rx="${n(rx * 1.18)}" ry="${n(ry * 1.12)}" fill="${ink}"/><ellipse rx="${n(rx * 0.68)}" ry="${n(ry * 0.68)}" fill="${BR.ink}"/>${gloss ? `<circle cx="${n(rx * 0.25)}" cy="${n(-ry * 0.3)}" r="${n(rx * 0.26)}" fill="#fff" opacity=".9"/>` : ""}`
+    : `<ellipse rx="${n(rx)}" ry="${n(ry)}" fill="${ink}"/>${gloss ? `<circle cx="${n(rx * 0.35)}" cy="${n(-ry * 0.4)}" r="${n(rx * 0.32)}" fill="#fff" opacity=".9"/>` : ""}`;
   if (state === "working" && c.anim)
     pupil = `<g>${pupil}<animateTransform attributeName="transform" type="translate" values="-.5 0;.5 0;.5 0;-.5 0;-.5 0" keyTimes="0;.3;.5;.8;1" dur="2.6s" repeatCount="indefinite"/></g>`;
   let out = `<g transform="${look}">${pupil}</g>`;
@@ -631,12 +642,13 @@ function brow(c: FeatureCtx): string {
   else if (state === "failed") tr = "translate(0 -.6) rotate(13)";
   else if (state === "success") tr = "translate(0 -1)";
   else if (state === "sleeping") tr = "translate(0 .7) rotate(-3)";
-  const color =
+  const baseColor =
     c.style === "sketch"
       ? c.ink
       : ["grey", "silver", "ash", "blonde"].includes(t.hairColor)
         ? darken(c.hairHex, 0.35)
         : darken(c.hairHex, 0.1);
+  const color = c.deepSkin && luminance(baseColor) < 0.25 ? c.ink : baseColor;
   const w = c.small ? 2.2 : t.browW;
   let inner = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round"/>`;
   if (state === "talking" && c.anim)
@@ -651,7 +663,7 @@ function mouth(c: FeatureCtx): string {
     `<path d="${d}" fill="none" stroke="${ink}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
   const dark = "#3A1C18";
   const open = (w: number, h: number, teeth = true) =>
-    `<path d="M${-w} -.3Q0 ${-0.9} ${w} -.3Q${w * 0.8} ${h} 0 ${h}Q${-w * 0.8} ${h} ${-w} -.3Z" fill="${dark}"${c.style === "portrait" || c.style === "character" ? ` stroke="${ink}" stroke-width=".8" stroke-linejoin="round"` : ""}/>${
+    `<path d="M${-w} -.3Q0 ${-0.9} ${w} -.3Q${w * 0.8} ${h} 0 ${h}Q${-w * 0.8} ${h} ${-w} -.3Z" fill="${dark}"${c.style === "portrait" || c.style === "character" || c.deepSkin ? ` stroke="${ink}" stroke-width="${small ? 1.1 : 0.8}" stroke-linejoin="round"` : ""}/>${
       teeth && !small
         ? `<path d="M${-w * 0.7} -.2Q0 -.6 ${w * 0.7} -.2L${w * 0.62} .6Q0 .3 ${-w * 0.62} .6Z" fill="#fff"/>`
         : ""
@@ -677,7 +689,7 @@ function mouth(c: FeatureCtx): string {
       return `${st("M-2.2 0Q0 1.6 2.2 0")}`;
     case "sleeping":
       // A slack mouth, a little open.
-      return `<ellipse cx=".2" cy=".7" rx="1.1" ry="1.3" fill="${dark}"/>`;
+      return `<ellipse cx=".2" cy=".7" rx="1.1" ry="1.3" fill="${dark}"${c.deepSkin ? ` stroke="${ink}" stroke-width=".75"` : ""}/>`;
   }
   switch (t.mouth) {
     case 0:
@@ -693,7 +705,7 @@ function mouth(c: FeatureCtx): string {
 
 function nose(c: FeatureCtx): string {
   if (c.small) return "";
-  const col = c.style === "sketch" ? c.ink : darken(c.skin[1], 0.12);
+  const col = c.style === "sketch" ? c.ink : c.deepSkin ? lighten(c.skin[0], 0.35) : darken(c.skin[1], 0.12);
   const w = c.style === "sketch" ? 0.8 : 1;
   const d = at(
     ["M-.3-3.2Q-1.2.6-.2 1.2Q.6 1.5 1.3.9", "M-1.4.6Q0 1.7 1.4.6", "M.6-3.2Q1.6-.2 1.1 1Q.4 1.6-.6 1.2"],
@@ -1076,13 +1088,15 @@ function renderOrganic(style: "portrait" | "sketch" | "clay", c: Ctx): string {
   const noseY = 35.4;
   const failed = c.state === "failed";
   const cloth = failed ? c.hue.muted : c.hue.tile;
+  const deepSkin = isDeepSkin(skin[0]);
   const fc: FeatureCtx = {
     t,
     state: c.state,
     anim: c.anim,
     small,
     style,
-    ink: p.ink,
+    ink: deepSkin ? BR.inkDark : p.ink,
+    deepSkin,
     skin,
     hairHex,
     mouthY,
@@ -1243,13 +1257,15 @@ function renderFlat(c: Ctx): string {
     fig += `<path d="M${cx - r + 0.6} ${cy + 2.6}A${r - 0.6} ${r - 0.6} 0 0 0 ${cx + r - 0.6} ${cy + 2.6}Q${cx + r - 2} ${cy + 10.6} ${cx} ${cy + 10.2}Q${cx - r + 2} ${cy + 10.6} ${cx - r + 0.6} ${cy + 2.6}Z" fill="${hairHex}"/>`;
   if (t.facial === 3 && !small)
     fig += `<path d="M${cx - r + 0.6} ${cy + 2.6}A${r - 0.6} ${r - 0.6} 0 0 0 ${cx + r - 0.6} ${cy + 2.6}Q${cx} ${cy + 6} ${cx - r + 0.6} ${cy + 2.6}Z" fill="${hairHex}" opacity=".25"/>`;
+  const deepSkin = isDeepSkin(skin[0]);
   const fc: FeatureCtx = {
     t,
     state: c.state,
     anim: c.anim,
     small,
     style: "flat",
-    ink: p.ink,
+    ink: deepSkin ? BR.inkDark : p.ink,
+    deepSkin,
     skin,
     hairHex,
     mouthY: cy + 7.4,
@@ -1302,13 +1318,15 @@ function renderCharacter(c: Ctx): string {
   const gap = at([7.4, 8.4, 9.4], t.eyes % 3);
   // reuse the expression engine at character scale
   const skin: [string, string, string] = [fill, darken(fill, 0.1), "#E07A7A"];
+  const deepSkin = isDeepSkin(skin[0]);
   const fc: FeatureCtx = {
     t: { ...t, eyeGap: gap, brow: t.brow, browW: 1.8, eyes: t.eyes === 1 ? 1 : 0, mouth: t.mouth },
     state: c.state,
     anim: c.anim,
     small,
     style: "character",
-    ink: INK,
+    ink: deepSkin ? BR.inkDark : INK,
+    deepSkin,
     skin,
     hairHex: "#3B2F28",
     mouthY: 0,
@@ -1398,7 +1416,7 @@ export function agentFaceSVG(opts: FaceOptions): string {
   const brand: Brand = opts.brand ?? "craft";
   BR = BRAND_SPECS[brand];
   const hueDeg = (BRAND_HUES[brand].hueOffset + t.hue * 30) % 360;
-  const uid = `af${hash32(`${opts.id}|${t.seed}|${t.skin}|${toned}|${style}|${state}|${theme}|${small}|${anim}|${brand}`).toString(36)}`;
+  const uid = `af${hash32(`${opts.id}|${t.seed}|${t.hue}|${t.role}|${t.hat}|${t.skin}|${toned}|${style}|${state}|${theme}|${small}|${anim}|${brand}`).toString(36)}`;
   // A face is never inverted: in a dark UI it is drawn exactly as in a light one, dark ink on its own
   // light paper, with the same skin. Only the overlays (badge ring, bubble) follow the UI theme.
   const c: Ctx = { t, state, theme: "light", anim, small, uid, hue: agentHue(brand, t.hue, "light"), hueDeg, toned };

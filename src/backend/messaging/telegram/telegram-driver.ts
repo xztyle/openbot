@@ -37,6 +37,29 @@ const RATE_LIMIT_RETRIES = 3;
 const RATE_LIMIT_WAIT_LIMIT_S = 60;
 /** A shorter wait does not change the connection's state. */
 const RATE_LIMIT_NOTICE_S = 5;
+const UTF8_ENCODER = new TextEncoder();
+
+function fitsTelegramLimit(text: string): boolean {
+  return text.length <= TELEGRAM_TEXT_LIMIT && UTF8_ENCODER.encode(text).byteLength <= TELEGRAM_TEXT_LIMIT;
+}
+
+/** Clips plain text so both its UTF-16 length and UTF-8 byte length fit within TELEGRAM_TEXT_LIMIT. */
+function clipTelegramText(text: string): string {
+  if (fitsTelegramLimit(text)) return text;
+  const suffix = "…";
+  const suffixBytes = UTF8_ENCODER.encode(suffix).byteLength;
+  const maxBytes = Math.max(0, TELEGRAM_TEXT_LIMIT - suffixBytes);
+  const maxChars = Math.max(0, TELEGRAM_TEXT_LIMIT - suffix.length);
+  let out = "";
+  let bytes = 0;
+  for (const ch of text) {
+    const nextBytes = UTF8_ENCODER.encode(ch).byteLength;
+    if (out.length + ch.length > maxChars || bytes + nextBytes > maxBytes) break;
+    out += ch;
+    bytes += nextBytes;
+  }
+  return `${out}${suffix}`;
+}
 
 const REACTIONS: Record<StatusReaction, string> = {
   received: "👀",
@@ -103,11 +126,18 @@ class TelegramAdapter implements MessagingAdapter {
   }
 
   readonly post = Effect.fnUntraced(function* (this: TelegramAdapter, target: MessageTarget, body: MessageBody) {
-    const result = yield* this.#call("sendMessage", {
-      chat_id: this.#chatNumber(target),
-      ...this.#content(body),
-      ...telegramPlacement(target),
-    });
+    const content = this.#content(body, true);
+    const send = (payload: typeof content) =>
+      this.#call("sendMessage", {
+        chat_id: this.#chatNumber(target),
+        ...payload,
+        ...telegramPlacement(target),
+      });
+    const result = yield* send(content).pipe(
+      Effect.catch((failure) =>
+        content.parse_mode && unparsable(failure) ? send(this.#content(body, false)) : Effect.fail(failure),
+      ),
+    );
     return yield* this.#posted(target, result.messageId);
   });
 
@@ -117,11 +147,19 @@ class TelegramAdapter implements MessagingAdapter {
     messageId: string,
     body: MessageBody,
   ) {
-    yield* this.#call("editMessageText", {
-      chat_id: this.#chatNumber(target),
-      message_id: Number(messageId),
-      ...this.#content(body),
-    }).pipe(Effect.catch((failure) => (notModified(failure) ? Effect.void : Effect.fail(failure))));
+    const content = this.#content(body, true);
+    const send = (payload: typeof content) =>
+      this.#call("editMessageText", {
+        chat_id: this.#chatNumber(target),
+        message_id: Number(messageId),
+        ...payload,
+      });
+    yield* send(content).pipe(
+      Effect.catch((failure) =>
+        content.parse_mode && unparsable(failure) ? send(this.#content(body, false)) : Effect.fail(failure),
+      ),
+      Effect.catch((failure) => (notModified(failure) ? Effect.void : Effect.fail(failure))),
+    );
   });
 
   /** Telegram has no private message in a group, so the text is a reply that everyone in the chat sees. */
@@ -255,16 +293,27 @@ class TelegramAdapter implements MessagingAdapter {
     });
   }
 
+  #statusPlain(text: string): string {
+    return telegramPlainText(
+      text.replace(/@([0-9]+)/gu, (_match, userId: string) => this.#state.name(userId) ?? userId),
+    );
+  }
+
   /** Status text is written by the host. Buttons become an inline keyboard. */
-  #content(body: MessageBody): {
+  #content(
+    body: MessageBody,
+    allowHtml: boolean,
+  ): {
     text: string;
-    parse_mode: "HTML";
+    parse_mode?: "HTML";
     link_preview_options: { is_disabled: true };
     reply_markup?: TelegramInlineKeyboard;
   } {
+    const html = allowHtml ? this.#statusHtml(body.text) : null;
+    const useHtml = html !== null && fitsTelegramLimit(html);
     return {
-      text: this.#statusHtml(body.text),
-      parse_mode: "HTML",
+      text: useHtml ? html : clipTelegramText(this.#statusPlain(body.text)),
+      ...(useHtml ? { parse_mode: "HTML" as const } : {}),
       link_preview_options: { is_disabled: true },
       ...(body.buttons?.length
         ? {
@@ -287,9 +336,9 @@ class TelegramAdapter implements MessagingAdapter {
     send: (text: { text: string; html: boolean }) => Effect.Effect<void, MessagingAdapterError>,
   ): Effect.Effect<void, MessagingAdapterError> {
     const html = telegramHtml(markdown);
-    const plain = () => send({ text: telegramPlainText(markdown), html: false });
+    const plain = () => send({ text: clipTelegramText(telegramPlainText(markdown)), html: false });
     // Escapes make HTML longer than its text. Signal refuses a longer call and closes the socket.
-    if (new TextEncoder().encode(html).byteLength > TELEGRAM_TEXT_LIMIT) return plain();
+    if (!fitsTelegramLimit(html)) return plain();
     return send({ text: html, html: true }).pipe(
       Effect.catch((failure) => (unparsable(failure) ? plain() : Effect.fail(failure))),
     );

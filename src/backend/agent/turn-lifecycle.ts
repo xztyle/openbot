@@ -718,6 +718,7 @@ export class TurnLifecycle {
         const turn = getRecord(params, "turn");
         const turnId = getString(turn, "id");
         if (!turnId) return;
+        if (this.#completingTurns.has(turnId) || this.#endedTurns.has(turnId)) return;
         const reported = getString(turn, "status") ?? "completed";
         // OpenBot stopped this turn for its compaction: its end is a failure, with that reason.
         const status = this.#compactionStops.delete(turnId) && reported === "interrupted" ? "failed" : reported;
@@ -1357,25 +1358,28 @@ export class TurnLifecycle {
     },
     Effect.uninterruptible,
     (completion, agentId, threadId, turnId, status) =>
-      // The turn is already out of `#runningTurns`, so a step above that fails must not leave its
-      // deliveries running: nothing else would end them, and the agent's queue would wait (#2214).
-      completion.pipe(
-        Effect.onError((cause) =>
-          // Nor a compaction that it reserved and did not ask for: its hold has no deadline.
-          Effect.andThen(
-            Effect.sync(() => this.#compaction.dropReservation(agentId, threadId, turnId)),
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.void
-              : this.settleOrphanedTurn(agentId, threadId, turnId, status === "failed" ? "failed" : "interrupted"),
+      Effect.suspend(() => {
+        if (this.#completingTurns.has(turnId) || this.#endedTurns.has(turnId)) return Effect.void;
+        // The turn is already out of `#runningTurns`, so a step above that fails must not leave its
+        // deliveries running: nothing else would end them, and the agent's queue would wait (#2214).
+        return completion.pipe(
+          Effect.onError((cause) =>
+            // Nor a compaction that it reserved and did not ask for: its hold has no deadline.
+            Effect.andThen(
+              Effect.sync(() => this.#compaction.dropReservation(agentId, threadId, turnId)),
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : this.settleOrphanedTurn(agentId, threadId, turnId, status === "failed" ? "failed" : "interrupted"),
+            ),
           ),
-        ),
-        Effect.ensuring(
-          Effect.andThen(
-            Effect.sync(() => this.#completingTurns.delete(turnId)),
-            this.#hooks.closeRoutineSession(threadId),
+          Effect.ensuring(
+            Effect.andThen(
+              Effect.sync(() => this.#completingTurns.delete(turnId)),
+              this.#hooks.closeRoutineSession(threadId),
+            ),
           ),
-        ),
-      ),
+        );
+      }),
   );
 
   /**

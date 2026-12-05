@@ -85,6 +85,13 @@ function requiredString(value: DynamicRecord, field: string): Effect.Effect<stri
     : Effect.fail(new AuthServiceError(400, "invalid_browser_request", "The request is invalid."));
 }
 
+function decodeSegment(segment: string): Effect.Effect<string, AuthServiceError> {
+  return Effect.try({
+    try: () => decodeURIComponent(segment),
+    catch: () => new AuthServiceError(400, "invalid_browser_request", "The request is invalid."),
+  });
+}
+
 /** The same checks and messages as the bearer member and invite routes. */
 function invalidRemoteRequest(message: string): RemoteControlPlaneError {
   return new RemoteControlPlaneError(400, "invalid_remote_request", message);
@@ -238,12 +245,12 @@ const handleBrowserOperation = Effect.fn("BrowserApi.handleOperation")(function*
     return json({ hosts: yield* services.remote.listHosts(user.id) });
   const [, removedHostId] = /^v2\/remote\/hosts\/([^/]+)$/u.exec(path) ?? [];
   if (removedHostId !== undefined && request.method === "DELETE") {
-    yield* services.remote.removeOwnedHost(user.id, decodeURIComponent(removedHostId));
+    yield* services.remote.removeOwnedHost(user.id, yield* decodeSegment(removedHostId));
     return new Response(null, { status: 204 });
   }
   const [, encodedLogoHostId] = /^v2\/remote\/hosts\/([^/]+)\/logo$/u.exec(path) ?? [];
   if (encodedLogoHostId !== undefined && request.method === "GET") {
-    const hostId = decodeURIComponent(encodedLogoHostId);
+    const hostId = yield* decodeSegment(encodedLogoHostId);
     // Any member may read the logo. The version keeps a cached image from outliving a logo change.
     const { logoKey } = yield* services.remote.hostAsset(user.id, hostId);
     const logo =
@@ -286,7 +293,7 @@ const handleBrowserOperation = Effect.fn("BrowserApi.handleOperation")(function*
   }
   const [, encodedSessionId, sessionAction] = /^v2\/remote\/sessions\/([^/]+)\/(ticket|end)$/u.exec(path) ?? [];
   if (encodedSessionId !== undefined) {
-    const sessionId = decodeURIComponent(encodedSessionId);
+    const sessionId = yield* decodeSegment(encodedSessionId);
     if (sessionAction === "end") {
       yield* services.remote.endSession(user.id, sessionId, yield* sha256(token));
       return json({ ended: true });
@@ -332,24 +339,28 @@ const handleAccount = Effect.fn("BrowserApi.handleAccount")(function* (
     const body = yield* readJsonObject(request);
     if (!isString(body.name))
       return yield* new AuthServiceError(400, "invalid_profile_name", "Enter a valid display name.");
-    return json(yield* services.auth.updateName(token, body.name));
+    return json(yield* services.auth.updateName(token, body.name, user));
   }
+  const authenticatedAvatarAuth: Pick<AuthService, "updateAvatar"> = {
+    updateAvatar: (sessionToken, avatarUrl, expectedAvatarUrl) =>
+      services.auth.updateAvatar(sessionToken, avatarUrl, expectedAvatarUrl, user),
+  };
   if (path === AVATAR_PATH && request.method === "PUT") {
     return yield* Effect.gen(function* () {
       const upload = yield* readAvatarUpload(request);
-      return json(yield* storeAccountAvatar(services.auth, services.avatarBucket(), token, user, upload));
+      return json(yield* storeAccountAvatar(authenticatedAvatarAuth, services.avatarBucket(), token, user, upload));
     }).pipe(refuseWith(AvatarUploadError));
   }
   if (path === AVATAR_PATH && request.method === "DELETE")
-    return json(yield* removeAccountAvatar(services.auth, services.avatarBucket(), token, user));
+    return json(yield* removeAccountAvatar(authenticatedAvatarAuth, services.avatarBucket(), token, user));
   if (path === "v1/me/sessions" && request.method === "GET")
-    return json({ sessions: yield* services.auth.listAccountSessions(token) });
+    return json({ sessions: yield* services.auth.listAccountSessions(token, user) });
   if (path.startsWith("v1/me/billing") || path.startsWith("v1/me/license"))
     return yield* handleBilling(request, path, user, services);
   // A session ID is a UUID, so the segment needs no decoding; the service refuses any other value.
   const [, sessionId] = /^v1\/me\/sessions\/([^/]+)$/u.exec(path) ?? [];
   if (sessionId !== undefined && request.method === "DELETE") {
-    yield* services.auth.revokeAccountSession(token, sessionId);
+    yield* services.auth.revokeAccountSession(token, sessionId, user);
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
   return null;
@@ -431,11 +442,11 @@ const handleHosting = Effect.fn("BrowserApi.handleHosting")(function* (
   const [, encodedServerId, action] =
     /^v2\/hosting\/servers\/([^/]+)(?:\/(wake|restart|checkout|status|lifecycle))?$/u.exec(path) ?? [];
   if (encodedServerId === undefined) return null;
-  const serverId = decodeURIComponent(encodedServerId);
+  const serverId = yield* decodeSegment(encodedServerId);
   if (action === "lifecycle" && request.method === "POST") {
     const body = yield* readJsonObject(request);
     const input = parseHostedServerLifecycleInput({ ...body, serverId });
-    if (!input) return json({ error: "invalid_request", message: sourceText("error.billing.invalidRequest") }, 400);
+    if (!input) return failure(400, "invalid_request", sourceText("error.billing.invalidRequest"));
     yield* services.hosting().lifecycle(user, serverId, input);
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
@@ -468,7 +479,7 @@ const handleHostedSites = Effect.fn("BrowserApi.handleHostedSites")(function* (
   const [, encodedSiteId] = /^v1\/sites\/([^/]+)$/u.exec(path) ?? [];
   if (encodedSiteId === undefined || request.method !== "DELETE") return null;
   const key = requireIdempotencyKey(request);
-  yield* services.hostedSites().delete({ kind: "account", userId: user.id }, decodeURIComponent(encodedSiteId), key);
+  yield* services.hostedSites().delete({ kind: "account", userId: user.id }, yield* decodeSegment(encodedSiteId), key);
   return json({ deleted: true });
 }, refuseWith(HostedSiteInputError));
 
@@ -482,13 +493,13 @@ const handleAdministration = Effect.fn("BrowserApi.handleAdministration")(functi
   const noContent = () => new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   const [, encodedInviteId] = /^v2\/remote\/invites\/([^/]+)$/u.exec(path) ?? [];
   if (encodedInviteId !== undefined && request.method === "DELETE") {
-    yield* services.remote.revokeInvite(user.id, decodeURIComponent(encodedInviteId));
+    yield* services.remote.revokeInvite(user.id, yield* decodeSegment(encodedInviteId));
     return noContent();
   }
   const [, encodedHostId, collection, encodedMembershipId] =
     /^v2\/remote\/hosts\/([^/]+)\/(members|invites)(?:\/([^/]+))?$/u.exec(path) ?? [];
   if (encodedHostId === undefined) return null;
-  const hostId = decodeURIComponent(encodedHostId);
+  const hostId = yield* decodeSegment(encodedHostId);
   if (collection === "members" && encodedMembershipId === undefined && request.method === "GET")
     return json({ members: yield* services.remote.listMembers(user.id, hostId) });
   if (collection === "invites" && encodedMembershipId === undefined && request.method === "GET")
@@ -514,7 +525,7 @@ const handleAdministration = Effect.fn("BrowserApi.handleAdministration")(functi
     );
   }
   if (collection !== "members" || encodedMembershipId === undefined) return null;
-  const membershipId = decodeURIComponent(encodedMembershipId);
+  const membershipId = yield* decodeSegment(encodedMembershipId);
   if (request.method === "DELETE") {
     yield* services.remote.changeMembership(user.id, { hostId, membershipId, revoke: true });
     return noContent();

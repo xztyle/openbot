@@ -9,7 +9,11 @@ import { EVENT_CHECKS_CAPABILITY } from "@openbot/contracts/team-protocol/event-
 // call site: this is the outside edge of the machine, so `readJson` refusing an oversized body is a
 // property of the reader, not something ~50 routes each have to remember.
 
+import { randomUUID } from "node:crypto";
+import { type FileHandle, open, rm } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isAgentModelPolicy, isAgentRole } from "@openbot/contracts/agent-efficiency";
 import { isAgentFaceSeed, isAgentFaceSkin, isAgentFaceStyle } from "@openbot/contracts/agent-face";
 import { isAgentManagerValue } from "@openbot/contracts/agent-org";
@@ -61,6 +65,7 @@ import {
 } from "@openbot/contracts/team-protocol/v1";
 import { TEAM_PROTOCOL_V2_MAX_JSON_FRAME_BYTES } from "@openbot/contracts/team-protocol/v2";
 import { sourceText } from "@openbot/i18n/source";
+import { Deferred, Effect } from "effect";
 import { readBodyWithin } from "../http-body";
 import { HttpError } from "./http-error";
 import type { TeamApiRequestContext } from "./request-context";
@@ -526,37 +531,138 @@ function agentTextInvalid(field: string, limit: number): string {
   return sourceText("error.team.agentSettingInvalid");
 }
 
+// Each large upload holds its body (up to 100 MB) in memory once read. Sharing two slots across
+// attachments, agent imports, and instance transfers bounds peak memory on a 4 GB hosted server.
+const LARGE_UPLOAD_SLOTS = 2;
+const LARGE_UPLOAD_THRESHOLD = 4 * 1024 * 1024;
+
 /**
- * Reads a body of up to `limit` bytes into one array. With a `Content-Length`, the chunks go
- * directly into that array, so the body is in memory one time. Without it, the chunks are kept
- * until the end and then copied one time.
+ * A released slot goes directly to the oldest waiting upload, so a new upload cannot take it first.
+ * `Semaphore` wakes its waiters on a later task, which lets a new upload take the slot in between.
  */
-export async function readBinary(request: IncomingMessage, limit: number): Promise<Uint8Array> {
-  const tooLarge = () => new HttpError(413, "Attachment exceeds the 100 MB limit.");
+export class UploadSlots {
+  readonly #waiting: Deferred.Deferred<void>[] = [];
+  #free: number;
+
+  constructor(count: number) {
+    this.#free = count;
+  }
+
+  use<A, E>(run: Effect.Effect<A, E>): Effect.Effect<A, E> {
+    return Effect.acquireUseRelease(
+      this.#take(),
+      () => run,
+      () => Effect.sync(() => this.#release()),
+    );
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    await Effect.runPromise(this.#take());
+    try {
+      return await work();
+    } finally {
+      this.#release();
+    }
+  }
+
+  #take(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.#free > 0) {
+        this.#free -= 1;
+        return Effect.void;
+      }
+      const slot = Deferred.makeUnsafe<void>();
+      this.#waiting.push(slot);
+      return Deferred.await(slot);
+    });
+  }
+
+  #release(): void {
+    const next = this.#waiting.shift();
+    if (next) Deferred.doneUnsafe(next, Effect.void);
+    else this.#free += 1;
+  }
+}
+
+export const largeUploadSlots = new UploadSlots(LARGE_UPLOAD_SLOTS);
+
+export interface ReadBinaryOptions {
+  /** Overrides the 413 message when the caller enforces a non-attachment limit, such as avatars. */
+  tooLargeMessage?: string;
+  /** True when the caller already holds a slot on `largeUploadSlots`. */
+  slotHeld?: boolean;
+}
+
+/**
+ * Reads a body of up to `limit` bytes into one array without eager allocation from an unverified
+ * `Content-Length`. Bodies larger than `LARGE_UPLOAD_THRESHOLD` spool to a temporary file while
+ * streaming so peak memory stays near 1x the verified size, and share `largeUploadSlots`.
+ */
+export async function readBinary(
+  request: IncomingMessage,
+  limit: number,
+  options: ReadBinaryOptions = {},
+): Promise<Uint8Array> {
+  const tooLarge = () => new HttpError(413, options.tooLargeMessage ?? "Attachment exceeds the 100 MB limit.");
   const header = request.headers["content-length"];
   const declared = header !== undefined && /^\d+$/u.test(header) ? Number(header) : null;
   // Node ends the body at `Content-Length`, so a larger declared body always fails the limit.
   if (declared !== null && declared > limit) throw tooLarge();
-  const target = declared === null ? null : new Uint8Array(declared);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if (size + bytes.length > limit) throw tooLarge();
-    if (!target) chunks.push(bytes);
-    else if (size + bytes.length > target.length)
-      throw new Error("The request body is longer than its Content-Length.");
-    else target.set(bytes, size);
-    size += bytes.length;
-  }
-  if (target) return size === target.length ? target : target.slice(0, size);
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return body;
+
+  const readBody = async (): Promise<Uint8Array> => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let spool: { path: string; handle: FileHandle } | null = null;
+    try {
+      for await (const chunk of request) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (size + bytes.length > limit) throw tooLarge();
+        if (declared !== null && size + bytes.length > declared) {
+          throw new Error("The request body is longer than its Content-Length.");
+        }
+        if (spool === null && size + bytes.length > LARGE_UPLOAD_THRESHOLD) {
+          const path = join(tmpdir(), `openbot-upload-${randomUUID()}`);
+          const handle = await open(path, "wx+", 0o600);
+          spool = { path, handle };
+          for (const previous of chunks) await handle.write(previous);
+          chunks.length = 0;
+          await handle.write(bytes);
+        } else if (spool !== null) {
+          await spool.handle.write(bytes);
+        } else {
+          chunks.push(bytes);
+        }
+        size += bytes.length;
+      }
+      if (spool !== null) {
+        const body = new Uint8Array(size);
+        let offset = 0;
+        while (offset < size) {
+          const { bytesRead } = await spool.handle.read(body, offset, size - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        return offset === size ? body : body.subarray(0, offset);
+      }
+      if (chunks.length === 0) return new Uint8Array(0);
+      const body = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.length;
+      }
+      chunks.length = 0;
+      return body;
+    } finally {
+      if (spool !== null) {
+        await spool.handle.close().catch(() => undefined);
+        await rm(spool.path, { force: true }).catch(() => undefined);
+      }
+    }
+  };
+
+  if (!options.slotHeld && limit > LARGE_UPLOAD_THRESHOLD) return largeUploadSlots.run(readBody);
+  return readBody();
 }
 
 export function pageAnchor(url: URL): ConversationPageAnchor {

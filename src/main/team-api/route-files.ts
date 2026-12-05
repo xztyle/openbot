@@ -32,7 +32,7 @@ import {
 } from "@openbot/contracts/team-protocol/attachment-renditions-v1";
 import { FILE_TICKET_ROUTES, FILE_TICKETS_CAPABILITY } from "@openbot/contracts/team-protocol/file-tickets-v1";
 import { sourceText } from "@openbot/i18n/source";
-import { Deferred, Effect } from "effect";
+import { Effect } from "effect";
 import { runCauseEffect } from "../../backend/effect-boundary";
 import type { AttachmentPreviews } from "../attachment-previews";
 import type { DownloadTickets } from "../download-tickets";
@@ -40,60 +40,19 @@ import type { FileRenditions } from "../file-renditions";
 import { remoteCall } from "../remote-service-effects";
 import type { TeamApiAgents, TeamApiMailbox } from "./dependencies";
 import { HttpError } from "./http-error";
+import { hiddenProviderAgentIds } from "./provider-visibility";
 import type { RouteOutcome, TeamApiRequestContext } from "./request-context";
-import { pathIdentifier, readBinary, readJson } from "./request-helpers";
+import { largeUploadSlots, pathIdentifier, readBinary, readJson } from "./request-helpers";
 import { rethrowWorkspacePathError } from "./route-workspace-directory";
-
-// Each upload holds its body, up to 100 MB, until the attachment is on disk. Two at a time keep that
-// below 200 MB on a 4 GB hosted server. A third upload waits for a slot. Node's request timeout
-// (300 s) still counts while it waits, so a very slow pair of uploads can make it fail with 408.
-const ATTACHMENT_UPLOAD_SLOTS = 2;
-
-/**
- * A released slot goes directly to the oldest waiting upload, so a new upload cannot take it first.
- * `Semaphore` wakes its waiters on a later task, which lets a new upload take the slot in between.
- */
-class UploadSlots {
-  readonly #waiting: Deferred.Deferred<void>[] = [];
-  #free: number;
-
-  constructor(count: number) {
-    this.#free = count;
-  }
-
-  use<A, E>(run: Effect.Effect<A, E>): Effect.Effect<A, E> {
-    return Effect.acquireUseRelease(
-      this.#take(),
-      () => run,
-      () => Effect.sync(() => this.#release()),
-    );
-  }
-
-  #take(): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      if (this.#free > 0) {
-        this.#free -= 1;
-        return Effect.void;
-      }
-      const slot = Deferred.makeUnsafe<void>();
-      this.#waiting.push(slot);
-      return Deferred.await(slot);
-    });
-  }
-
-  #release(): void {
-    const next = this.#waiting.shift();
-    if (next) Deferred.doneUnsafe(next, Effect.void);
-    else this.#free += 1;
-  }
-}
-
-const attachmentUploads = new UploadSlots(ATTACHMENT_UPLOAD_SLOTS);
 
 export interface FileRouteDependencies {
   agents: Pick<
     TeamApiAgents,
-    "prepareImportedAttachments" | "discardDraftAttachment" | "resolveSharedFile" | "resolveWorkspaceFile"
+    | "listAgents"
+    | "prepareImportedAttachments"
+    | "discardDraftAttachment"
+    | "resolveSharedFile"
+    | "resolveWorkspaceFile"
   >;
   mailbox: TeamApiMailbox;
   /** `file-tickets-v1`: absent when the host has no download address, so the route answers 400. */
@@ -102,11 +61,12 @@ export interface FileRouteDependencies {
   previews?: Pick<AttachmentPreviews, "preview">;
   /** `attachment-renditions-v1`: absent on a host that makes none, so the route answers 404. */
   renditions?: Pick<FileRenditions, "render"> | undefined;
+  hiddenAgentIds?: ReadonlySet<string>;
 }
 
 export async function routeFiles(
   context: TeamApiRequestContext,
-  { agents, mailbox, tickets, previews, renditions }: FileRouteDependencies,
+  { agents, mailbox, tickets, previews, renditions, hiddenAgentIds }: FileRouteDependencies,
 ): Promise<RouteOutcome> {
   const { method, url, request, response, json, empty, capabilities } = context;
 
@@ -120,9 +80,9 @@ export async function routeFiles(
       throw new HttpError(400, "The attachment MIME type is too long.");
     }
     const [attachment] = await runCauseEffect(
-      attachmentUploads.use(
+      largeUploadSlots.use(
         Effect.gen(function* () {
-          const bytes = yield* remoteCall(() => readBinary(request, ATTACHMENT_LIMITS.fileBytes));
+          const bytes = yield* remoteCall(() => readBinary(request, ATTACHMENT_LIMITS.fileBytes, { slotHeld: true }));
           return yield* agents.prepareImportedAttachments([], [{ name, mimeType, bytes }]);
         }),
       ),
@@ -260,6 +220,9 @@ export async function routeFiles(
     } else if (body.kind === "workspace") {
       const agentId = text("agentId");
       if (agentId.length > INPUT_LIMITS.identifier) throw new HttpError(400, "A valid agent id is required.");
+      const hidden = hiddenAgentIds ?? hiddenProviderAgentIds(agents.listAgents(), context.protocol);
+      if (hidden.has(agentId) || context.agentLevel(agentId) === "none")
+        throw new HttpError(404, sourceText("error.team.agentNotFound"));
       const resolved = await runCauseEffect(agents.resolveWorkspaceFile(agentId, text("path"))).catch(
         rethrowWorkspacePathError,
       );
@@ -316,9 +279,11 @@ export async function sendFile(
   const stream = file.createReadStream({ start: 0, end: size - 1 });
   try {
     await pipeline(stream, response, { end: false });
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ERR_STREAM_PREMATURE_CLOSE") return "handled";
-    throw error;
+  } catch {
+    stream.destroy();
+    await file.close().catch(() => undefined);
+    if (!response.destroyed) response.destroy();
+    return "handled";
   }
   // A file that became shorter after `stat` cannot fill its `Content-Length`. Closing the socket
   // makes the client see an incomplete download, not wait for bytes that never come. The response is

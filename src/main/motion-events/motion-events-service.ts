@@ -367,6 +367,7 @@ export class MotionEventsService {
   readonly #escalationBodies = new Map<string, string>();
   #state: State = emptyState();
   #loaded: Promise<void> | null = null;
+  #started = false;
   #chain: Promise<unknown> = Promise.resolve();
   #timer: ReturnType<typeof setInterval> | null = null;
 
@@ -399,6 +400,7 @@ export class MotionEventsService {
         // The tickets of before these fields: read why each waits and who answers it, once. A ticket
         // of before the approval model goes to its manager unless only the owner may decide it.
         for (const ticket of this.#state.waiting) if (!ticket.asks || !ticket.approver) this.#deps.classify?.(ticket);
+        this.#started = true;
       });
     if (!this.#timer) {
       this.#timer = setInterval(() => void this.tick(), 60_000);
@@ -544,6 +546,8 @@ export class MotionEventsService {
   #needsGrader(event: MotionEvent, plans: readonly Plan[]): boolean {
     if (event.type !== "issue.review_requested" || plans.length > 0) return false;
     if (event.reviewer.length > 0) return false;
+    if (this.#state.waiting.some((item) => item.issueId === event.issue.id && item.asks === "review-escalated"))
+      return false;
     return event.issue.assignees.some((person) => this.#localAgent(person) !== undefined);
   }
 
@@ -621,19 +625,34 @@ export class MotionEventsService {
    * no agent may decide) accepts it as is or sends it back. `reason` says what the reviews still miss.
    */
   escalate(ticket: Omit<WaitingTicket, "createdAt" | "asks" | "reason">, body: string, reason?: string): void {
-    const line = oneLine(reason ?? "");
-    const item: WaitingTicket = {
-      ...ticket,
-      createdAt: new Date(this.#now()).toISOString(),
-      asks: "review-escalated",
-      ...(line ? { reason: line } : {}),
+    const apply = (): boolean => {
+      if (this.#state.waiting.some((entry) => entry.issueId === ticket.issueId && entry.asks === "review-escalated"))
+        return false;
+      const line = oneLine(reason ?? "");
+      const item: WaitingTicket = {
+        ...ticket,
+        createdAt: new Date(this.#now()).toISOString(),
+        asks: "review-escalated",
+        ...(line ? { reason: line } : {}),
+      };
+      this.#state.waiting = [...this.#state.waiting.filter((entry) => entry.issueId !== item.issueId), item];
+      this.#show();
+      this.#escalationBodies.set(item.issueId, body);
+      // Who answers it (its agent's manager, docs/approvals.md) is read with its plain summary.
+      this.#deps.classify?.(item);
+      return true;
     };
-    this.#state.waiting = [...this.#state.waiting.filter((entry) => entry.issueId !== item.issueId), item];
-    this.#show();
-    this.#escalationBodies.set(item.issueId, body);
-    // Who answers it (its agent's manager, docs/approvals.md) is read with its plain summary.
-    this.#deps.classify?.(item);
-    void this.#save();
+    if (this.#started) {
+      if (!apply()) return;
+      this.#chain = this.#chain.then(() => this.#save()).catch(() => undefined);
+      return;
+    }
+    this.#chain = this.#chain
+      .then(async () => {
+        await this.start();
+        if (apply()) await this.#save();
+      })
+      .catch(() => undefined);
   }
 
   /** Sends a note now, outside an event: a nudge about a stalled order, or its manager's note. */

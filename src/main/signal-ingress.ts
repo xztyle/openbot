@@ -163,6 +163,7 @@ export class SignalIngress implements MessagingIngress {
   #socket: WebSocket | null = null;
   #retry: ReturnType<typeof setTimeout> | null = null;
   #ping: ReturnType<typeof setInterval> | null = null;
+  #pongTimeout: ReturnType<typeof setTimeout> | null = null;
   #readyDeadline: ReturnType<typeof setTimeout> | null = null;
   #backoffMs = BACKOFF_START_MS;
   #generation = 0;
@@ -492,7 +493,13 @@ export class SignalIngress implements MessagingIngress {
       socket.send(JSON.stringify(hello));
     });
     socket.on("message", (data) => this.#run(this.#receive(socket, hostId, data.toString())));
-    socket.on("pong", () => pongs.set(socket, true));
+    socket.on("pong", () => {
+      pongs.set(socket, true);
+      if (socket === this.#socket && this.#pongTimeout) {
+        clearTimeout(this.#pongTimeout);
+        this.#pongTimeout = null;
+      }
+    });
     socket.on("close", () => {
       if (socket !== this.#socket) return;
       this.#socket = null;
@@ -817,15 +824,21 @@ export class SignalIngress implements MessagingIngress {
       if (socket !== this.#socket) return;
       pongs.set(socket, false);
       socket.ping();
-      setTimeout(() => {
-        if (pongs.get(socket) === false) socket.terminate();
+      if (this.#pongTimeout) clearTimeout(this.#pongTimeout);
+      this.#pongTimeout = setTimeout(() => {
+        this.#pongTimeout = null;
+        if (socket === this.#socket && pongs.get(socket) === false) socket.terminate();
       }, PONG_TIMEOUT_MS);
+      this.#pongTimeout.unref?.();
     }, PING_INTERVAL_MS);
+    this.#ping.unref?.();
   }
 
   #stopPing(): void {
     if (this.#ping) clearInterval(this.#ping);
     this.#ping = null;
+    if (this.#pongTimeout) clearTimeout(this.#pongTimeout);
+    this.#pongTimeout = null;
   }
 }
 

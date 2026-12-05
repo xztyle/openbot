@@ -10,6 +10,7 @@ import { runCauseEffect } from "../../backend/effect-boundary";
 import { type SpaceViewer, spaceRejection } from "../../backend/spaces/space-service";
 import type { TeamApiAgents, TeamApiSidebarLayout, TeamApiSpaces } from "./dependencies";
 import { HttpError } from "./http-error";
+import { isPeerHiddenProvider } from "./provider-visibility";
 import type { RouteOutcome, TeamApiRequestContext } from "./request-context";
 import { agentCreate, memberSender, readJson, requireAdmin } from "./request-helpers";
 import { requestChannelViewer } from "./route-workspace";
@@ -31,7 +32,7 @@ function parsedAction(value: unknown): WorkspaceSpaceAction {
 export async function routeWorkspaceSpaces(
   context: TeamApiRequestContext,
   spaces: TeamApiSpaces | undefined,
-  agents: Pick<TeamApiAgents, "createAgent">,
+  agents: Pick<TeamApiAgents, "createAgent" | "preferredProvider" | "newAgentProvider">,
   hiddenAgentIds: ReadonlySet<string>,
   sidebarLayout?: Pick<TeamApiSidebarLayout, "removeAgent">,
 ): Promise<RouteOutcome> {
@@ -54,7 +55,17 @@ export async function routeWorkspaceSpaces(
   if (url.pathname === WORKSPACE_SPACES_ROUTES.createAgent) {
     if (!isDynamicRecord(body.agent) || !isString(body.spaceId))
       throw new HttpError(400, "A valid JSON object is required.");
+    if (context.protocol < 4 && agents.preferredProvider() === "opencode")
+      throw new HttpError(400, sourceText("error.team.defaultProviderRequiresV4"));
     const input = { ...agentCreate(body.agent), spaceId: body.spaceId };
+    if (input.provider !== undefined) {
+      if (isPeerHiddenProvider(input.provider, context.protocol))
+        throw new HttpError(400, sourceText("error.team.agentModelInvalid"));
+    } else {
+      const provider = agents.newAgentProvider(input);
+      if (provider && isPeerHiddenProvider(provider, context.protocol))
+        throw new HttpError(400, sourceText("error.team.newAgentProviderLocalOnly"));
+    }
     const agent = await runCauseEffect(agents.createAgent(input, undefined, undefined, memberSender(member)));
     return json(201, { agentId: agent.id });
   }

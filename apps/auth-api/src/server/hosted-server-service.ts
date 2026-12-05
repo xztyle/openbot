@@ -59,6 +59,11 @@ const CLAIM_REDEEM_RETRY_MS = 10 * 60_000;
 /** The cron asks the provider about a server that has been in a transition state this long. */
 const STUCK_AFTER_MS = 2 * 60_000;
 /**
+ * Client status and wake requests refresh a transitional state from the provider once it is older
+ * than normal webhook delivery, so a missed webhook does not stall progress until the cron runs.
+ */
+const STALE_TRANSITION_REFRESH_MS = 30_000;
+/**
  * A start that boat refused with a rate limit is sent again after a delay. The delay is the time from the
  * wake to the last refusal, within these limits, so it doubles with each refusal.
  */
@@ -785,7 +790,19 @@ export class HostedServerService {
       user: AuthUser,
       serverId: string,
     ): Effect.fn.Return<HostedServerStatus, HostedFailure, HostedServerDependencies> {
-      const row = yield* this.#requireUsableRow(user, serverId);
+      const dependencies = yield* HostedServerDependencies;
+      let row = yield* this.#requireUsableRow(user, serverId);
+      if (isStaleTransition(row, dependencies.now())) {
+        const refreshed = yield* Effect.result(this.#refresh(row));
+        if (Result.isFailure(refreshed)) {
+          console.warn("Hosted server status refresh failed.", {
+            serverId: row.server_id,
+            error: safeErrorCode(refreshed.failure),
+          });
+        } else {
+          row = yield* this.#requireRow(serverId);
+        }
+      }
       return {
         serverId: row.server_id,
         state: row.observed_state,
@@ -802,6 +819,7 @@ export class HostedServerService {
       user: AuthUser,
       serverId: string,
     ): Effect.fn.Return<HostedServerSummary, HostedFailure, HostedServerDependencies> {
+      const dependencies = yield* HostedServerDependencies;
       const row = yield* this.#requireUsableRow(user, serverId);
       if (row.desired_state === "stopped") {
         return yield* new HostedServerServiceError(
@@ -812,9 +830,14 @@ export class HostedServerService {
       }
       yield* this.#startForUse(row);
       const current = yield* this.#requireRow(serverId);
-      // A client asks for a start because it cannot reach the server. When the row says it runs, a lost
-      // provider event can hide a stop, so the provider is asked.
-      if (current.observed_state === "running" && current.provider_sandbox_id) yield* this.#refresh(current);
+      // A client asks for a start because it cannot reach the server. When the row says it runs, or
+      // stays in a stale transitional state, a lost provider event can hide the real state.
+      if (
+        current.provider_sandbox_id &&
+        (current.observed_state === "running" || isStaleTransition(current, dependencies.now()))
+      ) {
+        yield* this.#refresh(current);
+      }
       return summary(yield* this.#requireRow(serverId));
     },
     (operation) => operation.pipe(Effect.provide(this.#layer)),
@@ -2347,11 +2370,14 @@ export class HostedServerService {
       const operationResult3 = yield* Effect.result(boat.deleteSandbox(sandboxId));
       if (Result.isFailure(operationResult3)) {
         const error = operationResult3.failure;
-
+        console.warn("Hosted server deletion failed.", {
+          serverId: row.server_id,
+          error: safeErrorCode(error),
+        });
         return yield* new HostedServerServiceError(
           502,
           "hosted_server_provider_failed",
-          `Deletion failed: ${safeErrorCode(error)}`,
+          "The server could not be deleted right now. Try again later.",
         );
       }
     }
@@ -2400,10 +2426,14 @@ export class HostedServerService {
         Effect.gen({ self: this }, function* () {
           // A refusal does not prove that the earlier create made no sandbox: the template can be gone
           // since. The deletion stays pending, and the cron asks again.
+          console.warn("Hosted server deletion lookup failed.", {
+            serverId: row.server_id,
+            error: safeErrorCode(error),
+          });
           return yield* new HostedServerServiceError(
             502,
             "hosted_server_provider_failed",
-            `Deletion failed: ${safeErrorCode(error)}`,
+            "The server could not be deleted right now. Try again later.",
           );
         }),
       ),
@@ -2598,6 +2628,15 @@ function providerError(error: unknown): HostedServerError {
 /** A start that boat refused with a rate limit (`#resume`). It waits for a retry. */
 function isRateLimitedStart(row: HostedServerRow): boolean {
   return row.observed_state === "waking" && row.observed_error === "provider_limit";
+}
+
+function isStaleTransition(row: HostedServerRow, now: number): boolean {
+  return (
+    row.provider_sandbox_id !== null &&
+    (row.observed_state === "starting" || row.observed_state === "stopping" || row.observed_state === "waking") &&
+    !isRateLimitedStart(row) &&
+    row.updated_at <= now - STALE_TRANSITION_REFRESH_MS
+  );
 }
 
 function rateLimitRetryAt(row: HostedServerRow): number {

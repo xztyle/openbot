@@ -425,41 +425,50 @@ export class AuthService {
       this: AuthService,
       sessionToken: string,
     ): Effect.fn.Return<AuthUser | null, AuthWorkflowFailure, AuthDependencies> {
-      const dependencies = yield* AuthDependencies;
-      const user = yield* this.authenticate(sessionToken);
-      // A session that never expires marks a server only where the others do expire. A deployment
-      // with no default lifetime gives every session that expiry, and then it marks nothing.
-      if (
-        user &&
-        dependencies.defaultSessionLifetimeMs !== undefined &&
-        (yield* dependencies.repository.isMachineSession(sessionToken, dependencies.now()))
-      ) {
-        return yield* new AuthServiceError(
-          403,
-          "host_session_restricted",
-          "This sign-in belongs to a server and cannot do this. Use the app or the website with your own sign-in.",
-        );
-      }
-      return user;
+      return yield* this.#authenticateInteractiveUser(sessionToken);
     },
     (operation) => operation.pipe(Effect.mapError(authFailure), Effect.provide(this.#layer)),
   ).bind(this);
+
+  readonly #authenticateInteractiveUser = Effect.fn("AuthService.authenticateInteractiveUser")(function* (
+    this: AuthService,
+    sessionToken: string,
+    authenticatedUser?: AuthUser,
+  ): Effect.fn.Return<AuthUser | null, AuthWorkflowFailure, AuthDependencies> {
+    const dependencies = yield* AuthDependencies;
+    const user = authenticatedUser ?? (yield* this.authenticate(sessionToken));
+    // A session that never expires marks a server only where the others do expire. A deployment
+    // with no default lifetime gives every session that expiry, and then it marks nothing.
+    if (
+      user &&
+      dependencies.defaultSessionLifetimeMs !== undefined &&
+      (yield* dependencies.repository.isMachineSession(sessionToken, dependencies.now()))
+    ) {
+      return yield* new AuthServiceError(
+        403,
+        "host_session_restricted",
+        "This sign-in belongs to a server and cannot do this. Use the app or the website with your own sign-in.",
+      );
+    }
+    return user;
+  });
 
   readonly updateName = Effect.fn("AuthService.updateName")(
     function* (
       this: AuthService,
       sessionToken: string,
       nameInput: string,
+      authenticatedUser?: AuthUser,
     ): Effect.fn.Return<AuthUser, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
-      const user = yield* this.authenticate(sessionToken);
+      const user = authenticatedUser ?? (yield* this.authenticate(sessionToken));
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       const validation = validateProfileName(nameInput);
       if (validation.error) {
         return yield* new AuthServiceError(400, "invalid_profile_name", "Enter a valid display name.");
       }
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`profile:user:${user.id}`, 20, now);
+      yield* this.#enforceRateLimit(`profile:user:${user.id}`, 20, now, "Too many profile updates. Try again later.");
       const updated = yield* dependencies.repository.updateUserName(user.id, validation.name, now);
       if (user.name !== updated.name) yield* dependencies.profileChanged(user.id).pipe(Effect.catch(() => Effect.void));
       return updated;
@@ -473,12 +482,13 @@ export class AuthService {
       sessionToken: string,
       avatarUrl: string | null,
       expectedAvatarUrl: string | null,
+      authenticatedUser?: AuthUser,
     ): Effect.fn.Return<AuthUser, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
-      const user = yield* this.authenticate(sessionToken);
+      const user = authenticatedUser ?? (yield* this.authenticate(sessionToken));
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`avatar:user:${user.id}`, 20, now);
+      yield* this.#enforceRateLimit(`avatar:user:${user.id}`, 20, now, "Too many profile updates. Try again later.");
       const updated = yield* dependencies.repository.updateUserAvatar(user.id, avatarUrl, expectedAvatarUrl, now);
       if (!updated) {
         return yield* new AuthServiceError(
@@ -504,9 +514,10 @@ export class AuthService {
       const dependencies = yield* AuthDependencies;
       const now = dependencies.now();
       const email = yield* authValidate(() => normalizeEmail(recipientEmail));
-      yield* this.#enforceRateLimit(`invite:user:${userId}`, 20, now);
-      yield* this.#enforceRateLimit(`invite:email:${email}`, 5, now);
-      yield* this.#enforceRateLimit(`invite:ip:${normalizeSourceIp(sourceIp)}`, 30, now);
+      const message = "Too many invitation requests. Try again later.";
+      yield* this.#enforceRateLimit(`invite:user:${userId}`, 20, now, message);
+      yield* this.#enforceRateLimit(`invite:email:${email}`, 5, now, message);
+      yield* this.#enforceRateLimit(`invite:ip:${normalizeSourceIp(sourceIp)}`, 30, now, message);
     },
     (operation) => operation.pipe(Effect.mapError(authFailure), Effect.provide(this.#layer)),
   ).bind(this);
@@ -519,8 +530,9 @@ export class AuthService {
     ): Effect.fn.Return<void, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`team-tunnel:user:${userId}`, 20, now);
-      yield* this.#enforceRateLimit(`team-tunnel:ip:${normalizeSourceIp(sourceIp)}`, 60, now);
+      const message = "Too many connection requests. Try again later.";
+      yield* this.#enforceRateLimit(`team-tunnel:user:${userId}`, 20, now, message);
+      yield* this.#enforceRateLimit(`team-tunnel:ip:${normalizeSourceIp(sourceIp)}`, 60, now, message);
     },
     (operation) => operation.pipe(Effect.mapError(authFailure), Effect.provide(this.#layer)),
   ).bind(this);
@@ -530,7 +542,12 @@ export class AuthService {
   readonly enforceHostedServerClaimRateLimit = Effect.fn("AuthService.enforceHostedServerClaimRateLimit")(
     function* (this: AuthService, sourceIp: string): Effect.fn.Return<void, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
-      yield* this.#enforceRateLimit(`hosted-claim:ip:${normalizeSourceIp(sourceIp)}`, 30, dependencies.now());
+      yield* this.#enforceRateLimit(
+        `hosted-claim:ip:${normalizeSourceIp(sourceIp)}`,
+        30,
+        dependencies.now(),
+        "Too many server claim requests. Try again later.",
+      );
     },
     (operation) => operation.pipe(Effect.mapError(authFailure), Effect.provide(this.#layer)),
   ).bind(this);
@@ -567,7 +584,12 @@ export class AuthService {
       const dependencies = yield* AuthDependencies;
       const now = dependencies.now();
       // A claim is 32 random bytes; this limit stops a caller that guesses claims.
-      yield* this.#enforceRateLimit(`server-claim:ip:${normalizeSourceIp(sourceIp)}`, 30, now);
+      yield* this.#enforceRateLimit(
+        `server-claim:ip:${normalizeSourceIp(sourceIp)}`,
+        30,
+        now,
+        "Too many server claim requests. Try again later.",
+      );
       if (!isString(claim) || claim.length < 16 || claim.length > 128) return yield* invalidServerClaim();
       const session = yield* dependencies.repository.redeemServerClaim({
         claimHash: yield* sha256(claim),
@@ -593,8 +615,9 @@ export class AuthService {
       const user = yield* this.authenticateInteractive(sessionToken);
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`team-ticket:user:${user.id}`, 30, now);
-      yield* this.#enforceRateLimit(`team-ticket:ip:${normalizeSourceIp(sourceIp)}`, 60, now);
+      const message = "Too many connection requests. Try again later.";
+      yield* this.#enforceRateLimit(`team-ticket:user:${user.id}`, 30, now, message);
+      yield* this.#enforceRateLimit(`team-ticket:ip:${normalizeSourceIp(sourceIp)}`, 60, now, message);
       const ticket = randomToken();
       const expiresAt = now + TEAM_TICKET_TTL_MS;
       const ticketHash = yield* sha256(ticket);
@@ -621,7 +644,12 @@ export class AuthService {
       yield* authValidate(() => validateTeamServerId(serverId));
       if (!ticket || ticket.length > 128) return null;
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`team-ticket-redeem:ip:${normalizeSourceIp(sourceIp)}`, 120, now);
+      yield* this.#enforceRateLimit(
+        `team-ticket-redeem:ip:${normalizeSourceIp(sourceIp)}`,
+        120,
+        now,
+        "Too many connection requests. Try again later.",
+      );
       const ticketHash = yield* sha256(ticket);
       const user = yield* dependencies.repository.redeemTeamAuthTicket({
         ticketHash,
@@ -643,10 +671,11 @@ export class AuthService {
       const dependencies = yield* AuthDependencies;
       const user = yield* this.authenticateDesktopSession(sessionToken);
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
-      yield* this.authenticateInteractive(sessionToken);
+      yield* this.#authenticateInteractiveUser(sessionToken, user);
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`mobile-ticket:user:${user.id}`, 30, now);
-      yield* this.#enforceRateLimit(`mobile-ticket:ip:${normalizeSourceIp(sourceIp)}`, 60, now);
+      const message = "Too many pairing requests. Try again later.";
+      yield* this.#enforceRateLimit(`mobile-ticket:user:${user.id}`, 30, now, message);
+      yield* this.#enforceRateLimit(`mobile-ticket:ip:${normalizeSourceIp(sourceIp)}`, 60, now, message);
       const ticket = randomToken();
       const expiresAt = now + TEAM_TICKET_TTL_MS;
       const ticketHash = yield* sha256(ticket);
@@ -698,7 +727,12 @@ export class AuthService {
       if (!ticket || ticket.length > 128) return null;
       const device = yield* authValidate(() => normalizeMobileDevice(deviceInput));
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`mobile-ticket-redeem:ip:${normalizeSourceIp(sourceIp)}`, 60, now);
+      yield* this.#enforceRateLimit(
+        `mobile-ticket-redeem:ip:${normalizeSourceIp(sourceIp)}`,
+        60,
+        now,
+        "Too many pairing requests. Try again later.",
+      );
       const ticketHash = yield* sha256(ticket);
       // A value that is not a one-time ticket can be a persistent link. Each attempt gets its own session.
       const expiresAt = yield* this.#sessionExpiresAt(now, sourceIp);
@@ -734,10 +768,11 @@ export class AuthService {
       const user = yield* this.authenticateDesktopSession(sessionToken);
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       // A link signs a phone in, like a pairing code, so a server's own session cannot make one.
-      yield* this.authenticateInteractive(sessionToken);
+      yield* this.#authenticateInteractiveUser(sessionToken, user);
       const now = dependencies.now();
-      yield* this.#enforceRateLimit(`mobile-link:user:${user.id}`, 30, now);
-      yield* this.#enforceRateLimit(`mobile-link:ip:${normalizeSourceIp(sourceIp)}`, 60, now);
+      const message = "Too many pairing requests. Try again later.";
+      yield* this.#enforceRateLimit(`mobile-link:user:${user.id}`, 30, now, message);
+      yield* this.#enforceRateLimit(`mobile-link:ip:${normalizeSourceIp(sourceIp)}`, 60, now, message);
       const link = randomToken();
       const created = yield* dependencies.repository.replaceMobileConnectLink({
         linkHash: yield* sha256(link),
@@ -827,13 +862,14 @@ export class AuthService {
     function* (
       this: AuthService,
       sessionToken: string,
+      authenticatedUser?: AuthUser,
     ): Effect.fn.Return<
       Effect.Success<ReturnType<AuthRepository["listAccountSessions"]>>,
       AuthWorkflowFailure,
       AuthDependencies
     > {
       const dependencies = yield* AuthDependencies;
-      const user = yield* this.authenticateInteractive(sessionToken);
+      const user = yield* this.#authenticateInteractiveUser(sessionToken, authenticatedUser);
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       return yield* dependencies.repository.listAccountSessions(user.id, sessionToken, dependencies.now());
     },
@@ -845,23 +881,27 @@ export class AuthService {
       this: AuthService,
       sessionToken: string,
       sessionId: string,
+      authenticatedUser?: AuthUser,
     ): Effect.fn.Return<void, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
       if (!isUuidV4(sessionId))
         return yield* new AuthServiceError(400, "invalid_session", "The session ID is invalid.");
-      const user = yield* this.authenticateInteractive(sessionToken);
+      const user = yield* this.#authenticateInteractiveUser(sessionToken, authenticatedUser);
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
-      if (!(yield* this.authenticateDesktopSession(sessionToken))) {
-        const sessions = yield* dependencies.repository.listAccountSessions(user.id, sessionToken, dependencies.now());
-        if (sessions.some((session) => session.sessionId === sessionId && session.kind === "desktop")) {
-          return yield* new AuthServiceError(
-            403,
-            "desktop_session_protected",
-            "Desktop sessions cannot be disconnected from mobile.",
-          );
-        }
+      const now = dependencies.now();
+      const sessions = yield* dependencies.repository.listAccountSessions(user.id, sessionToken, now);
+      const current = sessions.find((session) => session.current);
+      if (
+        current?.kind !== "desktop" &&
+        sessions.some((session) => session.sessionId === sessionId && session.kind === "desktop")
+      ) {
+        return yield* new AuthServiceError(
+          403,
+          "desktop_session_protected",
+          "Desktop sessions cannot be disconnected from mobile.",
+        );
       }
-      yield* dependencies.repository.revokeAccountSession(user.id, sessionId, dependencies.now());
+      yield* dependencies.repository.revokeAccountSession(user.id, sessionId, now);
       yield* dependencies.flushSessionRevocations();
     },
     (operation) => operation.pipe(Effect.mapError(authFailure), Effect.provide(this.#layer)),
@@ -920,6 +960,7 @@ export class AuthService {
     key: string,
     limit: number,
     now: number,
+    message = "Too many sign-in attempts. Try again later.",
   ): Effect.fn.Return<void, AuthWorkflowFailure, AuthDependencies> {
     const dependencies = yield* AuthDependencies;
     const keyHash = yield* sha256(key);
@@ -930,12 +971,7 @@ export class AuthService {
     );
     if (!result.allowed) {
       const retryAfterSeconds = Math.max(1, Math.ceil((result.windowStart + RATE_WINDOW_MS - now) / 1_000));
-      return yield* new AuthServiceError(
-        429,
-        "rate_limited",
-        "Too many sign-in attempts. Try again later.",
-        retryAfterSeconds,
-      );
+      return yield* new AuthServiceError(429, "rate_limited", message, retryAfterSeconds);
     }
   });
 }

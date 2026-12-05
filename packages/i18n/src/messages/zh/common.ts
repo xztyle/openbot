@@ -32,4 +32,5 @@ export const messages = {
   "common.sending": "发送中…",
   "common.deleting": "正在删除…",
   "common.undo": "撤销",
+  "common.create": "创建",
 } as const satisfies PartialTranslation<typeof source>;

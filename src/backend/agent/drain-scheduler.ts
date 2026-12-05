@@ -119,6 +119,8 @@ export interface DrainHooks {
   guardrailsHold?(agentId: string): boolean;
   /** Live voice relay metadata for a delivery, or null for any other delivery. */
   liveVoiceRelayed?(deliveryId: string): LiveVoiceRelayed | null;
+  /** Whether the delivery arrived from a Chrome extension that shares tabs. */
+  fromChrome?(deliveryId: string): boolean;
   /**
    * Starts the move of this agent to another model for a usage limit, if one is due: back to its own
    * model, or to a backup model during a hold. True when a move started; the move schedules the drain
@@ -958,6 +960,7 @@ export class DrainScheduler {
               taskReport: this.#taskReport(item),
               taskReportWaiting: this.#taskReportWaiting(item),
               liveVoice: this.#hooks.liveVoiceRelayed?.(item.delivery.id) ?? null,
+              fromChrome: this.#hooks.fromChrome?.(item.delivery.id) ?? false,
               ...(executionText === undefined ? {} : { executionText }),
               fromCreator:
                 item.delivery.sender.kind === "agent" &&

@@ -27,4 +27,5 @@ export const messages = {
   "common.sending": "Envoi…",
   "common.deleting": "Suppression…",
   "common.undo": "Annuler",
+  "common.create": "Créer",
 } as const satisfies PartialTranslation<typeof source>;

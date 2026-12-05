@@ -169,4 +169,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "Diese Verbindung unterstützt die Einstellung für externe Inhalte nicht. Aktualisiere Atelier auf dem Server.",
   "error.team.remoteChatContentRequired": "Die Einstellung für externe Inhalte muss an oder aus sein.",
+  "error.team.chatColorsUnsupported": "Diese Verbindung unterstützt keine Chatfarben.",
 } as const satisfies PartialTranslation<typeof source>;

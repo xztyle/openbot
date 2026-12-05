@@ -27,4 +27,5 @@ export const messages = {
   "common.sending": "送信中…",
   "common.deleting": "削除中…",
   "common.undo": "元に戻す",
+  "common.create": "作成",
 } as const satisfies PartialTranslation<typeof source>;

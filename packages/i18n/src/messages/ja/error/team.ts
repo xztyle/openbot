@@ -157,4 +157,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "この接続はリモートコンテンツの設定に対応していません。サーバーの Atelier を更新してください。",
   "error.team.remoteChatContentRequired": "リモートコンテンツの設定はオンかオフである必要があります。",
+  "error.team.chatColorsUnsupported": "この接続ではチャットの色を使用できません。",
 } as const satisfies PartialTranslation<typeof source>;

@@ -156,4 +156,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "Bu bağlantı uzak içerik ayarını desteklemiyor. Sunucudaki Atelier'yi güncelleyin.",
   "error.team.remoteChatContentRequired": "Uzak içerik ayarı açık veya kapalı olmalıdır.",
+  "error.team.chatColorsUnsupported": "Sohbet renkleri bu bağlantı tarafından desteklenmiyor.",
 } as const satisfies PartialTranslation<typeof source>;

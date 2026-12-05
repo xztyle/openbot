@@ -22,6 +22,7 @@ import { messages as diagram } from "./diagram";
 import { messages as dialog } from "./dialog";
 import { messages as efficiency } from "./efficiency";
 import { messages as email } from "./email";
+import { messages as extension } from "./extension";
 import { messages as files } from "./files";
 import { messages as importAgent } from "./import";
 import { messages as insight } from "./insight";
@@ -101,6 +102,7 @@ export const es = {
   ...mcp,
   ...messaging,
   ...webClient,
+  ...extension,
   ...account,
   ...onboarding,
   ...usage,

@@ -198,6 +198,7 @@ import { fanoutCandidates, reviewJudgeCandidates } from "./agent/background-mode
 import { BootRecovery } from "./agent/boot-recovery";
 import { BrowserUploads } from "./agent/browser-uploads";
 import type { ChatVisualPreviewHost } from "./agent/chat-visual-preview";
+import type { ClientBrowser } from "./agent/client-browser-tools";
 import { ContextCompaction, IDLE_PRECOMPACT_STATE_FILE } from "./agent/context-compaction";
 import { ConversationReader } from "./agent/conversation-reader";
 import { ConversationRuntime } from "./agent/conversation-runtime";
@@ -554,6 +555,8 @@ export interface AgentServiceOptions {
   passwordVault?: PasswordVault | null;
   /** The cards and contact info of the Vault, or `null`. The browser fills cards from it. */
   vaultItems?: VaultItems | null;
+  /** Shared Chrome tabs of connected extension sessions, or `null`. */
+  clientBrowser?: ClientBrowser | null;
   /** Where the API keys that users enter through `request_api_key` are saved, or `null`. */
   /** gflow-cli for the Google Flow tools; null where the host has none. */
   googleFlow?: GoogleFlowCli | null;
@@ -600,6 +603,7 @@ const MAX_SECTION_TEAMMATES = 32;
 /** How long a saved roster change waits for its caller's own `agents-changed` before the service sends one. */
 const ROSTER_FALLBACK_DELAY_MS = 150;
 const LIVE_VOICE_RELAYED_LIMIT = 50;
+const FROM_CHROME_LIMIT = 512;
 /**
  * The roster saves that change what a client shows of an agent: its profile, its runtime, its face,
  * whether it is listed. The preview and thread saves are left out: the turn that makes them sends
@@ -645,6 +649,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #profileSave: ProfileSave;
   readonly #liveVoice: LiveVoice;
   readonly #liveVoiceRelayed = new Map<string, LiveVoiceRelayed>();
+  readonly #fromChrome = new Set<string>();
   readonly #profileClients = new ProfileClients();
   readonly #warmGenerations = new WarmGenerations({
     ownerFor: (provider) => this.#providers.currentClient(provider),
@@ -1922,6 +1927,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.#usageLimitBackup(agentId, reason) !== undefined || this.#poolBackup(agentId),
         guardrailsHold: (agentId) => this.#guardrails?.holdsAgentWork(agentId) ?? false,
         liveVoiceRelayed: (deliveryId) => this.#liveVoiceRelayed.get(deliveryId) ?? null,
+        fromChrome: (deliveryId) => this.#fromChrome.has(deliveryId),
         turnEnded: (turnId) => this.#turn.hasEnded(turnId),
         turnRestarting: (turnId) => this.#turn.forgetEnded(turnId),
         startRequestedNewChat: (agentId) => this.#startRequestedNewChat(agentId),
@@ -2043,6 +2049,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         steerText: (deliveryId) => this.messaging.steerText(deliveryId),
         endTakeoversForTurn: (agentId, turnId) => this.#attention.completeBrowserTakeoversForTurn(agentId, turnId),
         liveVoiceRelayed: (deliveryId) => this.#liveVoiceRelayed.get(deliveryId) ?? null,
+        fromChrome: (deliveryId) => this.#fromChrome.has(deliveryId),
       },
     });
     this.#turn = new TurnLifecycle({
@@ -2250,6 +2257,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       attention: this.#attention,
       browser,
       browserUploads: this.#browserUploads,
+      ...(options.clientBrowser === undefined ? {} : { clientBrowser: options.clientBrowser }),
+      fromChrome: (deliveryId) => this.#fromChrome.has(deliveryId),
       attachments: this.#attachments,
       mentionedFiles: this.#mentionedFiles,
       channels: this.channels,
@@ -6843,6 +6852,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     input: StartAgentTaskInput,
     sender?: ConversationMessageSender,
     timezone?: string,
+    fromChrome = false,
   ): Effect.fn.Return<AgentTask, AgentLifecycleFailed> {
     const task = yield* lifecycleStep("start task", () => {
       if (!this.listAgents().some((agent) => agent.id === input.agentId))
@@ -6861,6 +6871,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
       sender,
       timezone,
+      undefined,
+      undefined,
+      fromChrome,
     ).pipe(
       // A task without its first message is no use: it goes, and the user can send again.
       Effect.tapError(() =>
@@ -7119,6 +7132,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     notice?: SystemNoticeKind,
     /** A `motion-event` note that needs no action now: it waits for the agent's next turn. */
     fyi?: boolean,
+    fromChrome = false,
   ): Effect.fn.Return<QueuedMessageReceipt, AgentLifecycleFailed> {
     // A notice has no person behind it.
     const person = notice ? undefined : sender;
@@ -7126,7 +7140,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // app and an older client do not. The thread stores what this passes on, and the agent reads it.
     const input = notice ? sent : { ...sent, text: hideChannelSecrets(sent.text, "person") };
     if (!input.clientMessageId)
-      return yield* this.#sendUserMessage(input, person, timezone, undefined, undefined, notice, fyi);
+      return yield* this.#sendUserMessage(
+        input,
+        person,
+        timezone,
+        undefined,
+        undefined,
+        notice,
+        fyi,
+        undefined,
+        fromChrome,
+      );
     const idempotencyKey = `user-send:${createHash("sha256")
       .update(JSON.stringify([person?.id ?? null, input.agentId, input.clientMessageId]))
       .digest("hex")}`;
@@ -7138,7 +7162,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (pending) return yield* Deferred.await(pending);
     const send = Deferred.makeUnsafe<QueuedMessageReceipt, AgentLifecycleFailed>();
     this.#pendingUserSends.set(idempotencyKey, send);
-    return yield* this.#sendUserMessage(input, person, timezone, idempotencyKey, undefined, notice, fyi).pipe(
+    return yield* this.#sendUserMessage(
+      input,
+      person,
+      timezone,
+      idempotencyKey,
+      undefined,
+      notice,
+      fyi,
+      undefined,
+      fromChrome,
+    ).pipe(
       Effect.onExit((exit) => Deferred.done(send, exit)),
       Effect.ensuring(Effect.sync(() => this.#pendingUserSends.delete(idempotencyKey))),
     );
@@ -7154,6 +7188,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     notice?: SystemNoticeKind,
     fyi?: boolean,
     relayed?: LiveVoiceRelayed,
+    fromChrome = false,
   ) {
     const validateRecipient = yield* lifecycleStep("prepare message delivery", () =>
       this.#mailbox.prepareDelivery([input.agentId]),
@@ -7223,6 +7258,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       });
     }
     if (timezone !== undefined) this.#routines.noteDeliveryTimezone(delivery.delivery.id, timezone);
+    if (fromChrome && !notice && !fromAgentId) this.#noteFromChrome(receipt.deliveries.map((item) => item.id));
     if (relayed) {
       this.#liveVoiceRelayed.set(delivery.delivery.id, relayed);
       for (const deliveryId of this.#liveVoiceRelayed.keys()) {
@@ -7276,6 +7312,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#drain.scheduleDrain(agent.id);
     return receipt;
   }, Effect.uninterruptible).bind(this);
+
+  #noteFromChrome(deliveryIds: readonly string[]): void {
+    for (const deliveryId of deliveryIds) this.#fromChrome.add(deliveryId);
+    for (const deliveryId of this.#fromChrome) {
+      if (this.#fromChrome.size <= FROM_CHROME_LIMIT) break;
+      this.#fromChrome.delete(deliveryId);
+    }
+  }
 
   /**
    * Takes a message the user sent while the agent works into the running turn. The message is

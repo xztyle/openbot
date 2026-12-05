@@ -1,0 +1,208 @@
+import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
+import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
+import { decodeTeamProtocolSupportWide } from "@openbot/contracts/team-protocol/capability-lists-v1";
+import { teamProtocolUpdateDirection } from "@openbot/contracts/team-protocol/v1";
+import { TEAM_PROTOCOL_V2_MAX_FILE_BYTES, type TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
+import { runTeamEffect } from "@openbot/team-client";
+import { verifyEd25519Base64Url } from "@openbot/team-client/ed25519";
+import {
+  RemoteDirectoryError,
+  RemoteTeamDirectoryClient,
+  type RemoteTeamHost,
+} from "@openbot/team-client/remote-directory";
+import {
+  createRemoteTeamPeer,
+  REMOTE_PEER_PROTOCOLS,
+  type RemoteFileUpload,
+  type RemoteTeamCommandResult,
+  type RemoteTeamConnectionUpdate,
+  type RemoteTeamEvent,
+  type RemoteTeamPeerActions,
+} from "@openbot/team-client/remote-peer";
+import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
+import { currentText } from "@openbot/ui/text";
+import { ACCOUNT_API_URL } from "./account";
+import type { HostFile } from "./attachment-media";
+import { type ExtensionSession, hostKeys } from "./extension-storage";
+
+type HostProblem = "identity_changed" | "update_required" | "unavailable" | "server_off";
+
+const SERVER_OFF_REFERENCE = "signal/host_unavailable";
+
+class HostConnectionError extends Error {
+  constructor(
+    readonly problem: HostProblem,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface HostConnectionEvents {
+  event: (event: RemoteTeamEvent) => void;
+  state: (update: RemoteTeamConnectionUpdate) => void;
+  sessionEnded: () => void;
+}
+
+export interface HostConnection {
+  listHosts: () => Promise<RemoteTeamHost[]>;
+  connect: (host: RemoteTeamHost) => Promise<string[]>;
+  request: TeamApiRequest;
+  download: (attachmentId: string) => Promise<HostFile>;
+  dispose: () => Promise<void>;
+  abandon: () => Promise<void>;
+}
+
+export async function createHostConnection(
+  session: ExtensionSession,
+  events: HostConnectionEvents,
+): Promise<HostConnection> {
+  const accountId = session.user.id;
+  const keys = hostKeys(accountId);
+  const directory = new RemoteTeamDirectoryClient({
+    apiUrl: ACCOUNT_API_URL,
+    token: session.token,
+    fetch: (input, init) => fetch(input, init),
+    hostKeys: keys,
+    verifyHostKeySignature: verifyEd25519Base64Url,
+  });
+  let keepSession = false;
+  let startedSession: { hostId: string; sessionId: string } | null = null;
+  async function bootstrap(hostId: string, clientPublicKey: string, sessionId: string | null) {
+    const known = sessionId ?? (startedSession?.hostId === hostId ? startedSession.sessionId : null);
+    try {
+      const value = await runTeamEffect(directory.createBootstrap(hostId, clientPublicKey, known));
+      startedSession = { hostId, sessionId: value.sessionId };
+      return value;
+    } catch (error) {
+      if (sessionId !== null || known === null || !isRefusedSession(error)) throw error;
+      startedSession = null;
+      return bootstrap(hostId, clientPublicKey, null);
+    }
+  }
+  const actions: { current: RemoteTeamPeerActions } = {
+    current: {
+      getBootstrap: async (hostId, clientPublicKey, sessionId) => {
+        try {
+          return await bootstrap(hostId, clientPublicKey, sessionId);
+        } catch (error) {
+          if (isRefusedSession(error)) events.sessionEnded();
+          throw error;
+        }
+      },
+      endSession: (sessionId) => {
+        if (startedSession?.sessionId === sessionId) startedSession = null;
+        return keepSession ? Promise.resolve() : runTeamEffect(directory.endSession(sessionId));
+      },
+      onConnectionUpdate: async (update) => {
+        if (update.code === "session_revoked") events.sessionEnded();
+        events.state(update);
+      },
+      onTeamEvent: async (_hostId, event) => events.event(event),
+    },
+  };
+  const peer = createRemoteTeamPeer(actions, {
+    downloadLimitBytes: TEAM_PROTOCOL_V2_MAX_FILE_BYTES,
+  });
+  let connectedHostId: string | null = null;
+  let generation = 0;
+
+  async function send(
+    method: string,
+    path: string,
+    body: TeamProtocolV2Json = {},
+    options: { upload?: RemoteFileUpload; timeoutMs?: number } = {},
+  ): Promise<TeamProtocolV2Json> {
+    const current = generation;
+    const result = await peer.execute({ id: crypto.randomUUID(), type: "request", method, path, body, ...options });
+    if (current !== generation) throw new Error(currentText().t("extension.connection.changed"));
+    if (!result.ok || (result.status ?? 500) >= 400)
+      throw new Error(hostRefusal(result) ?? currentText().t("extension.connection.requestFailed"));
+    return result.body ?? null;
+  }
+
+  async function connectTo(host: RemoteTeamHost): Promise<string[]> {
+    generation += 1;
+    if (connectedHostId !== null && connectedHostId !== host.hostId)
+      await peer.execute({ id: crypto.randomUUID(), type: "disconnect" });
+    connectedHostId = host.hostId;
+    const pinned = await keys.get(host.hostId);
+    if (pinned && pinned !== host.devicePublicKey)
+      throw new HostConnectionError(
+        "identity_changed",
+        currentText().t("extension.connection.identityChanged", { server: host.name }),
+      );
+    if (!pinned) await keys.set(host.hostId, host.devicePublicKey);
+    const result = await peer.execute({
+      id: crypto.randomUUID(),
+      type: "connect",
+      hostId: host.hostId,
+      hostPublicKey: host.devicePublicKey,
+    });
+    if (!result.ok && result.reference === SERVER_OFF_REFERENCE)
+      throw new HostConnectionError(
+        "server_off",
+        currentText().t("extension.connection.offline", { server: host.name }),
+      );
+    if (!result.ok)
+      throw new HostConnectionError(
+        "unavailable",
+        result.error ?? currentText().t("extension.connection.offline", { server: host.name }),
+      );
+    const support = decodeTeamProtocolSupportWide(await send("GET", TEAM_API_ROUTES.compatibility));
+    const update = teamProtocolUpdateDirection(REMOTE_PEER_PROTOCOLS, support.protocol);
+    if (update)
+      throw new HostConnectionError(
+        "update_required",
+        currentText().t(
+          update === "client_update_required"
+            ? "extension.connection.updateExtension"
+            : "extension.connection.updateServer",
+          { server: host.name },
+        ),
+      );
+    return support.capabilities;
+  }
+
+  async function dispose() {
+    generation += 1;
+    await peer.dispose().catch(() => undefined);
+  }
+
+  return {
+    listHosts: () => runTeamEffect(directory.listHosts()),
+    connect: (host) => connectTo(host),
+    request: async (method, path, decode, body, upload) =>
+      decode(await send(method, path, body, upload ? { upload } : {})),
+    async download(attachmentId) {
+      const value = await send("GET", TEAM_API_ROUTES.attachment(attachmentId), {});
+      if (!isDynamicRecord(value) || !isString(value.name) || !isString(value.mimeType) || !isString(value.base64))
+        throw new Error(currentText().t("extension.connection.requestFailed"));
+      return { name: value.name, mimeType: value.mimeType, base64: value.base64 };
+    },
+    dispose,
+    async abandon() {
+      keepSession = true;
+      await dispose();
+    },
+  };
+}
+
+export function canRetryConnection(error: unknown): boolean {
+  return !(error instanceof HostConnectionError) || error.problem === "unavailable" || error.problem === "server_off";
+}
+
+export function isServerOff(error: unknown): boolean {
+  return error instanceof HostConnectionError && error.problem === "server_off";
+}
+
+export function isRefusedSession(error: unknown): boolean {
+  return error instanceof RemoteDirectoryError && (error.status === 401 || error.status === 403);
+}
+
+function hostRefusal(result: RemoteTeamCommandResult): string | null {
+  const reason = result.ok ? (isDynamicRecord(result.body) ? result.body.error : undefined) : result.error;
+  if (!isString(reason) || !reason.trim()) return null;
+  const text = reason.trim();
+  return text.length > 300 ? `${text.slice(0, 299)}…` : text;
+}

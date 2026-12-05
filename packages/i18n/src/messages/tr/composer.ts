@@ -177,4 +177,5 @@ export const messages = {
   "composer.newChat.action": "Yeni sohbet",
   "composer.context.compact": "Şimdi sıkıştır",
   "composer.context.compactFailed": "Bağlam sıkıştırılamadı. Tekrar deneyin.",
+  "composer.upload.failed": "Yükleme başarısız",
 } as const satisfies PartialTranslation<typeof source>;

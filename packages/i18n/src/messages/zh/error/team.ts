@@ -148,4 +148,5 @@ export const messages = {
   "error.team.machineAlertMemberInvalid": "只有该服务器的所有者或管理员可以接收机器警报。",
   "error.team.remoteChatContentUnsupported": "此连接不支持远程内容设置。请更新服务器上的 Atelier。",
   "error.team.remoteChatContentRequired": "远程内容设置必须为开启或关闭。",
+  "error.team.chatColorsUnsupported": "当前连接不支持聊天颜色。",
 } as const satisfies PartialTranslation<typeof source>;

@@ -202,6 +202,7 @@ import { BusyMessageModePreferenceStore } from "./busy-message-mode-preference-s
 import { CentralAuthManager, readCentralAuthApiUrl, readMobileConnectApiUrl } from "./central-auth-manager";
 import { ChatVisualPreviewer } from "./chat-visual-preview";
 import { ClaudeContextPreferenceStore } from "./claude-context-preference-store";
+import { ClientBrowserHub } from "./client-browser-hub";
 import { CloudBackups } from "./cloud-backups";
 import { createComputerIdle } from "./computer-idle";
 import { ComputerUseHighlightController } from "./computer-use-highlight-window";
@@ -564,6 +565,7 @@ const TEARDOWN_ORDER = {
   // Before the host, so a push message does not start while the host stops.
   webPush: 89,
   host: 90,
+  clientBrowser: 98,
   teamWebRtcBridge: 100,
   // Before the agent service, so no handoff is sent to an agent while the service stops.
   routineFlows: 103,
@@ -1217,6 +1219,8 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.teamWebRtcBridge, "the team WebRTC bridge", () =>
     runCauseEffect(teamWebRtcBridge.stop()),
   );
+  const clientBrowser = new ClientBrowserHub();
+  teardown.push(TEARDOWN_ORDER.clientBrowser, "the shared Chrome tabs of members", () => clientBrowser.dispose());
   // Only a hosted, self-hosted or container server: one unit or container holds OpenBot and every
   // agent process. The desktop app does not hold turns for memory.
   const hostMemory =
@@ -2153,6 +2157,7 @@ export async function createApplicationServices({
       { prefix: "openbot:", vault: vault.logins },
     ]),
     vaultItems: vault.items,
+    clientBrowser,
     agentApiKeys,
     googleFlow: googleFlowCli,
     localSkillTools: () => localSkillTools(skills),
@@ -3242,6 +3247,8 @@ export async function createApplicationServices({
         return () => service.off("liveVoice", listener);
       },
     },
+    // Present, so the host advertises `client-browser-v1` for Chrome extension tab sharing.
+    clientBrowser,
     // Present, so the host advertises `storage-v1`. Members read; only admins delete or clear.
     storage: storageUsage,
     // storage-hygiene-v1 under `fork-host-v1`. Every route is admin-only.

@@ -40,3 +40,12 @@ export function formatLocale(language: AppLanguage, systemLocale: string): strin
     return locale;
   }
 }
+
+const RIGHT_TO_LEFT_LOCALES: ReadonlySet<string> = new Set(["ar", "he"]);
+
+export type LayoutDirection = "ltr" | "rtl";
+
+/** Text direction for a translated locale, matching `dir` on the document root. */
+export function localeDirection(locale: TranslatedLocale): LayoutDirection {
+  return RIGHT_TO_LEFT_LOCALES.has(locale) ? "rtl" : "ltr";
+}

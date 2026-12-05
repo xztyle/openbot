@@ -46,6 +46,8 @@ export interface QueueControlsHooks {
   endTakeoversForTurn?(agentId: string, turnId: string): void;
   /** Live voice relay metadata for a delivery, or null for any other delivery. */
   liveVoiceRelayed?(deliveryId: string): LiveVoiceRelayed | null;
+  /** Whether the delivery arrived from a Chrome extension that shares tabs. */
+  fromChrome?(deliveryId: string): boolean;
 }
 
 export interface QueueControlsOptions {
@@ -325,6 +327,7 @@ export class QueueControls {
               context.delivery.sender.kind === "routine" ? this.#routines.runForDelivery(input.deliveryId) : null,
             wokenWaits: context.delivery.sender.kind === "routine" ? this.#routines.wokenWaits(input.deliveryId) : [],
             liveVoice: this.#hooks.liveVoiceRelayed?.(input.deliveryId) ?? null,
+            fromChrome: this.#hooks.fromChrome?.(input.deliveryId) ?? false,
           }),
         },
         decodeRecordResponse,

@@ -120,6 +120,7 @@ interface HostServiceOptions {
   providerAccounts?: ForwardedApiOptions["providerAccounts"];
   providerUsageResets?: ForwardedApiOptions["providerUsageResets"];
   liveVoice?: ForwardedApiOptions["liveVoice"];
+  clientBrowser?: ForwardedApiOptions["clientBrowser"];
   mcpOAuth?: ForwardedApiOptions["mcpOAuth"];
   chatMcp?: ForwardedApiOptions["chatMcp"];
   eventChecks?: ForwardedApiOptions["eventChecks"];
@@ -527,6 +528,7 @@ export class HostService extends EventEmitter<HostEvents> {
       ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
       ...(options.providerUsageResets === undefined ? {} : { providerUsageResets: options.providerUsageResets }),
       ...(options.liveVoice === undefined ? {} : { liveVoice: options.liveVoice }),
+      ...(options.clientBrowser === undefined ? {} : { clientBrowser: options.clientBrowser }),
       ...(options.mcpOAuth === undefined ? {} : { mcpOAuth: options.mcpOAuth }),
       ...(options.chatMcp === undefined ? {} : { chatMcp: options.chatMcp }),
       ...(options.eventChecks === undefined ? {} : { eventChecks: options.eventChecks }),

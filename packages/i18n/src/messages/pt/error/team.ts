@@ -169,4 +169,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "Esta conexão não oferece suporte à configuração de conteúdo remoto. Atualize o Atelier no servidor.",
   "error.team.remoteChatContentRequired": "A configuração de conteúdo remoto deve estar ativada ou desativada.",
+  "error.team.chatColorsUnsupported": "Esta conexão não oferece suporte a cores de chat.",
 } as const satisfies PartialTranslation<typeof source>;

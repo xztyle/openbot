@@ -35,6 +35,7 @@ import { CAPABILITY_LISTS_CAPABILITY, CLASSIC_CAPABILITIES, capabilitiesForPeer 
 import { TEAM_CHANNEL_ATTENTION_CAPABILITY } from "./channel-attention-v1";
 import { CLAUDE_API_KEY_CAPABILITY } from "./claude-api-key-v1";
 import { CLAUDE_CONTEXT_CAPABILITY } from "./claude-context-v1";
+import { CLIENT_BROWSER_CAPABILITY } from "./client-browser-v1";
 import { COMPUTER_ACTIVITY_CAPABILITY } from "./computer-activity-v1";
 import { CONNECTORS_CAPABILITY } from "./connectors-v1";
 import { CONTEXT_RESET_CAPABILITY } from "./context-reset-v1";
@@ -177,6 +178,7 @@ export {
   BROWSER_USER_CONTROL_CAPABILITY,
   CHANNEL_DELETE_CAPABILITY,
   CLAUDE_CONTEXT_CAPABILITY,
+  CLIENT_BROWSER_CAPABILITY,
   COMPUTER_ACTIVITY_CAPABILITY,
   CONNECTORS_CAPABILITY,
   CONTEXT_RESET_CAPABILITY,
@@ -386,6 +388,7 @@ export const TEAM_CURRENT_CAPABILITIES = [
   EMAIL_TEMPLATES_CAPABILITY,
   EMAIL_SIGNATURE_CARDS_CAPABILITY,
   EMAIL_DOMAIN_RULES_CAPABILITY,
+  CLIENT_BROWSER_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -609,6 +612,7 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== EMAIL_FILES_CAPABILITY &&
       capability !== EMAIL_TEMPLATES_CAPABILITY &&
       capability !== EMAIL_SIGNATURE_CARDS_CAPABILITY &&
-      capability !== EMAIL_DOMAIN_RULES_CAPABILITY,
+      capability !== EMAIL_DOMAIN_RULES_CAPABILITY &&
+      capability !== CLIENT_BROWSER_CAPABILITY,
   );
 }

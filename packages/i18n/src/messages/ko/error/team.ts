@@ -154,4 +154,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "이 연결은 원격 콘텐츠 설정을 지원하지 않습니다. 서버의 Atelier를 업데이트하세요.",
   "error.team.remoteChatContentRequired": "원격 콘텐츠 설정은 켜짐 또는 꺼짐이어야 합니다.",
+  "error.team.chatColorsUnsupported": "이 연결에서는 채팅 색상을 지원하지 않아요.",
 } as const satisfies PartialTranslation<typeof source>;

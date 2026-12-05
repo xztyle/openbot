@@ -177,4 +177,5 @@ export const messages = {
   "composer.newChat.action": "新しいチャット",
   "composer.context.compact": "今すぐ圧縮",
   "composer.context.compactFailed": "コンテキストを圧縮できませんでした。もう一度お試しください。",
+  "composer.upload.failed": "アップロードに失敗しました",
 } as const satisfies PartialTranslation<typeof source>;

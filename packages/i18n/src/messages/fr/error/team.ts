@@ -173,4 +173,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "Cette connexion ne prend pas en charge le réglage du contenu distant. Mettez à jour Atelier sur le serveur.",
   "error.team.remoteChatContentRequired": "Le réglage du contenu distant doit être activé ou désactivé.",
+  "error.team.chatColorsUnsupported": "Les couleurs de discussion ne sont pas prises en charge par cette connexion.",
 } as const satisfies PartialTranslation<typeof source>;

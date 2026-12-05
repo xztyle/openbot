@@ -178,4 +178,5 @@ export const messages = {
   "composer.newChat.action": "Nowy czat",
   "composer.context.compact": "Kompaktuj",
   "composer.context.compactFailed": "Nie udało się skompaktować kontekstu. Spróbuj ponownie.",
+  "composer.upload.failed": "Nie udało się przesłać",
 } as const satisfies PartialTranslation<typeof source>;

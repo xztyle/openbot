@@ -26,6 +26,7 @@ import {
   isQueuedAgentNote,
   marketplaceSuggestionItemType,
   mcpSignInItemType,
+  SIGNED_OUT_CHANNEL_MEMBER_ID,
   skillConversationEventItemType,
   VAULT_CHANGE_ITEM_TYPE,
   workspaceAccessEnforced,
@@ -146,6 +147,7 @@ import { loadAvatarFile } from "./avatar-file";
 import type { BrowserUploads } from "./browser-uploads";
 import { handleChannelAdminTool } from "./channel-admin-tools";
 import type { ChatVisualPreviewHost } from "./chat-visual-preview";
+import { type ClientBrowser, isClientBrowserCall, runClientBrowserTool, withClientTabs } from "./client-browser-tools";
 import type { ConversationRuntime } from "./conversation-runtime";
 import { type AgentDashboard, dashboardToolSchema, runDashboardTool } from "./dashboard-tools";
 import { handleDataTool } from "./data-tools";
@@ -416,6 +418,8 @@ export interface OpenBotToolRouterOptions {
   attention: AttentionRegistry;
   browser: AgentBrowserHost;
   browserUploads: BrowserUploads;
+  clientBrowser?: ClientBrowser | null | undefined;
+  fromChrome?: ((deliveryId: string) => boolean) | undefined;
   attachments: AttachmentGateway;
   /** The files that a message to the owner names, which `message_owner` attaches. */
   mentionedFiles?: Pick<MentionedFiles, "sources"> | null | undefined;
@@ -548,6 +552,8 @@ export class OpenBotToolRouter {
   readonly #attention: AttentionRegistry;
   readonly #browser: AgentBrowserHost;
   readonly #browserUploads: BrowserUploads;
+  readonly #clientBrowser: ClientBrowser | null;
+  readonly #fromChrome: (deliveryId: string) => boolean;
   readonly #attachments: AttachmentGateway;
   readonly #channels: ChannelService;
   readonly #messaging: MessagingThreads;
@@ -604,6 +610,8 @@ export class OpenBotToolRouter {
     this.#attention = options.attention;
     this.#browser = options.browser;
     this.#browserUploads = options.browserUploads;
+    this.#clientBrowser = options.clientBrowser ?? null;
+    this.#fromChrome = options.fromChrome ?? (() => false);
     this.#attachments = options.attachments;
     this.#channels = options.channels;
     this.#messaging = options.messaging;
@@ -883,6 +891,24 @@ export class OpenBotToolRouter {
           if (toolRequest.params.namespace === OPENBOT_BROWSER_NAMESPACE) {
             const agentId = this.#conversation.agentForThread(toolRequest.params.threadId);
             if (!agentId) throw new Error("The browsing Atelier agent is unknown.");
+            if (isClientBrowserCall(toolRequest.params.tool, toolRequest.params.arguments)) {
+              const signal = toolRequest.signal;
+              if (signal?.aborted) return;
+              const agent = this.#conversation.requireKnownAgent(agentId);
+              const result = yield* withAbortSignal(
+                runClientBrowserTool(
+                  this.#clientBrowser,
+                  this.#chromeRequesters(agentId, toolRequest.params.turnId),
+                  { id: agentId, name: agent.name },
+                  toolRequest.params.tool,
+                  toolRequest.params.arguments,
+                ),
+                signal,
+              );
+              this.#guardrails?.observeBrowserResult(toolRequest.params.turnId, toolRequest.params.tool, result);
+              if (!signal?.aborted && client.running) client.respond(toolRequest.id, result);
+              return;
+            }
             if (toolRequest.params.tool === "request_takeover" || toolRequest.params.tool === "submit_secret") {
               // These calls wait for a person, so a call that never answers is only visible by these two lines.
               const takeoverContext = {
@@ -941,11 +967,15 @@ export class OpenBotToolRouter {
                   return yield* this.#attention.saveVaultItem(params);
                 case "delete_vault_item":
                   return yield* this.#attention.deleteVaultItem(params);
-                default:
-                  return yield* this.#browser.handleDynamicTool(params, {
+                default: {
+                  const result = yield* this.#browser.handleDynamicTool(params, {
                     onUserControl: userControl,
                     cardVault: this.#attention.cardVault(client, toolRequest, params),
                   });
+                  return params.tool === "list_tabs"
+                    ? withClientTabs(result, this.#clientBrowser, this.#chromeRequesters(agentId, params.turnId))
+                    : result;
+                }
               }
             });
             const signal = toolRequest.signal;
@@ -1797,6 +1827,22 @@ export class OpenBotToolRouter {
       if (member && (this.#channels.hooks.remotePerson?.(member.id) ?? false)) ids.add(member.id);
     }
     return [...ids];
+  }
+
+  #turnRequesters(agentId: string, turnId: string): string[] {
+    const ids = new Set<string>();
+    for (const { delivery } of this.#mailbox.findDeliveriesByTurn(agentId, turnId)) {
+      if (delivery.sender.kind !== "user") continue;
+      ids.add(this.#mailbox.senderMember(delivery.messageId)?.id ?? SIGNED_OUT_CHANNEL_MEMBER_ID);
+    }
+    return [...ids];
+  }
+
+  #chromeRequesters(agentId: string, turnId: string): string[] {
+    const deliveries = this.#mailbox.findDeliveriesByTurn(agentId, turnId);
+    return deliveries.some(({ delivery }) => this.#fromChrome(delivery.id))
+      ? this.#turnRequesters(agentId, turnId)
+      : [];
   }
 
   /** Whether an agent is one that every requesting member may chat with. The caller always is. */

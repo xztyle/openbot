@@ -18,6 +18,7 @@ import type { AgentTemplateService } from "../agent-template-service";
 import type { BrowserProfileService } from "../browser-profile-service";
 import type { ChatMcpService } from "../chat-mcp-service";
 import type { ClaudeContextPreferenceStore } from "../claude-context-preference-store";
+import type { ClientBrowserHub } from "../client-browser-hub";
 import type { CloudBackups } from "../cloud-backups";
 import type { ConnectorAccess } from "../connector-access";
 import type { PeerCustomProviderChanges } from "../custom-provider-changes";
@@ -623,6 +624,12 @@ export type TeamApiLiveVoice = Pick<AgentService, "startLiveVoice" | "stopLiveVo
   subscribe(listener: (event: VoiceLiveEvent, memberId: string | null) => void): () => void;
 };
 
+/** `client-browser-v1`: shared Chrome tabs of connected extension sessions. */
+export type TeamApiClientBrowser = Pick<
+  ClientBrowserHub,
+  "setPresence" | "resolve" | "sessionEnded" | "subscribe" | "shares"
+>;
+
 export interface TeamApiOptions {
   /** `events-v1`: admin-only event source and routine management. */
   events?: HostEventsApi | undefined;
@@ -730,6 +737,8 @@ export interface TeamApiOptions {
   pushNotifications?: PushNotificationService | undefined;
   /** `live-voice-v1`: host-relayed Codex live voice calls. */
   liveVoice?: TeamApiLiveVoice | undefined;
+  /** `client-browser-v1`: shared Chrome tabs of connected extension sessions. */
+  clientBrowser?: TeamApiClientBrowser | undefined;
   /** `focus-use-v1`: true on a hosted server, where a focused app keeps the server running. */
   focusUse?: boolean | undefined;
   rateLimitCapacity?: number | undefined;

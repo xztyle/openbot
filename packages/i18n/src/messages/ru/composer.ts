@@ -178,4 +178,5 @@ export const messages = {
   "composer.newChat.action": "Новый чат",
   "composer.context.compact": "Сжать сейчас",
   "composer.context.compactFailed": "Не удалось сжать контекст. Повторите попытку.",
+  "composer.upload.failed": "Не удалось загрузить",
 } as const satisfies PartialTranslation<typeof source>;

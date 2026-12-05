@@ -50,6 +50,7 @@ import { BROWSER_USER_CONTROL_CAPABILITY } from "@openbot/contracts/team-protoco
 import { CLASSIC_CAPABILITIES, hasWideCapabilityLists } from "@openbot/contracts/team-protocol/capability-lists-v1";
 import { CLAUDE_API_KEY_CAPABILITY } from "@openbot/contracts/team-protocol/claude-api-key-v1";
 import { CLAUDE_CONTEXT_CAPABILITY } from "@openbot/contracts/team-protocol/claude-context-v1";
+import type { ClientBrowserCommandEvent } from "@openbot/contracts/team-protocol/client-browser-v1";
 import { COMPUTER_ACTIVITY_CAPABILITY } from "@openbot/contracts/team-protocol/computer-activity-v1";
 import {
   AGENT_ADMIN_CAPABILITY,
@@ -63,6 +64,7 @@ import {
   BITWARDEN_CONNECTOR_CAPABILITY,
   BROWSER_SIGN_IN_CAPABILITY,
   CHANNEL_DELETE_CAPABILITY,
+  CLIENT_BROWSER_CAPABILITY,
   CONNECTORS_CAPABILITY,
   DISCORD_ACCESS_CAPABILITY,
   EVENTS_CAPABILITY,
@@ -255,6 +257,7 @@ import { hiddenTabTest, routeBrowser, visibleControlState } from "./team-api/rou
 import { routeBrowserProfiles } from "./team-api/route-browser-profiles";
 import { routeChannels } from "./team-api/route-channels";
 import { routeClaudeContext } from "./team-api/route-claude-context";
+import { routeClientBrowser } from "./team-api/route-client-browser";
 import { routeComputerActivity } from "./team-api/route-computer-activity";
 import { routeConnectorAccess } from "./team-api/route-connector-access";
 import { routeConnectors } from "./team-api/route-connectors";
@@ -455,6 +458,7 @@ export class TeamApiServer {
   #stopMachineAlertListener: (() => void) | null = null;
   #stopNotificationRulesListener: (() => void) | null = null;
   #stopLiveVoiceListener: (() => void) | null = null;
+  #stopClientBrowserListener: (() => void) | null = null;
   readonly #liveVoiceSessions = new TeamLiveVoiceSessions();
   #localTypingAgentId: string | null = null;
   readonly #reportedUnrepresentableAgents = new Set<string>();
@@ -566,6 +570,10 @@ export class TeamApiServer {
         if (event.type === "ended") this.#liveVoiceSessions.remove(event.sessionId);
         if (memberId) this.#sendLiveVoice(memberId, event);
       }) ?? null;
+    this.#stopClientBrowserListener =
+      this.#options.clientBrowser?.subscribe((memberId, sessionId, event) =>
+        this.#sendClientBrowserCommand(memberId, sessionId, event),
+      ) ?? null;
     this.#heartbeat = setInterval(() => {
       for (const [client, connection] of this.#eventClients) {
         if (!this.#options.store.authenticate(connection.token)) {
@@ -593,6 +601,8 @@ export class TeamApiServer {
     this.#stopNotificationRulesListener = null;
     this.#stopLiveVoiceListener?.();
     this.#stopLiveVoiceListener = null;
+    this.#stopClientBrowserListener?.();
+    this.#stopClientBrowserListener = null;
     const stopLiveVoice = this.#options.liveVoice;
     if (stopLiveVoice)
       for (const voice of this.#liveVoiceSessions.all()) {
@@ -789,6 +799,23 @@ export class TeamApiServer {
       )
         client.send(payload);
     }
+  }
+
+  #sendClientBrowserCommand(memberId: string, sessionId: string, event: ClientBrowserCommandEvent): boolean {
+    const payload = JSON.stringify(event);
+    let sent = false;
+    for (const [client, connection] of this.#eventClients) {
+      if (
+        connection.memberId === memberId &&
+        connection.sessionId === sessionId &&
+        connection.capabilities.has(CLIENT_BROWSER_CAPABILITY) &&
+        client.readyState === webSockets.WebSocket.OPEN
+      ) {
+        client.send(payload);
+        sent = true;
+      }
+    }
+    return sent;
   }
 
   #sendPendingMachineAlerts(client: Ws.WebSocket, connection: EventClientState): void {
@@ -1279,6 +1306,7 @@ export class TeamApiServer {
         })) === "handled"
       )
         return;
+      if ((await routeClientBrowser(context, this.#options.clientBrowser)) === "handled") return;
       if (
         (await routeFocusUse(context, this.#options.focusUse ? (id) => this.#recordFocusUse(id) : undefined)) ===
         "handled"
@@ -2128,6 +2156,7 @@ export class TeamApiServer {
       // the pages that the session controls. Otherwise the agent waits for a person who is not there.
       if (sessionId && ![...this.#eventClients.values()].some((other) => other.sessionId === sessionId)) {
         this.#options.browser.releaseUserControlHeldBy({ kind: "session", sessionId });
+        this.#options.clientBrowser?.sessionEnded(sessionId);
         const liveVoice = this.#options.liveVoice;
         if (liveVoice)
           for (const voice of this.#liveVoiceSessions.ofTeamSession(sessionId)) {
@@ -2669,6 +2698,7 @@ export class TeamApiServer {
           return this.#options.providerAccounts !== undefined;
         if (capability === PROVIDER_ACCOUNT_POOL_CAPABILITY) return this.#options.providerAccounts !== undefined;
         if (capability === LIVE_VOICE_CAPABILITY) return this.#options.liveVoice !== undefined;
+        if (capability === CLIENT_BROWSER_CAPABILITY) return this.#options.clientBrowser !== undefined;
         if (capability === LIVE_VOICE_ACCOUNT_CAPABILITY)
           return this.#options.providerAccounts !== undefined && this.#options.liveVoice !== undefined;
         if (capability === PROVIDER_ENVIRONMENT_CAPABILITY)
@@ -2835,6 +2865,7 @@ export class TeamApiServer {
       token,
       sessionId: authenticated.sessionId,
       sessionExpiresAt: authenticated.sessionExpiresAt,
+      fromChrome: this.#options.clientBrowser?.shares(authenticated.sessionId) === true,
       agentLevel: (agentId) => this.agentLevel(authenticated.member, agentId),
       json: (status, value) => this.#json(response, status, value),
       encodedJson: (status, body) => this.#encodedJson(response, status, body),

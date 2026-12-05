@@ -171,4 +171,5 @@ export const messages = {
   "composer.newChat.action": "新对话",
   "composer.context.compact": "立即压缩",
   "composer.context.compactFailed": "无法压缩上下文，请重试。",
+  "composer.upload.failed": "上传失败",
 } as const satisfies PartialTranslation<typeof source>;

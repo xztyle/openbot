@@ -9,6 +9,7 @@ import { type BrowserUserControlEvent, browserUserControlEvent } from "./browser
 // Events that optional capabilities add outside the frozen base event vocabularies. The base event
 // adapters reject them, so each transport asks here first and sends or decodes them as they are.
 import { type ChannelEvent, channelEvent } from "./channels-v1";
+import { type ClientBrowserCommandEvent, clientBrowserCommandEvent } from "./client-browser-v1";
 import { type DashboardEvent, dashboardEvent } from "./dashboard-v1";
 import {
   type EmailEvent,
@@ -46,6 +47,7 @@ export type OptionalTeamEvent =
   | BrowserUserControlEvent
   | AgentTasksEvent
   | ChannelEvent
+  | ClientBrowserCommandEvent
   | DashboardEvent
   | EmailEvent
   | EmailSyncEvent
@@ -80,6 +82,7 @@ export function optionalTeamEvent(value: unknown): OptionalTeamEvent | null {
     browserUserControlEvent(value) ??
     agentTasksEvent(value) ??
     channelEvent(value) ??
+    clientBrowserCommandEvent(value) ??
     dashboardEvent(value) ??
     emailEvent(value) ??
     emailSyncEvent(value) ??

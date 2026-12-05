@@ -90,6 +90,11 @@ import {
 } from "@openbot/contracts/team-protocol/agent-memories-v1";
 import { AGENT_TASKS_ROUTES } from "@openbot/contracts/team-protocol/agent-tasks-v1";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
+import {
+  CLIENT_BROWSER_ROUTES,
+  type ClientBrowserAnswer,
+  type ClientBrowserPresence,
+} from "@openbot/contracts/team-protocol/client-browser-v1";
 import { CONTEXT_RESET_ROUTES } from "@openbot/contracts/team-protocol/context-reset-v1";
 import {
   decodeLiveVoiceSessionResponse,
@@ -347,6 +352,25 @@ export const respondToBrowserSecret = Effect.fn("TeamClient.respondToBrowserSecr
   return yield* teamCall(() =>
     request("POST", BROWSER_SECRET_RESPONSE_PATH, ignoreResponse, { ...remoteBrowserSecretResponse(input) }),
   );
+});
+
+export const sendClientBrowserPresence = Effect.fn("TeamClient.sendClientBrowserPresence")(function* (
+  request: TeamApiRequest,
+  presence: ClientBrowserPresence,
+): Effect.fn.Return<void, TeamRequestError> {
+  return yield* teamCall(() =>
+    request("POST", CLIENT_BROWSER_ROUTES.presence, ignoreResponse, {
+      sharing: presence.sharing,
+      tabs: presence.tabs.map((tab) => ({ ...tab })),
+    }),
+  );
+});
+
+export const sendClientBrowserResult = Effect.fn("TeamClient.sendClientBrowserResult")(function* (
+  request: TeamApiRequest,
+  answer: ClientBrowserAnswer,
+): Effect.fn.Return<void, TeamRequestError> {
+  return yield* teamCall(() => request("POST", CLIENT_BROWSER_ROUTES.result, ignoreResponse, answer));
 });
 
 /** The channel calls of the desktop IPC surface, which a remote desktop sends to the host the same way. */

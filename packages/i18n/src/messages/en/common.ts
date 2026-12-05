@@ -37,4 +37,5 @@ export const messages = defineMessages("common", {
   "common.unsaved.keepEditing": "Keep editing",
   "common.deleting": "Deleting…",
   "common.undo": "Undo",
+  "common.create": "Create",
 });

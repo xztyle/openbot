@@ -183,4 +183,5 @@ export const messages = {
   "composer.newChat.action": "Nouvelle discussion",
   "composer.context.compact": "Compacter",
   "composer.context.compactFailed": "Impossible de compacter le contexte. Réessayez.",
+  "composer.upload.failed": "Échec de l’envoi",
 } as const satisfies PartialTranslation<typeof source>;

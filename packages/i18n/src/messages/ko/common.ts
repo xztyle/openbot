@@ -27,4 +27,5 @@ export const messages = {
   "common.sending": "보내는 중…",
   "common.deleting": "삭제 중…",
   "common.undo": "실행 취소",
+  "common.create": "만들기",
 } as const satisfies PartialTranslation<typeof source>;

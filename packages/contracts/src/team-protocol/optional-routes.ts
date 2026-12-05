@@ -27,6 +27,7 @@ import { BROWSER_PROFILES_CODECS } from "./browser-profiles-v1";
 import { BROWSER_SIGN_IN_CODECS } from "./browser-sign-in-v1";
 import { BROWSER_USER_CONTROL_CODECS } from "./browser-user-control-v1";
 import { CLAUDE_CONTEXT_CODECS } from "./claude-context-v1";
+import { CLIENT_BROWSER_CODECS } from "./client-browser-v1";
 import { COMPUTER_ACTIVITY_CODECS } from "./computer-activity-v1";
 import { CONNECTOR_ACCESS_CODECS } from "./connector-access-v1";
 import { CONNECTORS_CODECS } from "./connectors-v1";
@@ -228,6 +229,7 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...SERVER_AUDIT_CODECS,
   ...EMAIL_CODECS,
   ...EMAIL_DRAFTS_CODECS,
+  ...CLIENT_BROWSER_CODECS,
 ]);
 
 export function optionalRouteCodec(path: string): OptionalRouteCodec | undefined {

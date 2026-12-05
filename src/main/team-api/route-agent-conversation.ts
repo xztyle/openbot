@@ -130,6 +130,9 @@ export async function routeAgentConversation(
           memberSender(member),
           // A V5 request carries it only after the codec checked it names a zone.
           isString(body.timezone) ? body.timezone : undefined,
+          undefined,
+          undefined,
+          context.fromChrome === true,
         ),
       ),
     );

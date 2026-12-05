@@ -35,6 +35,7 @@ export interface TeamApiRequestContext {
   readonly token: string;
   readonly sessionId: string;
   readonly sessionExpiresAt: string;
+  readonly fromChrome?: boolean;
   /** What the roles let the member do with one agent. Owners and admins always get `manage`. */
   readonly agentLevel: (agentId: string) => AgentAccessLevel;
   readonly json: (status: number, value: object | null) => RouteOutcome;

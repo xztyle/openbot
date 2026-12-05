@@ -33,4 +33,5 @@ export const messages = {
   "common.unsaved.keepEditing": "Seguir editando",
   "common.deleting": "Eliminando…",
   "common.undo": "Deshacer",
+  "common.create": "Crear",
 } as const satisfies PartialTranslation<typeof source>;

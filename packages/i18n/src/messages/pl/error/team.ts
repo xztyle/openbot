@@ -154,4 +154,5 @@ export const messages = {
   "error.team.remoteChatContentUnsupported":
     "To połączenie nie obsługuje ustawienia treści zdalnych. Zaktualizuj Atelier na serwerze.",
   "error.team.remoteChatContentRequired": "Ustawienie treści zdalnych musi być włączone lub wyłączone.",
+  "error.team.chatColorsUnsupported": "To połączenie nie obsługuje kolorów czatu.",
 } as const satisfies PartialTranslation<typeof source>;

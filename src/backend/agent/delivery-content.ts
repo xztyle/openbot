@@ -223,6 +223,7 @@ export interface DeliveryPromptSources {
   taskReportWaiting?: readonly string[];
   /** Live voice relay metadata when the user's message came from a live voice call. */
   liveVoice?: LiveVoiceRelayed | null;
+  fromChrome?: boolean;
 }
 
 export interface TaskReportState {
@@ -243,6 +244,8 @@ const USER_LANGUAGE_LINE =
 const NO_ANSWER_LINE = "The sender does not want an answer. This message passes information to you.";
 const COLLABORATOR_SEPARATOR = "--- collaborator message ---";
 const ATTACHED_FILES_HEADER = "\n\nAttached local files:\n";
+const FROM_CHROME_NOTE =
+  'The person sent this message from their own Chrome, through the Atelier extension. For web work in this turn, use that Chrome, not the Atelier browser: openbot_browser list_tabs lists its open tabs (ids start with "chrome:", the first is the tab that the person looks at), and open with browser "chrome" opens a page there.';
 const NO_ANSWER_FROM = "No answer comes from ";
 const NO_ANSWER_REASON = ": the request to them ended before they answered. Do not wait for them.";
 const STILL_WAITING_FROM = "Still waiting for ";
@@ -498,6 +501,7 @@ export function deliveryPromptInput(context: DeliveryContext, sources: DeliveryP
     ].join("\n\n");
     text = `${continuation}${CURRENT_MESSAGE_SEPARATOR}${text}`;
   }
+  if (delivery.sender.kind === "user" && sources.fromChrome) text = `${FROM_CHROME_NOTE}\n\n${text}`;
   return [
     { type: "text", text },
     ...managedAttachments.map(

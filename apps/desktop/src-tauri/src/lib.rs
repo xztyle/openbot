@@ -285,6 +285,32 @@ fn compute_preview_geometry(app: &AppHandle) -> (f64, f64, Option<(f64, f64)>) {
     (width, height, pos)
 }
 
+#[cfg(target_os = "macos")]
+fn enable_trackpad_magnification(window: &WebviewWindow) {
+    let _ = window.with_webview(|webview| unsafe {
+        let wk_webview = webview.inner() as *mut objc2::runtime::AnyObject;
+        if !wk_webview.is_null() {
+            let _: () = objc2::msg_send![wk_webview, setAllowsMagnification: true];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn enable_trackpad_magnification(_window: &WebviewWindow) {}
+
+#[cfg(target_os = "macos")]
+fn reset_trackpad_magnification(window: &WebviewWindow) {
+    let _ = window.with_webview(|webview| unsafe {
+        let wk_webview = webview.inner() as *mut objc2::runtime::AnyObject;
+        if !wk_webview.is_null() {
+            let _: () = objc2::msg_send![wk_webview, setMagnification: 1.0_f64];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reset_trackpad_magnification(_window: &WebviewWindow) {}
+
 fn open_preview_window(app: &AppHandle, target: Url) -> Result<(), String> {
     if !is_http_or_https(&target) {
         return Err("Preview supports only http and https URLs".into());
@@ -376,6 +402,7 @@ fn open_preview_window(app: &AppHandle, target: Url) -> Result<(), String> {
     }
 
     let preview = builder.build().map_err(|err| err.to_string())?;
+    enable_trackpad_magnification(&preview);
     let _ = preview.set_size(LogicalSize::new(width, height));
     if let Some((x, y)) = pos {
         let _ = preview.set_position(LogicalPosition::new(x, y));
@@ -601,6 +628,9 @@ fn apply_zoom(app: &AppHandle, delta: Option<f64>) {
                 *guard
             };
             let _ = preview.set_zoom(next_zoom);
+            if delta.is_none() {
+                reset_trackpad_magnification(&preview);
+            }
             return;
         }
     }
@@ -615,6 +645,9 @@ fn apply_zoom(app: &AppHandle, delta: Option<f64>) {
     };
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
         let _ = window.set_zoom(next_zoom);
+        if delta.is_none() {
+            reset_trackpad_magnification(&window);
+        }
     }
 }
 
@@ -829,6 +862,7 @@ pub fn run() {
                 .on_download(move |_webview, event| handle_download_event(&app_handle_dl, event))
                 .build()?;
 
+            enable_trackpad_magnification(&window);
             arm_load_watchdog(app.handle());
 
             let window_handle = window.clone();

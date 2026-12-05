@@ -182,6 +182,7 @@ dependencies = [
 name = "atelier-desktop"
 version = "0.51.1"
 dependencies = [
+ "objc2",
  "serde",
  "serde_json",
  "tauri",

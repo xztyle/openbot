@@ -8,7 +8,7 @@ import { sourceText } from "@openbot/i18n/source";
 import { canSeeChannel } from "../../backend/channel-visibility";
 import { runCauseEffect } from "../../backend/effect-boundary";
 import { type SpaceViewer, spaceRejection } from "../../backend/spaces/space-service";
-import type { TeamApiAgents, TeamApiSpaces } from "./dependencies";
+import type { TeamApiAgents, TeamApiSidebarLayout, TeamApiSpaces } from "./dependencies";
 import { HttpError } from "./http-error";
 import type { RouteOutcome, TeamApiRequestContext } from "./request-context";
 import { agentCreate, memberSender, readJson, requireAdmin } from "./request-helpers";
@@ -33,6 +33,7 @@ export async function routeWorkspaceSpaces(
   spaces: TeamApiSpaces | undefined,
   agents: Pick<TeamApiAgents, "createAgent">,
   hiddenAgentIds: ReadonlySet<string>,
+  sidebarLayout?: Pick<TeamApiSidebarLayout, "removeAgent">,
 ): Promise<RouteOutcome> {
   const { method, url, capabilities, member, request, json } = context;
   if (method !== "POST" || !Object.values(WORKSPACE_SPACES_ROUTES).some((route) => route === url.pathname))
@@ -60,8 +61,21 @@ export async function routeWorkspaceSpaces(
   const action = parsedAction(body);
   // Any member may put a channel that they create next in a space; every other change is for owners and admins.
   if (action.kind !== "place-channel") requireAdmin(member);
+  const doomedAgents =
+    action.kind === "delete" && action.deleteContents
+      ? spaces.service
+          .snapshot()
+          .agents.filter((item) => item.spaceId === action.spaceId)
+          .map((item) => item.id)
+      : [];
   try {
-    return json(200, await runCauseEffect(spaces.service.apply(action, viewer)));
+    const result = await runCauseEffect(spaces.service.apply(action, viewer));
+    if (sidebarLayout && doomedAgents.length > 0) {
+      for (const agentId of doomedAgents) {
+        await runCauseEffect(sidebarLayout.removeAgent(agentId)).catch(() => undefined);
+      }
+    }
+    return json(200, result);
   } catch (error) {
     const rejection = spaceRejection(error);
     if (rejection !== null) throw new HttpError(409, rejection);

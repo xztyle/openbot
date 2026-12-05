@@ -572,7 +572,16 @@ export const messages = {
   "workspace.spaces.deleteEmpty": "El espacio no tiene agentes ni canales. Su carpeta compartida se queda en el disco.",
   "workspace.spaces.deleteMoves":
     "El espacio tiene agentes ({agents}) y canales ({channels}). Pasan al espacio que elijas antes de eliminar el espacio. Su carpeta compartida se queda en el disco.",
+  "workspace.spaces.deleteModeLabel": "Qué pasa con lo que está en este espacio",
+  "workspace.spaces.deleteModeMove": "Mover agentes y canales a otro espacio",
+  "workspace.spaces.deleteModePurge": "Eliminar agentes, canales y carpetas para siempre",
+  "workspace.spaces.deleteModePurgeEmpty": "Eliminar también la carpeta compartida de este espacio",
+  "workspace.spaces.deletePurgeDescription":
+    "Atelier elimina para siempre los agentes ({agents}), los canales ({channels}), sus chats, memorias, rutinas y todas las carpetas de este espacio. No se puede deshacer.",
+  "workspace.spaces.deletePurgeEmptyDescription":
+    "El espacio no tiene agentes ni canales. Su carpeta compartida y todos los archivos dentro se eliminarán para siempre. No se puede deshacer.",
   "workspace.spaces.deleteButton": "Eliminar espacio",
+  "workspace.spaces.deletePurgeButton": "Eliminar todo",
   "workspace.spaces.deleteFailed": "Atelier no pudo eliminar el espacio.",
   "workspace.spaces.agentsOf": "Agentes de {name}",
   "workspace.spaces.agentCount": { one: "{count} agente", other: "{count} agentes" },

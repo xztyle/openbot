@@ -1549,6 +1549,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       store: store.spaces,
       agentIds: () => this.listAgents().map((agent) => agent.id),
       channels: () => this.channels.store.spaceFields(),
+      ensureAgentDeletable: (agentId) => this.#removal.ensureDeletable(agentId),
+      deleteAgent: (agentId) => this.deleteAgent(agentId),
+      deleteChannel: (channelId) => this.channels.deleteChannel(channelId),
       onChanged: () => {
         this.emit("event", { type: "workspace-spaces-changed" });
         Effect.runFork(

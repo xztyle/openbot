@@ -42,8 +42,11 @@ export interface WorkspaceSpaces {
 export type WorkspaceSpaceAction =
   | { kind: "create"; name: string; icon?: string | null; hue?: AvatarHue | null }
   | { kind: "update"; spaceId: string; name?: string; icon?: string | null; hue?: AvatarHue | null }
-  /** Never `general`. With `moveTo`, its agents and channels go there first; without it, only an empty space. */
-  | { kind: "delete"; spaceId: string; moveTo?: string }
+  /**
+   * Never `general`. With `moveTo`, its agents and channels go there first; with `deleteContents`,
+   * its channels, agents, and folders on disk are permanently deleted; with neither, only an empty space.
+   */
+  | { kind: "delete"; spaceId: string; moveTo?: string; deleteContents?: boolean }
   /** Every space id once, in the new order. */
   | { kind: "reorder"; spaceIds: string[] }
   | { kind: "move"; spaceId: string; agentIds?: string[]; channelIds?: string[] }
@@ -143,10 +146,14 @@ export function parseWorkspaceSpaceAction(value: unknown): WorkspaceSpaceAction 
     case "delete":
       if (!isIdentifier(value.spaceId)) throw new Error("Invalid space action.");
       if (value.moveTo !== undefined && !isIdentifier(value.moveTo)) throw new Error("Invalid space action.");
+      if (value.deleteContents !== undefined && typeof value.deleteContents !== "boolean")
+        throw new Error("Invalid space action.");
+      if (value.moveTo !== undefined && value.deleteContents === true) throw new Error("Invalid space action.");
       return {
         kind: "delete",
         spaceId: value.spaceId,
         ...(value.moveTo === undefined ? {} : { moveTo: value.moveTo }),
+        ...(value.deleteContents === undefined ? {} : { deleteContents: value.deleteContents }),
       };
     case "reorder": {
       const spaceIds = optionalIds(value.spaceIds);

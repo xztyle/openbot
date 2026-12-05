@@ -591,7 +591,16 @@ export const messages = defineMessages("workspace", {
   "workspace.spaces.deleteEmpty": "The space has no agents or channels. Its shared folder stays on the disk.",
   "workspace.spaces.deleteMoves":
     "The space has agents ({agents}) and channels ({channels}). They move to the space that you choose before the space is deleted. Its shared folder stays on the disk.",
+  "workspace.spaces.deleteModeLabel": "What happens to items in this space",
+  "workspace.spaces.deleteModeMove": "Move agents and channels to another space",
+  "workspace.spaces.deleteModePurge": "Delete agents, channels, and folders permanently",
+  "workspace.spaces.deleteModePurgeEmpty": "Also delete this space's shared folder",
+  "workspace.spaces.deletePurgeDescription":
+    "Atelier permanently deletes agents ({agents}), channels ({channels}), their chats, memories, routines, and all folders for this space. You cannot undo this.",
+  "workspace.spaces.deletePurgeEmptyDescription":
+    "The space has no agents or channels. Its shared folder and all files inside it will be permanently deleted. You cannot undo this.",
   "workspace.spaces.deleteButton": "Delete space",
+  "workspace.spaces.deletePurgeButton": "Delete everything",
   "workspace.spaces.deleteFailed": "Atelier could not delete the space.",
   "workspace.spaces.agentsOf": "Agents of {name}",
   "workspace.spaces.agentCount": { one: "{count} agent", other: "{count} agents" },

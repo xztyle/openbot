@@ -220,6 +220,30 @@
   border: 1px dashed var(--openbot-border-strong);
 }
 
+.space-dialog-delete-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbot-space-3);
+}
+
+.space-dialog-purge-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--openbot-space-2-5);
+  border: 1px solid var(--openbot-border);
+  border-radius: var(--openbot-radius-md);
+  padding: var(--openbot-space-2-5) var(--openbot-space-3);
+  color: var(--openbot-text-primary);
+  font-size: var(--openbot-text-sm);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.space-dialog-purge-toggle[data-checked="true"] {
+  border-color: var(--openbot-danger);
+  color: var(--openbot-danger-text, var(--openbot-danger));
+}
+
 .space-dialog-color-selected .space-dialog-swatch {
   outline: 2px solid var(--openbot-text-primary);
   outline-offset: 2px;

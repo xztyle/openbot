@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import {
   type AvatarHue,
   GENERAL_SPACE_ID,
@@ -13,12 +13,21 @@ import { Effect, Schema, Semaphore } from "effect";
 import { writeJsonFileAtomically } from "../atomic-json-file";
 import { followedAgentId, type SpaceChannel, type SpaceStore } from "./space-store";
 
+const SPACE_FOLDER_REMOVAL = { recursive: true, force: true, maxRetries: 4, retryDelay: 100 } as const;
+const SAFE_SPACE_SLUG = /^[a-z0-9-]+$/u;
+
 export interface SpaceServiceOptions {
   store: SpaceStore;
   /** Every agent, hidden ones too. */
   agentIds: () => readonly string[];
   /** Every channel, archived ones too. */
   channels: () => readonly SpaceChannel[];
+  /** Fails when the agent cannot be deleted now (for example while it has an active turn). */
+  ensureAgentDeletable?: (agentId: string) => Effect.Effect<void, unknown>;
+  /** Permanently deletes an agent, its sessions, DB records, and workspace directory on disk. */
+  deleteAgent?: (agentId: string) => Effect.Effect<void, unknown>;
+  /** Permanently deletes a channel, its tasks, messages, and DB records. */
+  deleteChannel?: (channelId: string) => Effect.Effect<void, unknown>;
   /** After each change that a reader can see. */
   onChanged: () => void;
 }
@@ -102,6 +111,11 @@ export class SpaceService {
   apply(action: WorkspaceSpaceAction, viewer?: SpaceViewer): Effect.Effect<WorkspaceSpaceActionResult, SpaceFailure> {
     return this.#serialized(
       Effect.gen({ self: this }, function* () {
+        if (action.kind === "delete" && action.deleteContents === true) {
+          yield* this.#deleteWithContents(action.spaceId, action.moveTo);
+          this.#options.onChanged();
+          return this.snapshot(viewer);
+        }
         const created = yield* this.#check(() => this.#applySync(action));
         if (created) yield* this.#ensureFolder(created);
         this.#options.onChanged();
@@ -279,6 +293,68 @@ export class SpaceService {
     store.delete(spaceId);
   }
 
+  #deleteWithContents(spaceId: string, moveTo: string | undefined): Effect.Effect<void, SpaceFailure> {
+    return Effect.gen({ self: this }, function* () {
+      const store = this.#options.store;
+      const space = yield* this.#check(() => {
+        if (spaceId === GENERAL_SPACE_ID) throw new SpaceRejectedError(sourceText("error.backend.spaceGeneralKept"));
+        if (moveTo !== undefined) throw new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty"));
+        return this.#requireSpace(spaceId);
+      });
+      const agentIds = this.#options.agentIds().filter((id) => store.agentSpaceId(id) === spaceId);
+      const channelIds = this.#options
+        .channels()
+        .filter((channel) => store.channelSpaceId(channel) === spaceId)
+        .map((channel) => channel.id);
+
+      const { ensureAgentDeletable, deleteAgent, deleteChannel } = this.#options;
+      if (agentIds.length > 0 && !deleteAgent) {
+        return yield* new SpaceFailure({ cause: new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty")) });
+      }
+      if (channelIds.length > 0 && !deleteChannel) {
+        return yield* new SpaceFailure({ cause: new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty")) });
+      }
+
+      if (ensureAgentDeletable) {
+        for (const agentId of agentIds) {
+          yield* ensureAgentDeletable(agentId).pipe(Effect.mapError(toSpaceFailure));
+        }
+      }
+
+      if (deleteChannel) {
+        for (const channelId of channelIds) {
+          yield* deleteChannel(channelId).pipe(Effect.mapError((cause) => new SpaceFailure({ cause })));
+          store.forget("channel", channelId);
+        }
+      }
+
+      if (deleteAgent) {
+        for (const agentId of agentIds) {
+          yield* deleteAgent(agentId).pipe(Effect.mapError(toSpaceFailure));
+        }
+      }
+
+      yield* this.#check(() => {
+        this.#dropOrphans(spaceId);
+        if (store.itemCount(spaceId) > 0) throw new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty"));
+        store.delete(spaceId);
+      });
+
+      yield* this.#removeFolder(space);
+    });
+  }
+
+  #removeFolder(space: Pick<WorkspaceSpace, "id" | "slug">): Effect.Effect<void, SpaceFailure> {
+    if (space.id === GENERAL_SPACE_ID || space.slug === GENERAL_SPACE_ID || !SAFE_SPACE_SLUG.test(space.slug)) {
+      return Effect.void;
+    }
+    const directory = this.#options.store.spaceDirectory(space);
+    return Effect.tryPromise({
+      try: () => rm(directory, SPACE_FOLDER_REMOVAL),
+      catch: (cause) => new SpaceFailure({ cause }),
+    }).pipe(Effect.asVoid);
+  }
+
   #dropOrphans(spaceId: string): void {
     const store = this.#options.store;
     const agents = new Set(this.#options.agentIds());
@@ -318,6 +394,16 @@ export class SpaceService {
   #serialized<A>(change: Effect.Effect<A, SpaceFailure>): Effect.Effect<A, SpaceFailure> {
     return this.#changes.withPermits(1)(change).pipe(Effect.uninterruptible);
   }
+}
+
+function toSpaceFailure(failure: unknown): SpaceFailure {
+  if (failure instanceof SpaceFailure) return failure;
+  if (failure instanceof SpaceRejectedError) return new SpaceFailure({ cause: failure });
+  if (failure instanceof Error) {
+    const inner = "cause" in failure && failure.cause instanceof Error ? failure.cause : failure;
+    if (inner.message) return new SpaceFailure({ cause: new SpaceRejectedError(inner.message) });
+  }
+  return new SpaceFailure({ cause: failure });
 }
 
 /** The catalog text of a rejected change, or null when the failure is not one the person can correct. */

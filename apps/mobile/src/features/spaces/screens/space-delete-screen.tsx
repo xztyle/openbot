@@ -42,6 +42,7 @@ export function SpaceDeleteScreen() {
       ? GENERAL_SPACE_ID
       : (otherSpaces[0]?.id ?? GENERAL_SPACE_ID),
   );
+  const [deleteContents, setDeleteContents] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [finished, setFinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,8 +78,11 @@ export function SpaceDeleteScreen() {
       await workspace().spacesStore.act(serverId, {
         kind: "delete",
         spaceId: targetSpace.id,
-        ...(agentCount > 0 || channelCount > 0 ? { moveTo } : {}),
+        ...(deleteContents ? { deleteContents: true } : agentCount > 0 || channelCount > 0 ? { moveTo } : {}),
       });
+      if (spaces.currentSpaceId === targetSpace.id) {
+        workspace().spacesStore.selectSpace(serverId, deleteContents ? GENERAL_SPACE_ID : moveTo);
+      }
       void haptics.notification("success");
       setFinished(true);
     } catch (cause) {
@@ -99,13 +103,68 @@ export function SpaceDeleteScreen() {
         }}
       />
 
-      <Typography.Paragraph type="body-sm" className="px-4 text-grouped-secondary">
-        {agentCount > 0 || channelCount > 0
-          ? t("workspace.spaces.deleteMoves", { agents: agentCount, channels: channelCount })
-          : t("workspace.spaces.deleteEmpty")}
+      <Typography.Paragraph
+        type="body-sm"
+        className={deleteContents ? "px-4 text-danger-text" : "px-4 text-grouped-secondary"}
+      >
+        {deleteContents
+          ? agentCount > 0 || channelCount > 0
+            ? t("workspace.spaces.deletePurgeDescription", { agents: agentCount, channels: channelCount })
+            : t("workspace.spaces.deletePurgeEmptyDescription")
+          : agentCount > 0 || channelCount > 0
+            ? t("workspace.spaces.deleteMoves", { agents: agentCount, channels: channelCount })
+            : t("workspace.spaces.deleteEmpty")}
       </Typography.Paragraph>
 
       {agentCount > 0 || channelCount > 0 ? (
+        <SettingsSection title={t("workspace.spaces.deleteModeLabel")}>
+          <SettingsRow
+            checked={!deleteContents}
+            disclosure={false}
+            disabled={deleting}
+            onPress={() => {
+              void haptics.selection();
+              setDeleteContents(false);
+            }}
+            trailing={!deleteContents ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
+          >
+            <Typography.Paragraph>{t("workspace.spaces.deleteModeMove")}</Typography.Paragraph>
+          </SettingsRow>
+          <SettingsRow
+            checked={deleteContents}
+            disclosure={false}
+            disabled={deleting}
+            onPress={() => {
+              void haptics.selection();
+              setDeleteContents(true);
+            }}
+            trailing={deleteContents ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
+          >
+            <Typography.Paragraph className={deleteContents ? "text-danger-text" : undefined}>
+              {t("workspace.spaces.deleteModePurge")}
+            </Typography.Paragraph>
+          </SettingsRow>
+        </SettingsSection>
+      ) : (
+        <SettingsSection>
+          <SettingsRow
+            checked={deleteContents}
+            disclosure={false}
+            disabled={deleting}
+            onPress={() => {
+              void haptics.selection();
+              setDeleteContents((current) => !current);
+            }}
+            trailing={deleteContents ? <Check size={18} color={accent} strokeWidth={2.2} /> : null}
+          >
+            <Typography.Paragraph className={deleteContents ? "text-danger-text" : undefined}>
+              {t("workspace.spaces.deleteModePurgeEmpty")}
+            </Typography.Paragraph>
+          </SettingsRow>
+        </SettingsSection>
+      )}
+
+      {(agentCount > 0 || channelCount > 0) && !deleteContents ? (
         <SettingsSection title={t("workspace.spaces.moveTo")}>
           {otherSpaces.map((space) => {
             const checked = moveTo === space.id;
@@ -136,7 +195,13 @@ export function SpaceDeleteScreen() {
           onPress={() => void confirmDelete()}
         >
           <Typography.Paragraph className="text-danger-text" weight="medium">
-            {t(deleting ? "common.deleting" : "workspace.spaces.deleteButton")}
+            {t(
+              deleting
+                ? "common.deleting"
+                : deleteContents
+                  ? "workspace.spaces.deletePurgeButton"
+                  : "workspace.spaces.deleteButton",
+            )}
           </Typography.Paragraph>
         </SettingsRow>
       </SettingsSection>

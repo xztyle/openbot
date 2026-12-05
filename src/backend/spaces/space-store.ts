@@ -171,6 +171,11 @@ export class SpaceStore {
     return join(this.#spacesRoot, "index.json");
   }
 
+  /** The root folder of the space: `OpenBot/Spaces/<slug>`. */
+  spaceDirectory(space: Pick<WorkspaceSpace, "slug">): string {
+    return join(this.#spacesRoot, space.slug);
+  }
+
   /** The folder that the agents of the space share: `OpenBot/Spaces/<slug>/Shared`. */
   sharedDirectory(space: Pick<WorkspaceSpace, "slug">): string {
     return join(this.#spacesRoot, space.slug, SPACE_SHARED_DIRECTORY);

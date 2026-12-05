@@ -28,6 +28,7 @@ import { isDynamicRecord } from "../runtime-values";
 import {
   type AdminDecoder,
   adminRoute,
+  boolean as bool,
   count,
   empty,
   fields,
@@ -80,7 +81,7 @@ const look = { icon: nullable(icon), hue: nullable(hue) };
 const ACTIONS: Record<string, AdminDecoder> = {
   create: fields({ kind: oneOf("create"), name }, look),
   update: fields({ kind: oneOf("update"), spaceId: identifier }, { name, ...look }),
-  delete: fields({ kind: oneOf("delete"), spaceId: identifier }, { moveTo: identifier }),
+  delete: fields({ kind: oneOf("delete"), spaceId: identifier }, { moveTo: identifier, deleteContents: bool }),
   reorder: fields({ kind: oneOf("reorder"), spaceIds: list(identifier, 100) }),
   move: fields({ kind: oneOf("move"), spaceId: identifier }, { agentIds: ids, channelIds: ids }),
   "place-channel": fields({ kind: oneOf("place-channel"), spaceId: identifier, channelId: identifier }),

@@ -1005,7 +1005,15 @@ export class TeamApiServer {
       if ((await routeWorkspaceLoops(context, this.#options.agents.loops)) === "handled") return;
       if ((await routeWorkspaceInsight(context, this.#options.agents.insight, hidden)) === "handled") return;
       if ((await routeWorkspaceSidebar(context, this.#options.workspaceSidebar)) === "handled") return;
-      if ((await routeWorkspaceSpaces(context, this.#options.spaces, this.#options.agents, hidden)) === "handled")
+      if (
+        (await routeWorkspaceSpaces(
+          context,
+          this.#options.spaces,
+          this.#options.agents,
+          hidden,
+          this.#options.sidebarLayout,
+        )) === "handled"
+      )
         return;
       if (
         (await routeMcpServers(context, this.#options.mcpServers, this.#options.mcpToolRuntimePreparation)) ===

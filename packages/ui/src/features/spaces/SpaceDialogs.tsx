@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createStore, createUniqueId, For, Show } from "solid-js";
 import { AVATAR_HUE_CHOICES, avatarHueSwatch } from "../../bloub-avatar";
 import { Button } from "../../button";
+import { Checkbox } from "../../checkbox";
 import { ConfirmDialog } from "../../confirm-dialog";
 import { Field, Input } from "../../form";
 import { FormDialog } from "../../form-dialog";
@@ -289,31 +290,45 @@ export interface DeleteSpaceDialogProps {
   /** Where its agents and channels can go: every other space. */
   spaces: readonly SpaceOption[];
   onOpenChange: (open: boolean) => void;
-  /** `moveTo` is set when the space is not empty. */
-  onDelete: (moveTo: string | undefined) => Promise<void> | void;
+  /** `moveTo` is set when moving items first; `deleteContents` permanently deletes agents, channels, and folders. */
+  onDelete: (moveTo: string | undefined, deleteContents?: boolean) => Promise<void> | void;
 }
 
-/** Deletes a space. One that holds agents or channels moves them to the space the reader picks first. */
+interface DeleteSpaceState extends ChoiceState {
+  deleteContents: boolean;
+}
+
+/** Deletes a space, either moving its agents and channels first or permanently deleting them and all space folders. */
 export function DeleteSpaceDialog(props: DeleteSpaceDialogProps): JSX.Element {
   const { t, errorMessage } = useText();
-  const [state, setState] = createStore<ChoiceState>({ target: "", error: null });
+  const purgeId = `space-delete-purge-${createUniqueId()}`;
+  const [state, setState] = createStore<DeleteSpaceState>({ target: "", deleteContents: false, error: null });
   const empty = () => props.agentCount === 0 && props.channelCount === 0;
   const target = () => state.target || props.spaces[0]?.id || "";
   const reset = () =>
     setState((draft) => {
       draft.error = null;
       draft.target = "";
+      draft.deleteContents = false;
     });
   return (
     <ConfirmDialog
       open={props.open}
       title={t("workspace.spaces.deleteTitle", { name: props.name })}
       description={
-        empty()
-          ? t("workspace.spaces.deleteEmpty")
-          : t("workspace.spaces.deleteMoves", { agents: props.agentCount, channels: props.channelCount })
+        state.deleteContents
+          ? empty()
+            ? t("workspace.spaces.deletePurgeEmptyDescription")
+            : t("workspace.spaces.deletePurgeDescription", {
+                agents: props.agentCount,
+                channels: props.channelCount,
+              })
+          : empty()
+            ? t("workspace.spaces.deleteEmpty")
+            : t("workspace.spaces.deleteMoves", { agents: props.agentCount, channels: props.channelCount })
       }
-      confirmLabel={t("workspace.spaces.deleteButton")}
+      confirmLabel={t(state.deleteContents ? "workspace.spaces.deletePurgeButton" : "workspace.spaces.deleteButton")}
+      pendingLabel={t("common.deleting")}
       error={state.error ?? undefined}
       onCancel={() => {
         reset();
@@ -321,7 +336,7 @@ export function DeleteSpaceDialog(props: DeleteSpaceDialogProps): JSX.Element {
       }}
       onConfirm={async () => {
         try {
-          await props.onDelete(empty() ? undefined : target());
+          await props.onDelete(state.deleteContents || empty() ? undefined : target(), state.deleteContents);
           reset();
           props.onOpenChange(false);
         } catch (error) {
@@ -331,19 +346,34 @@ export function DeleteSpaceDialog(props: DeleteSpaceDialogProps): JSX.Element {
         }
       }}
     >
-      <Show when={!empty()}>
-        <WorkspaceSelect
-          label={t("workspace.spaces.moveTo")}
-          prefix={t("workspace.spaces.moveTo")}
-          value={target()}
-          options={props.spaces.map((space) => ({ value: space.id, label: space.name }))}
-          onChange={(value) =>
-            setState((draft) => {
-              draft.target = value;
-            })
-          }
-        />
-      </Show>
+      <div class="space-dialog-delete-options">
+        <Show when={!empty() && !state.deleteContents}>
+          <WorkspaceSelect
+            label={t("workspace.spaces.moveTo")}
+            prefix={t("workspace.spaces.moveTo")}
+            value={target()}
+            options={props.spaces.map((space) => ({ value: space.id, label: space.name }))}
+            onChange={(value) =>
+              setState((draft) => {
+                draft.target = value;
+              })
+            }
+          />
+        </Show>
+        <label for={purgeId} class="space-dialog-purge-toggle" data-checked={state.deleteContents ? "true" : "false"}>
+          <Checkbox
+            id={purgeId}
+            checked={state.deleteContents}
+            onChange={(event) =>
+              setState((draft) => {
+                draft.deleteContents = event.currentTarget.checked;
+                draft.error = null;
+              })
+            }
+          />
+          <span>{t(empty() ? "workspace.spaces.deleteModePurgeEmpty" : "workspace.spaces.deleteModePurge")}</span>
+        </label>
+      </div>
     </ConfirmDialog>
   );
 }

@@ -68,9 +68,15 @@ export function WorkspaceSpaceDialogs() {
               onOpenChange={(open) => {
                 if (!open) close();
               }}
-              onDelete={async (moveTo) => {
-                await ws.spaces.act({ kind: "delete", spaceId: deleted, ...(moveTo ? { moveTo } : {}) });
-                if (ws.spaces.current() === deleted) ws.selectSpace(moveTo ?? options()[0]?.id ?? "");
+              onDelete={async (moveTo, deleteContents) => {
+                await ws.spaces.act({
+                  kind: "delete",
+                  spaceId: deleted,
+                  ...(deleteContents ? { deleteContents: true } : moveTo ? { moveTo } : {}),
+                });
+                if (ws.spaces.current() === deleted) {
+                  ws.selectSpace(moveTo ?? options().find((space) => space.id !== deleted)?.id ?? "");
+                }
               }}
             />
           );

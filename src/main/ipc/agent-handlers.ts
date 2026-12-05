@@ -607,7 +607,20 @@ export function agentIpcHandlers({
         remote: (serverId) => remoteSpaces(serverId, WORKSPACE_SPACES_ROUTES.read, {}, decodeWorkspaceSpaces),
       }),
       workspaceSpaceAction: scopedHandler(parseWorkspaceSpaceAction, {
-        local: (action) => runCauseEffect(service.spaces.apply(action)),
+        local: async (action) => {
+          const doomedAgents =
+            action.kind === "delete" && action.deleteContents
+              ? service.spaces
+                  .snapshot()
+                  .agents.filter((item) => item.spaceId === action.spaceId)
+                  .map((item) => item.id)
+              : [];
+          const result = await runCauseEffect(service.spaces.apply(action));
+          for (const agentId of doomedAgents) {
+            await runCauseEffect(sidebarLayout.removeAgent(agentId)).catch(() => undefined);
+          }
+          return result;
+        },
         remote: (action, serverId) =>
           remoteSpaces(serverId, WORKSPACE_SPACES_ROUTES.action, action, decodeWorkspaceSpaces),
       }),

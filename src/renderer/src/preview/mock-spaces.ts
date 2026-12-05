@@ -93,12 +93,17 @@ export function createMockSpaces(
       case "delete": {
         if (action.spaceId === GENERAL_SPACE_ID) throw new Error("The General space cannot be deleted.");
         const target = action.moveTo;
-        for (const map of [agents, channels])
-          for (const [id, spaceId] of map)
-            if (spaceId === action.spaceId) {
-              if (target === undefined) throw new Error("Move the agents and channels of this space first.");
-              map.set(id, target);
-            }
+        if (action.deleteContents) {
+          for (const map of [agents, channels])
+            for (const [id, spaceId] of [...map]) if (spaceId === action.spaceId) map.delete(id);
+        } else {
+          for (const map of [agents, channels])
+            for (const [id, spaceId] of map)
+              if (spaceId === action.spaceId) {
+                if (target === undefined) throw new Error("Move the agents and channels of this space first.");
+                map.set(id, target);
+              }
+        }
         spaces = spaces.filter((space) => space.id !== action.spaceId);
         return undefined;
       }

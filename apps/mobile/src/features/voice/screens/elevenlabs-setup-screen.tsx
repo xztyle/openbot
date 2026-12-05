@@ -1,6 +1,6 @@
 import { router, Stack } from "expo-router";
 import { Typography } from "heroui-native";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "react-native";
 import {

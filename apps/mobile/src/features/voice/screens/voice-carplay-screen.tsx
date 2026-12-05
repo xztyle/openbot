@@ -2,7 +2,7 @@ import { Stack } from "expo-router";
 import { Typography } from "heroui-native";
 import Mic from "lucide-react-native/icons/mic";
 import Square from "lucide-react-native/icons/square";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import { useEffect, useState } from "react";
 import { Alert, View } from "react-native";
 import { useUniwind } from "uniwind";

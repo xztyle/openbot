@@ -28,6 +28,14 @@ import { answerTicket, ticketAnswerPort, ticketAnswers, ticketTitle } from "./wo
 /** How long the strip says "you asked" on its own, before the host's list says it. */
 const ASKED_LOCAL_MS = 60_000;
 
+/**
+ * One wait of a ticket: its id, which stays the same for the ticket's whole life, and when it began
+ * to wait. A ticket the reader answered here can wait on them again (the agent asks once more): that
+ * is a new wait, so the card shows again at once.
+ */
+const waitKey = (item: Pick<AgentAttentionItem, "requestId" | "createdAt">) =>
+  `${String(item.requestId)}\n${item.createdAt}`;
+
 export function WorkspaceAgentWaits(props: { agentId: string }) {
   const ws = useWorkspace();
   const { t, errorMessage } = useText();
@@ -43,8 +51,16 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
   const [note, setNote] = createSignal("");
   const tickets = createMemo(() =>
     (ws.env.needsYou?.() ?? []).filter(
-      (item) => item.agentId === props.agentId && isTicketAttention(item) && !gone().has(String(item.requestId)),
+      (item) => item.agentId === props.agentId && isTicketAttention(item) && !gone().has(waitKey(item)),
     ),
+  );
+  // A wait the host no longer lists is over: forget that it was hidden here.
+  createEffect(
+    () => new Set((ws.env.needsYou?.() ?? []).map(waitKey)),
+    (listed) => {
+      if (![...gone()].some((key) => !listed.has(key))) return;
+      setGone((keys) => new Set([...keys].filter((key) => listed.has(key))));
+    },
   );
   /**
    * The tickets the reader just asked about, by when, until the host says so too (`ownerAsked`): a
@@ -66,14 +82,15 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
   );
   const hide = (key: string) => setGone((keys) => new Set([...keys, key]));
   const show = (key: string) => setGone((keys) => new Set([...keys].filter((entry) => entry !== key)));
-  const dismiss = async (requestId: string | number) => {
+  const dismiss = async (item: AgentAttentionItem) => {
+    const { requestId } = item;
     const key = String(requestId);
     setFailed(null);
-    hide(key);
+    hide(waitKey(item));
     try {
       await ws.channels.port().agent.respondToPrompt({ requestId, answers: {} });
     } catch (cause) {
-      show(key);
+      show(waitKey(item));
       setFailure(errorMessage(cause, t("workspace.today.answerFailed")));
       setFailed(key);
     }
@@ -86,7 +103,7 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
     setFailed(null);
     setBusy(key);
     try {
-      hide(key);
+      hide(waitKey(item));
       const message = t("workspace.needsYou.ticket.message", { ticket: item.summary ?? "", answer: trimmed });
       const { commented } = await answerTicket(
         ticketAnswerPort(ws.channels.port()),
@@ -106,7 +123,7 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
         setFailed(key);
       }
     } catch (cause) {
-      show(key);
+      show(waitKey(item));
       setFailure(errorMessage(cause, t("workspace.today.answerFailed")));
       setFailed(key);
     } finally {
@@ -216,7 +233,7 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
           >
             {t("workspace.needsYou.ticket.reply")}
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void dismiss(item().requestId)}>
+          <Button variant="ghost" size="sm" onClick={() => void dismiss(item())}>
             {t("workspace.today.dismiss")}
           </Button>
           <Button
@@ -321,7 +338,7 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
   return (
     <Show when={newestFirst().length > 0}>
       <div class="ws-agent-dm-waits" data-expanded={expanded() ? "true" : undefined}>
-        <For each={newestFirst().slice(0, 1)} keyed={(item) => String(item.requestId)}>
+        <For each={newestFirst().slice(0, 1)} keyed={waitKey}>
           {card}
         </For>
         <Show when={newestFirst().length > 1}>
@@ -335,7 +352,7 @@ export function WorkspaceAgentWaits(props: { agentId: string }) {
             <strong>{expanded() ? t("workspace.needsYou.stack.hide") : t("workspace.needsYou.stack.showAll")}</strong>
           </Button>
           <Show when={expanded()}>
-            <For each={newestFirst().slice(1)} keyed={(item) => String(item.requestId)}>
+            <For each={newestFirst().slice(1)} keyed={waitKey}>
               {(item) => (
                 <Show
                   when={opened().has(String(item().requestId))}

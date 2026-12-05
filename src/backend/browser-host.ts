@@ -55,6 +55,7 @@ import type { BrowserCardFillResult } from "./browser-card-fill";
 import {
   BrowserCdpEngine,
   type BrowserScreencastFrame,
+  type BrowserScreenshotRegion,
   type BrowserUploadAssignment,
   type BrowserViewportInput,
   type SnapshotReadResult,
@@ -1819,19 +1820,38 @@ export class BrowserHost {
   readonly screenshot = Effect.fn("BrowserHost.screenshot")(function* (
     this: BrowserHost,
     tabId: string,
-  ): Effect.fn.Return<string, BrowserOperationError> {
+    region?: BrowserScreenshotRegion,
+  ): Effect.fn.Return<{ imageUrl: string; note: string }, BrowserOperationError> {
     return yield* this.#enqueue(tabId, (tab, keepQueueBlocked) =>
       Effect.gen({ self: this }, function* () {
         yield* browserSync(() => this.#requireNoFilledCard(tab, "Browser screenshot"));
         yield* browserSync(() => this.#requireNoSavedSecret(tab, "Browser screenshot"));
-        const image = yield* boundEngineOperation(
+        const viewport = yield* boundEngineOperation(
           tab,
-          tab.engine.screenshot(),
+          tab.engine.viewportSize(),
           10_000,
           "Browser screenshot timed out.",
           keepQueueBlocked,
         );
-        return boundedCaptureDataUrl(image);
+        const area = region ? clampedRegion(region, viewport) : { x: 0, y: 0, ...viewport };
+        if (!area)
+          return yield* browserFailure(
+            new Error(`The region is outside the viewport (${viewport.width}x${viewport.height}).`),
+          );
+        const image = yield* boundEngineOperation(
+          tab,
+          tab.engine.screenshot(region ? area : undefined),
+          10_000,
+          "Browser screenshot timed out.",
+          keepQueueBlocked,
+        );
+        const { dataUrl: imageUrl, width } = encodedCapture(image, region ? MAX_REGION_CAPTURE_SCALE : 1);
+        const scale = area.width / width;
+        const note =
+          `The image shows the viewport from x=${area.x}, y=${area.y}, ${area.width}x${area.height} CSS pixels, of a ${viewport.width}x${viewport.height} viewport. ` +
+          `Image pixel (px, py) is the point target {"kind":"point","x":${area.x}+px*${round3(scale)},"y":${area.y}+py*${round3(scale)}}. ` +
+          "Point clicks reach frames from other sites, such as a CAPTCHA grid.";
+        return { imageUrl, note };
       }),
     );
   }).bind(this);
@@ -2337,8 +2357,14 @@ export class BrowserHost {
     screenshot: ({ args }, params) =>
       Effect.gen({ self: this }, function* () {
         yield* browserSync(() => this.#requireToolTab(params, args.tabId));
-        const imageUrl = yield* this.screenshot(args.tabId);
-        return { success: true, contentItems: [{ type: "inputImage", imageUrl }] };
+        const { imageUrl, note } = yield* this.screenshot(args.tabId, args.region);
+        return {
+          success: true,
+          contentItems: [
+            { type: "inputImage", imageUrl },
+            { type: "inputText", text: note },
+          ],
+        };
       }),
     close_tab: ({ args }, params) =>
       Effect.gen({ self: this }, function* () {
@@ -3808,19 +3834,45 @@ function readConsoleMessage(args: unknown[]): BrowserConsoleMessageDetails | nul
   };
 }
 
+/** A region capture is enlarged up to this many times, so the model sees the tiles of a small CAPTCHA grid. */
+const MAX_REGION_CAPTURE_SCALE = 3;
+
+/** The part of a region inside the viewport, rounded to whole CSS pixels, or null when none is. */
+function clampedRegion(
+  region: BrowserScreenshotRegion,
+  viewport: { width: number; height: number },
+): BrowserScreenshotRegion | null {
+  const x = Math.max(0, Math.floor(region.x));
+  const y = Math.max(0, Math.floor(region.y));
+  const right = Math.min(viewport.width, Math.ceil(region.x + region.width));
+  const bottom = Math.min(viewport.height, Math.ceil(region.y + region.height));
+  if (right - x < 1 || bottom - y < 1) return null;
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+function round3(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
 function boundedCaptureDataUrl(image: NativeImage): string {
+  return encodedCapture(image, 1).dataUrl;
+}
+
+/** The capture as a data URL within the pixel limit, enlarged up to `enlarge` times, and its width. */
+function encodedCapture(image: NativeImage, enlarge: number): { dataUrl: string; width: number } {
   const size = image.getSize();
   if (size.width <= 0 || size.height <= 0) throw new Error("Browser screenshot is empty.");
-  const area = size.width * size.height;
-  if (area <= MAX_ENCODED_CAPTURE_PIXELS) return image.toDataURL();
-  const scale = Math.sqrt(MAX_ENCODED_CAPTURE_PIXELS / area);
-  return image
-    .resize({
-      width: Math.max(1, Math.floor(size.width * scale)),
-      height: Math.max(1, Math.floor(size.height * scale)),
-      quality: "good",
-    })
-    .toDataURL();
+  // A small region is drawn larger, up to the pixel limit, so fine detail stays readable; a large
+  // capture is drawn smaller to fit the limit.
+  const scale = Math.min(enlarge, Math.sqrt(MAX_ENCODED_CAPTURE_PIXELS / (size.width * size.height)));
+  if (Math.abs(scale - 1) < 0.05 && size.width * size.height <= MAX_ENCODED_CAPTURE_PIXELS)
+    return { dataUrl: image.toDataURL(), width: size.width };
+  const resized = image.resize({
+    width: Math.max(1, Math.floor(size.width * scale)),
+    height: Math.max(1, Math.floor(size.height * scale)),
+    quality: scale > 1 ? "best" : "good",
+  });
+  return { dataUrl: resized.toDataURL(), width: resized.getSize().width };
 }
 
 /** A load that `BrowserHost.stop` ended succeeds: the person chose to keep the page as it is. */

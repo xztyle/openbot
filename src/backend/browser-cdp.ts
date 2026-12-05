@@ -263,6 +263,14 @@ const CONFIRM_PASSWORD_SCRIPT = `function() {
 /** Ctrl or Meta: either one is the command modifier, whichever system the client runs. */
 const COMMAND_MODIFIERS = 2 | 4;
 
+/** A part of the viewport in CSS pixels, for a close look at a small widget such as a CAPTCHA grid. */
+export interface BrowserScreenshotRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export class BrowserCdpEngine {
   readonly #contents: WebContents;
   /**
@@ -1719,8 +1727,25 @@ export class BrowserCdpEngine {
     );
   });
 
+  /** The viewport size in CSS pixels, the space of point targets. */
+  readonly viewportSize = Effect.fn("BrowserCdp.viewportSize")(function* (
+    this: BrowserCdpEngine,
+  ): Effect.fn.Return<{ width: number; height: number }, BrowserOperationError> {
+    return yield* this.#leaseEffect((send) =>
+      Effect.gen(function* () {
+        const metrics = yield* send("Page.getLayoutMetrics");
+        const viewport = recordValue(metrics.cssLayoutViewport);
+        return {
+          width: Math.floor(numberValue(viewport?.clientWidth)),
+          height: Math.floor(numberValue(viewport?.clientHeight)),
+        };
+      }),
+    );
+  });
+
   readonly screenshot = Effect.fn("BrowserCdp.screenshot")(function* (
     this: BrowserCdpEngine,
+    region?: BrowserScreenshotRegion,
   ): Effect.fn.Return<NativeImage, BrowserOperationError> {
     return yield* this.#leaseEffect((send) =>
       Effect.gen({ self: this }, function* () {
@@ -1745,7 +1770,16 @@ export class BrowserCdpEngine {
           });
         }
         return yield* Effect.gen({ self: this }, function* () {
-          return yield* browserCall(() => this.#contents.capturePage());
+          return yield* browserCall(() =>
+            region
+              ? this.#contents.capturePage({
+                  x: Math.round(region.x),
+                  y: Math.round(region.y),
+                  width: Math.round(region.width),
+                  height: Math.round(region.height),
+                })
+              : this.#contents.capturePage(),
+          );
         }).pipe(
           Effect.ensuring(
             Effect.gen({ self: this }, function* () {

@@ -40,7 +40,7 @@ export interface ChallengeWidget {
   vendor: "turnstile" | "recaptcha" | "hcaptcha";
   /** The viewport point of the checkbox of a normal-size widget, or null when none is in view. */
   checkbox: { x: number; y: number } | null;
-  /** An image puzzle shows. Only a person solves it. */
+  /** An image puzzle shows. The agent solves it from a screenshot, not this click. */
   puzzle: boolean;
 }
 

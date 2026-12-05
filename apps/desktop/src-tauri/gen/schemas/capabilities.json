@@ -1,0 +1,10 @@
+{
+  "default": {
+    "identifier": "default",
+    "description": "Allow Atelier web workspace on bots.delynith.com to update the Dock badge, send macOS notifications, and open external links in the default browser.",
+    "remote": { "urls": ["https://bots.delynith.com/*"] },
+    "local": true,
+    "windows": ["main"],
+    "permissions": ["core:default", "notification:default"]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2/capability",
+  "identifier": "default",
+  "description": "Allow Atelier web workspace on bots.delynith.com to update the Dock badge, send macOS notifications, and open external links in the default browser.",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["https://bots.delynith.com/*"]
+  },
+  "permissions": ["core:default", "notification:default"]
+}

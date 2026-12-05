@@ -1403,6 +1403,14 @@ export class BrowserHost {
     });
   }
 
+  /**
+   * A tab that took a secret hides its page from every view and input path. The owner's own takeover
+   * is the exception: it is how the owner finishes a sign-in step, and no frame of it reaches an agent.
+   */
+  #viewProtected(tab: BrowserHostTab): boolean {
+    return Boolean(tab.secret?.submitted) && !this.#takeoverTabIds.has(tab.id);
+  }
+
   #heldByUser(tabId: string): boolean {
     return this.#userControlTabIds.has(tabId);
   }
@@ -1429,7 +1437,10 @@ export class BrowserHost {
     const args = call.args;
     yield* browserSync(() => this.#requireToolTab(params, args.tabId));
     const tab = yield* this.#requireTab(args.tabId);
-    if (tab.secret) return yield* browserFailure(new Error(sourceText("error.backend.authActive")));
+    // A sign-in that asks for a second step (an emailed code) on the same page leaves the first secret
+    // submitted but finished; the next card replaces it instead of dead-ending in a takeover.
+    if (tab.secret && !(tab.secret.submitted && !tab.secret.running))
+      return yield* browserFailure(new Error(sourceText("error.backend.authActive")));
     const url = yield* browserSync(() => new URL(currentTabUrl(tab)));
     if (url.protocol !== "https:")
       return yield* browserFailure(new Error(sourceText("error.backend.authHttpsRequired")));
@@ -1918,7 +1929,7 @@ export class BrowserHost {
   ): Effect.fn.Return<() => Effect.Effect<void>, BrowserOperationError> {
     const { onCursor, viewport } = options;
     const tab = yield* this.#requireTab(tabId);
-    if (tab.secret?.submitted)
+    if (this.#viewProtected(tab))
       return yield* browserFailure(new Error(sourceText("error.backend.browserViewProtected")));
     yield* browserSync(() => this.#requireNoFilledCard(tab, "Browser view"));
     const generation = tab.captureGeneration;
@@ -1926,7 +1937,7 @@ export class BrowserHost {
     // Chromium reports the cursor of the input it dispatches, the live view's pointer included.
     let lastCursor: BrowserViewCursor | null = null;
     const cursorChanged = (_event: unknown, type: string) => {
-      if (tab.secret?.submitted || tab.captureGeneration !== generation) return;
+      if (this.#viewProtected(tab) || tab.captureGeneration !== generation) return;
       const cursor = browserViewCursor(type);
       if (cursor === lastCursor) return;
       lastCursor = cursor;
@@ -1965,7 +1976,7 @@ export class BrowserHost {
           ...(viewport ? { viewport } : {}),
         },
         (frame) => {
-          if (!tab.secret?.submitted && !tab.filledCard && tab.captureGeneration === generation) onFrame(frame);
+          if (!this.#viewProtected(tab) && !tab.filledCard && tab.captureGeneration === generation) onFrame(frame);
         },
         (error) => {
           tab.viewInvalidations.delete(invalidate);
@@ -2009,7 +2020,7 @@ export class BrowserHost {
     onContextMenu?: (menu: BrowserViewContextMenu) => void,
   ): Effect.fn.Return<void, BrowserOperationError> {
     const tab = yield* this.#requireTab(tabId);
-    if (tab.secret?.submitted)
+    if (this.#viewProtected(tab))
       return yield* browserFailure(new Error(sourceText("error.backend.browserInputProtected")));
     if (input.type !== "pointer" || input.action !== "move") tab.engine.invalidateReferences();
     if (input.type === "pointer" && input.action === "down") {
@@ -2028,7 +2039,7 @@ export class BrowserHost {
     max: number,
   ): Effect.fn.Return<string | null, BrowserOperationError> {
     const tab = yield* this.#requireTab(tabId);
-    if (tab.secret?.submitted)
+    if (this.#viewProtected(tab))
       return yield* browserFailure(new Error(sourceText("error.backend.browserInputProtected")));
     return yield* tab.engine.viewportSelectionText(max);
   }).bind(this);

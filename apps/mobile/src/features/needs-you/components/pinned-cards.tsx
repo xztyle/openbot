@@ -11,6 +11,13 @@ import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
 /**
+ * One wait of a ticket: its id stays the same for the ticket's whole life, so a ticket that waits on
+ * the owner again (the agent asks once more) is a new card, not the old one that was answered.
+ */
+const pinnedWaitKey = (item: { requestId: string | number; createdAt: string }) =>
+  `${String(item.requestId)}\n${item.createdAt}`;
+
+/**
  * The pinned cards of one agent: the Motion tickets that the agent handed to the owner. On the web
  * they pin above the messages; on the phone they sit at the end of the chat, above the composer, so
  * they stay in view where the newest messages are. The newest ticket shows in full, and older ones
@@ -53,7 +60,7 @@ export const PinnedCards = memo(function PinnedCards({
 
   return (
     <View className="gap-2 px-4 pt-2">
-      <PinnedCard key={String(newest.requestId)} item={newest} serverId={serverId} canAnswer={canAnswer} />
+      <PinnedCard key={pinnedWaitKey(newest)} item={newest} serverId={serverId} canAnswer={canAnswer} />
       {older.length > 0 ? (
         <>
           <Pressable
@@ -77,7 +84,7 @@ export const PinnedCards = memo(function PinnedCards({
             ? older.map((item) => {
                 const key = String(item.requestId);
                 return opened.has(key) ? (
-                  <PinnedCard key={key} item={item} serverId={serverId} canAnswer={canAnswer} />
+                  <PinnedCard key={pinnedWaitKey(item)} item={item} serverId={serverId} canAnswer={canAnswer} />
                 ) : (
                   <Pressable
                     key={key}

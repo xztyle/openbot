@@ -1751,7 +1751,7 @@ async function main(): Promise<void> {
     );
     if (!childContents.isAudioMuted()) unmutedTabs.push("child tab");
 
-    const screenshot = await runCauseEffect(browser.screenshot(tab.id));
+    const { imageUrl: screenshot } = await runCauseEffect(browser.screenshot(tab.id));
     if (!screenshot.startsWith("data:image/png;base64,")) throw new Error("Screenshot failed.");
     process.stdout.write("BrowserHost: screenshot passed.\n");
 

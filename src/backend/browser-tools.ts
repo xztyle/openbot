@@ -226,7 +226,7 @@ const BROWSER_TOOL_DEFINITIONS = [
   browserTool({
     name: "submit_secret",
     description:
-      "Request the secret card for the active authentication step discovered in a fresh page snapshot. Identify password, email/SMS code, or authenticator-app code from the page instructions before calling. Select any login-method option first. The user authorizes one fill-and-submit action to the shown HTTPS origin. Never pass a secret as an argument. Use takeover if the method or (without loginId) code length is unclear, for nonnumeric/recovery codes, CAPTCHA, passkeys, or bank app approval. Not for a bank's 3-D Secure payment code. Fill saved cards with fill_card.",
+      "Request the secret card for the active authentication step discovered in a fresh page snapshot. Identify password, email/SMS code, or authenticator-app code from the page instructions before calling. Select any login-method option first. The user authorizes one fill-and-submit action to the shown HTTPS origin. Never pass a secret as an argument. Use takeover if the method or (without loginId) code length is unclear, for nonnumeric/recovery codes, passkeys, or bank app approval. Solve a CAPTCHA yourself. Not for a bank's 3-D Secure payment code. Fill saved cards with fill_card.",
     shape: {
       tabId,
       method: z
@@ -377,7 +377,7 @@ const BROWSER_TOOL_DEFINITIONS = [
   browserTool({
     name: "request_takeover",
     description:
-      "Ask the user to take over a tab for unclear OAuth account selection, CAPTCHA, passkeys, a payment step that you cannot complete, or when secure password/code handoff or card fill is unavailable. For a checkbox CAPTCHA (Turnstile, reCAPTCHA, hCaptcha), Atelier first clicks it once; if that passes, the result says so and no one is asked. Never click a CAPTCHA yourself.",
+      "Ask the user to take over a tab for unclear OAuth account selection, passkeys, a phone, SMS or app approval you cannot read, a payment step that you cannot complete, or when secure password/code handoff or card fill is unavailable. Solve a CAPTCHA yourself first: click its checkbox; for an image or puzzle challenge, screenshot its region, read the instruction, click the right tiles or positions with point targets (drag for a slider), check with a new screenshot, and submit; ask for a new challenge when unsure; try up to 3 rounds. Only when it still fails, request takeover and say briefly why in the owner's language. Atelier also clicks a remaining checkbox once before asking; if that passes, the result says so and no one is asked.",
     shape: {
       tabId,
       reason: z
@@ -567,8 +567,20 @@ const BROWSER_TOOL_DEFINITIONS = [
   }),
   browserTool({
     name: "screenshot",
-    description: "Capture the visible page as a separate image content item.",
-    shape: { tabId },
+    description:
+      "Capture the visible page as an image you can see, with a note that maps image pixels to viewport point targets. Pass region (viewport CSS pixels) to look closely at a small part, such as a CAPTCHA challenge: it is drawn up to 3 times larger. Then click what you saw with a point target, which reaches frames from other sites too.",
+    shape: {
+      tabId,
+      region: z
+        .strictObject({
+          x: z.number().min(0).max(INPUT_LIMITS.browserCoordinate),
+          y: z.number().min(0).max(INPUT_LIMITS.browserCoordinate),
+          width: z.number().min(8).max(INPUT_LIMITS.browserCoordinate),
+          height: z.number().min(8).max(INPUT_LIMITS.browserCoordinate),
+        })
+        .optional()
+        .describe("The part of the viewport to capture, in CSS pixels, as point targets use."),
+    },
   }),
   browserTool({
     name: "close_tab",

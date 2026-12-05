@@ -21,8 +21,8 @@ import Lock from "lucide-react-native/icons/lock";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
 import X from "lucide-react-native/icons/x";
-import { useEffect, useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Keyboard, Pressable, View } from "react-native";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChannelAvatar } from "@/features/channels/components/channel-avatar";
@@ -39,8 +39,8 @@ import {
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
-import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { backGuarded, openAgentChat, openChannelChat, replaceGuarded } from "@/shared/lib/app-navigation";
 import { useText } from "@/shared/lib/text";
 import { hydrateWorkspaceLocalStores, mobileWorkspaceFrecencyStore } from "@/shared/lib/workspace-local-stores";
@@ -297,151 +297,175 @@ export function JumpToScreen() {
     openChannelChat(candidate.channel.id, serverId);
   };
 
+  const handleSubmit = () => {
+    const first = ranked[0];
+    if (first) {
+      handleSelect(first);
+      return;
+    }
+    if (trimmedQuery && forkHost) {
+      replaceGuarded({ pathname: "/workspace-search", params: { serverId, query: trimmedQuery } });
+      return;
+    }
+    Keyboard.dismiss();
+  };
+
+  const renderEmptyRow = useCallback(() => null, []);
+
   return (
-    <SheetScrollView
+    <SheetFlatList<never>
+      data={[]}
+      renderItem={renderEmptyRow}
       className="bg-sheet"
       contentContainerClassName="gap-4 px-4 pt-3 pb-safe-offset-5"
       keyboardDismissMode="interactive"
       keyboardShouldPersistTaps="handled"
-    >
-      <SheetFormField
-        label={t("workspace.app.switcher.title")}
-        hideLabel
-        placeholder={t("workspace.app.switcher.placeholder")}
-        appearance="soft"
-        value={query}
-        onChangeText={setQuery}
-        autoFocus
-        autoCapitalize="none"
-        autoCorrect={false}
-        trailing={
-          <View
-            pointerEvents={trimmedQuery ? "auto" : "none"}
-            accessibilityElementsHidden={!trimmedQuery}
-            importantForAccessibility={trimmedQuery ? "yes" : "no-hide-descendants"}
-            style={{ opacity: trimmedQuery ? 1 : 0 }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("mobile.search.clear")}
-              disabled={!trimmedQuery}
-              hitSlop={8}
-              onPress={() => setQuery("")}
-              className="pr-3"
-            >
-              <X size={16} color={mutedColor} strokeWidth={2.2} />
-            </Pressable>
-          </View>
-        }
-      />
-
-      {ranked.length === 0 ? (
-        <SettingsNote>{t("workspace.app.switcher.empty")}</SettingsNote>
-      ) : (
-        <SettingsSection title={t("workspace.app.switcher.results")}>
-          {ranked.map((candidate) => {
-            if (candidate.kind === "space") {
-              return (
-                <SettingsRow
-                  key={candidate.id}
-                  leading={<SpaceBadge name={candidate.label} icon={candidate.icon} hue={candidate.hue} size={32} />}
-                  supportingText={t("workspace.spaces.space")}
-                  onPress={() => handleSelect(candidate)}
-                >
-                  <Typography.Paragraph weight="medium" numberOfLines={1}>
-                    {candidate.label}
-                  </Typography.Paragraph>
-                </SettingsRow>
-              );
-            }
-            if (candidate.kind === "agent") {
-              return (
-                <SettingsRow
-                  key={candidate.id}
-                  leading={
-                    <BloubAvatarThumbnail
-                      agentId={candidate.agent.id}
-                      serverId={candidate.agent.serverId}
-                      seed={candidate.agent.avatarSeed}
-                      hue={candidate.agent.avatarHue}
-                      size={32}
-                    />
-                  }
-                  supportingText={candidate.subtitle}
-                  onPress={() => handleSelect(candidate)}
-                >
-                  <Typography.Paragraph weight="medium" numberOfLines={1}>
-                    {candidate.label}
-                  </Typography.Paragraph>
-                </SettingsRow>
-              );
-            }
-            if (candidate.kind === "dm") {
-              return (
-                <SettingsRow
-                  key={candidate.id}
-                  leading={<ChannelAvatar channel={candidate.channel} agents={agentsMap} size={32} />}
-                  supportingText={candidate.subtitle}
-                  onPress={() => handleSelect(candidate)}
-                >
-                  <Typography.Paragraph weight={candidate.unread ? "semibold" : "medium"} numberOfLines={1}>
-                    {candidate.label}
-                  </Typography.Paragraph>
-                </SettingsRow>
-              );
-            }
-            return (
-              <SettingsRow
-                key={candidate.id}
-                leading={
-                  <View className="size-8 items-center justify-center rounded-xl bg-control">
-                    {candidate.isPrivate ? (
-                      <Lock size={15} color={mutedColor} strokeWidth={2} />
-                    ) : (
-                      <Hash size={16} color={iconColor} strokeWidth={2} />
-                    )}
-                  </View>
-                }
-                supportingText={candidate.subtitle}
-                onPress={() => handleSelect(candidate)}
+      ListHeaderComponent={
+        <View className="gap-4">
+          <SheetFormField
+            label={t("workspace.app.switcher.title")}
+            hideLabel
+            placeholder={t("workspace.app.switcher.placeholder")}
+            appearance="soft"
+            value={query}
+            onChangeText={setQuery}
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            onSubmitEditing={handleSubmit}
+            trailing={
+              <View
+                pointerEvents={trimmedQuery ? "auto" : "none"}
+                accessibilityElementsHidden={!trimmedQuery}
+                importantForAccessibility={trimmedQuery ? "yes" : "no-hide-descendants"}
+                style={{ opacity: trimmedQuery ? 1 : 0 }}
               >
-                <Typography.Paragraph weight={candidate.unread ? "semibold" : "medium"} numberOfLines={1}>
-                  {candidate.label}
-                </Typography.Paragraph>
-              </SettingsRow>
-            );
-          })}
-        </SettingsSection>
-      )}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("mobile.search.clear")}
+                  disabled={!trimmedQuery}
+                  hitSlop={8}
+                  onPress={() => setQuery("")}
+                  className="pr-3"
+                >
+                  <X size={16} color={mutedColor} strokeWidth={2.2} />
+                </Pressable>
+              </View>
+            }
+          />
 
-      {trimmedQuery && (forkHost || canQuickCreate) ? (
-        <SettingsSection>
-          {forkHost ? (
-            <SettingsRow
-              leading={<Search size={17} color={mutedColor} strokeWidth={2} />}
-              onPress={() => {
-                replaceGuarded({ pathname: "/workspace-search", params: { serverId, query: trimmedQuery } });
-              }}
-            >
-              <Typography.Paragraph numberOfLines={1}>
-                {t("workspace.jump.searchMessages", { query: trimmedQuery })}
-              </Typography.Paragraph>
-            </SettingsRow>
+          {ranked.length === 0 ? (
+            <SettingsNote>{t("workspace.app.switcher.empty")}</SettingsNote>
+          ) : (
+            <SettingsSection title={t("workspace.app.switcher.results")}>
+              {ranked.map((candidate) => {
+                if (candidate.kind === "space") {
+                  return (
+                    <SettingsRow
+                      key={candidate.id}
+                      leading={
+                        <SpaceBadge name={candidate.label} icon={candidate.icon} hue={candidate.hue} size={32} />
+                      }
+                      supportingText={t("workspace.spaces.space")}
+                      onPress={() => handleSelect(candidate)}
+                    >
+                      <Typography.Paragraph weight="medium" numberOfLines={1}>
+                        {candidate.label}
+                      </Typography.Paragraph>
+                    </SettingsRow>
+                  );
+                }
+                if (candidate.kind === "agent") {
+                  return (
+                    <SettingsRow
+                      key={candidate.id}
+                      leading={
+                        <BloubAvatarThumbnail
+                          agentId={candidate.agent.id}
+                          serverId={candidate.agent.serverId}
+                          seed={candidate.agent.avatarSeed}
+                          hue={candidate.agent.avatarHue}
+                          size={32}
+                        />
+                      }
+                      supportingText={candidate.subtitle}
+                      onPress={() => handleSelect(candidate)}
+                    >
+                      <Typography.Paragraph weight="medium" numberOfLines={1}>
+                        {candidate.label}
+                      </Typography.Paragraph>
+                    </SettingsRow>
+                  );
+                }
+                if (candidate.kind === "dm") {
+                  return (
+                    <SettingsRow
+                      key={candidate.id}
+                      leading={<ChannelAvatar channel={candidate.channel} agents={agentsMap} size={32} />}
+                      supportingText={candidate.subtitle}
+                      onPress={() => handleSelect(candidate)}
+                    >
+                      <Typography.Paragraph weight={candidate.unread ? "semibold" : "medium"} numberOfLines={1}>
+                        {candidate.label}
+                      </Typography.Paragraph>
+                    </SettingsRow>
+                  );
+                }
+                return (
+                  <SettingsRow
+                    key={candidate.id}
+                    leading={
+                      <View className="size-8 items-center justify-center rounded-xl bg-control">
+                        {candidate.isPrivate ? (
+                          <Lock size={15} color={mutedColor} strokeWidth={2} />
+                        ) : (
+                          <Hash size={16} color={iconColor} strokeWidth={2} />
+                        )}
+                      </View>
+                    }
+                    supportingText={candidate.subtitle}
+                    onPress={() => handleSelect(candidate)}
+                  >
+                    <Typography.Paragraph weight={candidate.unread ? "semibold" : "medium"} numberOfLines={1}>
+                      {candidate.label}
+                    </Typography.Paragraph>
+                  </SettingsRow>
+                );
+              })}
+            </SettingsSection>
+          )}
+
+          {trimmedQuery && (forkHost || canQuickCreate) ? (
+            <SettingsSection>
+              {forkHost ? (
+                <SettingsRow
+                  leading={<Search size={17} color={mutedColor} strokeWidth={2} />}
+                  onPress={() => {
+                    replaceGuarded({ pathname: "/workspace-search", params: { serverId, query: trimmedQuery } });
+                  }}
+                >
+                  <Typography.Paragraph numberOfLines={1}>
+                    {t("workspace.jump.searchMessages", { query: trimmedQuery })}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
+              {canQuickCreate ? (
+                <SettingsRow
+                  leading={<Plus size={17} color={iconColor} strokeWidth={2} />}
+                  onPress={() => {
+                    replaceGuarded({ pathname: "/add-channel", params: { serverId, initialName: createSlug } });
+                  }}
+                >
+                  <Typography.Paragraph numberOfLines={1}>
+                    {t("workspace.jump.create", { name: createSlug })}
+                  </Typography.Paragraph>
+                </SettingsRow>
+              ) : null}
+            </SettingsSection>
           ) : null}
-          {canQuickCreate ? (
-            <SettingsRow
-              leading={<Plus size={17} color={iconColor} strokeWidth={2} />}
-              onPress={() => {
-                replaceGuarded({ pathname: "/add-channel", params: { serverId, initialName: createSlug } });
-              }}
-            >
-              <Typography.Paragraph numberOfLines={1}>
-                {t("workspace.jump.create", { name: createSlug })}
-              </Typography.Paragraph>
-            </SettingsRow>
-          ) : null}
-        </SettingsSection>
-      ) : null}
-    </SheetScrollView>
+        </View>
+      }
+    />
   );
 }

@@ -137,7 +137,11 @@ import {
 import { ConnectionWaits } from "@/features/workspace/model/connection-waits";
 import { conversationMessageId, decodeConversationPage } from "@/features/workspace/model/conversation";
 import { MobileConversationStore } from "@/features/workspace/model/conversation-store";
-import { LiveWorkspaceStore } from "@/features/workspace/model/live-workspace-store";
+import {
+  LiveWorkspaceStore,
+  notifyWorkspaceServersRemoved,
+  notifyWorkspaceSessionReset,
+} from "@/features/workspace/model/live-workspace-store";
 import { dropApproval, InactiveRequestError } from "@/features/workspace/model/pending-approvals";
 import { type QueryScope, queryKeys } from "@/features/workspace/model/query-keys";
 import { clearMobileQueueTimers } from "@/features/workspace/model/queue-cache";
@@ -222,6 +226,19 @@ const EMPTY_LIVE_SERVER_IDS: ReadonlySet<string> = new Set();
 const OTHER_SERVERS_RETURN_DELAY_MS = 3_000;
 /** The wait after a load of the selected server before its local copy is written. */
 const COPY_SAVE_DELAY_MS = 5_000;
+/** Maximum idle wait before flushing the local copy off-frame. */
+const COPY_SAVE_IDLE_TIMEOUT_MS = 2_000;
+
+function scheduleOffFrameWork(callback: () => void, timeoutMs: number): () => void {
+  if (typeof globalThis.requestIdleCallback === "function") {
+    const handle = globalThis.requestIdleCallback(callback, { timeout: timeoutMs });
+    return () => {
+      if (typeof globalThis.cancelIdleCallback === "function") globalThis.cancelIdleCallback(handle);
+    };
+  }
+  const timer = setTimeout(callback, 0);
+  return () => clearTimeout(timer);
+}
 const EMPTY_SERVER: MobileServer = {
   id: "unavailable",
   name: "Atelier",
@@ -444,15 +461,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     new Map<string, string>(initialCopy ? [[initialCopy.serverId, agentProjectionContextKey()]] : []),
   );
   const copySaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const copySaveFrame = useRef<number | null>(null);
+  const copySaveIdleCancel = useRef<(() => void) | null>(null);
   const lastSavedCopyRef = useRef<SavedCopySignature | null>(null);
   const cancelScheduledCopySave = useCallback(() => {
     clearTimeout(copySaveTimer.current);
     copySaveTimer.current = undefined;
-    if (copySaveFrame.current !== null) {
-      cancelAnimationFrame(copySaveFrame.current);
-      copySaveFrame.current = null;
-    }
+    copySaveIdleCancel.current?.();
+    copySaveIdleCancel.current = null;
   }, []);
   useEffect(() => cancelScheduledCopySave, [cancelScheduledCopySave]);
   /** The reader's member id on each host (`GET /v1/me`), kept in the local copy for channel rows. */
@@ -461,6 +476,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   );
   const connections = useRef(new Map<string, ServerConnectionHandle>());
   const [connectionWaits] = useState(() => new ConnectionWaits());
+  const resumingUntilSettled = useRef(new Set<string>());
   const loadGeneration = useRef(0);
   const directoryGeneration = useRef(0);
   const unmountedRef = useRef(false);
@@ -491,7 +507,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       return { ...current, [serverId]: { layout: nextLayout, error: null } };
     });
   }, []);
-  const [agents, setAgents] = useState<MobileAgent[]>(() => initialCopy?.projectedAgents ?? []);
+  const [agentsByServer, setAgentsByServer] = useState<Readonly<Record<string, MobileAgent[]>>>(() =>
+    initialCopy ? { [initialCopy.serverId]: initialCopy.projectedAgents } : {},
+  );
+  const agents = useMemo(() => {
+    const lists = Object.values(agentsByServer);
+    if (lists.length === 0) return NO_AGENTS;
+    if (lists.length === 1) return lists[0] ?? NO_AGENTS;
+    return lists.flat();
+  }, [agentsByServer]);
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   // Keep former agent IDs too, so leaving also removes cached chats of deleted agents.
@@ -606,6 +630,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       }
       const removedAgentIds = new Set<string>();
       for (const serverId of serverIds) {
+        resumingUntilSettled.current.delete(serverId);
         serverSummaries.current.delete(serverId);
         serverProjectionContexts.current.delete(serverId);
         serverMemberIds.current.delete(serverId);
@@ -627,6 +652,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         ])
           queryClient.removeQueries({ queryKey });
       }
+      notifyWorkspaceServersRemoved(serverIds);
       setCapabilitiesByServer((current) => {
         let changed = false;
         for (const serverId of serverIds) {
@@ -656,11 +682,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       setMemberCountByServer((current) => withoutKeys(current, serverIds));
       setSidebarByServer((current) => withoutKeys(current, serverIds));
       setHostHidden((current) => withoutKeys(current, serverIds));
-      setAgents((current) =>
-        current.some((agent) => serverIds.has(agent.serverId))
-          ? current.filter((agent) => !serverIds.has(agent.serverId))
-          : current,
-      );
+      setAgentsByServer((current) => withoutKeys(current, serverIds));
       for (const id of removedAgentIds) conversationStore.remove(id);
       liveState.update("unreadAgentIds", (current) =>
         current.some((id) => removedAgentIds.has(id)) ? current.filter((id) => !removedAgentIds.has(id)) : current,
@@ -948,6 +970,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     [request, preferenceStore, queryClient, queryScope],
   );
   useEffect(() => () => channelStore.dispose(), [channelStore]);
+  useEffect(() => () => notifyWorkspaceSessionReset(), []);
   useEffect(() => channelStore.setActive(foreground), [channelStore, foreground]);
   useEffect(() => {
     channelStore.retainServers(servers.map((server) => server.id));
@@ -967,26 +990,31 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
 
   const replaceServerAgents = useCallback(
     (serverId: string, summaries: RemoteAgent[]) => {
-      try {
-        const saved = reconcileAgentPins(preferenceStore, serverId, summaries);
-        // agents-changed arrives for each delivered message. Keep unchanged preferences and agents,
-        // so the workspace context does not notify every consumer for each message.
-        setPreferences((current) => {
-          const next = replaceEqualDeep(current[serverId], saved);
-          return next === current[serverId] ? current : { ...current, [serverId]: next };
-        });
-      } catch (error) {
-        showFailureAlert(
-          error,
-          "settings",
-          currentText().t("mobile.workspace.alert.preferencesTitle"),
-          currentText().t("mobile.workspace.alert.preferencesBody"),
-        );
+      const previousSummaries = serverSummaries.current.get(serverId);
+      const currentPrefs = preferencesRef.current[serverId];
+      const summaryIdSet = new Set(summaries.map((agent) => agent.id));
+      const needsPinReconcile = !currentPrefs || currentPrefs.pinned.some((pinnedId) => !summaryIdSet.has(pinnedId));
+      if (needsPinReconcile) {
+        try {
+          const saved = reconcileAgentPins(preferenceStore, serverId, summaries);
+          // agents-changed arrives for each delivered message. Keep unchanged preferences and agents,
+          // so the workspace context does not notify every consumer for each message.
+          setPreferences((current) => {
+            const next = replaceEqualDeep(current[serverId], saved);
+            return next === current[serverId] ? current : { ...current, [serverId]: next };
+          });
+        } catch (error) {
+          showFailureAlert(
+            error,
+            "settings",
+            currentText().t("mobile.workspace.alert.preferencesTitle"),
+            currentText().t("mobile.workspace.alert.preferencesBody"),
+          );
+        }
       }
       const knownIds = serverAgentIds.current.get(serverId) ?? new Set<string>();
       for (const agent of summaries) knownIds.add(agent.id);
       serverAgentIds.current.set(serverId, knownIds);
-      const previousSummaries = serverSummaries.current.get(serverId);
       const previousRawById = previousSummaries
         ? new Map(previousSummaries.map((agent) => [agent.id, agent]))
         : undefined;
@@ -1006,23 +1034,30 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           ? previousSummaries
           : stableSummaries;
       serverSummaries.current.set(serverId, nextSummaries);
-      setAgents((current) => {
-        const previous = new Map(
-          current.filter((agent) => agent.serverId === serverId).map((agent) => [agent.id, agent]),
-        );
-        const next = [
-          ...current.filter((agent) => agent.serverId !== serverId),
-          ...nextSummaries.map((agent) => {
-            const previousProjected = previous.get(agent.id);
-            if (sameProjectionContext && previousProjected && previousRawById?.get(agent.id) === agent) {
-              return previousProjected;
-            }
-            return replaceEqualDeep(previousProjected, projectAgent(serverId, agent));
-          }),
-        ];
-        return next.length === current.length && next.every((agent, index) => agent === current[index])
-          ? current
-          : next;
+      setAgentsByServer((current) => {
+        const previousList = current[serverId] ?? NO_AGENTS;
+        if (
+          sameProjectionContext &&
+          nextSummaries === previousSummaries &&
+          previousList.length === nextSummaries.length
+        ) {
+          return current;
+        }
+        const previous = new Map(previousList.map((agent) => [agent.id, agent]));
+        const nextServerAgents = nextSummaries.map((agent) => {
+          const previousProjected = previous.get(agent.id);
+          if (sameProjectionContext && previousProjected && previousRawById?.get(agent.id) === agent) {
+            return previousProjected;
+          }
+          return replaceEqualDeep(previousProjected, projectAgent(serverId, agent));
+        });
+        if (
+          nextServerAgents.length === previousList.length &&
+          nextServerAgents.every((agent, index) => agent === previousList[index])
+        ) {
+          return current;
+        }
+        return { ...current, [serverId]: nextServerAgents };
       });
     },
     [preferenceStore],
@@ -1464,10 +1499,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         cancelScheduledCopySave();
         copySaveTimer.current = setTimeout(() => {
           copySaveTimer.current = undefined;
-          copySaveFrame.current = requestAnimationFrame(() => {
-            copySaveFrame.current = null;
+          copySaveIdleCancel.current = scheduleOffFrameWork(() => {
+            copySaveIdleCancel.current = null;
             saveCopy();
-          });
+          }, COPY_SAVE_IDLE_TIMEOUT_MS);
         }, COPY_SAVE_DELAY_MS);
       }
     },
@@ -1592,11 +1627,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         const next = applyServerRecovery(server, status, failure?.message ?? null, failure, resuming);
         return sameServerRecovery(server, next) ? current : current.map((item, at) => (at === index ? next : item));
       });
-      connectionWaits.setResuming(hostId, resuming && status.phase !== "online");
+      if (resuming && status.phase !== "online") resumingUntilSettled.current.add(hostId);
+      else if (status.phase !== "connecting") resumingUntilSettled.current.delete(hostId);
+      const keepWaiting =
+        status.phase !== "online" &&
+        (resuming || (resumingUntilSettled.current.has(hostId) && status.phase === "connecting"));
+      connectionWaits.setResuming(hostId, keepWaiting);
       // A waiting request goes when the server is online, and fails with the attempt. An attempt that
-      // still runs after the quiet time keeps it waiting.
+      // still runs after the quiet time keeps it waiting until it settles.
       if (status.phase === "online") connectionWaits.settle(hostId, null);
-      else if (!resuming && status.phase !== "connecting")
+      else if (!keepWaiting && status.phase !== "connecting")
         connectionWaits.settle(hostId, new Error(sourceText("error.remote.selectedServerOffline")));
       if (status.phase === "online" && hostId === activeServerIdRef.current) setHold(null);
       // The status repeats each second while it waits, so each failed attempt asks once.
@@ -1678,6 +1718,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       loadGeneration.current += 1;
       conversationStore.cancelRequests();
       // The peer refuses requests in the background too. The next return starts a new quiet time.
+      resumingUntilSettled.current.clear();
       connectionWaits.dropAll(new Error(sourceText("error.remote.appInBackground")));
     } else if (wasBackgrounded.current) {
       wasBackgrounded.current = false;
@@ -1970,10 +2011,15 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
             );
           });
       } else if (event.type === "turn-completed") {
-        conversationStore.flush();
-        // The host sends the conversation of the ended turn first, so this joins the read that it started.
-        if (conversationStore.get(event.agentId) && conversationStore.invalidate(event.agentId))
-          void loadConversation(event.agentId, serverId).catch((error: unknown) => {
+        conversationStore.flush(event.agentId);
+        const current = conversationStore.get(event.agentId);
+        const alreadySettled =
+          current !== undefined &&
+          current.activeTurnId !== event.turnId &&
+          (event.quiet === true ||
+            current.messages.some((message) => message.turnId === event.turnId && message.status !== "streaming"));
+        if (current && !alreadySettled && conversationStore.invalidate(event.agentId))
+          void loadConversation(event.agentId, serverId, true).catch((error: unknown) => {
             supportLog.add(
               "warn",
               "connection",
@@ -2278,10 +2324,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
                 },
                 targetServerId,
               );
-        setAgents((current) => [
-          ...current.filter((agent) => agent.id !== created.id),
-          projectAgent(targetServerId, created),
-        ]);
+        setAgentsByServer((current) => {
+          const list = current[targetServerId] ?? NO_AGENTS;
+          return {
+            ...current,
+            [targetServerId]: [
+              ...list.filter((agent) => agent.id !== created.id),
+              projectAgent(targetServerId, created),
+            ],
+          };
+        });
         if (spacesSnapshot.available) void spacesStore.load(targetServerId);
         return created.id;
       },
@@ -2295,11 +2347,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           updateAgentPayload(input),
           serverId,
         );
-        setAgents((current) =>
-          current.map((agent) =>
-            agent.id === updated.id && agent.serverId === serverId ? projectAgent(serverId, updated) : agent,
-          ),
-        );
+        setAgentsByServer((current) => {
+          const list = current[serverId];
+          if (!list) return current;
+          return {
+            ...current,
+            [serverId]: list.map((agent) => (agent.id === updated.id ? projectAgent(serverId, updated) : agent)),
+          };
+        });
       },
       setAgentAvatar: async (agentId, image, serverId) => {
         if (!agentsRef.current.some((agent) => agent.id === agentId && agent.serverId === serverId))
@@ -2318,11 +2373,14 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
             saveAgentAvatar(serverId, agentId, updated.avatarUrl, `data:${image.mimeType};base64,${image.base64}`),
           );
         }
-        setAgents((current) =>
-          current.map((agent) =>
-            agent.id === updated.id && agent.serverId === serverId ? projectAgent(serverId, updated) : agent,
-          ),
-        );
+        setAgentsByServer((current) => {
+          const list = current[serverId];
+          if (!list) return current;
+          return {
+            ...current,
+            [serverId]: list.map((agent) => (agent.id === updated.id ? projectAgent(serverId, updated) : agent)),
+          };
+        });
       },
       deleteAgent: (agentId) => runTeamRequest(deleteAgent(teamApi(), agentId)),
       interruptTurn: (agentId, turnId, serverId) =>
@@ -2566,27 +2624,41 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     changeHostHidden,
   ]);
 
-  const activeServer = useMemo(
-    () => servers.find((server) => server.id === activeServerId) ?? EMPTY_SERVER,
-    [servers, activeServerId],
-  );
+  const activeServer = useMemo(() => {
+    const matched = servers.find((server) => server.id === activeServerId);
+    if (matched) return matched;
+    if (serverDirectoryState === "error") {
+      return {
+        ...EMPTY_SERVER,
+        state: "offline" as const,
+        initialConnectionPending: false,
+        connectionMessage: serverDirectoryError,
+      };
+    }
+    return EMPTY_SERVER;
+  }, [servers, activeServerId, serverDirectoryState, serverDirectoryError]);
   const showingCopy = copyServerId !== null && activeServer.id === copyServerId;
   const activeServerHasPreferences = Boolean(preferences[activeServer.id]);
-  const activeAgents = useMemo(
-    () =>
-      activeServerHasPreferences
-        ? agents.filter((agent) => agent.serverId === activeServer.id && !hiddenAgentIds.includes(agent.id))
-        : NO_AGENTS,
-    [activeServerHasPreferences, agents, activeServer.id, hiddenAgentIds],
-  );
-  const hiddenAgents = useMemo(
-    () => agents.filter((agent) => agent.serverId === activeServer.id && hiddenAgentIds.includes(agent.id)),
-    [agents, activeServer.id, hiddenAgentIds],
-  );
+  const activeServerAgents = agentsByServer[activeServer.id] ?? NO_AGENTS;
+  const hiddenAgentIdSet = useMemo(() => new Set(hiddenAgentIds), [hiddenAgentIds]);
+  const hostHiddenIdSet = useMemo(() => new Set(hostHiddenIds), [hostHiddenIds]);
+  const { activeAgents, hiddenAgents } = useMemo(() => {
+    const nextActive: MobileAgent[] = [];
+    const nextHidden: MobileAgent[] = [];
+    for (const agent of activeServerAgents) {
+      if (hiddenAgentIdSet.has(agent.id)) nextHidden.push(agent);
+      else if (activeServerHasPreferences) nextActive.push(agent);
+    }
+    return {
+      activeAgents: nextActive.length === 0 ? NO_AGENTS : nextActive,
+      hiddenAgents: nextHidden.length === 0 ? NO_AGENTS : nextHidden,
+    };
+  }, [activeServerHasPreferences, activeServerAgents, hiddenAgentIdSet]);
   const state = useMemo<MobileWorkspaceState>(() => {
+    const serverById = new Map(servers.map((server) => [server.id, server]));
     /** An owner or admin of an online host that serves `capability`. The host checks the role again. */
     const administers = (serverId: string, capability: string) => {
-      const server = servers.find((candidate) => candidate.id === serverId);
+      const server = serverById.get(serverId);
       return Boolean(
         server &&
           showsOnline(server) &&
@@ -2612,16 +2684,16 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       pinnedChannelIds,
       hiddenChannelIds,
       hidesAgentsOnServer: (serverId) =>
-        hostOwnsHide(serverCapabilities.current.get(serverId), servers.find((server) => server.id === serverId)?.role),
+        hostOwnsHide(serverCapabilities.current.get(serverId), serverById.get(serverId)?.role),
       canUnhideAgent: (agentId) =>
-        !hostHiddenIds.includes(agentId) ||
+        !hostHiddenIdSet.has(agentId) ||
         hostOwnsHide(serverCapabilities.current.get(activeServer.id), activeServer.role),
       canEditServerIdentity: (serverId) => administers(serverId, HOST_ADMIN_CAPABILITY),
       canManageServerTimezone: (serverId) => administers(serverId, HOST_TIMEZONE_CAPABILITY),
       canManageAgentMemoryLimit: (serverId) => administers(serverId, AGENT_MEMORY_LIMIT_CAPABILITY),
       canManageServerRoles: (serverId) => administers(serverId, AGENT_ACCESS_CAPABILITY),
       hasAgentAccessLimits: (serverId) => {
-        const server = servers.find((candidate) => candidate.id === serverId);
+        const server = serverById.get(serverId);
         return Boolean(
           server &&
             showsOnline(server) &&
@@ -2634,7 +2706,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       // The same rule as the Updates section of the desktop Server Settings.
       serverUpdateAccess: (serverId) => {
         if (administers(serverId, HOST_UPDATE_CAPABILITY)) return "admin";
-        const server = servers.find((candidate) => candidate.id === serverId);
+        const server = serverById.get(serverId);
         return server &&
           showsOnline(server) &&
           !canAdministerServer(server.role) &&
@@ -2643,9 +2715,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           : null;
       },
       canReadServerRelease: (serverId) => hasCapability(serverCapabilities.current, serverId, HOST_RELEASE_CAPABILITY),
-      canViewHostedSites: (serverId) =>
-        servers.some((server) => server.id === serverId && showsOnline(server)) &&
-        hasCapability(serverCapabilities.current, serverId, HOSTED_SITES_CAPABILITY),
+      canViewHostedSites: (serverId) => {
+        const server = serverById.get(serverId);
+        return (
+          Boolean(server && showsOnline(server)) &&
+          hasCapability(serverCapabilities.current, serverId, HOSTED_SITES_CAPABILITY)
+        );
+      },
       canDeleteHostedSites: (serverId) => administers(serverId, HOSTED_SITES_CAPABILITY),
       canManageProviders: (serverId) => administers(serverId, PROVIDERS_ADMIN_CAPABILITY),
       canManageMcpServers: (serverId) => administers(serverId, MCP_SERVERS_CAPABILITY),
@@ -2653,8 +2729,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         administers(serverId, MCP_SERVERS_CAPABILITY) && administers(serverId, SIGN_IN_RELAY_CAPABILITY),
       canAddMarketplaceAgents: (serverId) => administers(serverId, AGENT_INSTALL_CAPABILITY),
       canUpdateMarketplaceAgents: (serverId) => administers(serverId, AGENT_UPDATE_CAPABILITY),
-      canSendNotifications: (serverId) =>
-        servers.some((server) => server.id === serverId && showsOnline(server)) && supportsPushNotifications(serverId),
+      canSendNotifications: (serverId) => {
+        const server = serverById.get(serverId);
+        return Boolean(server && showsOnline(server)) && supportsPushNotifications(serverId);
+      },
       canManageEvents: (serverId) => administers(serverId, EVENTS_CAPABILITY),
       canManageEventChecks: (serverId) =>
         administers(serverId, EVENT_CHECK_API_CAPABILITY) || administers(serverId, EVENT_CHECKS_CAPABILITY),
@@ -2688,7 +2766,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     pinnedAgentIds,
     pinnedChannelIds,
     hiddenChannelIds,
-    hostHiddenIds,
+    hostHiddenIdSet,
     supportsPushNotifications,
     capabilitiesByServer,
     liveServerIds,

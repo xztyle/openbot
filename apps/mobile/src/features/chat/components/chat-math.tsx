@@ -483,6 +483,7 @@ function BlockMathScroll({ tex, textSize, children }: { tex: string; textSize: n
       horizontal
       alwaysBounceHorizontal={false}
       showsHorizontalScrollIndicator={false}
+      nestedScrollEnabled
       style={{ flexGrow: 0 }}
       contentContainerStyle={contentContainerStyle}
       accessible

@@ -15,28 +15,29 @@ import {
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { registerWorkspaceCacheCleanup } from "@/features/workspace/model/live-workspace-store";
 import type { MobileSpacesStore } from "@/features/workspace/model/workspace-spaces-store";
 
 const NO_AGENT_IDS: readonly string[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const MAX_CACHE_ENTRIES = 16;
 
-const openedAgentIdsByServer = new Map<string, Set<string>>();
+const openedAgentIdsByServer = new Map<string, ReadonlySet<string>>();
 const openedAgentListeners = new Set<() => void>();
-let openedAgentsVersion = 0;
+
+function notifyOpenedAgents(): void {
+  for (const listener of openedAgentListeners) listener();
+}
 
 /** Records that the reader opened an agent DM in this session so its row stays visible in Direct messages. */
 export function markAgentDmOpened(serverId: string, agentId: string): void {
   if (!serverId || !agentId) return;
-  let set = openedAgentIdsByServer.get(serverId);
-  if (!set) {
-    set = new Set<string>();
-    openedAgentIdsByServer.set(serverId, set);
-  }
-  if (set.has(agentId)) return;
-  set.add(agentId);
-  openedAgentsVersion += 1;
-  for (const listener of openedAgentListeners) listener();
+  const existing = openedAgentIdsByServer.get(serverId);
+  if (existing?.has(agentId)) return;
+  const next = new Set(existing);
+  next.add(agentId);
+  openedAgentIdsByServer.set(serverId, next);
+  notifyOpenedAgents();
 }
 
 function subscribeOpenedAgents(listener: () => void): () => void {
@@ -48,11 +49,8 @@ function subscribeOpenedAgents(listener: () => void): () => void {
 
 /** Subscribes to the set of agent ids whose DMs were opened on `serverId` during this session. */
 export function useOpenedAgentIds(serverId: string): ReadonlySet<string> {
-  const version = useSyncExternalStore(subscribeOpenedAgents, () => openedAgentsVersion);
-  return useMemo(() => {
-    void version;
-    return openedAgentIdsByServer.get(serverId) ?? EMPTY_STRING_SET;
-  }, [serverId, version]);
+  const getSnapshot = useCallback(() => openedAgentIdsByServer.get(serverId) ?? EMPTY_STRING_SET, [serverId]);
+  return useSyncExternalStore(subscribeOpenedAgents, getSnapshot);
 }
 
 interface ServerAgentIdsCacheEntry {
@@ -72,7 +70,42 @@ interface SpaceUnreadSummaryCacheEntry {
 }
 
 const serverAgentIdsCache = new Map<string, ServerAgentIdsCacheEntry>();
-const spaceUnreadSummaryCache = new Map<string, SpaceUnreadSummaryCacheEntry>();
+const spaceUnreadSummaryCacheByStore = new WeakMap<MobileSpacesStore, Map<string, SpaceUnreadSummaryCacheEntry>>();
+
+function summaryCacheForStore(spacesStore: MobileSpacesStore): Map<string, SpaceUnreadSummaryCacheEntry> {
+  let cache = spaceUnreadSummaryCacheByStore.get(spacesStore);
+  if (!cache) {
+    cache = new Map();
+    spaceUnreadSummaryCacheByStore.set(spacesStore, cache);
+  }
+  return cache;
+}
+
+/** Evicts per-server workspace spaces caches and opened DM tracking when servers are removed. */
+export function evictWorkspaceSpacesCaches(serverIds: Iterable<string>, spacesStore?: MobileSpacesStore): void {
+  let openedChanged = false;
+  const storeCache = spacesStore ? spaceUnreadSummaryCacheByStore.get(spacesStore) : undefined;
+  for (const serverId of serverIds) {
+    if (openedAgentIdsByServer.delete(serverId)) openedChanged = true;
+    serverAgentIdsCache.delete(serverId);
+    storeCache?.delete(serverId);
+  }
+  if (openedChanged) notifyOpenedAgents();
+}
+
+/** Clears session-scoped workspace spaces caches and opened DM tracking on provider unmount or sign-out. */
+export function resetWorkspaceSpacesCaches(spacesStore?: MobileSpacesStore): void {
+  const hadOpened = openedAgentIdsByServer.size > 0;
+  openedAgentIdsByServer.clear();
+  serverAgentIdsCache.clear();
+  if (spacesStore) spaceUnreadSummaryCacheByStore.delete(spacesStore);
+  if (hadOpened) notifyOpenedAgents();
+}
+
+registerWorkspaceCacheCleanup({
+  onEvictServers: (serverIds) => evictWorkspaceSpacesCaches(serverIds),
+  onReset: () => resetWorkspaceSpacesCaches(),
+});
 
 function setBounded<Key, Value>(cache: Map<Key, Value>, key: Key, value: Value): void {
   if (cache.has(key)) cache.delete(key);
@@ -117,7 +150,8 @@ function getCachedSpaceUnreadSummary(
   serverMemberId: string | null,
 ): SpaceUnreadCountsResult {
   const readerKey = `${serverMembershipId ?? ""}\0${accountUserId ?? ""}\0${serverMemberId ?? ""}`;
-  const cached = spaceUnreadSummaryCache.get(serverId);
+  const summaryCache = summaryCacheForStore(spacesStore);
+  const cached = summaryCache.get(serverId);
   if (
     cached &&
     cached.spacesStore === spacesStore &&
@@ -162,7 +196,7 @@ function getCachedSpaceUnreadSummary(
     prefs: sidebarPrefs,
   });
   const result = cached && sameSpaceUnreadCounts(cached.result, next) ? cached.result : next;
-  setBounded(spaceUnreadSummaryCache, serverId, {
+  setBounded(summaryCache, serverId, {
     spacesStore,
     spaces,
     channels,

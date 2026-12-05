@@ -27,15 +27,15 @@ import {
   type OutboxSnapshot,
   OutboxStore,
 } from "../model/outbox-store";
-import { uploadChatAttachments } from "../model/upload-chat-attachments";
+import { ChatUploadCancelledError, uploadChatAttachments } from "../model/upload-chat-attachments";
 
 const OutboxContext = createContext<OutboxStore | null>(null);
 const NO_SERVERS: ReadonlySet<string> = new Set();
 
 interface AccountOutbox {
   store: OutboxStore;
-  /** Reads the workspace that sends now. A send in flight keeps the one that started it. */
-  readWorkspace: { current: (() => MobileWorkspaceContextValue) | null };
+  /** Reads the workspace that sends now, plus a mount token to detect sign-out/re-sign-in handoffs. */
+  readWorkspace: { current: (() => MobileWorkspaceContextValue) | null; token: number };
 }
 
 // One outbox per account for the whole run. A sign-out and a sign-in to the same account use it
@@ -43,13 +43,33 @@ interface AccountOutbox {
 const accountOutboxes = new Map<string, AccountOutbox>();
 
 function createAccountOutbox(scope: string | null): AccountOutbox {
-  const readWorkspace: AccountOutbox["readWorkspace"] = { current: null };
+  const readWorkspace: AccountOutbox["readWorkspace"] = { current: null, token: 0 };
   const store = new OutboxStore({
     storage: scope ? createOutboxFiles(scope) : null,
     deliver: async (message, delivery) => {
+      const startToken = readWorkspace.token;
       const workspace = readWorkspace.current?.() ?? null;
       if (!workspace) throw new Error(currentText().t("mobile.workspace.error.transportNotReady"));
-      return deliverOutboxMessage(workspace, message, delivery);
+      try {
+        return await deliverOutboxMessage(workspace, message, delivery);
+      } catch (error) {
+        // If the workspace unmounted during sign-out and a fresh session is already mounted,
+        // retry on the new online workspace rather than letting a stale transport rejection mark
+        // the message failed in the new session.
+        if (
+          readWorkspace.token !== startToken &&
+          !(error instanceof ChatUploadCancelledError) &&
+          !delivery.cancelled()
+        ) {
+          const nextWorkspace = readWorkspace.current?.() ?? null;
+          if (
+            nextWorkspace?.servers.some((server) => server.id === message.target.serverId && server.state === "online")
+          ) {
+            return deliverOutboxMessage(nextWorkspace, message, delivery);
+          }
+        }
+        throw error;
+      }
     },
     describeError: (error) => {
       const { t, errorMessage } = currentText();
@@ -91,19 +111,23 @@ export function OutboxProvider({ children }: PropsWithChildren) {
   );
   const online = useMemo(() => new Set(onlineKey ? onlineKey.split("\n") : []), [onlineKey]);
   useLayoutEffect(() => {
+    currentReader.token += 1;
     currentReader.current = readWorkspace;
     return () => {
-      if (currentReader.current === readWorkspace) currentReader.current = null;
+      currentReader.token += 1;
+      if (currentReader.current === readWorkspace) {
+        currentReader.current = null;
+        // Clear online state synchronously on unmount so a stale rejection cannot fail before re-sign-in.
+        store.setOnline(NO_SERVERS);
+      }
     };
-  }, [currentReader, readWorkspace]);
+  }, [currentReader, readWorkspace, store]);
   useEffect(() => {
     void store.load();
   }, [store]);
   useEffect(() => {
     store.setOnline(online);
   }, [store, online]);
-  // After sign-out nothing starts. A send in flight still saves its result for this account.
-  useEffect(() => () => store.setOnline(NO_SERVERS), [store]);
   return <OutboxContext value={store}>{children}</OutboxContext>;
 }
 

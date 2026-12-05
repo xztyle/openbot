@@ -16,7 +16,7 @@ import {
 } from "@openbot/team-client/workspace-channel-model";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
-import { useIsFocused, useLocalSearchParams } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bookmark from "lucide-react-native/icons/bookmark";
@@ -29,6 +29,7 @@ import MessageSquare from "lucide-react-native/icons/message-square";
 import Send from "lucide-react-native/icons/send";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import Trash2 from "lucide-react-native/icons/trash";
+import WifiOff from "lucide-react-native/icons/wifi-off";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -58,7 +59,7 @@ import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
-import { showsOnline } from "@/features/workspace/model/server-status";
+import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import { markAgentDmOpened } from "@/features/workspace/screens/workspace-chat-tab-screen";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { openAgentChat, openChannelChat, openChannelThread, pushGuarded } from "@/shared/lib/app-navigation";
@@ -235,6 +236,9 @@ export function InboxTabScreen() {
   const workspace = useMobileWorkspaceReader();
   const { session } = useMobileSession();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
+  const hasSelectedServer = useMobileWorkspaceSelector((current) => current.servers.length > 0);
+  const serverDirectoryState = useMobileWorkspaceSelector((current) => current.serverDirectoryState);
+  const serverDirectoryError = useMobileWorkspaceSelector((current) => current.serverDirectoryError);
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const spaces = useServerSpaces(activeServer.id);
@@ -293,6 +297,7 @@ export function InboxTabScreen() {
     session?.user.name,
   ]);
   const online = showsOnline(activeServer);
+  const directoryError = serverDirectoryState === "error" && !hasSelectedServer;
   const forkHost = useIsForkHost(serverId);
   const readRevision = useWorkspaceReadRevision(serverId);
   const savedRevision = useWorkspaceSavedRevision(serverId);
@@ -315,8 +320,8 @@ export function InboxTabScreen() {
   const [savedState, setSavedState] = useState<{
     serverId: string;
     filter: WorkspaceSavedState;
-    items: WorkspaceSavedItem[];
-  }>({ serverId, filter: laterFilter, items: [] });
+    items: WorkspaceSavedItem[] | null;
+  }>({ serverId, filter: laterFilter, items: null });
   const [savedOpenState, setSavedOpenState] = useState<{ serverId: string; items: WorkspaceSavedItem[] }>({
     serverId,
     items: [],
@@ -324,8 +329,8 @@ export function InboxTabScreen() {
   const [sentState, setSentState] = useState<{
     serverId: string;
     spaceId: string | undefined;
-    hits: WorkspaceSearchHit[];
-  }>({ serverId, spaceId: undefined, hits: [] });
+    hits: WorkspaceSearchHit[] | null;
+  }>({ serverId, spaceId: undefined, hits: null });
   const [followedOverridesState, setFollowedOverridesState] = useState<{
     serverId: string;
     map: Record<string, boolean>;
@@ -340,20 +345,32 @@ export function InboxTabScreen() {
   const [loadingActivity, setLoadingActivity] = useState(false);
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [loadingSent, setLoadingSent] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
   const activitySeqRef = useRef(0);
   const savedSeqRef = useRef(0);
+  const savedOpenSeqRef = useRef(0);
   const sentSeqRef = useRef(0);
 
   const currentSpaceId = spaces.available ? spaces.currentSpaceId : undefined;
   const activity = activityState.serverId === serverId ? activityState.data : null;
-  const savedItems = savedState.serverId === serverId && savedState.filter === laterFilter ? savedState.items : [];
+  const savedLoaded =
+    savedState.serverId === serverId && savedState.filter === laterFilter && savedState.items !== null;
+  const savedItems = savedLoaded && savedState.items ? savedState.items : [];
   const savedOpenItems = savedOpenState.serverId === serverId ? savedOpenState.items : [];
-  const sentHits = sentState.serverId === serverId && sentState.spaceId === currentSpaceId ? sentState.hits : [];
+  const sentLoaded = sentState.serverId === serverId && sentState.spaceId === currentSpaceId && sentState.hits !== null;
+  const sentHits = sentLoaded && sentState.hits ? sentState.hits : [];
   const followedOverrides = followedOverridesState.serverId === serverId ? followedOverridesState.map : EMPTY_FOLLOWED;
-  const loading = loadingActivity || loadingSaved || loadingSent;
+  const activeSectionLoading =
+    section === "activity" || section === "threads"
+      ? loadingActivity
+      : section === "later"
+        ? loadingSaved
+        : section === "drafts" && draftsFilter === "sent"
+          ? loadingSent
+          : false;
   const error =
     errorBySection.serverId !== serverId
       ? null
@@ -368,7 +385,9 @@ export function InboxTabScreen() {
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
 
   useEffect(() => {
-    if (isInboxSection(requestedSection)) setSection(requestedSection);
+    if (!isInboxSection(requestedSection)) return;
+    setSection(requestedSection);
+    router.setParams({ section: undefined });
   }, [requestedSection]);
 
   const channelsById = useMemo(
@@ -408,6 +427,18 @@ export function InboxTabScreen() {
       if (seq === activitySeqRef.current) setLoadingActivity(false);
     }
   }, [errorMessage, forkHost, online, serverId, t, workspace]);
+
+  const loadSavedOpen = useCallback(async () => {
+    if (!online || !forkHost) return;
+    const seq = ++savedOpenSeqRef.current;
+    try {
+      const result = await workspace().channelsApi(serverId).workspaceSaved({ state: "saved", limit: 50 });
+      if (seq !== savedOpenSeqRef.current || activeServerIdRef.current !== serverId) return;
+      setSavedOpenState({ serverId, items: result.items });
+    } catch {
+      // Badge count keeps its last confirmed value on background refresh failure.
+    }
+  }, [forkHost, online, serverId, workspace]);
 
   const loadSaved = useCallback(async () => {
     if (!online || !forkHost) return;
@@ -472,11 +503,55 @@ export function InboxTabScreen() {
     }
   }, [currentSpaceId, errorMessage, forkHost, online, readerAuthorIds, serverId, t, workspace]);
 
+  const retryConnection = useCallback(() => {
+    void haptics.impact("soft");
+    if (hasSelectedServer) {
+      return workspace()
+        .refreshServer(serverId)
+        .catch(() => undefined);
+    }
+    return workspace()
+      .refreshServers()
+      .catch(() => undefined);
+  }, [hasSelectedServer, serverId, workspace]);
+
   const loadRemote = useCallback(async () => {
     if (!online || !forkHost) return;
     const shouldLoadSent = section === "drafts" && draftsFilter === "sent" && readerAuthorIds.length > 0;
-    await Promise.allSettled([loadActivity(), loadSaved(), ...(shouldLoadSent ? [loadSent()] : [])]);
-  }, [draftsFilter, forkHost, loadActivity, loadSaved, loadSent, online, readerAuthorIds.length, section]);
+    await Promise.allSettled([
+      loadActivity(),
+      loadSaved(),
+      ...(laterFilter !== "saved" ? [loadSavedOpen()] : []),
+      ...(shouldLoadSent ? [loadSent()] : []),
+    ]);
+  }, [
+    draftsFilter,
+    forkHost,
+    laterFilter,
+    loadActivity,
+    loadSaved,
+    loadSavedOpen,
+    loadSent,
+    online,
+    readerAuthorIds.length,
+    section,
+  ]);
+
+  const handleRefresh = useCallback(async () => {
+    setManualRefreshing(true);
+    try {
+      if (!online) {
+        await (hasSelectedServer ? workspace().refreshServer(serverId) : workspace().refreshServers()).catch(
+          () => undefined,
+        );
+        return;
+      }
+      setRefreshToken((token) => token + 1);
+      await loadRemote();
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [hasSelectedServer, loadRemote, online, serverId, workspace]);
 
   // Only fetch activity/saved while Inbox is focused; do not refetch on space switches.
   useEffect(() => {
@@ -489,7 +564,8 @@ export function InboxTabScreen() {
     if (!isFocused || !online || !forkHost) return;
     void savedRevision;
     void loadSaved();
-  }, [forkHost, isFocused, loadSaved, online, savedRevision]);
+    if (laterFilter !== "saved") void loadSavedOpen();
+  }, [forkHost, isFocused, laterFilter, loadSaved, loadSavedOpen, online, savedRevision]);
 
   useEffect(() => {
     if (!isFocused || !online || !forkHost) return;
@@ -630,7 +706,7 @@ export function InboxTabScreen() {
       const previous = savedItems;
       const previousOpen = savedOpenItems;
       setSavedState((current) =>
-        current.serverId === serverId && current.filter === targetFilter
+        current.serverId === serverId && current.filter === targetFilter && current.items !== null
           ? {
               serverId,
               filter: targetFilter,
@@ -721,9 +797,12 @@ export function InboxTabScreen() {
   );
 
   const sectionCounts = useMemo<Record<InboxSection, number>>(() => {
-    const activityUnread = (activity?.items ?? []).filter(
-      (item) => item.unread && membership.channelInCurrent(item.channelId),
-    ).length;
+    const activityUnreadGroups = new Set<string>();
+    for (const item of activity?.items ?? []) {
+      if (!item.unread || mutedSet.has(item.channelId) || !membership.channelInCurrent(item.channelId)) continue;
+      activityUnreadGroups.add(activityGroupKey(item));
+    }
+    const activityUnread = activityUnreadGroups.size;
     const unreadsCount = unreadAgentsInSpace.length + unreadChannelsInSpace.length + unreadThreadsInSpace.length;
     const threadsUnread = unreadThreadsInSpace.length;
     const laterCount = savedOpenItems.filter((item) => membership.channelInCurrent(item.channelId)).length;
@@ -744,6 +823,7 @@ export function InboxTabScreen() {
     activity?.items,
     drafts,
     membership,
+    mutedSet,
     savedOpenItems,
     unreadAgentsInSpace.length,
     unreadChannelsInSpace,
@@ -868,13 +948,14 @@ export function InboxTabScreen() {
       for (const item of activity?.items ?? []) {
         if (!membership.channelInCurrent(item.channelId)) continue;
         if (activityFilter !== "all" && item.kind !== activityFilter) continue;
+        const itemUnread = item.unread && !mutedSet.has(item.channelId);
         const key = activityGroupKey(item);
         const existing = byKey.get(key);
         if (!existing) {
-          byKey.set(key, { item, count: 1, unread: item.unread });
+          byKey.set(key, { item, count: 1, unread: itemUnread });
         } else {
           existing.count += 1;
-          existing.unread ||= item.unread;
+          existing.unread ||= itemUnread;
           if (Date.parse(item.at) > Date.parse(existing.item.at)) existing.item = item;
         }
       }
@@ -1016,11 +1097,13 @@ export function InboxTabScreen() {
     }
 
     if (section === "threads") {
+      const isThreadUnread = (thread: WorkspaceThreadActivity) =>
+        thread.unreadCount > 0 && !mutedSet.has(thread.channelId);
       const sortedThreads = [...(activity?.threads ?? [])]
         .filter((thread) => membership.channelInCurrent(thread.channelId))
         .sort(
           (left, right) =>
-            Number(right.unreadCount > 0) - Number(left.unreadCount > 0) ||
+            Number(isThreadUnread(right)) - Number(isThreadUnread(left)) ||
             Date.parse(right.lastReplyAt) - Date.parse(left.lastReplyAt),
         );
 
@@ -1028,6 +1111,7 @@ export function InboxTabScreen() {
         const key = `${thread.channelId}:${thread.rootId}`;
         const followed = followedOverrides[key] ?? true;
         const place = channelDisplayName(thread.channelId);
+        const threadUnread = isThreadUnread(thread);
         const actions: MenuAction[] = [];
         actions.push({
           id: followed ? "unfollow" : "follow",
@@ -1041,10 +1125,10 @@ export function InboxTabScreen() {
           id: key,
           title: place ?? thread.rootAuthor.name,
           subtitle: t("workspace.thread.replies", { count: thread.replyCount }),
-          badge: thread.unreadCount > 0 ? t("workspace.threads.new", { count: thread.unreadCount }) : undefined,
+          badge: threadUnread ? t("workspace.threads.new", { count: thread.unreadCount }) : undefined,
           preview: thread.rootText,
           timeLabel: formatUpdatedAt(thread.lastReplyAt, format),
-          unread: thread.unreadCount > 0,
+          unread: threadUnread,
           kind: "thread",
           menuActions: actions,
           onMenuAction: (eventId) => {
@@ -1219,13 +1303,14 @@ export function InboxTabScreen() {
             ? t("workspace.dms.fromName", { name: last.authorName, text: last.text })
             : last.text
         : t("mobile.channel.list.noMessages");
+      const dmUnread = channel.unreadCount > 0 && !mutedSet.has(channel.id);
       dmChannels.push({
         id: `dm:${channel.id}`,
         title: conversationName(directory, channel),
-        badge: channel.unreadCount > 0 ? t("workspace.unreads.count", { count: channel.unreadCount }) : undefined,
+        badge: dmUnread ? t("workspace.unreads.count", { count: channel.unreadCount }) : undefined,
         preview,
         timeLabel: formatUpdatedAt(last?.at ?? channel.createdAt, format),
-        unread: channel.unreadCount > 0,
+        unread: dmUnread,
         kind: "channel",
         onPress: () => {
           void haptics.impact("soft");
@@ -1243,17 +1328,18 @@ export function InboxTabScreen() {
       if (seenAgentIds.has(agent.id) || agentsWithChannel.has(agent.id)) continue;
       if (!membership.agentInCurrent(agent.id)) continue;
       seenAgentIds.add(agent.id);
+      const conversationId = agentDmConversationId(agent.id);
+      const dmUnread = unreadAgentSet.has(agent.id) && !mutedSet.has(conversationId);
       agentDms.push({
         id: `agent-dm:${agent.id}`,
         title: agent.name,
         preview: agent.preview,
         timeLabel: agent.updatedLabel,
-        unread: unreadAgentSet.has(agent.id),
+        unread: dmUnread,
         kind: "agent",
         agentAvatar: { id: agent.id, serverId: agent.serverId, seed: agent.avatarSeed, hue: agent.avatarHue },
         onPress: () => {
           void haptics.impact("soft");
-          const conversationId = agentDmConversationId(agent.id);
           workspace().sidebarStore.reopenDm(serverId, conversationId);
           markAgentDmOpened(serverId, agent.id);
           mobileWorkspaceFrecencyStore.record(conversationId);
@@ -1291,6 +1377,7 @@ export function InboxTabScreen() {
     markThreadRead,
     markThreadReadOptimistic,
     membership,
+    mutedSet,
     savedItems,
     section,
     sentHits,
@@ -1457,13 +1544,23 @@ export function InboxTabScreen() {
   );
 
   const sectionLoading =
-    loading ||
-    ((section === "activity" || section === "threads") &&
-      online &&
+    activeSectionLoading ||
+    (online &&
       forkHost &&
       isFocused &&
-      activity === null &&
-      !error);
+      !error &&
+      (((section === "activity" || section === "threads") && activity === null) ||
+        (section === "later" && !savedLoaded) ||
+        (section === "drafts" && draftsFilter === "sent" && readerAuthorIds.length > 0 && !sentLoaded)));
+
+  const offlineEmpty =
+    (!online || directoryError) &&
+    (((section === "activity" || section === "threads") && activity === null) ||
+      (section === "later" && !savedLoaded) ||
+      (section === "drafts" && draftsFilter === "sent" && !sentLoaded));
+
+  const showInlineErrorBanner = Boolean(error && entries.length > 0);
+  const showDecisionsHeader = section === "activity" && forkHost;
 
   return (
     <View className="flex-1 bg-background">
@@ -1528,16 +1625,29 @@ export function InboxTabScreen() {
         keyExtractor={(entry) => entry.id}
         refreshControl={
           <RefreshControl
-            refreshing={loading}
-            onRefresh={() => {
-              setRefreshToken((token) => token + 1);
-              void loadRemote();
-            }}
+            refreshing={manualRefreshing || activeSectionLoading}
+            onRefresh={() => void handleRefresh()}
           />
         }
         ListHeaderComponent={
-          section === "activity" && forkHost ? (
-            <AgentDecisionsSection serverId={serverId} refreshToken={refreshToken} />
+          showDecisionsHeader || showInlineErrorBanner ? (
+            <View>
+              {showInlineErrorBanner ? (
+                <View className="mx-4 mt-3 flex-row items-center justify-between gap-3 rounded-grouped bg-grouped px-3.5 py-2.5">
+                  <Typography.Paragraph
+                    accessibilityRole="alert"
+                    className="min-w-0 flex-1 text-danger-text"
+                    style={typeScale.small}
+                  >
+                    {error}
+                  </Typography.Paragraph>
+                  <Button variant="secondary" size="sm" onPress={() => void handleRefresh()}>
+                    <Button.Label>{t("common.tryAgain")}</Button.Label>
+                  </Button>
+                </View>
+              ) : null}
+              {showDecisionsHeader ? <AgentDecisionsSection serverId={serverId} refreshToken={refreshToken} /> : null}
+            </View>
           ) : undefined
         }
         contentContainerStyle={{
@@ -1553,14 +1663,34 @@ export function InboxTabScreen() {
           ) : (
             <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
               <View className="size-16 items-center justify-center rounded-3xl bg-control">
-                <Inbox size={28} color={muted} strokeWidth={1.6} />
+                {offlineEmpty ? (
+                  <WifiOff size={28} color={muted} strokeWidth={1.6} />
+                ) : (
+                  <Inbox size={28} color={muted} strokeWidth={1.6} />
+                )}
               </View>
               {error ? (
                 <>
                   <Typography.Paragraph align="center" className="text-danger-text">
                     {error}
                   </Typography.Paragraph>
-                  <Button variant="secondary" onPress={() => void loadRemote()}>
+                  <Button variant="secondary" onPress={() => void handleRefresh()}>
+                    <Button.Label>{t("common.tryAgain")}</Button.Label>
+                  </Button>
+                </>
+              ) : offlineEmpty ? (
+                <>
+                  <View className="items-center gap-1.5">
+                    <Typography.Heading type="h4" align="center">
+                      {directoryError ? t("mobile.workspace.status.offline") : serverStatusLabel(activeServer, t)}
+                    </Typography.Heading>
+                    <Typography.Paragraph align="center" className="text-text-secondary">
+                      {directoryError && serverDirectoryError
+                        ? serverDirectoryError
+                        : t("mobile.browser.status.offline")}
+                    </Typography.Paragraph>
+                  </View>
+                  <Button variant="secondary" onPress={() => void retryConnection()}>
                     <Button.Label>{t("common.tryAgain")}</Button.Label>
                   </Button>
                 </>

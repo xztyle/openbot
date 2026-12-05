@@ -157,6 +157,137 @@ export const ChatHeader = memo(function ChatHeader({
     [target],
   );
   const iconColor = String(foreground);
+  const edgeEffectStyle = useMemo<ViewStyle>(
+    () => ({
+      height: topInset + (hasActiveTicket ? 96 + CHAT_HEADER_TICKET_EXTRA_HEIGHT : 84),
+      left: 0,
+      position: "absolute",
+      right: 0,
+      top: 0,
+      zIndex: 10,
+    }),
+    [topInset, hasActiveTicket],
+  );
+  const titlePillStyle: ViewStyle = {
+    alignItems: "center",
+    alignSelf: "stretch",
+    backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
+    borderCurve: "continuous",
+    borderRadius: 24,
+    flexDirection: "row",
+    // A kicker and a title need the width up to the trailing button.
+    maxWidth: kicker ? undefined : 220,
+    flexShrink: 1,
+    overflow: "hidden",
+  };
+  const titlePillContent = (
+    <Pressable
+      className="min-w-0 shrink flex-row items-center gap-2 self-stretch pr-4 pl-2.5"
+      accessibilityRole="button"
+      accessibilityLabel={t("mobile.chat.header.info", { name: target.name })}
+      style={({ pressed }) => ({ opacity: pressed ? 0.55 : 1 })}
+      onPress={() => {
+        void haptics.impact("soft");
+        if (target.kind === "channel")
+          pushGuarded(
+            {
+              pathname: "/channel-info/[channelId]",
+              params: { channelId: target.id, serverId: target.serverId },
+            },
+            `sheet:channel-info:${target.id}`,
+          );
+        else
+          pushGuarded(
+            {
+              pathname: "/agent-info/[agentId]",
+              params: { agentId: target.id, serverId: target.serverId },
+            },
+            `sheet:agent-info:${target.id}`,
+          );
+      }}
+    >
+      <Link.AppleZoomTarget>
+        {target.kind === "channel" ? (
+          <View collapsable={false}>
+            <ChannelAvatar
+              channel={{ members: target.members.map((member) => ({ agentId: member.id })) }}
+              agents={members}
+              size={28}
+              disconnected={disconnected}
+            />
+          </View>
+        ) : (
+          <AgentPinAvatar agentId={target.id} location="chat" size={28}>
+            <BloubAvatar
+              agentId={target.id}
+              serverId={target.serverId}
+              hue={target.avatarHue}
+              seed={target.avatarSeed}
+              size={28}
+            />
+          </AgentPinAvatar>
+        )}
+      </Link.AppleZoomTarget>
+      {kicker ? (
+        <>
+          <Typography.Paragraph className="font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
+            {kicker}
+          </Typography.Paragraph>
+          <View className="size-1 rounded-full bg-muted" />
+        </>
+      ) : null}
+      <Typography.Paragraph className="font-semibold min-w-0 shrink" numberOfLines={1} style={typeScale.rowTitle}>
+        {title ?? target.name}
+      </Typography.Paragraph>
+    </Pressable>
+  );
+  const leadingClusterContent = (
+    <>
+      <ChatGlassIconButton
+        accessibilityLabel={t("common.back")}
+        fallbackBackground={fallbackBackground}
+        liquidGlassAvailable={liquidGlassAvailable}
+        onPress={() => {
+          void haptics.impact("soft");
+          onBack();
+        }}
+      >
+        <ArrowLeft color={iconColor} size={24} strokeWidth={2} />
+      </ChatGlassIconButton>
+
+      {liquidGlassAvailable ? (
+        <GlassView glassEffectStyle="regular" isInteractive style={titlePillStyle}>
+          {titlePillContent}
+        </GlassView>
+      ) : (
+        <View style={titlePillStyle}>{titlePillContent}</View>
+      )}
+    </>
+  );
+  const bellSurfaceStyle: ViewStyle = {
+    alignItems: "center",
+    backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
+    borderCurve: "continuous",
+    borderRadius: 24,
+    height: 48,
+    justifyContent: "center",
+    overflow: "hidden",
+    width: 48,
+  };
+  const bellIcon = (
+    <View
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={t("workspace.header.notifications", { name: target.name })}
+      className="size-12 items-center justify-center"
+    >
+      {notifyLevel === "nothing" ? (
+        <BellOff color={String(muted)} size={21} strokeWidth={2} />
+      ) : (
+        <Bell color={iconColor} size={21} strokeWidth={2} />
+      )}
+    </View>
+  );
 
   return (
     <>
@@ -167,108 +298,31 @@ export const ChatHeader = memo(function ChatHeader({
         importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}
         style={{ top: topInset + 8 }}
       >
-        <GlassContainer
-          pointerEvents="box-none"
-          spacing={8}
-          style={{ alignItems: "center", flexDirection: "row", gap: 8 }}
-        >
-          <ChatGlassIconButton
-            accessibilityLabel={t("common.back")}
-            fallbackBackground={fallbackBackground}
-            liquidGlassAvailable={liquidGlassAvailable}
-            onPress={() => {
-              void haptics.impact("soft");
-              onBack();
-            }}
-          >
-            <ArrowLeft color={iconColor} size={24} strokeWidth={2} />
-          </ChatGlassIconButton>
-
-          <GlassView
-            glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
-            style={{
-              alignItems: "center",
-              alignSelf: "stretch",
-              backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
-              borderCurve: "continuous",
-              borderRadius: 24,
-              flexDirection: "row",
-              // A kicker and a title need the width up to the trailing button.
-              maxWidth: kicker ? undefined : 220,
-              flexShrink: 1,
-              overflow: "hidden",
-            }}
-          >
-            <Pressable
-              className="min-w-0 shrink flex-row items-center gap-2 self-stretch pr-4 pl-2.5"
-              accessibilityRole="button"
-              accessibilityLabel={t("mobile.chat.header.info", { name: target.name })}
-              hitSlop={8}
-              onPress={() => {
-                void haptics.impact("soft");
-                if (target.kind === "channel")
-                  pushGuarded(
-                    {
-                      pathname: "/channel-info/[channelId]",
-                      params: { channelId: target.id, serverId: target.serverId },
-                    },
-                    `sheet:channel-info:${target.id}`,
-                  );
-                else
-                  pushGuarded(
-                    {
-                      pathname: "/agent-info/[agentId]",
-                      params: { agentId: target.id, serverId: target.serverId },
-                    },
-                    `sheet:agent-info:${target.id}`,
-                  );
-              }}
+        {/* Keep the flex-1 spacer outside GlassContainer: Expo's iOS GlassContainer wraps children in
+            a UIVisualEffectView that intercepts hits across empty space even with box-none. */}
+        <View pointerEvents="box-none" style={{ alignItems: "center", flexDirection: "row", gap: 8 }}>
+          {liquidGlassAvailable ? (
+            <GlassContainer
+              pointerEvents="box-none"
+              spacing={8}
+              style={{ alignItems: "center", flexDirection: "row", flexShrink: 1, gap: 8, minWidth: 0 }}
             >
-              <Link.AppleZoomTarget>
-                {target.kind === "channel" ? (
-                  <View collapsable={false}>
-                    <ChannelAvatar
-                      channel={{ members: target.members.map((member) => ({ agentId: member.id })) }}
-                      agents={members}
-                      size={28}
-                      disconnected={disconnected}
-                    />
-                  </View>
-                ) : (
-                  <AgentPinAvatar agentId={target.id} location="chat" size={28}>
-                    <BloubAvatar
-                      agentId={target.id}
-                      serverId={target.serverId}
-                      hue={target.avatarHue}
-                      seed={target.avatarSeed}
-                      size={28}
-                    />
-                  </AgentPinAvatar>
-                )}
-              </Link.AppleZoomTarget>
-              {kicker ? (
-                <>
-                  <Typography.Paragraph className="font-semibold" numberOfLines={1} style={typeScale.rowTitle}>
-                    {kicker}
-                  </Typography.Paragraph>
-                  <View className="size-1 rounded-full bg-muted" />
-                </>
-              ) : null}
-              <Typography.Paragraph
-                className="font-semibold min-w-0 shrink"
-                numberOfLines={1}
-                style={typeScale.rowTitle}
-              >
-                {title ?? target.name}
-              </Typography.Paragraph>
-            </Pressable>
-          </GlassView>
+              {leadingClusterContent}
+            </GlassContainer>
+          ) : (
+            <View
+              pointerEvents="box-none"
+              style={{ alignItems: "center", flexDirection: "row", flexShrink: 1, gap: 8, minWidth: 0 }}
+            >
+              {leadingClusterContent}
+            </View>
+          )}
 
           <View className="flex-1" pointerEvents="none" />
           {trailing !== undefined ? (
             trailing
           ) : (
-            <View className="flex-row items-center gap-2">
+            <View pointerEvents="box-none" className="flex-row items-center gap-2">
               {target.kind === "channel" && needsAction ? (
                 <ChatGlassIconButton
                   accessibilityLabel={t("mobile.chat.header.actionsNeeded")}
@@ -294,32 +348,13 @@ export const ChatHeader = memo(function ChatHeader({
                   actions={bellActions}
                   onPressAction={({ nativeEvent }) => handleBellAction(nativeEvent.event)}
                 >
-                  <GlassView
-                    glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
-                    style={{
-                      alignItems: "center",
-                      backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
-                      borderCurve: "continuous",
-                      borderRadius: 24,
-                      height: 48,
-                      justifyContent: "center",
-                      overflow: "hidden",
-                      width: 48,
-                    }}
-                  >
-                    <View
-                      accessible
-                      accessibilityRole="button"
-                      accessibilityLabel={t("workspace.header.notifications", { name: target.name })}
-                      className="size-12 items-center justify-center"
-                    >
-                      {notifyLevel === "nothing" ? (
-                        <BellOff color={String(muted)} size={21} strokeWidth={2} />
-                      ) : (
-                        <Bell color={iconColor} size={21} strokeWidth={2} />
-                      )}
-                    </View>
-                  </GlassView>
+                  {liquidGlassAvailable ? (
+                    <GlassView glassEffectStyle="regular" isInteractive style={bellSurfaceStyle}>
+                      {bellIcon}
+                    </GlassView>
+                  ) : (
+                    <View style={bellSurfaceStyle}>{bellIcon}</View>
+                  )}
                 </MenuView>
               ) : null}
               {browserShown && browserAgent ? (
@@ -348,24 +383,14 @@ export const ChatHeader = memo(function ChatHeader({
               ) : null}
             </View>
           )}
-        </GlassContainer>
+        </View>
         {activeTicket ? (
           <View className="pl-14 pt-0.5" pointerEvents="box-none">
             <TicketChip ticket={activeTicket} />
           </View>
         ) : null}
       </View>
-      <SheetScrollEdgeEffect
-        opaqueTop
-        style={{
-          height: topInset + (activeTicket ? 96 + CHAT_HEADER_TICKET_EXTRA_HEIGHT : 84),
-          left: 0,
-          position: "absolute",
-          right: 0,
-          top: 0,
-          zIndex: 10,
-        }}
-      />
+      <SheetScrollEdgeEffect opaqueTop style={edgeEffectStyle} />
     </>
   );
 });

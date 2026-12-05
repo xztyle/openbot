@@ -48,10 +48,14 @@ export function ChatImageViewerProvider({
   const hiddenSource = useSharedValue<string | null>(null);
   const sources = useRef(new Map<string, ImageSource>());
   const latestImages = useRef(images);
-  latestImages.current = images;
+  useEffect(() => {
+    latestImages.current = images;
+  }, [images]);
+  const openRef = useRef(false);
+  const openIdRef = useRef(0);
   // The pages are fixed when the viewer opens, so a message that arrives behind it does not
   // renumber the pages under the reader.
-  const [viewing, setViewing] = useState<{ pages: ImageViewerPage[]; index: number } | null>(null);
+  const [viewing, setViewing] = useState<{ id: number; pages: ImageViewerPage[]; index: number } | null>(null);
 
   const register = useCallback((id: string, source: ImageSource) => {
     sources.current.set(id, source);
@@ -61,6 +65,9 @@ export function ChatImageViewerProvider({
   }, []);
 
   const open = useCallback((attachment: AttachmentSummary) => {
+    if (openRef.current) return;
+    openRef.current = true;
+    openIdRef.current += 1;
     const list = latestImages.current.some((image) => image.id === attachment.id) ? latestImages.current : [attachment];
     const pages = list.map((image): ImageViewerPage => {
       const source = sources.current.get(image.id);
@@ -73,6 +80,7 @@ export function ChatImageViewerProvider({
     });
     void haptics.impact("soft");
     setViewing({
+      id: openIdRef.current,
       pages,
       index: Math.max(
         0,
@@ -81,17 +89,23 @@ export function ChatImageViewerProvider({
     });
   }, []);
 
+  const handleDismissed = useCallback(() => {
+    openRef.current = false;
+    setViewing(null);
+  }, []);
+
   const value = useMemo(() => ({ hiddenSource, register, open }), [hiddenSource, register, open]);
   return (
     <ChatImageViewerContext value={value}>
       {children}
       {viewing ? (
         <ConversationImageViewer
+          key={viewing.id}
           serverId={serverId}
           pages={viewing.pages}
           initialIndex={viewing.index}
           hiddenSource={hiddenSource}
-          onDismissed={() => setViewing(null)}
+          onDismissed={handleDismissed}
         />
       ) : null}
     </ChatImageViewerContext>

@@ -1,4 +1,5 @@
 import { type NativeModule, requireOptionalNativeModule } from "expo";
+import { AppState } from "react-native";
 import { supportLog, supportLogValue } from "@/features/support/model/support-log";
 import { type QuickActionItem, type QuickActionTarget, readQuickActionId } from "./model/quick-action-items";
 
@@ -15,8 +16,14 @@ let navigate: ((target: QuickActionTarget) => void) | null = null;
 let pending: QuickActionTarget | null = null;
 /** An Android shortcut that the user pinned stays without a session. Its action must not wait for the next account. */
 let signedOut = false;
-/** The items that the phone has. Android limits the updates of an app in the background. */
+/** The items last confirmed saved by the phone. Android limits the updates of an app in the background. */
 let published: string | null = null;
+/** Latest desired shortcut snapshot waiting to be committed to native. */
+let desired: { value: string; items: QuickActionItem[] } | null = null;
+/** Active serialized native write loop so overlapping calls never complete out of order. */
+let flushPromise: Promise<void> | null = null;
+/** Foreground listener that retries a failed or rejected `setItems` call once the app becomes active. */
+let retrySubscription: { remove(): void } | null = null;
 
 /** Hears the chosen actions from the start, so the action that starts the app waits for the screens. */
 export function installQuickActions(): void {
@@ -42,18 +49,56 @@ export function setQuickActionNavigator(open: (target: QuickActionTarget) => voi
   };
 }
 
+function clearRetry(): void {
+  retrySubscription?.remove();
+  retrySubscription = null;
+}
+
+function scheduleForegroundRetry(): void {
+  if (retrySubscription) return;
+  retrySubscription = AppState.addEventListener("change", (state) => {
+    if (state !== "active") return;
+    clearRetry();
+    if (desired && desired.value !== published) void flushQuickActions();
+  });
+}
+
+async function flushQuickActions(): Promise<void> {
+  if (!native) return;
+  if (flushPromise) return flushPromise;
+  flushPromise = (async () => {
+    while (desired && desired.value !== published) {
+      const target = desired;
+      let saved = false;
+      try {
+        saved = await native.setItems([...target.items]);
+      } catch (error) {
+        supportLog.add("warn", "app", `Quick actions not saved: ${supportLogValue(error)}`);
+      }
+      if (saved) {
+        published = target.value;
+        if (desired === target) clearRetry();
+      } else if (desired === target) {
+        scheduleForegroundRetry();
+        break;
+      }
+    }
+  })().finally(() => {
+    flushPromise = null;
+    if (desired && desired.value !== published && !retrySubscription) {
+      void flushQuickActions();
+    }
+  });
+  return flushPromise;
+}
+
 export async function publishQuickActions(items: readonly QuickActionItem[]): Promise<void> {
+  if (!native) return;
   const value = JSON.stringify(items);
-  if (!native || value === published) return;
-  published = value;
-  let saved = false;
-  try {
-    saved = await native.setItems([...items]);
-  } catch (error) {
-    supportLog.add("warn", "app", `Quick actions not saved: ${supportLogValue(error)}`);
-  }
-  // The next change tries again.
-  if (!saved && published === value) published = null;
+  if (value === published && (!desired || desired.value === value)) return;
+  desired = { value, items: [...items] };
+  clearRetry();
+  return flushQuickActions();
 }
 
 /** Without a session the icon offers nothing, and an action chosen before does not open after sign-in. */

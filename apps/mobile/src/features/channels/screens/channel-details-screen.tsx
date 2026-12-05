@@ -1,3 +1,4 @@
+import type { AgentFaceStyle } from "@openbot/contracts/agent-face";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
   CHANNEL_ANSWER_MODES,
@@ -8,10 +9,12 @@ import {
   type ChannelCommand,
   type ChannelGateDecision,
   type ChannelGateFallback,
+  type ChannelMember,
   canAdministerServer,
   channelKind,
   channelRouting,
   channelVisibility,
+  type WorkspaceAppearance,
   type WorkspaceDecision,
   type WorkspacePin,
   type WorkspaceSettings,
@@ -38,9 +41,11 @@ import Plug from "lucide-react-native/icons/plug";
 import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import UserMinus from "lucide-react-native/icons/user-minus";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
+import { AtelierFaceThumbnail } from "@/features/agents/components/atelier-face";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
@@ -56,11 +61,14 @@ import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/s
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { agentSpaceFromSnapshot, channelSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
+import { useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
 import {
+  type MobileAgent,
   useIsForkHost,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
@@ -88,14 +96,352 @@ const GATE_FALLBACK_KEY = {
   | "workspace.app.gate.interrupted"
 >;
 
+function groupedRowClass(isFirst: boolean, isLast: boolean) {
+  if (isFirst && isLast) return "overflow-hidden rounded-grouped bg-grouped";
+  if (isFirst) return "overflow-hidden rounded-t-grouped bg-grouped";
+  if (isLast) return "overflow-hidden rounded-b-grouped bg-grouped";
+  return "bg-grouped";
+}
+
+function workspaceDefaultFaceStyle(appearance: WorkspaceAppearance | null): AgentFaceStyle | "auto" | undefined {
+  if (!appearance) return undefined;
+  return appearance.faces === "mixed" ? "auto" : appearance.faces;
+}
+
+const InvitePersonRow = memo(function InvitePersonRow({
+  id,
+  name,
+  selected,
+  accent,
+  isFirst,
+  isLast,
+  onToggle,
+}: {
+  id: string;
+  name: string;
+  selected: boolean;
+  accent: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={name}
+        accessibilityState={{ checked: selected }}
+        onPress={() => {
+          void haptics.selection();
+          onToggle(id);
+        }}
+        className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        <Typography.Paragraph className="flex-1" numberOfLines={1}>
+          {name}
+        </Typography.Paragraph>
+        {selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+      </Pressable>
+    </View>
+  );
+});
+
+const InviteAgentRow = memo(function InviteAgentRow({
+  agent,
+  selected,
+  accent,
+  defaultFaceStyle,
+  defaultFaceSkin,
+  isFirst,
+  isLast,
+  onToggle,
+}: {
+  agent: MobileAgent;
+  selected: boolean;
+  accent: string;
+  defaultFaceStyle: AgentFaceStyle | "auto" | undefined;
+  defaultFaceSkin: WorkspaceAppearance["skin"] | undefined;
+  isFirst: boolean;
+  isLast: boolean;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={agent.name}
+        accessibilityState={{ checked: selected }}
+        onPress={() => {
+          void haptics.selection();
+          onToggle(agent.id);
+        }}
+        className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        {agent.avatarUrl ? (
+          <BloubAvatarThumbnail
+            agentId={agent.id}
+            serverId={agent.serverId}
+            seed={agent.avatarSeed}
+            hue={agent.avatarHue}
+            size={30}
+          />
+        ) : (
+          <AtelierFaceThumbnail
+            id={agent.avatarSeed}
+            name={agent.name}
+            title={agent.title}
+            style={agent.faceStyle ?? defaultFaceStyle}
+            faceSeed={agent.faceSeed}
+            skin={agent.faceSkin ?? defaultFaceSkin}
+            state={agent.sleepingSince ? "sleeping" : "idle"}
+            size={30}
+          />
+        )}
+        <Typography.Paragraph className="flex-1" numberOfLines={1}>
+          {agent.name}
+        </Typography.Paragraph>
+        {selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+      </Pressable>
+    </View>
+  );
+});
+
+const ChannelPersonMemberRow = memo(function ChannelPersonMemberRow({
+  memberId,
+  name,
+  roleLabel,
+  canRemove,
+  busy,
+  muted,
+  isFirst,
+  isLast,
+  onRemove,
+}: {
+  memberId: string;
+  name: string;
+  roleLabel: string | undefined;
+  canRemove: boolean;
+  busy: boolean;
+  muted: string;
+  isFirst: boolean;
+  isLast: boolean;
+  onRemove: (memberId: string, name: string) => void;
+}) {
+  const { t } = useText();
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <SettingsRow
+        disclosure={false}
+        supportingText={roleLabel}
+        trailing={
+          canRemove ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.details.remove", { name })}
+              disabled={busy}
+              hitSlop={8}
+              onPress={() => onRemove(memberId, name)}
+              className="p-1.5"
+            >
+              <UserMinus size={18} color={muted} strokeWidth={1.8} />
+            </Pressable>
+          ) : null
+        }
+      >
+        <Typography.Paragraph>{name}</Typography.Paragraph>
+      </SettingsRow>
+    </View>
+  );
+});
+
+const ChannelAgentMemberRow = memo(function ChannelAgentMemberRow({
+  member,
+  agent,
+  resolvedName,
+  effectiveMode,
+  canEditAgent,
+  canRemove,
+  busy,
+  dark,
+  muted,
+  answerModeOptions,
+  defaultFaceStyle,
+  defaultFaceSkin,
+  isFirst,
+  isLast,
+  onChangeAnswerMode,
+  onSaveFocus,
+  onRemove,
+}: {
+  member: ChannelMember;
+  agent: MobileAgent | undefined;
+  resolvedName: string;
+  effectiveMode: ChannelAnswerMode;
+  canEditAgent: boolean;
+  canRemove: boolean;
+  busy: boolean;
+  dark: boolean;
+  muted: string;
+  answerModeOptions: { value: ChannelAnswerMode; label: string }[];
+  defaultFaceStyle: AgentFaceStyle | "auto" | undefined;
+  defaultFaceSkin: WorkspaceAppearance["skin"] | undefined;
+  isFirst: boolean;
+  isLast: boolean;
+  onChangeAnswerMode: (agentId: string, nextMode: ChannelAnswerMode) => void;
+  onSaveFocus: (agentId: string, trimmedFocus: string) => Promise<boolean>;
+  onRemove: (agentId: string, name: string) => void;
+}) {
+  const { t } = useText();
+  const [focusDraft, setFocusDraft] = useState<string | null>(null);
+  const savedFocus = member.focus ?? "";
+  const draftFocus = focusDraft ?? savedFocus;
+  const focusDirty = draftFocus.trim() !== savedFocus.trim();
+
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <View className="gap-2.5 px-4 py-3">
+        <View className="flex-row items-center gap-3">
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={t("mobile.chat.exchange.openChat", { name: resolvedName })}
+            onPress={() => {
+              void haptics.selection();
+              openAgentChat(member.agentId);
+            }}
+            className="min-w-0 flex-1 flex-row items-center gap-3"
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          >
+            {agent?.avatarUrl ? (
+              <BloubAvatarThumbnail
+                agentId={agent.id}
+                serverId={agent.serverId}
+                seed={agent.avatarSeed}
+                hue={agent.avatarHue}
+                size={32}
+              />
+            ) : (
+              <AtelierFaceThumbnail
+                id={agent?.avatarSeed ?? member.agentId}
+                name={agent?.name ?? resolvedName}
+                title={agent?.title}
+                style={agent?.faceStyle ?? defaultFaceStyle}
+                faceSeed={agent?.faceSeed}
+                skin={agent?.faceSkin ?? defaultFaceSkin}
+                state={agent?.sleepingSince ? "sleeping" : "idle"}
+                size={32}
+              />
+            )}
+            <View className="min-w-0 flex-1">
+              <Typography.Paragraph weight="medium" numberOfLines={1}>
+                {resolvedName}
+              </Typography.Paragraph>
+              <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                {t("workspace.member.ai")}
+              </Typography.Paragraph>
+            </View>
+          </Pressable>
+          {canRemove ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.details.remove", { name: resolvedName })}
+              disabled={busy}
+              hitSlop={8}
+              onPress={() => onRemove(member.agentId, resolvedName)}
+              className="p-1.5"
+            >
+              <UserMinus size={18} color={muted} strokeWidth={1.8} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {canEditAgent ? (
+          <>
+            <View className="flex-row items-center justify-between gap-2">
+              <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                {t("workspace.details.answers")}
+              </Typography.Paragraph>
+              <SettingsPicker
+                value={effectiveMode}
+                options={answerModeOptions}
+                enabled={!busy}
+                dark={dark}
+                label={t("workspace.details.answerMode", { name: resolvedName })}
+                onChange={(nextMode) => onChangeAnswerMode(member.agentId, nextMode)}
+              />
+            </View>
+
+            <View className="gap-2">
+              <SheetFormField
+                label={t("workspace.details.focus", { name: resolvedName })}
+                hideLabel
+                placeholder={t("workspace.details.focusPlaceholder")}
+                appearance="soft"
+                value={draftFocus}
+                onChangeText={setFocusDraft}
+                editable={!busy}
+                maxLength={CHANNEL_FOCUS_LIMIT}
+              />
+              {focusDirty ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={busy}
+                  onPress={() => {
+                    const trimmed = draftFocus.trim();
+                    void onSaveFocus(member.agentId, trimmed).then((ok) => {
+                      if (ok) setFocusDraft(null);
+                    });
+                  }}
+                >
+                  <Button.Label>{t("common.save")}</Button.Label>
+                </Button>
+              ) : null}
+            </View>
+          </>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
+type MemberTabRow =
+  | { kind: "section"; id: string; title: string; spaced: boolean }
+  | { kind: "invite-person"; id: string; person: { id: string; name: string }; isFirst: boolean; isLast: boolean }
+  | { kind: "invite-agent"; id: string; agent: MobileAgent; isFirst: boolean; isLast: boolean }
+  | { kind: "invite-empty"; id: string; message: string }
+  | { kind: "invite-submit"; id: string }
+  | {
+      kind: "person";
+      id: string;
+      memberId: string;
+      name: string;
+      roleLabel: string | undefined;
+      isFirst: boolean;
+      isLast: boolean;
+    }
+  | { kind: "agent"; id: string; member: ChannelMember; isFirst: boolean; isLast: boolean }
+  | { kind: "no-agents"; id: string };
+
+const EMPTY_MEMBER_ROWS: readonly MemberTabRow[] = [];
+
 export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string; channelId: string }) {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
+  const insets = useSafeAreaInsets();
   const dark = isDarkTheme(theme);
   const accent = String(useCSSVariable("--openbot-accent"));
   const muted = String(useThemeColor("muted"));
   const workspace = useMobileWorkspaceReader();
   const forkHost = useIsForkHost(serverId);
+  const appearance = useWorkspaceAppearance(serverId);
+  const defaultFaceStyle = workspaceDefaultFaceStyle(appearance);
+  const defaultFaceSkin = appearance?.skin;
   const sheetStack = useNavigation().getParent();
   const { session } = useMobileSession();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
@@ -167,12 +513,11 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const [topicDraft, setTopicDraft] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
 
-  // Members tab state: invite picker and per-agent focus drafts.
+  // Members tab state: invite picker. Per-agent focus drafts live inside each memoized member row.
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteQuery, setInviteQuery] = useState("");
   const [invitePeopleIds, setInvitePeopleIds] = useState<string[]>([]);
   const [inviteAgentIds, setInviteAgentIds] = useState<string[]>([]);
-  const [focusDrafts, setFocusDrafts] = useState<Record<string, string>>({});
 
   // Pins tab state.
   const [pins, setPins] = useState<WorkspacePin[] | null>(null);
@@ -181,14 +526,17 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
 
   // Integrations tab state (Discord bridge).
   const [discordGuilds, setDiscordGuilds] = useState<{ id: string; name: string }[] | null>(null);
+  const [discordGuildsError, setDiscordGuildsError] = useState<string | null>(null);
   const [selectedGuildId, setSelectedGuildId] = useState("");
   const [discordChannelOptions, setDiscordChannelOptions] = useState<{ id: string; name: string }[]>([]);
+  const [discordChannelsLoading, setDiscordChannelsLoading] = useState(false);
   const [selectedDiscordChannelId, setSelectedDiscordChannelId] = useState("");
   const [discordError, setDiscordError] = useState<string | null>(null);
 
   // Decisions tab state.
   const [decisions, setDecisions] = useState<WorkspaceDecision[] | null>(null);
   const [decisionsLoading, setDecisionsLoading] = useState(false);
+  const [decisionsError, setDecisionsError] = useState<string | null>(null);
 
   // Settings tab state (hands-off mode from workspace settings).
   const [wsSettings, setWsSettings] = useState<WorkspaceSettings | null>(null);
@@ -269,16 +617,17 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const jumpToMessage = useCallback(
     (messageId: string, threadRootId?: string | null) => {
       void haptics.selection();
+      const focusNonce = Crypto.randomUUID();
       if (!sheetStack) {
         if (threadRootId) {
           router.replace({
             pathname: "/channel-thread/[channelId]",
-            params: { channelId, rootId: threadRootId, serverId, messageId },
+            params: { channelId, rootId: threadRootId, serverId, messageId, focusNonce },
           });
         } else {
           router.replace({
             pathname: "/channel/[channelId]",
-            params: { channelId, serverId, messageId },
+            params: { channelId, serverId, messageId, focusNonce },
           });
         }
         return;
@@ -298,13 +647,19 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
           sheetStack.dispatch(
             StackActions.popTo(
               CHANNEL_THREAD_ROUTE,
-              { channelId, rootId: threadRootId, serverId, messageId },
+              { channelId, rootId: threadRootId, serverId, messageId, focusNonce },
               { merge: true },
             ),
           );
         } else {
           sheetStack.dispatch(
-            StackActions.replace(CHANNEL_THREAD_ROUTE, { channelId, rootId: threadRootId, serverId, messageId }),
+            StackActions.replace(CHANNEL_THREAD_ROUTE, {
+              channelId,
+              rootId: threadRootId,
+              serverId,
+              messageId,
+              focusNonce,
+            }),
           );
         }
         return;
@@ -319,9 +674,11 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
             route.params.channelId === channelId,
         );
       if (sameChannelInStack) {
-        sheetStack.dispatch(StackActions.popTo(CHANNEL_ROUTE, { channelId, serverId, messageId }, { merge: true }));
+        sheetStack.dispatch(
+          StackActions.popTo(CHANNEL_ROUTE, { channelId, serverId, messageId, focusNonce }, { merge: true }),
+        );
       } else {
-        sheetStack.dispatch(StackActions.replace(CHANNEL_ROUTE, { channelId, serverId, messageId }));
+        sheetStack.dispatch(StackActions.replace(CHANNEL_ROUTE, { channelId, serverId, messageId, focusNonce }));
       }
     },
     [channelId, serverId, sheetStack],
@@ -361,7 +718,6 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
       })
       .catch((cause: unknown) => {
         if (active) {
-          setPins([]);
           setPinsError(errorMessage(cause, t("workspace.message.actionFailed")));
         }
       })
@@ -378,14 +734,17 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     if (tab !== "decisions" || !online || kind !== "channel") return;
     let active = true;
     setDecisionsLoading(true);
+    setDecisionsError(null);
     void workspace()
       .channelsApi(serverId)
       .workspaceDecisions({ channelId })
       .then((result) => {
         if (active) setDecisions(result.decisions);
       })
-      .catch(() => {
-        if (active) setDecisions([]);
+      .catch((cause: unknown) => {
+        if (active) {
+          setDecisionsError(errorMessage(cause, t("mobile.channel.records.loadFailed")));
+        }
       })
       .finally(() => {
         if (active) setDecisionsLoading(false);
@@ -393,13 +752,14 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     return () => {
       active = false;
     };
-  }, [channelId, kind, online, serverId, tab, workspace]);
+  }, [channelId, errorMessage, kind, online, serverId, t, tab, workspace]);
 
   // Load Discord guilds when Integrations tab opens and channel is unlinked.
   const hasDiscordLink = Boolean(current?.discordLink);
   useEffect(() => {
     if (tab !== "integrations" || !online || !isAdmin || hasDiscordLink || discordGuilds !== null) return;
     let active = true;
+    setDiscordGuildsError(null);
     void workspace()
       .loadMessagingConnections("discord", serverId)
       .then((overview) => {
@@ -410,13 +770,15 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
         setDiscordGuilds(guilds);
         if (guilds[0]) setSelectedGuildId(guilds[0].id);
       })
-      .catch(() => {
-        if (active) setDiscordGuilds([]);
+      .catch((cause: unknown) => {
+        if (active) {
+          setDiscordGuildsError(errorMessage(cause, t("workspace.app.discord.channelsFailed")));
+        }
       });
     return () => {
       active = false;
     };
-  }, [discordGuilds, hasDiscordLink, isAdmin, online, serverId, tab, workspace]);
+  }, [discordGuilds, errorMessage, hasDiscordLink, isAdmin, online, serverId, t, tab, workspace]);
 
   // Load Discord channels for the selected guild.
   useEffect(() => {
@@ -425,6 +787,7 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     setDiscordError(null);
     setDiscordChannelOptions([]);
     setSelectedDiscordChannelId("");
+    setDiscordChannelsLoading(true);
     void runTeamEffect(discordChannels(workspace().teamApi(serverId), { workspaceId: selectedGuildId }))
       .then((list) => {
         if (!active) return;
@@ -433,6 +796,9 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
       })
       .catch(() => {
         if (active) setDiscordError(t("workspace.app.discord.channelsFailed"));
+      })
+      .finally(() => {
+        if (active) setDiscordChannelsLoading(false);
       });
     return () => {
       active = false;
@@ -565,6 +931,434 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     spaces,
   ]);
 
+  const displayName = current ? (kind === "channel" ? `#${current.name}` : conversationName(directory, current)) : "";
+
+  const answerModeOptions = useMemo<{ value: ChannelAnswerMode; label: string }[]>(
+    () =>
+      CHANNEL_ANSWER_MODES.map((mode) => ({
+        value: mode,
+        label:
+          mode === "mention"
+            ? t("workspace.answerMode.mention")
+            : mode === "always"
+              ? t("workspace.answerMode.always")
+              : mode === "always-no-gate"
+                ? t("workspace.answerMode.alwaysNoGate")
+                : t("workspace.answerMode.lead"),
+      })),
+    [t],
+  );
+
+  const invitePeopleSet = useMemo(() => new Set(invitePeopleIds), [invitePeopleIds]);
+  const inviteAgentSet = useMemo(() => new Set(inviteAgentIds), [inviteAgentIds]);
+
+  const toggleInvitePerson = useCallback((id: string) => {
+    setInvitePeopleIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
+  }, []);
+
+  const toggleInviteAgent = useCallback((id: string) => {
+    setInviteAgentIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
+  }, []);
+
+  const handleLeave = useCallback(() => {
+    const text = currentText();
+    Alert.alert(
+      text.t("workspace.confirm.leaveTitle", { name: displayName }),
+      visibility === "private" ? text.t("workspace.confirm.leaveDescription") : text.t("workspace.details.leaveHint"),
+      [
+        { text: text.t("common.cancel"), style: "cancel" },
+        {
+          text: text.t("workspace.details.leaveButton"),
+          style: "destructive",
+          onPress: () => {
+            void runCommand(
+              { type: "leave", operationId: Crypto.randomUUID(), channelId },
+              text.t("workspace.app.error.leave"),
+            ).then((ok) => {
+              if (ok) setFinished(true);
+            });
+          },
+        },
+      ],
+    );
+  }, [channelId, displayName, runCommand, visibility]);
+
+  const handleRemovePerson = useCallback(
+    (memberId: string, name: string) => {
+      if (directory.isReader(memberId)) {
+        handleLeave();
+        return;
+      }
+      const text = currentText();
+      Alert.alert(
+        text.t("workspace.confirm.removeTitle", { name, channel: displayName }),
+        text.t("workspace.confirm.removeDescription"),
+        [
+          { text: text.t("common.cancel"), style: "cancel" },
+          {
+            text: text.t("common.remove"),
+            style: "destructive",
+            onPress: () => {
+              void runCommand(
+                {
+                  type: "remove",
+                  operationId: Crypto.randomUUID(),
+                  channelId,
+                  humanMemberIds: [memberId],
+                  agentIds: [],
+                },
+                text.t("workspace.app.error.remove"),
+              );
+            },
+          },
+        ],
+      );
+    },
+    [channelId, directory, displayName, handleLeave, runCommand],
+  );
+
+  const handleRemoveAgent = useCallback(
+    (agentId: string, name: string) => {
+      const text = currentText();
+      Alert.alert(
+        text.t("workspace.confirm.removeTitle", { name, channel: displayName }),
+        text.t("workspace.confirm.removeDescription"),
+        [
+          { text: text.t("common.cancel"), style: "cancel" },
+          {
+            text: text.t("common.remove"),
+            style: "destructive",
+            onPress: () => {
+              void runCommand(
+                {
+                  type: "remove",
+                  operationId: Crypto.randomUUID(),
+                  channelId,
+                  humanMemberIds: [],
+                  agentIds: [agentId],
+                },
+                text.t("workspace.app.error.remove"),
+              );
+            },
+          },
+        ],
+      );
+    },
+    [channelId, displayName, runCommand],
+  );
+
+  const handleChangeAnswerMode = useCallback(
+    (agentId: string, nextMode: ChannelAnswerMode) => {
+      void runCommand(
+        {
+          type: "set-member",
+          operationId: Crypto.randomUUID(),
+          channelId,
+          agentId,
+          answerMode: nextMode,
+        },
+        t("workspace.app.error.member"),
+      );
+    },
+    [channelId, runCommand, t],
+  );
+
+  const handleSaveFocus = useCallback(
+    (agentId: string, trimmedFocus: string) =>
+      runCommand(
+        {
+          type: "set-member",
+          operationId: Crypto.randomUUID(),
+          channelId,
+          agentId,
+          focus: trimmedFocus.length > 0 ? trimmedFocus : null,
+        },
+        t("workspace.app.error.member"),
+      ),
+    [channelId, runCommand, t],
+  );
+
+  const handleInviteSubmit = useCallback(async () => {
+    if (invitePeopleIds.length === 0 && inviteAgentIds.length === 0) return;
+    const ok = await runCommand(
+      {
+        type: "invite",
+        operationId: Crypto.randomUUID(),
+        channelId,
+        humanMemberIds: invitePeopleIds,
+        members: inviteAgentIds.map((agentId) => ({ agentId })),
+      },
+      t("workspace.app.error.invite"),
+    );
+    if (ok) {
+      setInvitePeopleIds([]);
+      setInviteAgentIds([]);
+      setInviteQuery("");
+      setInviteOpen(false);
+    }
+  }, [channelId, inviteAgentIds, invitePeopleIds, runCommand, t]);
+
+  const canInviteMembers = joined && !archived && kind !== "dm" && online;
+  const canRemoveMember = isAdmin && !archived && online && kind !== "dm";
+  const canEditAgent = joined && !archived && online && kind === "channel";
+  const memberList = current?.members ?? [];
+
+  const memberRows = useMemo<readonly MemberTabRow[]>(() => {
+    if (tab !== "members" || !current) return EMPTY_MEMBER_ROWS;
+    const out: MemberTabRow[] = [];
+    if (canInviteMembers && inviteOpen) {
+      if (inviteCandidates.people.length > 0) {
+        out.push({ kind: "section", id: "sec:invite-people", title: t("workspace.picker.people"), spaced: false });
+        const lastIndex = inviteCandidates.people.length - 1;
+        for (let i = 0; i < inviteCandidates.people.length; i += 1) {
+          const person = inviteCandidates.people[i];
+          if (!person) continue;
+          out.push({
+            kind: "invite-person",
+            id: `invite-person:${person.id}`,
+            person: { id: person.id, name: person.name },
+            isFirst: i === 0,
+            isLast: i === lastIndex,
+          });
+        }
+      }
+      if (inviteCandidates.agents.length > 0) {
+        out.push({
+          kind: "section",
+          id: "sec:invite-agents",
+          title: t("workspace.picker.agents"),
+          spaced: inviteCandidates.people.length > 0,
+        });
+        const lastIndex = inviteCandidates.agents.length - 1;
+        for (let i = 0; i < inviteCandidates.agents.length; i += 1) {
+          const agent = inviteCandidates.agents[i];
+          if (!agent) continue;
+          out.push({
+            kind: "invite-agent",
+            id: `invite-agent:${agent.id}`,
+            agent,
+            isFirst: i === 0,
+            isLast: i === lastIndex,
+          });
+        }
+      }
+      if (inviteCandidates.people.length === 0 && inviteCandidates.agents.length === 0) {
+        out.push({
+          kind: "invite-empty",
+          id: "invite-empty",
+          message: inviteQuery.trim()
+            ? t("workspace.picker.noMatch", { query: inviteQuery.trim() })
+            : t("workspace.view.noMatch"),
+        });
+      }
+      if (invitePeopleIds.length > 0 || inviteAgentIds.length > 0) {
+        out.push({ kind: "invite-submit", id: "invite-submit" });
+      }
+    }
+
+    if (channelHumanIds.length > 0) {
+      const rolesById = new Map(directory.people.map((candidate) => [candidate.id, candidate.role]));
+      out.push({
+        kind: "section",
+        id: "sec:people",
+        title: t("workspace.details.people", { count: channelHumanIds.length }),
+        spaced: out.length > 0,
+      });
+      const lastIndex = channelHumanIds.length - 1;
+      for (let i = 0; i < channelHumanIds.length; i += 1) {
+        const memberId = channelHumanIds[i];
+        if (!memberId) continue;
+        const person = memberById(directory, memberId);
+        const role = rolesById.get(memberId);
+        const roleLabel =
+          role === "owner"
+            ? t("workspace.role.owner")
+            : role === "admin"
+              ? t("workspace.role.admin")
+              : role === "member"
+                ? t("workspace.role.member")
+                : undefined;
+        out.push({
+          kind: "person",
+          id: `person:${memberId}`,
+          memberId,
+          name: person.name,
+          roleLabel,
+          isFirst: i === 0,
+          isLast: i === lastIndex,
+        });
+      }
+    }
+
+    out.push({
+      kind: "section",
+      id: "sec:agents",
+      title: t("workspace.details.agents", { count: memberList.length }),
+      spaced: out.length > 0,
+    });
+    if (memberList.length === 0) {
+      out.push({ kind: "no-agents", id: "no-agents" });
+    } else {
+      const lastIndex = memberList.length - 1;
+      for (let i = 0; i < memberList.length; i += 1) {
+        const member = memberList[i];
+        if (!member) continue;
+        out.push({
+          kind: "agent",
+          id: `agent:${member.agentId}`,
+          member,
+          isFirst: i === 0,
+          isLast: i === lastIndex,
+        });
+      }
+    }
+    return out;
+  }, [
+    canInviteMembers,
+    channelHumanIds,
+    current,
+    directory,
+    inviteAgentIds.length,
+    inviteCandidates.agents,
+    inviteCandidates.people,
+    inviteOpen,
+    invitePeopleIds.length,
+    inviteQuery,
+    memberList,
+    t,
+    tab,
+  ]);
+
+  const currentLeadAgentId = current?.leadAgentId ?? null;
+  const renderMemberRow = useCallback(
+    ({ item }: { item: MemberTabRow }) => {
+      switch (item.kind) {
+        case "section":
+          return (
+            <View className={item.spaced ? "px-4 pt-5 pb-2" : "px-4 pb-2"}>
+              <Typography type="body-xs" className="text-grouped-secondary">
+                {item.title}
+              </Typography>
+            </View>
+          );
+        case "invite-person":
+          return (
+            <InvitePersonRow
+              id={item.person.id}
+              name={item.person.name}
+              selected={invitePeopleSet.has(item.person.id)}
+              accent={accent}
+              isFirst={item.isFirst}
+              isLast={item.isLast}
+              onToggle={toggleInvitePerson}
+            />
+          );
+        case "invite-agent":
+          return (
+            <InviteAgentRow
+              agent={item.agent}
+              selected={inviteAgentSet.has(item.agent.id)}
+              accent={accent}
+              defaultFaceStyle={defaultFaceStyle}
+              defaultFaceSkin={defaultFaceSkin}
+              isFirst={item.isFirst}
+              isLast={item.isLast}
+              onToggle={toggleInviteAgent}
+            />
+          );
+        case "invite-empty":
+          return (
+            <View className="pt-2">
+              <SettingsNote>{item.message}</SettingsNote>
+            </View>
+          );
+        case "invite-submit":
+          return (
+            <View className="pt-3">
+              <Button variant="primary" isDisabled={busy} onPress={() => void handleInviteSubmit()}>
+                <Button.Label>{t("workspace.app.invite.add")}</Button.Label>
+              </Button>
+            </View>
+          );
+        case "person":
+          return (
+            <ChannelPersonMemberRow
+              memberId={item.memberId}
+              name={item.name}
+              roleLabel={item.roleLabel}
+              canRemove={canRemoveMember}
+              busy={busy}
+              muted={muted}
+              isFirst={item.isFirst}
+              isLast={item.isLast}
+              onRemove={handleRemovePerson}
+            />
+          );
+        case "no-agents":
+          return (
+            <View className="overflow-hidden rounded-grouped bg-grouped">
+              <SettingsRow disclosure={false}>
+                <Typography.Paragraph className="text-grouped-secondary">
+                  {t("mobile.channel.form.noAgents")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            </View>
+          );
+        case "agent": {
+          const agent = agentsById.get(item.member.agentId);
+          const resolved = memberById(directory, item.member.agentId);
+          const effectiveMode: ChannelAnswerMode =
+            item.member.answerMode ?? (currentLeadAgentId === item.member.agentId ? "lead" : "mention");
+          return (
+            <ChannelAgentMemberRow
+              member={item.member}
+              agent={agent}
+              resolvedName={resolved.name}
+              effectiveMode={effectiveMode}
+              canEditAgent={canEditAgent}
+              canRemove={canRemoveMember}
+              busy={busy}
+              dark={dark}
+              muted={muted}
+              answerModeOptions={answerModeOptions}
+              defaultFaceStyle={defaultFaceStyle}
+              defaultFaceSkin={defaultFaceSkin}
+              isFirst={item.isFirst}
+              isLast={item.isLast}
+              onChangeAnswerMode={handleChangeAnswerMode}
+              onSaveFocus={handleSaveFocus}
+              onRemove={handleRemoveAgent}
+            />
+          );
+        }
+      }
+    },
+    [
+      accent,
+      agentsById,
+      answerModeOptions,
+      busy,
+      canEditAgent,
+      canRemoveMember,
+      currentLeadAgentId,
+      dark,
+      defaultFaceSkin,
+      defaultFaceStyle,
+      directory,
+      handleChangeAnswerMode,
+      handleInviteSubmit,
+      handleRemoveAgent,
+      handleRemovePerson,
+      handleSaveFocus,
+      inviteAgentSet,
+      invitePeopleSet,
+      muted,
+      t,
+      toggleInviteAgent,
+      toggleInvitePerson,
+    ],
+  );
+
   if (!current) {
     return (
       <SheetScrollView contentContainerClassName="gap-4 px-5 pt-5 pb-safe-offset-5">
@@ -575,23 +1369,10 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     );
   }
 
-  const displayName = kind === "channel" ? `#${current.name}` : conversationName(directory, current);
   const canEditAbout = joined && !archived && online;
   const canMoveSpace =
     spaces.available && isAdmin && spaces.data.spaces.length > 1 && !isSoleAgentDmChannel(current) && online;
   const handsOffEnabled = wsSettings?.handsOffChannelIds?.includes(channelId) ?? false;
-
-  const answerModeOptions: { value: ChannelAnswerMode; label: string }[] = CHANNEL_ANSWER_MODES.map((mode) => ({
-    value: mode,
-    label:
-      mode === "mention"
-        ? t("workspace.answerMode.mention")
-        : mode === "always"
-          ? t("workspace.answerMode.always")
-          : mode === "always-no-gate"
-            ? t("workspace.answerMode.alwaysNoGate")
-            : t("workspace.answerMode.lead"),
-  }));
 
   const handleToggleHandsOff = async (next: boolean) => {
     if (!wsSettings || busy) return;
@@ -635,29 +1416,6 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
     }
   };
 
-  const handleLeave = () => {
-    const text = currentText();
-    Alert.alert(
-      text.t("workspace.confirm.leaveTitle", { name: displayName }),
-      visibility === "private" ? text.t("workspace.confirm.leaveDescription") : text.t("workspace.details.leaveHint"),
-      [
-        { text: text.t("common.cancel"), style: "cancel" },
-        {
-          text: text.t("workspace.details.leaveButton"),
-          style: "destructive",
-          onPress: () => {
-            void runCommand(
-              { type: "leave", operationId: Crypto.randomUUID(), channelId },
-              text.t("workspace.app.error.leave"),
-            ).then((ok) => {
-              if (ok) setFinished(true);
-            });
-          },
-        },
-      ],
-    );
-  };
-
   const handleArchive = () => {
     const text = currentText();
     Alert.alert(text.t("mobile.channel.form.deleteTitle"), text.t("mobile.channel.form.deleteBody"), [
@@ -675,26 +1433,6 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
         },
       },
     ]);
-  };
-
-  const handleInviteSubmit = async () => {
-    if (invitePeopleIds.length === 0 && inviteAgentIds.length === 0) return;
-    const ok = await runCommand(
-      {
-        type: "invite",
-        operationId: Crypto.randomUUID(),
-        channelId,
-        humanMemberIds: invitePeopleIds,
-        members: inviteAgentIds.map((agentId) => ({ agentId })),
-      },
-      t("workspace.app.error.invite"),
-    );
-    if (ok) {
-      setInvitePeopleIds([]);
-      setInviteAgentIds([]);
-      setInviteQuery("");
-      setInviteOpen(false);
-    }
   };
 
   const handleMoveSpace = async (nextSpaceId: string) => {
@@ -721,24 +1459,13 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
   const createdAtMs = Date.parse(current.createdAt);
   const createdByName = current.createdBy ? memberById(directory, current.createdBy.id).name : null;
 
-  return (
-    <SheetScrollView
-      className="bg-sheet"
-      contentContainerClassName="gap-5 px-4 pt-3 pb-safe-offset-5"
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
-      <Stack.Screen options={{ title: displayName }} />
-      <SheetSaveAction
-        dirty={tab === "about" && aboutDirty}
-        canSave={aboutValid && canEditAbout && !busy}
-        pending={busy}
-        label={t("common.save")}
-        onSave={() => void saveAbout()}
-      />
+  const integrationsAlert = discordGuildsError ?? discordError;
 
+  const listHeader = (
+    <View className={tab === "members" ? "gap-5 pb-4" : "gap-5"}>
       <ScrollView
         horizontal
+        keyboardShouldPersistTaps="handled"
         showsHorizontalScrollIndicator={false}
         contentContainerClassName="flex-row items-center gap-2 py-1"
       >
@@ -829,446 +1556,28 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
         </View>
       ) : null}
 
-      {tab === "members" ? (
-        <View className="gap-5">
-          {joined && !archived && kind !== "dm" && online ? (
-            <View className="gap-3">
-              <SettingsSection>
-                <SettingsRow
-                  disclosure={false}
-                  expanded={inviteOpen}
-                  leading={<Plus size={18} color={accent} strokeWidth={2} />}
-                  onPress={() => setInviteOpen((open) => !open)}
-                >
-                  <Typography.Paragraph className="text-accent">
-                    {t("workspace.details.addPeople")}
-                  </Typography.Paragraph>
-                </SettingsRow>
-              </SettingsSection>
-
-              {inviteOpen ? (
-                <View className="gap-3">
-                  <SheetFormField
-                    label={t("workspace.app.invite.label")}
-                    hideLabel
-                    placeholder={t("workspace.picker.placeholder")}
-                    appearance="soft"
-                    value={inviteQuery}
-                    onChangeText={setInviteQuery}
-                  />
-
-                  {inviteCandidates.people.length > 0 ? (
-                    <SettingsSection title={t("workspace.picker.people")}>
-                      {inviteCandidates.people.map((person) => {
-                        const selected = invitePeopleIds.includes(person.id);
-                        return (
-                          <SettingsRow
-                            key={person.id}
-                            disclosure={false}
-                            checked={selected}
-                            trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-                            onPress={() => {
-                              setInvitePeopleIds((ids) =>
-                                ids.includes(person.id) ? ids.filter((id) => id !== person.id) : [...ids, person.id],
-                              );
-                            }}
-                          >
-                            <Typography.Paragraph>{person.name}</Typography.Paragraph>
-                          </SettingsRow>
-                        );
-                      })}
-                    </SettingsSection>
-                  ) : null}
-
-                  {inviteCandidates.agents.length > 0 ? (
-                    <SettingsSection title={t("workspace.picker.agents")}>
-                      {inviteCandidates.agents.map((agent) => {
-                        const selected = inviteAgentIds.includes(agent.id);
-                        return (
-                          <SettingsRow
-                            key={agent.id}
-                            disclosure={false}
-                            checked={selected}
-                            leading={
-                              <BloubAvatarThumbnail
-                                agentId={agent.id}
-                                serverId={agent.serverId}
-                                seed={agent.avatarSeed}
-                                hue={agent.avatarHue}
-                                size={30}
-                              />
-                            }
-                            trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-                            onPress={() => {
-                              setInviteAgentIds((ids) =>
-                                ids.includes(agent.id) ? ids.filter((id) => id !== agent.id) : [...ids, agent.id],
-                              );
-                            }}
-                          >
-                            <Typography.Paragraph>{agent.name}</Typography.Paragraph>
-                          </SettingsRow>
-                        );
-                      })}
-                    </SettingsSection>
-                  ) : null}
-
-                  {inviteCandidates.people.length === 0 && inviteCandidates.agents.length === 0 ? (
-                    <SettingsNote>
-                      {inviteQuery.trim()
-                        ? t("workspace.picker.noMatch", { query: inviteQuery.trim() })
-                        : t("workspace.view.noMatch")}
-                    </SettingsNote>
-                  ) : null}
-
-                  {invitePeopleIds.length > 0 || inviteAgentIds.length > 0 ? (
-                    <Button variant="primary" isDisabled={busy} onPress={() => void handleInviteSubmit()}>
-                      <Button.Label>{t("workspace.app.invite.add")}</Button.Label>
-                    </Button>
-                  ) : null}
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-
-          {channelHumanIds.length > 0 ? (
-            <SettingsSection title={t("workspace.details.people", { count: channelHumanIds.length })}>
-              {channelHumanIds.map((memberId) => {
-                const person = memberById(directory, memberId);
-                const role = directory.people.find((candidate) => candidate.id === memberId)?.role;
-                const roleLabel =
-                  role === "owner"
-                    ? t("workspace.role.owner")
-                    : role === "admin"
-                      ? t("workspace.role.admin")
-                      : role === "member"
-                        ? t("workspace.role.member")
-                        : undefined;
-                const canRemove = isAdmin && !archived && online && kind !== "dm";
-                return (
-                  <SettingsRow
-                    key={memberId}
-                    disclosure={false}
-                    supportingText={roleLabel}
-                    trailing={
-                      canRemove ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t("workspace.details.remove", { name: person.name })}
-                          disabled={busy}
-                          hitSlop={8}
-                          onPress={() => {
-                            if (directory.isReader(memberId)) {
-                              handleLeave();
-                              return;
-                            }
-                            const text = currentText();
-                            Alert.alert(
-                              text.t("workspace.confirm.removeTitle", { name: person.name, channel: displayName }),
-                              text.t("workspace.confirm.removeDescription"),
-                              [
-                                { text: text.t("common.cancel"), style: "cancel" },
-                                {
-                                  text: text.t("common.remove"),
-                                  style: "destructive",
-                                  onPress: () => {
-                                    void runCommand(
-                                      {
-                                        type: "remove",
-                                        operationId: Crypto.randomUUID(),
-                                        channelId,
-                                        humanMemberIds: [memberId],
-                                        agentIds: [],
-                                      },
-                                      text.t("workspace.app.error.remove"),
-                                    );
-                                  },
-                                },
-                              ],
-                            );
-                          }}
-                          className="p-1.5"
-                        >
-                          <UserMinus size={18} color={muted} strokeWidth={1.8} />
-                        </Pressable>
-                      ) : null
-                    }
-                  >
-                    <Typography.Paragraph>{person.name}</Typography.Paragraph>
-                  </SettingsRow>
-                );
-              })}
-            </SettingsSection>
-          ) : null}
-
-          <SettingsSection title={t("workspace.details.agents", { count: current.members.length })}>
-            {current.members.length === 0 ? (
-              <SettingsRow disclosure={false}>
-                <Typography.Paragraph className="text-grouped-secondary">
-                  {t("mobile.channel.form.noAgents")}
-                </Typography.Paragraph>
-              </SettingsRow>
-            ) : (
-              current.members.map((member) => {
-                const agent = agentsById.get(member.agentId);
-                const resolved = memberById(directory, member.agentId);
-                const effectiveMode: ChannelAnswerMode =
-                  member.answerMode ?? (current.leadAgentId === member.agentId ? "lead" : "mention");
-                const savedFocus = member.focus ?? "";
-                const draftFocus = focusDrafts[member.agentId] ?? savedFocus;
-                const focusDirty = draftFocus.trim() !== savedFocus.trim();
-                const canEditAgent = joined && !archived && online;
-                return (
-                  <View key={member.agentId} className="gap-2.5 px-4 py-3">
-                    <View className="flex-row items-center gap-3">
-                      <Pressable
-                        accessibilityRole="link"
-                        accessibilityLabel={t("mobile.chat.exchange.openChat", { name: resolved.name })}
-                        onPress={() => {
-                          void haptics.selection();
-                          openAgentChat(member.agentId);
-                        }}
-                        className="min-w-0 flex-1 flex-row items-center gap-3"
-                        style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                      >
-                        <BloubAvatarThumbnail
-                          agentId={agent?.id ?? member.agentId}
-                          serverId={agent?.serverId ?? serverId}
-                          seed={agent?.avatarSeed ?? member.agentId}
-                          hue={agent?.avatarHue ?? null}
-                          size={32}
-                        />
-                        <View className="min-w-0 flex-1">
-                          <Typography.Paragraph weight="medium" numberOfLines={1}>
-                            {resolved.name}
-                          </Typography.Paragraph>
-                          <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-                            {t("workspace.member.ai")}
-                          </Typography.Paragraph>
-                        </View>
-                      </Pressable>
-                      {isAdmin && !archived && online && kind !== "dm" ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t("workspace.details.remove", { name: resolved.name })}
-                          disabled={busy}
-                          hitSlop={8}
-                          onPress={() => {
-                            const text = currentText();
-                            Alert.alert(
-                              text.t("workspace.confirm.removeTitle", { name: resolved.name, channel: displayName }),
-                              text.t("workspace.confirm.removeDescription"),
-                              [
-                                { text: text.t("common.cancel"), style: "cancel" },
-                                {
-                                  text: text.t("common.remove"),
-                                  style: "destructive",
-                                  onPress: () => {
-                                    void runCommand(
-                                      {
-                                        type: "remove",
-                                        operationId: Crypto.randomUUID(),
-                                        channelId,
-                                        humanMemberIds: [],
-                                        agentIds: [member.agentId],
-                                      },
-                                      text.t("workspace.app.error.remove"),
-                                    );
-                                  },
-                                },
-                              ],
-                            );
-                          }}
-                          className="p-1.5"
-                        >
-                          <UserMinus size={18} color={muted} strokeWidth={1.8} />
-                        </Pressable>
-                      ) : null}
-                    </View>
-
-                    {canEditAgent && kind === "channel" ? (
-                      <>
-                        <View className="flex-row items-center justify-between gap-2">
-                          <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-                            {t("workspace.details.answers")}
-                          </Typography.Paragraph>
-                          <SettingsPicker
-                            value={effectiveMode}
-                            options={answerModeOptions}
-                            enabled={!busy}
-                            dark={dark}
-                            label={t("workspace.details.answerMode", { name: resolved.name })}
-                            onChange={(nextMode) => {
-                              void runCommand(
-                                {
-                                  type: "set-member",
-                                  operationId: Crypto.randomUUID(),
-                                  channelId,
-                                  agentId: member.agentId,
-                                  answerMode: nextMode,
-                                },
-                                t("workspace.app.error.member"),
-                              );
-                            }}
-                          />
-                        </View>
-
-                        <View className="gap-2">
-                          <SheetFormField
-                            label={t("workspace.details.focus", { name: resolved.name })}
-                            hideLabel
-                            placeholder={t("workspace.details.focusPlaceholder")}
-                            appearance="soft"
-                            value={draftFocus}
-                            onChangeText={(value) => setFocusDrafts((prev) => ({ ...prev, [member.agentId]: value }))}
-                            editable={!busy}
-                            maxLength={CHANNEL_FOCUS_LIMIT}
-                          />
-                          {focusDirty ? (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              isDisabled={busy}
-                              onPress={() => {
-                                const trimmed = draftFocus.trim();
-                                void runCommand(
-                                  {
-                                    type: "set-member",
-                                    operationId: Crypto.randomUUID(),
-                                    channelId,
-                                    agentId: member.agentId,
-                                    focus: trimmed.length > 0 ? trimmed : null,
-                                  },
-                                  t("workspace.app.error.member"),
-                                ).then((ok) => {
-                                  if (ok) {
-                                    setFocusDrafts((prev) => {
-                                      const next = { ...prev };
-                                      delete next[member.agentId];
-                                      return next;
-                                    });
-                                  }
-                                });
-                              }}
-                            >
-                              <Button.Label>{t("common.save")}</Button.Label>
-                            </Button>
-                          ) : null}
-                        </View>
-                      </>
-                    ) : null}
-                  </View>
-                );
-              })
-            )}
+      {tab === "members" && canInviteMembers ? (
+        <View className="gap-3">
+          <SettingsSection>
+            <SettingsRow
+              disclosure={false}
+              expanded={inviteOpen}
+              leading={<Plus size={18} color={accent} strokeWidth={2} />}
+              onPress={() => setInviteOpen((open) => !open)}
+            >
+              <Typography.Paragraph className="text-accent">{t("workspace.details.addPeople")}</Typography.Paragraph>
+            </SettingsRow>
           </SettingsSection>
 
-          {isAdmin && kind === "channel" && !archived && current.members.length > 0 && online ? (
-            <SettingsSection
-              title={t("workspace.details.accessSection")}
-              footer={
-                routing === "coordinator" ? t("workspace.details.leadHint") : t("workspace.details.coordinatorHint")
-              }
-            >
-              <SettingsRow disclosure={false}>
-                <SettingsSwitch
-                  value={routing === "coordinator"}
-                  disabled={busy}
-                  dark={dark}
-                  label={t("workspace.details.coordinator")}
-                  onValueChange={(enabled) => {
-                    const fallbackLead = current.leadAgentId ?? current.members[0]?.agentId;
-                    void runCommand(
-                      {
-                        type: "set-routing",
-                        operationId: Crypto.randomUUID(),
-                        channelId,
-                        routing: enabled ? "coordinator" : "responders",
-                        ...(enabled && fallbackLead ? { leadAgentId: fallbackLead } : {}),
-                      },
-                      t("workspace.app.error.routing"),
-                    );
-                  }}
-                />
-              </SettingsRow>
-              {routing === "coordinator" ? (
-                <SettingsRow
-                  disclosure={false}
-                  trailing={
-                    <SettingsPicker
-                      value={current.leadAgentId ?? current.members[0]?.agentId ?? ""}
-                      options={current.members.map((member) => ({
-                        value: member.agentId,
-                        label: memberById(directory, member.agentId).name,
-                      }))}
-                      enabled={!busy}
-                      dark={dark}
-                      label={t("workspace.details.lead")}
-                      onChange={(leadAgentId) => {
-                        void runCommand(
-                          {
-                            type: "set-routing",
-                            operationId: Crypto.randomUUID(),
-                            channelId,
-                            routing,
-                            leadAgentId,
-                          },
-                          t("workspace.app.error.routing"),
-                        );
-                      }}
-                    />
-                  }
-                >
-                  <Typography.Paragraph>{t("workspace.details.lead")}</Typography.Paragraph>
-                </SettingsRow>
-              ) : null}
-            </SettingsSection>
-          ) : null}
-
-          {isAdmin ? (
-            <SettingsSection title={t("workspace.app.gate.title")}>
-              {answerLogEntries.length === 0 ? (
-                <SettingsRow disclosure={false}>
-                  <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-                    {t("workspace.app.gate.empty")}
-                  </Typography.Paragraph>
-                </SettingsRow>
-              ) : (
-                answerLogEntries.map((item) => {
-                  const agent = agentsById.get(item.decision.agentId);
-                  const resolved = memberById(directory, item.decision.agentId);
-                  return (
-                    <View key={item.key} className="flex-row items-start gap-2.5 px-4 py-3">
-                      <BloubAvatarThumbnail
-                        agentId={agent?.id ?? item.decision.agentId}
-                        serverId={agent?.serverId ?? serverId}
-                        seed={agent?.avatarSeed ?? item.decision.agentId}
-                        hue={agent?.avatarHue ?? null}
-                        size={26}
-                      />
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <Typography.Paragraph type="body-xs">
-                          {resolved.name} {gateOutcome(item.decision)}
-                          {item.decision.round === 2 ? ` · ${t("workspace.app.gate.round2")}` : ""}
-                          {!Number.isNaN(item.at)
-                            ? ` · ${format.date(item.at, { hour: "numeric", minute: "2-digit" })}`
-                            : ""}
-                        </Typography.Paragraph>
-                        {item.decision.reason ? (
-                          <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-                            {item.decision.reason}
-                          </Typography.Paragraph>
-                        ) : null}
-                        {item.text ? (
-                          <Typography.Paragraph type="body-xs" className="text-muted" numberOfLines={2}>
-                            {item.text}
-                          </Typography.Paragraph>
-                        ) : null}
-                      </View>
-                    </View>
-                  );
-                })
-              )}
-            </SettingsSection>
+          {inviteOpen ? (
+            <SheetFormField
+              label={t("workspace.app.invite.label")}
+              hideLabel
+              placeholder={t("workspace.picker.placeholder")}
+              appearance="soft"
+              value={inviteQuery}
+              onChangeText={setInviteQuery}
+            />
           ) : null}
         </View>
       ) : null}
@@ -1280,14 +1589,16 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               {pinsError}
             </Typography.Paragraph>
           ) : null}
-          {pinsLoading && pins === null ? (
+          {!online && pins === null ? (
+            <SettingsNote>{t("mobile.workspace.status.offline")}</SettingsNote>
+          ) : pinsLoading && pins === null ? (
             <View className="flex-row items-center gap-2 px-4 py-4">
               <Spinner size="sm" />
               <Typography.Paragraph className="text-grouped-secondary">
                 {t("workspace.details.pinsLoading")}
               </Typography.Paragraph>
             </View>
-          ) : !pins || pins.length === 0 ? (
+          ) : pinsError && (!pins || pins.length === 0) ? null : !pins || pins.length === 0 ? (
             <SettingsNote>{t("workspace.details.pinsEmpty")}</SettingsNote>
           ) : (
             <SettingsSection title={t("workspace.details.pins")}>
@@ -1370,12 +1681,21 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               <Typography.Paragraph weight="medium">{t("workspace.app.discord.title")}</Typography.Paragraph>
             </SettingsRow>
 
-            {!current.discordLink && isAdmin && !archived && online ? (
-              discordGuilds === null ? (
+            {!current.discordLink && isAdmin && !archived ? (
+              !online ? (
                 <SettingsRow disclosure={false}>
                   <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
-                    {t("workspace.app.discord.loading")}
+                    {t("mobile.workspace.status.offline")}
                   </Typography.Paragraph>
+                </SettingsRow>
+              ) : discordGuildsError ? null : discordGuilds === null ? (
+                <SettingsRow disclosure={false}>
+                  <View className="flex-row items-center gap-2">
+                    <Spinner size="sm" />
+                    <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                      {t("workspace.app.discord.loading")}
+                    </Typography.Paragraph>
+                  </View>
                 </SettingsRow>
               ) : discordGuilds.length === 0 ? (
                 <SettingsRow disclosure={false}>
@@ -1400,7 +1720,16 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                   >
                     <Typography.Paragraph>{t("workspace.app.discord.server")}</Typography.Paragraph>
                   </SettingsRow>
-                  {discordChannelOptions.length > 0 ? (
+                  {discordChannelsLoading ? (
+                    <SettingsRow disclosure={false}>
+                      <View className="flex-row items-center gap-2">
+                        <Spinner size="sm" />
+                        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                          {t("common.loading")}
+                        </Typography.Paragraph>
+                      </View>
+                    </SettingsRow>
+                  ) : discordChannelOptions.length > 0 ? (
                     <SettingsRow
                       disclosure={false}
                       trailing={
@@ -1415,6 +1744,12 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
                       }
                     >
                       <Typography.Paragraph>{t("workspace.app.discord.channel")}</Typography.Paragraph>
+                    </SettingsRow>
+                  ) : !discordError ? (
+                    <SettingsRow disclosure={false}>
+                      <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                        {t("workspace.app.browse.empty")}
+                      </Typography.Paragraph>
                     </SettingsRow>
                   ) : null}
                   <View className="px-4 py-3">
@@ -1441,9 +1776,9 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
               )
             ) : null}
           </SettingsSection>
-          {discordError ? (
+          {integrationsAlert ? (
             <Typography.Paragraph accessibilityRole="alert" className="px-2 text-danger-text">
-              {discordError}
+              {integrationsAlert}
             </Typography.Paragraph>
           ) : null}
         </View>
@@ -1451,14 +1786,21 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
 
       {tab === "decisions" && kind === "channel" ? (
         <View className="gap-3">
-          {decisionsLoading && decisions === null ? (
+          {decisionsError ? (
+            <Typography.Paragraph accessibilityRole="alert" className="px-2 text-danger-text">
+              {decisionsError}
+            </Typography.Paragraph>
+          ) : null}
+          {!online && decisions === null ? (
+            <SettingsNote>{t("mobile.workspace.status.offline")}</SettingsNote>
+          ) : decisionsLoading && decisions === null ? (
             <View className="flex-row items-center gap-2 px-4 py-4">
               <Spinner size="sm" />
               <Typography.Paragraph className="text-grouped-secondary">
                 {t("workspace.details.decisionsLoading")}
               </Typography.Paragraph>
             </View>
-          ) : !decisions || decisions.length === 0 ? (
+          ) : decisionsError && (!decisions || decisions.length === 0) ? null : !decisions || decisions.length === 0 ? (
             <SettingsNote>{t("workspace.details.decisionsEmpty")}</SettingsNote>
           ) : (
             <SettingsSection title={t("workspace.details.decisions")}>
@@ -1640,6 +1982,145 @@ export function ChannelDetailsScreen({ serverId, channelId }: { serverId: string
           ) : null}
         </View>
       ) : null}
-    </SheetScrollView>
+    </View>
+  );
+
+  const membersFooter =
+    tab === "members" &&
+    ((isAdmin && kind === "channel" && !archived && current.members.length > 0 && online) || isAdmin) ? (
+      <View className="gap-5 pt-5">
+        {isAdmin && kind === "channel" && !archived && current.members.length > 0 && online ? (
+          <SettingsSection
+            title={t("workspace.details.accessSection")}
+            footer={
+              routing === "coordinator" ? t("workspace.details.leadHint") : t("workspace.details.coordinatorHint")
+            }
+          >
+            <SettingsRow disclosure={false}>
+              <SettingsSwitch
+                value={routing === "coordinator"}
+                disabled={busy}
+                dark={dark}
+                label={t("workspace.details.coordinator")}
+                onValueChange={(enabled) => {
+                  const fallbackLead = current.leadAgentId ?? current.members[0]?.agentId;
+                  void runCommand(
+                    {
+                      type: "set-routing",
+                      operationId: Crypto.randomUUID(),
+                      channelId,
+                      routing: enabled ? "coordinator" : "responders",
+                      ...(enabled && fallbackLead ? { leadAgentId: fallbackLead } : {}),
+                    },
+                    t("workspace.app.error.routing"),
+                  );
+                }}
+              />
+            </SettingsRow>
+            {routing === "coordinator" ? (
+              <SettingsRow
+                disclosure={false}
+                trailing={
+                  <SettingsPicker
+                    value={current.leadAgentId ?? current.members[0]?.agentId ?? ""}
+                    options={current.members.map((member) => ({
+                      value: member.agentId,
+                      label: memberById(directory, member.agentId).name,
+                    }))}
+                    enabled={!busy}
+                    dark={dark}
+                    label={t("workspace.details.lead")}
+                    onChange={(leadAgentId) => {
+                      void runCommand(
+                        {
+                          type: "set-routing",
+                          operationId: Crypto.randomUUID(),
+                          channelId,
+                          routing,
+                          leadAgentId,
+                        },
+                        t("workspace.app.error.routing"),
+                      );
+                    }}
+                  />
+                }
+              >
+                <Typography.Paragraph>{t("workspace.details.lead")}</Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
+          </SettingsSection>
+        ) : null}
+
+        {isAdmin ? (
+          <SettingsSection title={t("workspace.app.gate.title")}>
+            {answerLogEntries.length === 0 ? (
+              <SettingsRow disclosure={false}>
+                <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                  {t("workspace.app.gate.empty")}
+                </Typography.Paragraph>
+              </SettingsRow>
+            ) : (
+              answerLogEntries.map((item) => {
+                const agent = agentsById.get(item.decision.agentId);
+                const resolved = memberById(directory, item.decision.agentId);
+                return (
+                  <View key={item.key} className="flex-row items-start gap-2.5 px-4 py-3">
+                    <BloubAvatarThumbnail
+                      agentId={agent?.id ?? item.decision.agentId}
+                      serverId={agent?.serverId ?? serverId}
+                      seed={agent?.avatarSeed ?? item.decision.agentId}
+                      hue={agent?.avatarHue ?? null}
+                      size={26}
+                    />
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <Typography.Paragraph type="body-xs">
+                        {resolved.name} {gateOutcome(item.decision)}
+                        {item.decision.round === 2 ? ` · ${t("workspace.app.gate.round2")}` : ""}
+                        {!Number.isNaN(item.at)
+                          ? ` · ${format.date(item.at, { hour: "numeric", minute: "2-digit" })}`
+                          : ""}
+                      </Typography.Paragraph>
+                      {item.decision.reason ? (
+                        <Typography.Paragraph type="body-xs" className="text-grouped-secondary">
+                          {item.decision.reason}
+                        </Typography.Paragraph>
+                      ) : null}
+                      {item.text ? (
+                        <Typography.Paragraph type="body-xs" className="text-muted" numberOfLines={2}>
+                          {item.text}
+                        </Typography.Paragraph>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </SettingsSection>
+        ) : null}
+      </View>
+    ) : null;
+
+  return (
+    <>
+      <Stack.Screen options={{ title: displayName }} />
+      <SheetSaveAction
+        dirty={tab === "about" && aboutDirty}
+        canSave={aboutValid && canEditAbout && !busy}
+        pending={busy}
+        label={t("common.save")}
+        onSave={() => void saveAbout()}
+      />
+      <SheetFlatList
+        data={memberRows}
+        keyExtractor={(item) => item.id}
+        renderItem={renderMemberRow}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 20 }}
+        initialNumToRender={16}
+        maxToRenderPerBatch={16}
+        windowSize={7}
+        ListHeaderComponent={listHeader}
+        ListFooterComponent={membersFooter ?? undefined}
+      />
+    </>
   );
 }

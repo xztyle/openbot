@@ -3,7 +3,7 @@ import { workspacePersonName } from "@openbot/team-client/workspace-channel-mode
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import * as Crypto from "expo-crypto";
 import { useLocalSearchParams } from "expo-router";
-import { Typography } from "heroui-native";
+import { Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import X from "lucide-react-native/icons/x";
@@ -165,6 +165,8 @@ export function NewMessageScreen() {
   const [selectedPeopleIds, setSelectedPeopleIds] = useState<string[]>([]);
   const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
   const [dmAgentIds, setDmAgentIds] = useState<string[] | null>(null);
+  const [dmAgentsLoading, setDmAgentsLoading] = useState(() => forkHost && online);
+  const [dmAgentsError, setDmAgentsError] = useState<string | null>(null);
   const [mainChatAgentIds, setMainChatAgentIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -172,8 +174,23 @@ export function NewMessageScreen() {
 
   // Read agents that this member may DM on fork hosts.
   useEffect(() => {
-    if (!forkHost || !online) return;
+    if (!forkHost) {
+      setDmAgentIds(null);
+      setMainChatAgentIds([]);
+      setDmAgentsLoading(false);
+      setDmAgentsError(null);
+      return;
+    }
+    if (!online) {
+      setDmAgentIds(null);
+      setDmAgentsLoading(false);
+      setDmAgentsError(null);
+      return;
+    }
     let active = true;
+    setDmAgentIds(null);
+    setDmAgentsLoading(true);
+    setDmAgentsError(null);
     void workspace()
       .channelsApi(serverId)
       .workspaceDmAgents()
@@ -182,13 +199,18 @@ export function NewMessageScreen() {
         setDmAgentIds(result.agentIds);
         setMainChatAgentIds(result.mainChatAgentIds ?? []);
       })
-      .catch(() => {
-        if (active) setDmAgentIds(null);
+      .catch((cause: unknown) => {
+        if (!active) return;
+        setDmAgentIds(null);
+        setDmAgentsError(errorMessage(cause, t("workspace.newMessage.failed")));
+      })
+      .finally(() => {
+        if (active) setDmAgentsLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [forkHost, online, serverId, workspace]);
+  }, [errorMessage, forkHost, online, serverId, t, workspace]);
 
   const people = useMemo<SelectablePerson[]>(
     () =>
@@ -204,6 +226,8 @@ export function NewMessageScreen() {
   );
 
   const selectableAgents = useMemo(() => {
+    // Wait for `workspaceDmAgents()` on fork hosts so restricted agents never appear selectable.
+    if (forkHost && dmAgentIds === null) return [];
     const visibleServerAgents =
       activeServer.id === serverId
         ? activeAgents
@@ -216,7 +240,34 @@ export function NewMessageScreen() {
         (!spaces.available || membership.agentInCurrent(agent.id)),
     );
     return [...base].sort((left, right) => left.name.localeCompare(right.name));
-  }, [activeAgents, activeServer.id, agents, dmAgentIds, hiddenAgentSet, membership, serverId, spaces.available]);
+  }, [
+    activeAgents,
+    activeServer.id,
+    agents,
+    dmAgentIds,
+    forkHost,
+    hiddenAgentSet,
+    membership,
+    serverId,
+    spaces.available,
+  ]);
+
+  // Prune any selected IDs that are no longer selectable (e.g. after DM permissions or space filter updates).
+  useEffect(() => {
+    const allowed = new Set(selectableAgents.map((agent) => agent.id));
+    setSelectedAgentIds((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [selectableAgents]);
+
+  useEffect(() => {
+    const allowed = new Set(people.map((person) => person.id));
+    setSelectedPeopleIds((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [people]);
 
   const filteredPeople = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
@@ -240,8 +291,14 @@ export function NewMessageScreen() {
     const personMap = new Map(people.map((person) => [person.id, person.name]));
     const agentMap = new Map(selectableAgents.map((agent) => [agent.id, agent.name]));
     return [
-      ...selectedPeopleIds.map((id) => ({ kind: "person" as const, id, name: personMap.get(id) ?? id })),
-      ...selectedAgentIds.map((id) => ({ kind: "agent" as const, id, name: agentMap.get(id) ?? id })),
+      ...selectedPeopleIds.flatMap((id) => {
+        const name = personMap.get(id);
+        return name ? [{ kind: "person" as const, id, name }] : [];
+      }),
+      ...selectedAgentIds.flatMap((id) => {
+        const name = agentMap.get(id);
+        return name ? [{ kind: "agent" as const, id, name }] : [];
+      }),
     ];
   }, [people, selectableAgents, selectedAgentIds, selectedPeopleIds]);
 
@@ -454,6 +511,7 @@ export function NewMessageScreen() {
       {selectedChips.length > 0 ? (
         <ScrollView
           horizontal
+          keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
           contentContainerClassName="flex-row items-center gap-2"
         >
@@ -479,13 +537,35 @@ export function NewMessageScreen() {
 
       {full ? <SettingsNote>{t("workspace.picker.full", { count: MAX_RECIPIENTS })}</SettingsNote> : null}
 
-      {error ? (
+      {error || dmAgentsError ? (
         <Typography.Paragraph accessibilityRole="alert" className="px-2 text-danger-text">
-          {error}
+          {error ?? dmAgentsError}
         </Typography.Paragraph>
       ) : null}
     </View>
   );
+
+  const listFooter =
+    forkHost && dmAgentsLoading && rows.length > 0 ? (
+      <View className="flex-row items-center gap-2 px-4 py-4">
+        <Spinner size="sm" />
+        <Typography.Paragraph className="text-grouped-secondary">{t("common.loading")}</Typography.Paragraph>
+      </View>
+    ) : null;
+
+  const listEmpty =
+    forkHost && dmAgentsLoading ? (
+      <View className="flex-row items-center gap-2 px-4 py-4">
+        <Spinner size="sm" />
+        <Typography.Paragraph className="text-grouped-secondary">{t("common.loading")}</Typography.Paragraph>
+      </View>
+    ) : forkHost && dmAgentsError ? null : forkHost && !online ? (
+      <SettingsNote>{t("mobile.workspace.status.offline")}</SettingsNote>
+    ) : (
+      <SettingsNote>
+        {query.trim() ? t("workspace.picker.noMatch", { query: query.trim() }) : t("workspace.view.noMatch")}
+      </SettingsNote>
+    );
 
   return (
     <>
@@ -504,11 +584,8 @@ export function NewMessageScreen() {
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
         windowSize={7}
         ListHeaderComponent={listHeader}
-        ListEmptyComponent={
-          <SettingsNote>
-            {query.trim() ? t("workspace.picker.noMatch", { query: query.trim() }) : t("workspace.view.noMatch")}
-          </SettingsNote>
-        }
+        ListFooterComponent={listFooter ?? undefined}
+        ListEmptyComponent={listEmpty ?? undefined}
       />
     </>
   );

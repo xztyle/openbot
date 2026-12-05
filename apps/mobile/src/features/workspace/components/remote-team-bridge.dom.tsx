@@ -10,7 +10,7 @@ import {
 } from "@openbot/team-client/remote-peer";
 import { createTeamRequestId } from "@openbot/team-client/request-id";
 import { type DOMImperativeFactory, useDOMImperativeHandle } from "expo/dom";
-import { type Ref, useEffect, useRef } from "react";
+import { type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type BrowserViewBridgeEvent, createBrowserViewBridge } from "@/features/browser/model/browser-view-bridge";
 
 type BridgeJson = Parameters<DOMImperativeFactory[string]>[0];
@@ -144,45 +144,33 @@ export default function RemoteTeamBridge({
   onBrowserViewEvent,
   ...callbacks
 }: RemoteTeamBridgeProps) {
-  const signalUrlWrite = useRef(onSignalUrlWrite);
-  signalUrlWrite.current = onSignalUrlWrite;
-  const directUrlWrite = useRef(onDirectUrlWrite);
-  directUrlWrite.current = onDirectUrlWrite;
-  const browserViewEvent = useRef(onBrowserViewEvent);
-  browserViewEvent.current = onBrowserViewEvent;
-  const browserView = useRef<ReturnType<typeof createBrowserViewBridge> | null>(null);
-  const actions = useRef<RemoteTeamPeerActions>(callbacks);
-  actions.current = {
-    ...callbacks,
-    onHostStreamData: (data) => browserView.current?.receive(data),
-    onConnectionUpdate: async (update) => {
-      if (update.state !== "online") browserView.current?.disconnect(update.message);
-      await callbacks.onConnectionUpdate(update);
-    },
-  };
-  const runtime = useRef<ReturnType<typeof createRemoteTeamPeer> | null>(null);
-  if (!runtime.current) {
-    runtime.current = createRemoteTeamPeer(actions, {
+  const [bridge] = useState(() => {
+    const signalUrlWrite: { current: ((url: string) => Promise<void>) | undefined } = { current: onSignalUrlWrite };
+    const directUrlWrite: { current: ((hostId: string, url: string | null) => Promise<void>) | undefined } = {
+      current: onDirectUrlWrite,
+    };
+    const browserViewEvent: { current: ((event: BrowserViewBridgeEvent) => Promise<void>) | undefined } = {
+      current: onBrowserViewEvent,
+    };
+    const commandResult: { current: (result: RemoteTeamCommandResult) => Promise<void> } = {
+      current: onCommandResult,
+    };
+    let views: ReturnType<typeof createBrowserViewBridge> | null = null;
+    const actions: { current: RemoteTeamPeerActions } = {
+      current: {
+        ...callbacks,
+        onHostStreamData: (data) => views?.receive(data),
+        onConnectionUpdate: async (update) => {
+          if (update.state !== "online") views?.disconnect(update.message);
+          await callbacks.onConnectionUpdate(update);
+        },
+      },
+    };
+    const peer = createRemoteTeamPeer(actions, {
       signalUrlStore: createSignalUrlStore(accountScope, initialSignalUrl, signalUrlWrite),
       directUrlStore: createDirectUrlStore(accountScope, initialDirectUrls, directUrlWrite),
     });
-  }
-  const peer = runtime.current;
-  const lastActive = useRef<boolean | null>(null);
-  const notifyPageResumed = useRef(() => {
-    peer.pageResumed();
-  }).current;
-  const applyActive = useRef((next: BridgeJson) => {
-    if (typeof next !== "boolean" || lastActive.current === next) return;
-    lastActive.current = next;
-    // The phone can stop this page before the change to inactive arrives, and then send both
-    // changes at the return. Call `pageResumed` before `setActive(true)` so a frozen peer fails at
-    // once and does not wait on a dead path.
-    if (next) peer.pageResumed();
-    peer.setActive(next);
-  }).current;
-  if (!browserView.current)
-    browserView.current = createBrowserViewBridge(
+    views = createBrowserViewBridge(
       (data) => peer.sendHostStreamData(data),
       async (method, path, body) => {
         const result = await peer.execute({
@@ -199,14 +187,22 @@ export default function RemoteTeamBridge({
       },
       (event) => void browserViewEvent.current?.(event),
     );
-  const views = browserView.current;
-  const commandResult = useRef(onCommandResult);
-  commandResult.current = onCommandResult;
-  const runCommands = useRef<((commands: unknown) => void) | null>(null);
-  if (!runCommands.current) {
+    let lastActive: boolean | null = null;
+    const notifyPageResumed = () => {
+      peer.pageResumed();
+    };
+    const applyActive = (next: BridgeJson) => {
+      if (typeof next !== "boolean" || lastActive === next) return;
+      lastActive = next;
+      // The phone can stop this page before the change to inactive arrives, and then send both
+      // changes at the return. Call `pageResumed` before `setActive(true)` so a frozen peer fails at
+      // once and does not wait on a dead path.
+      if (next) peer.pageResumed();
+      peer.setActive(next);
+    };
     const knownCommandIds = new Set<string>();
     const answer = (result: RemoteTeamCommandResult) => void commandResult.current(result);
-    runCommands.current = (commands) => {
+    const teamCommands = (commands: unknown) => {
       if (!Array.isArray(commands)) return;
       for (const value of commands) {
         const { command, commandId } = decodeRemoteTeamCommand(value);
@@ -222,13 +218,54 @@ export default function RemoteTeamBridge({
         else answer({ commandId, ok: false, error: sourceText("error.remote.operationFailed") });
       }
     };
-  }
-  const teamCommands = runCommands.current;
+    return {
+      peer,
+      views,
+      notifyPageResumed,
+      applyActive,
+      teamCommands,
+      syncCallbacks(next: {
+        onSignalUrlWrite: ((url: string) => Promise<void>) | undefined;
+        onDirectUrlWrite: ((hostId: string, url: string | null) => Promise<void>) | undefined;
+        onBrowserViewEvent: ((event: BrowserViewBridgeEvent) => Promise<void>) | undefined;
+        onCommandResult: (result: RemoteTeamCommandResult) => Promise<void>;
+        callbacks: RemoteTeamPeerActions;
+      }) {
+        signalUrlWrite.current = next.onSignalUrlWrite;
+        directUrlWrite.current = next.onDirectUrlWrite;
+        browserViewEvent.current = next.onBrowserViewEvent;
+        commandResult.current = next.onCommandResult;
+        actions.current = {
+          ...next.callbacks,
+          onHostStreamData: (data) => views?.receive(data),
+          onConnectionUpdate: async (update) => {
+            if (update.state !== "online") views?.disconnect(update.message);
+            await next.callbacks.onConnectionUpdate(update);
+          },
+        };
+      },
+    };
+  });
+
+  useLayoutEffect(() => {
+    bridge.syncCallbacks({
+      onSignalUrlWrite,
+      onDirectUrlWrite,
+      onBrowserViewEvent,
+      onCommandResult,
+      callbacks,
+    });
+  });
 
   useDOMImperativeHandle<RemoteTeamBridgeHandle>(
     ref ?? null,
-    () => ({ browserView: views.command, pageResumed: notifyPageResumed, setActive: applyActive, teamCommands }),
-    [views, notifyPageResumed, applyActive, teamCommands],
+    () => ({
+      browserView: bridge.views.command,
+      pageResumed: bridge.notifyPageResumed,
+      setActive: bridge.applyActive,
+      teamCommands: bridge.teamCommands,
+    }),
+    [bridge],
   );
 
   // After the handle effect above, so the native side knows the handle before it sends the commands.
@@ -241,31 +278,31 @@ export default function RemoteTeamBridge({
   }, [onReady]);
 
   useEffect(() => {
-    applyActive(active);
-  }, [active, applyActive]);
+    bridge.applyActive(active);
+  }, [active, bridge]);
 
   // The page shows again after the phone stopped it, such as after a lock of the screen.
   useEffect(() => {
     const resumed = () => {
-      if (!document.hidden) peer.pageResumed();
+      if (!document.hidden) bridge.peer.pageResumed();
     };
     document.addEventListener("visibilitychange", resumed);
     return () => document.removeEventListener("visibilitychange", resumed);
-  }, [peer]);
+  }, [bridge]);
 
   // The WebView has no network details, but it sends `online` when the phone gets a network again.
   useEffect(() => {
-    const restore = () => peer.networkRestored();
+    const restore = () => bridge.peer.networkRestored();
     window.addEventListener("online", restore);
     return () => window.removeEventListener("online", restore);
-  }, [peer]);
+  }, [bridge]);
 
   useEffect(
     () => () => {
-      browserView.current?.disconnect(null);
-      void peer.dispose();
+      bridge.views.disconnect(null);
+      void bridge.peer.dispose();
     },
-    [peer],
+    [bridge],
   );
   return null;
 }

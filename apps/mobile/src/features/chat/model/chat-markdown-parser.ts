@@ -1,7 +1,25 @@
 import { blockChatMath, chatMathBlockStart, chatMathStart, inlineChatMath } from "@openbot/contracts/chat-math";
-import { chatTagReferences } from "@openbot/contracts/chat-tag-references";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { Marked, type Token, type TokensList } from "marked";
+
+const CHAT_TAG_PREFIX = /^([@#])\[([^\]\r\n]+)\]\((agent|skill|mcp|quote|member|channel)(\+uri)?:([^)\r\n]+)\)/u;
+
+function nextChatTagStart(source: string): number {
+  const at = source.indexOf("@[");
+  const hash = source.indexOf("#[");
+  if (at < 0) return hash;
+  if (hash < 0) return at;
+  return Math.min(at, hash);
+}
+
+function decodeChatTagName(value: string, encoded: boolean): string {
+  if (!encoded) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 const markdown = new Marked({
   gfm: true,
@@ -26,55 +44,23 @@ const markdown = new Marked({
       },
     },
     {
-      name: "agentMention",
+      name: "chatTag",
       level: "inline",
-      start: (source) => source.indexOf("@["),
+      start: nextChatTagStart,
       tokenizer(source) {
-        const reference = chatTagReferences(source)[0];
-        if (reference?.start === 0 && reference.kind === "agent")
-          return { type: "agentMention", raw: source.slice(0, reference.end) };
-      },
-    },
-    {
-      name: "chatQuote",
-      level: "inline",
-      start: (source) => source.indexOf("@["),
-      tokenizer(source) {
-        const reference = chatTagReferences(source)[0];
+        const match = CHAT_TAG_PREFIX.exec(source);
+        if (!match) return;
+        const [raw, sigil, encodedName, kind, uriFlag] = match;
+        if ((sigil === "#") !== (kind === "channel")) return;
+        if (kind === "agent") return { type: "agentMention", raw };
         // The phone cannot open the quoted passage, so a quote reads as its text in quotation marks.
-        if (reference?.start === 0 && reference.kind === "quote")
-          return { type: "text", raw: source.slice(0, reference.end), text: `“${reference.name}”` };
-      },
-    },
-    {
-      name: "skillReference",
-      level: "inline",
-      start: (source) => source.indexOf("@["),
-      tokenizer(source) {
-        const reference = chatTagReferences(source)[0];
+        if (kind === "quote") {
+          return { type: "text", raw, text: `“${decodeChatTagName(encodedName ?? "", uriFlag !== undefined)}”` };
+        }
         // A skill or an app that a message names, such as a Try from the Marketplace, draws as a chip.
-        if (reference?.start === 0 && (reference.kind === "skill" || reference.kind === "mcp"))
-          return { type: "skillMention", raw: source.slice(0, reference.end) };
-      },
-    },
-    {
-      name: "memberMention",
-      level: "inline",
-      start: (source) => source.indexOf("@["),
-      tokenizer(source) {
-        const reference = chatTagReferences(source)[0];
-        if (reference?.start === 0 && reference.kind === "member")
-          return { type: "memberMention", raw: source.slice(0, reference.end) };
-      },
-    },
-    {
-      name: "channelMention",
-      level: "inline",
-      start: (source) => source.indexOf("#["),
-      tokenizer(source) {
-        const reference = chatTagReferences(source)[0];
-        if (reference?.start === 0 && reference.kind === "channel")
-          return { type: "channelMention", raw: source.slice(0, reference.end) };
+        if (kind === "skill" || kind === "mcp") return { type: "skillMention", raw };
+        if (kind === "member") return { type: "memberMention", raw };
+        if (kind === "channel") return { type: "channelMention", raw };
       },
     },
   ],
@@ -87,7 +73,6 @@ function parseChatMarkdown(body: string): TokensList {
 const MAX_STREAMING_BODIES = 8;
 const REPARSED_BLOCKS = 2;
 const ENDED_BY_BLANK_LINE = new Set(["paragraph", "heading", "hr", "table", "blockquote", "html", "code", "blockMath"]);
-const LINK_DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
 const INLINE_STATE_TAG = /<\/?(?:a|pre|code|kbd|script)[\s>]/i;
 const streamingBodies: { body: string; tokens: TokensList }[] = [];
 
@@ -145,18 +130,30 @@ function shareUnchanged(previous: TokensList, tokens: TokensList): TokensList {
   );
 }
 
+function hasUnclosedMathStart(token: Token): boolean {
+  if (token.type === "blockMath" || token.type === "code" || token.type === "space" || token.type === "hr") {
+    return false;
+  }
+  return chatMathBlockStart(token.raw) !== undefined;
+}
+
 function continueParse(body: string, previous: { body: string; tokens: TokensList }): TokensList {
   if (body === previous.body) return previous.tokens;
   if (
     body.includes("\r") ||
-    LINK_DEFINITION.test(body) ||
-    chatMathBlockStart(body) !== undefined ||
+    Object.keys(previous.tokens.links).length > 0 ||
     rawLength(previous.tokens) !== previous.body.length
   )
     return parseChatMarkdown(body);
-  const stable = previous.tokens.slice(0, settledLength(previous.tokens));
-  if (stable.some((token) => INLINE_STATE_TAG.test(token.raw))) return parseChatMarkdown(body);
+  const settled = settledLength(previous.tokens);
+  if (settled === 0) return parseChatMarkdown(body);
+  const stable = previous.tokens.slice(0, settled);
+  if (
+    stable.some((token) => hasUnclosedMathStart(token) || (token.type !== "code" && INLINE_STATE_TAG.test(token.raw)))
+  )
+    return parseChatMarkdown(body);
   const rest = parseChatMarkdown(body.slice(rawLength(stable)));
+  if (Object.keys(rest.links).length > 0) return parseChatMarkdown(body);
   return Object.assign([...stable, ...rest], { links: rest.links });
 }
 

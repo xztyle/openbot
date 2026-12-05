@@ -1,4 +1,5 @@
 import type { AttachmentSummary } from "@openbot/contracts/ipc";
+import { useIsFocused } from "expo-router";
 import * as Sharing from "expo-sharing";
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
 import { Button, Spinner, Typography } from "heroui-native";
@@ -44,12 +45,39 @@ const ACCESSIBILITY_STEP = 5;
 /** One audio file plays at a time: a second one pauses the first. */
 let playing: VideoPlayer | null = null;
 
+/** Pauses whichever chat audio card is currently playing, if any. */
+export function pauseActiveChatAudio(): void {
+  if (!playing) return;
+  const active = playing;
+  playing = null;
+  try {
+    active.pause();
+  } catch {
+    // The native player may already have been released.
+  }
+}
+
+function playWithExclusivity(target: VideoPlayer, rate: number): void {
+  if (playing && playing !== target) {
+    try {
+      playing.pause();
+    } catch {
+      // Ignore a released prior player.
+    }
+  }
+  playing = target;
+  target.playbackRate = rate;
+  target.play();
+}
+
+const INITIAL_PLAYBACK_STATE = { playing: false, time: 0, duration: 0, failed: false, ready: false };
+
 /**
  * Follows a player: whether it plays, where it is, its length, and whether it failed. `seekTo`
  * moves the player and shows the new time at once. Without a player nothing plays yet.
  */
-function usePlayback(player: VideoPlayer | null) {
-  const [state, setState] = useState({ playing: false, time: 0, duration: 0, failed: false, ready: false });
+function usePlayback(player: VideoPlayer | null, uri: string | null) {
+  const [state, setState] = useState(INITIAL_PLAYBACK_STATE);
   const pendingSeek = useRef<{ target: number; until: number } | null>(null);
   const seekTo = useCallback(
     (seconds: number) => {
@@ -61,8 +89,17 @@ function usePlayback(player: VideoPlayer | null) {
     [player],
   );
   useEffect(() => {
-    if (!player) return;
+    pendingSeek.current = null;
+    if (!player || !uri) {
+      setState(INITIAL_PLAYBACK_STATE);
+      return;
+    }
     player.timeUpdateEventInterval = TIME_STEP;
+    const duration = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
+    const time = Number.isFinite(player.currentTime) && player.currentTime > 0 ? player.currentTime : 0;
+    const failed = player.status === "error";
+    const ready = !failed && (player.status === "readyToPlay" || duration > 0);
+    setState({ playing: player.playing, time, duration, failed, ready });
     const update = (next: Partial<typeof state>) => setState((current) => ({ ...current, ...next }));
     const subscriptions = [
       player.addListener("playingChange", ({ isPlaying }) => update({ playing: isPlaying })),
@@ -75,11 +112,17 @@ function usePlayback(player: VideoPlayer | null) {
         }
         update({ time: currentTime });
       }),
-      player.addListener("sourceLoad", ({ duration }) => update({ duration, ready: true })),
+      player.addListener("sourceLoad", ({ duration: loadedDuration }) =>
+        update({ duration: loadedDuration, ready: true, failed: false }),
+      ),
       player.addListener("statusChange", ({ status }) => {
         if (status === "error") update({ failed: true, playing: false });
         else if (status === "readyToPlay")
-          update(player.duration > 0 ? { ready: true, duration: player.duration } : { ready: true });
+          update(
+            player.duration > 0
+              ? { ready: true, failed: false, duration: player.duration }
+              : { ready: true, failed: false },
+          );
       }),
       // The player stays at the end; the next play starts again from the beginning.
       player.addListener("playToEnd", () => {
@@ -93,7 +136,7 @@ function usePlayback(player: VideoPlayer | null) {
       for (const subscription of subscriptions) subscription.remove();
       if (playing === player) playing = null;
     };
-  }, [player]);
+  }, [player, uri]);
   return { ...state, seekTo };
 }
 
@@ -119,7 +162,7 @@ export function ChatAudioAttachment(props: AudioAttachmentProps) {
   // The player is made with the file: each player is a native media player, and a card without its
   // file has nothing to play.
   return uri ? (
-    <AudioWithPlayer {...props} query={query} uri={uri} />
+    <AudioWithPlayer key={uri} {...props} query={query} uri={uri} />
   ) : (
     <AudioCard {...props} query={query} uri={null} player={null} />
   );
@@ -153,33 +196,43 @@ function AudioCard({
       : tint.foreground
     : String(foreground);
   const { width } = useWindowDimensions();
-  const playback = usePlayback(player);
+  const isFocused = useIsFocused();
+  const playback = usePlayback(player, uri);
   const waveform = useAudioWaveform(`${serverId}:${attachment.id}`, uri);
   // While a finger is on the waveform, the bars follow it and the player waits for the release.
   const [scrub, setScrub] = useState<number | null>(null);
-  const [resumeAfterScrub, setResumeAfterScrub] = useState(false);
+  const [scrubbingPlaying, setScrubbingPlaying] = useState(false);
+  const resumeAfterScrubRef = useRef(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [sharing, setSharing] = useState(false);
   const maxWidth = Math.min(MAX_FRAME_WIDTH, width - 80);
-  const failed = Boolean(query.error) || playback.failed;
+  const failed = !query.isFetching && (Boolean(query.error) || playback.failed);
   const loading = !failed && (!uri || !playback.ready);
   const duration = playback.duration;
   const position = Math.min(scrub ?? playback.time, duration || 0);
   // A drag stops the sound only for a moment, so the button keeps its pause icon.
-  const shownPlaying = playback.playing || resumeAfterScrub;
+  const shownPlaying = playback.playing || scrubbingPlaying;
   const started = shownPlaying || position > 0;
+
+  useEffect(() => {
+    if (isFocused) return;
+    resumeAfterScrubRef.current = false;
+    setScrubbingPlaying(false);
+    if (player && (player.playing || playing === player)) {
+      player.pause();
+      if (playing === player) playing = null;
+    }
+  }, [isFocused, player]);
 
   function toggle() {
     if (!player) return;
     void haptics.impact("soft");
     if (player.playing) {
       player.pause();
+      if (playing === player) playing = null;
       return;
     }
-    if (playing && playing !== player) playing.pause();
-    playing = player;
-    player.playbackRate = speed;
-    player.play();
+    playWithExclusivity(player, speed);
   }
 
   function seek(seconds: number) {
@@ -190,16 +243,18 @@ function AudioCard({
   // A drag stops the sound while the finger moves, and plays again from the new place on release.
   function startScrub() {
     if (!player?.playing) return;
-    setResumeAfterScrub(true);
+    resumeAfterScrubRef.current = true;
+    setScrubbingPlaying(true);
     player.pause();
   }
 
   function endScrub(seconds: number | null) {
     if (seconds === null) setScrub(null);
     else seek(seconds);
-    if (!resumeAfterScrub) return;
-    setResumeAfterScrub(false);
-    player?.play();
+    if (!resumeAfterScrubRef.current) return;
+    resumeAfterScrubRef.current = false;
+    setScrubbingPlaying(false);
+    if (player) playWithExclusivity(player, speed);
   }
 
   function changeSpeed() {
@@ -421,6 +476,9 @@ function AudioWaveform({
       }
       void haptics.selection();
       onScrubEnd(fraction(event.x));
+    })
+    .onFinalize((_event, success) => {
+      if (!success) onScrubEnd(null);
     });
   const tap = Gesture.Tap()
     .runOnJS(true)

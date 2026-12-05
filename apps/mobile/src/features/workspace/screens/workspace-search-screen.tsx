@@ -3,6 +3,7 @@ import {
   type ChannelSummary,
   channelKind,
   channelVisibility,
+  WORKSPACE_SEARCH_AUTHOR_LIMIT,
   type WorkspaceSearchHighlight,
   type WorkspaceSearchHit,
   type WorkspaceSearchSort,
@@ -37,7 +38,11 @@ import { useUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { useChannels } from "@/features/channels/components/use-channels";
-import { createChannelReaderMatcher, resolveChannelReaderId } from "@/features/channels/model/channel-reader";
+import {
+  createChannelReaderMatcher,
+  localUserReaderId,
+  resolveChannelReaderId,
+} from "@/features/channels/model/channel-reader";
 import { useServerMembers } from "@/features/servers/model/use-server-members";
 import { SettingsNote, SettingsRow } from "@/features/settings/components/settings-content";
 import { isDarkTheme } from "@/features/settings/model/appearance";
@@ -347,6 +352,15 @@ export function WorkspaceSearchScreen() {
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const readerId = resolveChannelReaderId(server?.membershipId, session?.user.id, server?.memberId);
+  const readerAuthorAliases = useMemo(() => {
+    const aliases = new Set<string>();
+    if (server?.memberId) aliases.add(server.memberId);
+    if (server?.membershipId) aliases.add(server.membershipId);
+    const localId = localUserReaderId(session?.user.id);
+    if (localId) aliases.add(localId);
+    if (readerId) aliases.add(readerId);
+    return [...aliases];
+  }, [readerId, server?.memberId, server?.membershipId, session?.user.id]);
   const directory = useMemo<ChannelDirectory>(() => {
     const isReader = createChannelReaderMatcher(server?.membershipId, session?.user.id, server?.memberId);
     const people = (activeMembers ?? []).map((member) => ({
@@ -396,17 +410,32 @@ export function WorkspaceSearchScreen() {
 
   const parsed = useMemo(() => parseSearchQuery(query), [query]);
   const dateRange = useMemo(() => searchDateRange(parsed), [parsed]);
-  const resolved = useMemo(
-    () =>
-      resolveSearchInput(parsed, {
-        directory,
-        channels: channelsState.channels,
-        spaceId: spaces.available ? spaces.currentSpaceId : undefined,
-        everywhere,
-        sort,
-      }),
-    [channelsState.channels, directory, everywhere, parsed, sort, spaces.available, spaces.currentSpaceId],
-  );
+  const resolved = useMemo(() => {
+    const base = resolveSearchInput(parsed, {
+      directory,
+      channels: channelsState.channels,
+      spaceId: spaces.available ? spaces.currentSpaceId : undefined,
+      everywhere,
+      sort,
+    });
+    const authorIds = base.input?.authorIds;
+    if (!base.input || !authorIds?.length || readerAuthorAliases.length <= 1) return base;
+    if (!authorIds.some((id) => directory.isReader(id))) return base;
+    const expanded = [...new Set([...authorIds, ...readerAuthorAliases])].slice(0, WORKSPACE_SEARCH_AUTHOR_LIMIT);
+    return {
+      ...base,
+      input: { ...base.input, authorIds: expanded },
+    };
+  }, [
+    channelsState.channels,
+    directory,
+    everywhere,
+    parsed,
+    readerAuthorAliases,
+    sort,
+    spaces.available,
+    spaces.currentSpaceId,
+  ]);
 
   // Key message search by serialized input so live channel/agent events do not wipe or reset results.
   const searchInputKey = useMemo(() => (resolved.input ? JSON.stringify(resolved.input) : null), [resolved.input]);
@@ -427,6 +456,9 @@ export function WorkspaceSearchScreen() {
       setSearchError(null);
       return;
     }
+    setHits([]);
+    setTotalHits(0);
+    setNextCursor(null);
     setLoading(true);
     setSearchError(null);
     const timer = setTimeout(() => {
@@ -828,6 +860,7 @@ export function WorkspaceSearchScreen() {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerClassName="flex-row items-center gap-2"
       >
         <MenuView
@@ -909,18 +942,16 @@ export function WorkspaceSearchScreen() {
             void haptics.selection();
             const val = nativeEvent.event.slice(7);
             setQuery((prev) => {
-              if (val === "__any__") {
-                return withSearchModifier(
-                  withSearchModifier(
-                    withSearchModifier(withSearchModifier(prev, "during", null), "on", null),
-                    "before",
-                    null,
-                  ),
-                  "after",
+              const cleared = withSearchModifier(
+                withSearchModifier(
+                  withSearchModifier(withSearchModifier(prev, "during", null), "on", null),
+                  "before",
                   null,
-                );
-              }
-              return withSearchModifier(prev, "during", val);
+                ),
+                "after",
+                null,
+              );
+              return val === "__any__" ? cleared : withSearchModifier(cleared, "during", val);
             });
           }}
         >
@@ -981,6 +1012,7 @@ export function WorkspaceSearchScreen() {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerClassName="flex-row items-center gap-2"
       >
         {(
@@ -1058,7 +1090,7 @@ export function WorkspaceSearchScreen() {
         <Spinner size="sm" />
         <Typography.Paragraph className="text-grouped-secondary">{t("mobile.search.loading")}</Typography.Paragraph>
       </View>
-    ) : (
+    ) : searchError ? null : (
       <View className="gap-1 px-2">
         <Typography.Paragraph weight="semibold">{t("workspace.search.noResultsTitle")}</Typography.Paragraph>
         <Typography.Paragraph type="body-xs" className="text-grouped-secondary">

@@ -83,7 +83,7 @@ export function ChatSystemMarkerRow({
           detail: marker.skillName,
         };
       case "marketplace-suggestion":
-        return { Icon: Blocks, label: t("mobile.chat.marker.marketplaceSuggestion"), detail: marker.appId };
+        return { Icon: Blocks, label: t("mobile.chat.marker.marketplaceSuggestion") };
       case "mcp-sign-in":
         return { Icon: KeyRound, label: t("mobile.chat.marker.mcpSignIn") };
       case "event-check":

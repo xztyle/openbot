@@ -79,6 +79,9 @@ export function useVoiceMode({
   const exitRef = useRef<VoiceExit | null>(null);
   const transcriptRef = useRef("");
   const finishing = useRef<Promise<void>>(Promise.resolve());
+  // Monotonic token across review/stop/resume/submit/cancel so only the latest user intent runs
+  // when `finishing.current` resolves.
+  const intentRef = useRef(0);
   const sendRef = useRef({ enabled, sendable, onSend });
   useEffect(() => {
     sendRef.current = { enabled, sendable, onSend };
@@ -144,6 +147,7 @@ export function useVoiceMode({
 
   const open = useCallback(() => {
     if (stageRef.current !== "closed" || !sendRef.current.enabled || !sendRef.current.sendable || !start("")) return;
+    intentRef.current += 1;
     conversation.current = { openedAt: performance.now(), turns: 1 };
     mobileAnalytics.track("voice_conversation_action", { action: "start", server_kind: "remote", result: "succeeded" });
     transcriptRef.current = "";
@@ -177,6 +181,7 @@ export function useVoiceMode({
 
   const stop = useCallback(() => {
     if (stageRef.current !== "listening" || exitRef.current) return;
+    const intent = ++intentRef.current;
     moveTo("review");
     // With no text yet, wait for the final result: a stop with nothing said
     // closes the voice mode, and the three buttons must not flash first.
@@ -184,7 +189,7 @@ export function useVoiceMode({
     const done = finish();
     finishing.current = done;
     void done.then(() => {
-      if (stageRef.current !== "review" || exitRef.current) return;
+      if (intentRef.current !== intent || stageRef.current !== "review" || exitRef.current) return;
       if (transcriptRef.current.trim()) showReview();
       else leave("cancel");
     });
@@ -194,8 +199,10 @@ export function useVoiceMode({
     // The dictation stops a session only when `enabled` changes, so a session
     // started while it is false would keep running.
     if (stageRef.current !== "review" || exitRef.current || !sendRef.current.enabled) return;
+    const intent = ++intentRef.current;
     void finishing.current.then(() => {
-      if (stageRef.current !== "review" || exitRef.current || !sendRef.current.enabled) return;
+      if (intentRef.current !== intent || stageRef.current !== "review" || exitRef.current || !sendRef.current.enabled)
+        return;
       if (!start(transcriptRef.current)) return;
       conversation.current.turns += 1;
       moveTo("listening");
@@ -206,10 +213,11 @@ export function useVoiceMode({
   const submit = useCallback(
     (requireSendable: boolean) => {
       if (stageRef.current !== "review" || exitRef.current) return;
+      const intent = ++intentRef.current;
       // A press during the stop waits for the final result, so no words are lost.
       void finishing.current.then(() => {
         const text = transcriptRef.current.trim();
-        if (stageRef.current !== "review" || exitRef.current || !text) return;
+        if (intentRef.current !== intent || stageRef.current !== "review" || exitRef.current || !text) return;
         if (requireSendable && !sendRef.current.sendable) return;
         leave("send");
         sendRef.current.onSend(text);
@@ -223,6 +231,7 @@ export function useVoiceMode({
 
   const cancel = useCallback(() => {
     if (stageRef.current === "closed" || exitRef.current) return;
+    intentRef.current += 1;
     // The dictation plays its own feedback when it still has a session to abort.
     if (phase === "idle") void haptics.selection();
     // Leave first: the abort reports the old text at once, and the exit ignores it.

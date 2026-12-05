@@ -198,6 +198,37 @@ export interface LiveWorkspaceState {
   workspaceSavedRevision: Record<string, number>;
 }
 
+export type ServerScopedLiveKey = Exclude<keyof LiveWorkspaceState, "unreadAgentIds" | "unreadCounts">;
+
+function isServerScopedLiveKey(key: keyof LiveWorkspaceState): key is ServerScopedLiveKey {
+  return key !== "unreadAgentIds" && key !== "unreadCounts";
+}
+
+interface WorkspaceCacheCleanup {
+  onEvictServers: (serverIds: Iterable<string>) => void;
+  onReset: () => void;
+}
+
+const workspaceCacheCleanups = new Set<WorkspaceCacheCleanup>();
+
+/** Registers module-level workspace caches so provider teardown and server removal clear them without import cycles. */
+export function registerWorkspaceCacheCleanup(cleanup: WorkspaceCacheCleanup): () => void {
+  workspaceCacheCleanups.add(cleanup);
+  return () => {
+    workspaceCacheCleanups.delete(cleanup);
+  };
+}
+
+/** Notifies registered workspace caches that `serverIds` were removed from the account. */
+export function notifyWorkspaceServersRemoved(serverIds: Iterable<string>): void {
+  for (const cleanup of workspaceCacheCleanups) cleanup.onEvictServers(serverIds);
+}
+
+/** Notifies registered workspace caches that the workspace provider unmounted or signed out. */
+export function notifyWorkspaceSessionReset(): void {
+  for (const cleanup of workspaceCacheCleanups) cleanup.onReset();
+}
+
 /**
  * Keeps this state out of the workspace context value. A context change re-renders every consumer,
  * so each consumer reads only the part it shows through a selector, and only that part re-renders.
@@ -222,6 +253,9 @@ export class LiveWorkspaceStore {
     workspaceSavedRevision: {},
   };
   readonly #listeners = new Set<() => void>();
+  readonly #keyListeners = new Map<keyof LiveWorkspaceState, Set<() => void>>();
+  readonly #serverKeyListeners = new Map<ServerScopedLiveKey, Map<string, Set<() => void>>>();
+  readonly #agentActivityListeners = new Map<string, Map<string, Set<() => void>>>();
   readonly #typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #waitReasonsCache = new Map<string, WaitReasonsCacheEntry>();
 
@@ -304,6 +338,68 @@ export class LiveWorkspaceStore {
     };
   };
 
+  subscribeKey = <Key extends keyof LiveWorkspaceState>(key: Key, listener: () => void) => {
+    let set = this.#keyListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.#keyListeners.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.#keyListeners.delete(key);
+    };
+  };
+
+  subscribeKeys = (keys: readonly (keyof LiveWorkspaceState)[], listener: () => void) => {
+    const unsubscribes = keys.map((key) => this.subscribeKey(key, listener));
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
+  };
+
+  subscribeServerKey = <Key extends ServerScopedLiveKey>(key: Key, serverId: string, listener: () => void) => {
+    let byServer = this.#serverKeyListeners.get(key);
+    if (!byServer) {
+      byServer = new Map();
+      this.#serverKeyListeners.set(key, byServer);
+    }
+    let set = byServer.get(serverId);
+    if (!set) {
+      set = new Set();
+      byServer.set(serverId, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) {
+        byServer.delete(serverId);
+        if (byServer.size === 0) this.#serverKeyListeners.delete(key);
+      }
+    };
+  };
+
+  subscribeAgentActivity = (serverId: string, agentId: string, listener: () => void) => {
+    let byAgent = this.#agentActivityListeners.get(serverId);
+    if (!byAgent) {
+      byAgent = new Map();
+      this.#agentActivityListeners.set(serverId, byAgent);
+    }
+    let set = byAgent.get(agentId);
+    if (!set) {
+      set = new Set();
+      byAgent.set(agentId, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) {
+        byAgent.delete(agentId);
+        if (byAgent.size === 0) this.#agentActivityListeners.delete(serverId);
+      }
+    };
+  };
+
   #pruneWaitReasonsCache() {
     if (this.#waitReasonsCache.size === 0) return;
     const state = this.#state;
@@ -320,14 +416,46 @@ export class LiveWorkspaceStore {
     key: Key,
     change: (current: LiveWorkspaceState[Key]) => LiveWorkspaceState[Key],
   ) {
-    const current = this.#state[key];
+    const prevState = this.#state;
+    const current = prevState[key];
     const next = change(current);
     if (next === current) return;
-    this.#state = { ...this.#state, [key]: next };
+    const nextState: LiveWorkspaceState = { ...prevState, [key]: next };
+    this.#state = nextState;
     if (key === "activityByServer" || key === "attentionItems" || key === "inputEscalationsByServer") {
       this.#pruneWaitReasonsCache();
     }
-    for (const listener of this.#listeners) listener();
+    const notified = new Set<() => void>();
+    const notifySet = (set: Set<() => void> | undefined) => {
+      if (!set) return;
+      for (const listener of set) {
+        if (notified.has(listener)) continue;
+        notified.add(listener);
+        listener();
+      }
+    };
+    notifySet(this.#listeners);
+    notifySet(this.#keyListeners.get(key));
+    if (isServerScopedLiveKey(key)) {
+      const byServer = this.#serverKeyListeners.get(key);
+      if (byServer) {
+        const prevMap = prevState[key];
+        const nextMap = nextState[key];
+        for (const [serverId, listeners] of byServer) {
+          if (prevMap[serverId] !== nextMap[serverId]) notifySet(listeners);
+        }
+      }
+      if (key === "activityByServer" && this.#agentActivityListeners.size > 0) {
+        for (const [serverId, byAgent] of this.#agentActivityListeners) {
+          const prevServer = prevState.activityByServer[serverId];
+          const nextServer = nextState.activityByServer[serverId];
+          if (prevServer === nextServer) continue;
+          for (const [agentId, listeners] of byAgent) {
+            if (prevServer?.[agentId] !== nextServer?.[agentId]) notifySet(listeners);
+          }
+        }
+      }
+    }
   }
 
   /** Replaces the live typing list for one channel and schedules expiry for human typing entries. */
@@ -339,6 +467,20 @@ export class LiveWorkspaceStore {
       this.#typingTimers.delete(timerKey);
     }
     const existingRecord = this.#state.typingByChannel[serverId]?.[channelId];
+    if (entries.length === 0) {
+      if (!existingRecord) return;
+      this.update("typingByChannel", (current) => {
+        const serverMap = current[serverId];
+        if (!serverMap || !(channelId in serverMap)) return current;
+        const { [channelId]: _removedChannel, ...remainingChannels } = serverMap;
+        if (Object.keys(remainingChannels).length === 0) {
+          const { [serverId]: _removedServer, ...remainingServers } = current;
+          return remainingServers;
+        }
+        return { ...current, [serverId]: remainingChannels };
+      });
+      return;
+    }
     const unchanged = existingRecord !== undefined && sameChannelTypingEntries(existingRecord.entries, entries);
     if (!unchanged) {
       const updatedAt = Date.now();
@@ -361,6 +503,14 @@ export class LiveWorkspaceStore {
           if (!record) return current;
           const remaining = record.entries.filter((entry) => entry.kind !== "member");
           if (remaining.length === record.entries.length) return current;
+          if (remaining.length === 0) {
+            const { [channelId]: _removedChannel, ...remainingChannels } = serverMap;
+            if (Object.keys(remainingChannels).length === 0) {
+              const { [serverId]: _removedServer, ...remainingServers } = current;
+              return remainingServers;
+            }
+            return { ...current, [serverId]: remainingChannels };
+          }
           return {
             ...current,
             [serverId]: {

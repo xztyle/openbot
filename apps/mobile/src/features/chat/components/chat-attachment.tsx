@@ -155,9 +155,18 @@ function ChatVisualAttachment(props: ChatAttachmentProps) {
 function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }: ChatAttachmentProps) {
   const { t, format, sourceText } = useText();
   const [fileColor, muted] = useThemeColor(["success", "muted"]);
-  const [decoded, setDecoded] = useState<ImageDimensions | null>(null);
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageFailed, setImageFailed] = useState(false);
+  const [imageState, setImageState] = useState<{
+    id: string;
+    decoded: ImageDimensions | null;
+    loaded: boolean;
+    failed: boolean;
+  }>({ id: attachment.id, decoded: null, loaded: false, failed: false });
+  if (imageState.id !== attachment.id) {
+    setImageState({ id: attachment.id, decoded: null, loaded: false, failed: false });
+  }
+  const decoded = imageState.id === attachment.id ? imageState.decoded : null;
+  const imageLoaded = imageState.id === attachment.id && imageState.loaded;
+  const imageFailed = imageState.id === attachment.id && imageState.failed;
   // The send can finish before the upload view has settled. Hold it as complete for that long,
   // so the photo finishes coming into focus instead of jumping to sharp in one frame.
   const [lingering, setLingering] = useState(false);
@@ -181,7 +190,7 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
   const maxWidth = Math.min(MAX_FRAME_WIDTH, width - 80);
   const shape = decoded ?? dimensions;
   const frame = attachmentFrame(shape, maxWidth, UNKNOWN_RATIO);
-  const failed = Boolean(query.error) || imageFailed;
+  const failed = !query.isFetching && (Boolean(query.error) || imageFailed);
   // A file that the preview screen shows opens there, as in the desktop file panel; another opens in the share sheet.
   const preview = useAttachmentPreview(serverId, attachment);
   const previewable = preview.kind !== null;
@@ -234,7 +243,7 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
                     // so the picture never looks cut while it comes into focus.
                     <Image
                       source={uri}
-                      recyclingKey={uri}
+                      recyclingKey={attachment.id}
                       blurRadius={UPLOAD_BLUR_RADIUS}
                       transition={0}
                       contentFit="contain"
@@ -245,7 +254,7 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
                   <Animated.View style={[FILL, revealStyle]}>
                     <Image
                       source={uri}
-                      recyclingKey={uri ?? undefined}
+                      recyclingKey={attachment.id}
                       transition={0}
                       // The frame has the image's shape, so this fills it; only an extremely
                       // narrow image leaves a margin at its sides instead of losing its ends.
@@ -253,16 +262,24 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
                       accessibilityLabel={attachment.name}
                       style={FILL}
                       onLoad={({ source }) => {
-                        setImageLoaded(true);
+                        setImageState((current) =>
+                          current.id === attachment.id ? { ...current, loaded: true, failed: false } : current,
+                        );
                         if (source.width <= 0 || source.height <= 0) return;
                         // The decoder has the final word on the shape. The header is read first,
                         // to reserve the frame early, but a rotation tag can make it disagree.
                         const size = { width: source.width, height: source.height };
                         if (dimensions && sameShape(dimensions, size)) return;
                         rememberImageDimensions(attachment.id, size);
-                        setDecoded(size);
+                        setImageState((current) =>
+                          current.id === attachment.id ? { ...current, decoded: size } : current,
+                        );
                       }}
-                      onError={() => setImageFailed(true)}
+                      onError={() =>
+                        setImageState((current) =>
+                          current.id === attachment.id ? { ...current, failed: true } : current,
+                        )
+                      }
                     />
                   </Animated.View>
                 </>
@@ -284,10 +301,12 @@ function ChatFileAttachment({ attachment, serverId, alignment = "left", upload }
         {failed ? (
           <Pressable
             accessibilityRole="button"
+            accessibilityState={{ disabled: query.isFetching }}
+            disabled={query.isFetching}
             className="min-h-8 items-center justify-center rounded-full px-3 py-1 active:bg-default-hover/30"
             style={({ pressed }) => (pressed ? { opacity: 0.65 } : undefined)}
             onPress={() => {
-              setImageFailed(false);
+              setImageState((current) => (current.id === attachment.id ? { ...current, failed: false } : current));
               void query.refetch();
             }}
           >

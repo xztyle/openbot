@@ -17,6 +17,21 @@ const MAX_CLOSED_CONVERSATIONS = 20;
 /** Minimum interval between streaming delta flushes (~16fps) to avoid saturating the JS thread. */
 const DELTA_FLUSH_INTERVAL_MS = 60;
 
+function pruneReferences(
+  references: Record<string, ConversationMessage>,
+  messages: readonly ConversationMessage[],
+): Record<string, ConversationMessage> {
+  if (Object.keys(references).length === 0) return references;
+  const kept: Record<string, ConversationMessage> = {};
+  for (const message of messages) {
+    const replyId = message.replyToMessageId;
+    if (!replyId) continue;
+    const target = references[replyId];
+    if (target) kept[replyId] = target;
+  }
+  return kept;
+}
+
 /** In-memory chat windows. Only subscribers to a changed agent are notified. */
 export class MobileConversationStore {
   #entries = new Map<string, MobileConversation>();
@@ -213,11 +228,15 @@ export class MobileConversationStore {
     const latest = this.#latestPages.get(agentId);
     const first = latest ? entry.messages.findIndex((message) => message.id === latest.firstId) : -1;
     if (!latest || first < 0) return undefined;
-    if (first === 0) return entry;
+    const fromLatest = first === 0 ? entry.messages : entry.messages.slice(first);
+    const cutBeyondLatest = fromLatest.length > KEPT_MESSAGES;
+    const messages = cutBeyondLatest ? fromLatest.slice(-KEPT_MESSAGES) : fromLatest;
+    if (cutBeyondLatest) this.#upToDate.delete(agentId);
     return {
       ...entry,
-      messages: entry.messages.slice(first),
-      pageInfo: latest.pageInfo,
+      messages,
+      references: pruneReferences(entry.references, messages),
+      pageInfo: cutBeyondLatest ? { hasOlder: true, olderCursor: null } : latest.pageInfo,
       olderLoading: false,
       olderError: false,
     };
@@ -225,7 +244,7 @@ export class MobileConversationStore {
 
   /** `attach` lets a latest page replace a window around a searched message. */
   applyPage(page: ConversationPage, cursor?: string, attach = false) {
-    this.flush();
+    this.flush(page.agentId);
     const current = this.get(page.agentId);
     const sameThread = current?.threadId === page.threadId;
     if (cursor && (!current || !sameThread || current.pageInfo.olderCursor !== cursor)) return;
@@ -280,7 +299,7 @@ export class MobileConversationStore {
   applyAround(page: ConversationPage) {
     // A reader who left the chat does not need it, and the next one opens at the latest message.
     if (!this.isObserved(page.agentId)) return;
-    this.flush();
+    this.flush(page.agentId);
     const current = this.get(page.agentId);
     const indices =
       current && !current.detached && current.threadId === page.threadId ? this.#indices.get(page.agentId) : undefined;
@@ -368,6 +387,10 @@ export class MobileConversationStore {
   }
 
   enqueue(delta: Delta) {
+    if (!this.isObserved(delta.agentId)) {
+      this.#upToDate.delete(delta.agentId);
+      return;
+    }
     if (!this.get(delta.agentId)) return;
     const pending = this.#deltas.get(delta.agentId) ?? [];
     pending.push(delta);
@@ -386,18 +409,35 @@ export class MobileConversationStore {
     }, remaining);
   }
 
-  flush() {
-    if (this.#throttleTimer !== null) {
-      clearTimeout(this.#throttleTimer);
-      this.#throttleTimer = null;
+  flush(targetAgentId?: string) {
+    let entriesToFlush: Array<[string, Delta[]]>;
+    if (targetAgentId !== undefined) {
+      const deltas = this.#deltas.get(targetAgentId);
+      if (!deltas) return;
+      this.#deltas.delete(targetAgentId);
+      if (this.#deltas.size === 0) {
+        if (this.#throttleTimer !== null) {
+          clearTimeout(this.#throttleTimer);
+          this.#throttleTimer = null;
+        }
+        this.#cancelFrame?.();
+        this.#cancelFrame = null;
+      }
+      entriesToFlush = [[targetAgentId, deltas]];
+    } else {
+      if (this.#throttleTimer !== null) {
+        clearTimeout(this.#throttleTimer);
+        this.#throttleTimer = null;
+      }
+      this.#cancelFrame?.();
+      this.#cancelFrame = null;
+      const pending = this.#deltas;
+      if (pending.size === 0) return;
+      this.#deltas = new Map();
+      this.#lastFlushAt = Date.now();
+      entriesToFlush = [...pending];
     }
-    this.#cancelFrame?.();
-    this.#cancelFrame = null;
-    const pending = this.#deltas;
-    if (pending.size === 0) return;
-    this.#deltas = new Map();
-    this.#lastFlushAt = Date.now();
-    for (const [agentId, deltas] of pending) {
+    for (const [agentId, deltas] of entriesToFlush) {
       const current = this.get(agentId);
       const indices = this.#indices.get(agentId);
       if (!current || !indices) continue;

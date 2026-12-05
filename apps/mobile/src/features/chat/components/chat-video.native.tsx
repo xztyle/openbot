@@ -44,15 +44,25 @@ function rememberPoster(key: string, poster: VideoPoster) {
  * released at once. `missing` is true when the video gives no frame; the card still plays then.
  */
 function useVideoPoster(key: string, uri: string | null) {
-  const [poster, setPoster] = useState(() => posters.get(key) ?? null);
-  const [missing, setMissing] = useState(false);
+  const [state, setState] = useState<{ key: string; poster: VideoPoster | null; missing: boolean }>(() => ({
+    key,
+    poster: posters.get(key) ?? null,
+    missing: false,
+  }));
+  if (state.key !== key) {
+    setState({ key, poster: posters.get(key) ?? null, missing: false });
+  }
   useEffect(() => {
-    if (!uri) return;
     const known = posters.get(key);
     if (known) {
-      setPoster(known);
+      setState((current) =>
+        current.key === key && current.poster === known && !current.missing
+          ? current
+          : { key, poster: known, missing: false },
+      );
       return;
     }
+    if (!uri) return;
     let active = true;
     const player = createVideoPlayer(uri);
     player.muted = true;
@@ -67,7 +77,7 @@ function useVideoPoster(key: string, uri: string | null) {
     // A file the device cannot decode gives no `sourceLoad`, only an error status.
     const failed = player.addListener("statusChange", ({ status }) => {
       if (status !== "error") return;
-      if (active) setMissing(true);
+      if (active) setState({ key, poster: null, missing: true });
       release();
     });
     const loaded = player.addListener("sourceLoad", ({ duration }) => {
@@ -75,13 +85,17 @@ function useVideoPoster(key: string, uri: string | null) {
         .generateThumbnailsAsync(0, { maxWidth: POSTER_PIXELS, maxHeight: POSTER_PIXELS })
         .then(([thumbnail]) => {
           if (!thumbnail) throw new Error("The video has no frame.");
+          if (!active) {
+            thumbnail.release();
+            return;
+          }
           const next = { thumbnail, duration };
           rememberPoster(key, next);
-          if (active) setPoster(next);
+          setState({ key, poster: next, missing: false });
         })
         // No poster is not a failure: the card plays without one.
         .catch(() => {
-          if (active) setMissing(true);
+          if (active) setState({ key, poster: null, missing: true });
         })
         .finally(release);
     });
@@ -90,6 +104,8 @@ function useVideoPoster(key: string, uri: string | null) {
       release();
     };
   }, [key, uri]);
+  const poster = state.key === key ? state.poster : (posters.get(key) ?? null);
+  const missing = state.key === key && state.missing;
   return { poster, missing };
 }
 
@@ -140,13 +156,15 @@ export function ChatVideoAttachment({
   const settled = useListSettled();
   const query = useMediaFile(serverId, attachment, settled);
   const uri = query.data ?? null;
-  const { poster, missing } = useVideoPoster(`${serverId}:${attachment.id}`, settled ? uri : null);
-  const [posterLoaded, setPosterLoaded] = useState(false);
+  const posterKey = `${serverId}:${attachment.id}`;
+  const { poster, missing } = useVideoPoster(posterKey, settled ? uri : null);
+  const [loadedPosterKey, setLoadedPosterKey] = useState<string | null>(null);
+  const posterLoaded = loadedPosterKey === posterKey;
   const [viewing, setViewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const maxWidth = Math.min(MAX_FRAME_WIDTH, width - 80);
   const frame = attachmentFrame(poster?.thumbnail ?? null, maxWidth, UNKNOWN_RATIO);
-  const failed = Boolean(query.error);
+  const failed = !query.isFetching && Boolean(query.error);
 
   async function share() {
     if (!uri) return;
@@ -223,12 +241,12 @@ export function ChatVideoAttachment({
               {poster ? (
                 <Image
                   source={poster.thumbnail}
-                  recyclingKey={uri ?? `${serverId}:${attachment.id}`}
+                  recyclingKey={posterKey}
                   contentFit="contain"
                   transition={0}
                   accessible={false}
                   style={FILL}
-                  onLoad={() => setPosterLoaded(true)}
+                  onLoad={() => setLoadedPosterKey(posterKey)}
                 />
               ) : null}
               <View pointerEvents="none" className="items-center justify-center" style={FILL}>
@@ -249,7 +267,7 @@ export function ChatVideoAttachment({
         </Pressable>
       </View>
       {failed ? (
-        <Button variant="ghost" size="sm" onPress={() => void query.refetch()}>
+        <Button variant="ghost" size="sm" isDisabled={query.isFetching} onPress={() => void query.refetch()}>
           <Button.Label>{t("mobile.chat.video.retry")}</Button.Label>
         </Button>
       ) : null}

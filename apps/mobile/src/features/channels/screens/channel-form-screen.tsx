@@ -1,12 +1,13 @@
+import type { AgentFaceStyle } from "@openbot/contracts/agent-face";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
-  type AvatarHue,
   CHANNEL_DESCRIPTION_LIMIT,
   type ChannelDraft,
   type ChannelSummary,
   channelKind,
   isChannelDraft,
   slugChannelName,
+  type WorkspaceAppearance,
 } from "@openbot/contracts/ipc";
 import { workspacePersonName } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
@@ -16,8 +17,10 @@ import { Typography } from "heroui-native";
 import Check from "lucide-react-native/icons/check";
 import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable } from "react-native";
+import { Alert, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable, useUniwind } from "uniwind";
+import { AtelierFaceThumbnail } from "@/features/agents/components/atelier-face";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { ChannelDetailsScreen } from "@/features/channels/screens/channel-details-screen";
@@ -26,11 +29,14 @@ import { SettingsRow, SettingsSection } from "@/features/settings/components/set
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
+import { useWorkspaceAppearance } from "@/features/workspace/components/workspace-theme-sync";
 import {
+  type MobileAgent,
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { AndroidHeaderButton } from "@/shared/components/android-header-button";
+import { SheetFlatList } from "@/shared/components/sheet-flat-list";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
@@ -43,45 +49,182 @@ import type { MobileChannelStore } from "../model/channel-store";
 
 const EMPTY_DRAFT: ChannelDraft = { name: "", title: "", instructions: "", members: [], leadAgentId: null };
 
-// No workspace/activity subscriptions, animation frames, or live agent avatars in this row.
+function groupedRowClass(isFirst: boolean, isLast: boolean) {
+  if (isFirst && isLast) return "overflow-hidden rounded-grouped bg-grouped";
+  if (isFirst) return "overflow-hidden rounded-t-grouped bg-grouped";
+  if (isLast) return "overflow-hidden rounded-b-grouped bg-grouped";
+  return "bg-grouped";
+}
+
+function workspaceDefaultFaceStyle(appearance: WorkspaceAppearance | null): AgentFaceStyle | "auto" | undefined {
+  if (!appearance) return undefined;
+  return appearance.faces === "mixed" ? "auto" : appearance.faces;
+}
+
+// No workspace/activity subscriptions, theme hooks, or animation frames in picker rows.
 const MemberChoice = memo(function MemberChoice({
-  id,
-  name,
-  serverId,
-  avatarSeed,
-  avatarHue,
+  agent,
+  accent,
+  defaultFaceStyle,
+  defaultFaceSkin,
   selected,
   disabled,
+  isFirst,
+  isLast,
+  onToggle,
+}: {
+  agent: MobileAgent;
+  accent: string;
+  defaultFaceStyle: AgentFaceStyle | "auto" | undefined;
+  defaultFaceSkin: WorkspaceAppearance["skin"] | undefined;
+  selected: boolean;
+  disabled: boolean;
+  isFirst: boolean;
+  isLast: boolean;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={agent.name}
+        accessibilityState={{ checked: selected, disabled }}
+        disabled={disabled}
+        onPress={() => {
+          void haptics.selection();
+          onToggle(agent.id);
+        }}
+        className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+        style={({ pressed }) => ({ opacity: disabled ? 0.45 : pressed ? 0.6 : 1 })}
+      >
+        {agent.avatarUrl ? (
+          <BloubAvatarThumbnail
+            agentId={agent.id}
+            serverId={agent.serverId}
+            seed={agent.avatarSeed}
+            hue={agent.avatarHue}
+            size={32}
+          />
+        ) : (
+          <AtelierFaceThumbnail
+            id={agent.avatarSeed}
+            name={agent.name}
+            title={agent.title}
+            style={agent.faceStyle ?? defaultFaceStyle}
+            faceSeed={agent.faceSeed}
+            skin={agent.faceSkin ?? defaultFaceSkin}
+            state={agent.sleepingSince ? "sleeping" : "idle"}
+            size={32}
+          />
+        )}
+        <Typography.Paragraph className="flex-1" numberOfLines={1}>
+          {agent.name}
+        </Typography.Paragraph>
+        {selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+      </Pressable>
+    </View>
+  );
+});
+
+const PersonChoice = memo(function PersonChoice({
+  id,
+  name,
+  accent,
+  selected,
+  disabled,
+  isFirst,
+  isLast,
   onToggle,
 }: {
   id: string;
   name: string;
-  serverId: string;
-  avatarSeed: string;
-  avatarHue: AvatarHue | null;
+  accent: string;
   selected: boolean;
   disabled: boolean;
+  isFirst: boolean;
+  isLast: boolean;
   onToggle: (id: string) => void;
 }) {
-  const accent = String(useCSSVariable("--openbot-accent"));
   return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityLabel={name}
-      accessibilityState={{ checked: selected, disabled }}
-      disabled={disabled}
-      onPress={() => {
-        void haptics.selection();
-        onToggle(id);
-      }}
-      className="min-h-12 flex-row items-center gap-3 px-4 py-3"
-    >
-      <BloubAvatarThumbnail agentId={id} serverId={serverId} seed={avatarSeed} hue={avatarHue} size={32} />
-      <Typography.Paragraph className="flex-1">{name}</Typography.Paragraph>
-      {selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-    </Pressable>
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={name}
+        accessibilityState={{ checked: selected, disabled }}
+        disabled={disabled}
+        onPress={() => {
+          void haptics.selection();
+          onToggle(id);
+        }}
+        className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+        style={({ pressed }) => ({ opacity: disabled ? 0.45 : pressed ? 0.6 : 1 })}
+      >
+        <Typography.Paragraph className="flex-1" numberOfLines={1}>
+          {name}
+        </Typography.Paragraph>
+        {selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+      </Pressable>
+    </View>
   );
 });
+
+const LeadChoice = memo(function LeadChoice({
+  id,
+  name,
+  accent,
+  selected,
+  disabled,
+  isFirst,
+  isLast,
+  onSelect,
+}: {
+  id: string;
+  name: string;
+  accent: string;
+  selected: boolean;
+  disabled: boolean;
+  isFirst: boolean;
+  isLast: boolean;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <View className={groupedRowClass(isFirst, isLast)}>
+      {!isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+      <Pressable
+        accessibilityRole="radio"
+        accessibilityLabel={name}
+        accessibilityState={{ checked: selected, disabled }}
+        disabled={disabled}
+        onPress={() => {
+          void haptics.selection();
+          onSelect(id);
+        }}
+        className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+        style={({ pressed }) => ({ opacity: disabled ? 0.45 : pressed ? 0.6 : 1 })}
+      >
+        <Typography.Paragraph className="flex-1" numberOfLines={1}>
+          {name}
+        </Typography.Paragraph>
+        {selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
+      </Pressable>
+    </View>
+  );
+});
+
+type WorkspaceCreateRow =
+  | { kind: "section"; id: string; title: string; spaced: boolean }
+  | { kind: "person"; id: string; person: { id: string; name: string }; isFirst: boolean; isLast: boolean }
+  | { kind: "agent"; id: string; agent: MobileAgent; isFirst: boolean; isLast: boolean }
+  | { kind: "empty"; id: string; message: string };
+
+type LegacyFormRow =
+  | { kind: "section"; id: string; title: string; spaced: boolean }
+  | { kind: "agent"; id: string; agent: MobileAgent; isFirst: boolean; isLast: boolean }
+  | { kind: "unavailable"; id: string; agentId: string; isFirst: boolean; isLast: boolean }
+  | { kind: "empty"; id: string; message: string }
+  | { kind: "lead"; id: string; agent: MobileAgent; isFirst: boolean; isLast: boolean };
 
 export function ChannelFormScreen({ create = false }: { create?: boolean }) {
   const { t } = useText();
@@ -152,10 +295,14 @@ function WorkspaceChannelCreateForm({
 }) {
   const { t, errorMessage } = useText();
   const { theme } = useUniwind();
+  const insets = useSafeAreaInsets();
   const accent = String(useCSSVariable("--openbot-accent"));
   const workspace = useMobileWorkspaceReader();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === serverId));
+  const appearance = useWorkspaceAppearance(serverId);
+  const defaultFaceStyle = workspaceDefaultFaceStyle(appearance);
+  const defaultFaceSkin = appearance?.skin;
   const spaces = useServerSpaces(serverId);
   const { activeMembers } = useServerMembers(serverId);
 
@@ -163,6 +310,7 @@ function WorkspaceChannelCreateForm({
   const [description, setDescription] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
   const [spaceId, setSpaceId] = useState(() => spaces.currentSpaceId);
+  const [memberQuery, setMemberQuery] = useState("");
   const [selectedPeopleIds, setSelectedPeopleIds] = useState<string[]>([]);
   const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -303,47 +451,136 @@ function WorkspaceChannelCreateForm({
     })();
   }
 
-  return (
-    <SheetScrollView
-      className="bg-sheet"
-      contentContainerClassName="gap-5 px-5 pt-5 pb-safe-offset-5"
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
-      {isAndroid ? (
-        <AndroidHeaderButton
-          placement="left"
-          icon={X}
-          accessibilityLabel={t("common.close")}
-          disabled={saving}
-          onPress={() => {
-            void haptics.impact("soft");
-            router.back();
-          }}
-        />
-      ) : (
-        <Stack.Toolbar placement="left">
-          <Stack.Toolbar.Button
-            icon="xmark"
-            accessibilityLabel={t("common.close")}
-            disabled={saving}
-            onPress={() => {
-              void haptics.impact("soft");
-              router.back();
-            }}
-          >
-            {t("common.close")}
-          </Stack.Toolbar.Button>
-        </Stack.Toolbar>
-      )}
-      <SheetSaveAction
-        dirty={dirty}
-        canSave={valid && !disabled}
-        pending={saving}
-        label={t("workspace.create.create")}
-        onSave={submit}
-      />
+  const selectedPeopleSet = useMemo(() => new Set(selectedPeopleIds), [selectedPeopleIds]);
+  const selectedAgentSet = useMemo(() => new Set(selectedAgentIds), [selectedAgentIds]);
 
+  const filteredPeople = useMemo(() => {
+    const normalized = memberQuery.trim().toLocaleLowerCase();
+    if (!normalized) return people;
+    return people.filter((person) => person.name.toLocaleLowerCase().includes(normalized));
+  }, [memberQuery, people]);
+
+  const filteredAgents = useMemo(() => {
+    const normalized = memberQuery.trim().toLocaleLowerCase();
+    if (!normalized) return serverAgents;
+    return serverAgents.filter((agent) => agent.name.toLocaleLowerCase().includes(normalized));
+  }, [memberQuery, serverAgents]);
+
+  const rows = useMemo<WorkspaceCreateRow[]>(() => {
+    const out: WorkspaceCreateRow[] = [];
+    if (filteredPeople.length > 0) {
+      out.push({ kind: "section", id: "sec:people", title: t("workspace.picker.people"), spaced: false });
+      const lastIndex = filteredPeople.length - 1;
+      for (let i = 0; i < filteredPeople.length; i += 1) {
+        const person = filteredPeople[i];
+        if (!person) continue;
+        out.push({
+          kind: "person",
+          id: `person:${person.id}`,
+          person,
+          isFirst: i === 0,
+          isLast: i === lastIndex,
+        });
+      }
+    }
+    out.push({
+      kind: "section",
+      id: "sec:agents",
+      title: t("workspace.picker.agents"),
+      spaced: filteredPeople.length > 0,
+    });
+    if (filteredAgents.length === 0) {
+      out.push({
+        kind: "empty",
+        id: "empty:agents",
+        message: memberQuery.trim()
+          ? t("workspace.picker.noMatch", { query: memberQuery.trim() })
+          : t("mobile.channel.form.noAgents"),
+      });
+    } else {
+      const lastIndex = filteredAgents.length - 1;
+      for (let i = 0; i < filteredAgents.length; i += 1) {
+        const agent = filteredAgents[i];
+        if (!agent) continue;
+        out.push({
+          kind: "agent",
+          id: `agent:${agent.id}`,
+          agent,
+          isFirst: i === 0,
+          isLast: i === lastIndex,
+        });
+      }
+    }
+    return out;
+  }, [filteredAgents, filteredPeople, memberQuery, t]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: WorkspaceCreateRow }) => {
+      if (item.kind === "section") {
+        return (
+          <View className={item.spaced ? "px-4 pt-5 pb-2" : "px-4 pb-2"}>
+            <Typography type="body-xs" className="text-grouped-secondary">
+              {item.title}
+            </Typography>
+          </View>
+        );
+      }
+      if (item.kind === "empty") {
+        return (
+          <View className="overflow-hidden rounded-grouped bg-grouped">
+            <SettingsRow disclosure={false}>
+              <Typography.Paragraph className="text-grouped-secondary">{item.message}</Typography.Paragraph>
+            </SettingsRow>
+          </View>
+        );
+      }
+      if (item.kind === "person") {
+        return (
+          <PersonChoice
+            id={item.person.id}
+            name={item.person.name}
+            accent={accent}
+            selected={selectedPeopleSet.has(item.person.id)}
+            disabled={disabled}
+            isFirst={item.isFirst}
+            isLast={item.isLast}
+            onToggle={togglePerson}
+          />
+        );
+      }
+      return (
+        <MemberChoice
+          agent={item.agent}
+          accent={accent}
+          defaultFaceStyle={defaultFaceStyle}
+          defaultFaceSkin={defaultFaceSkin}
+          selected={selectedAgentSet.has(item.agent.id)}
+          disabled={disabled}
+          isFirst={item.isFirst}
+          isLast={item.isLast}
+          onToggle={toggleAgent}
+        />
+      );
+    },
+    [
+      accent,
+      defaultFaceSkin,
+      defaultFaceStyle,
+      disabled,
+      selectedAgentSet,
+      selectedPeopleSet,
+      toggleAgent,
+      togglePerson,
+    ],
+  );
+
+  const spaceOptions = useMemo(
+    () => spaces.data.spaces.map((space) => ({ value: space.id, label: space.name })),
+    [spaces.data.spaces],
+  );
+
+  const listHeader = (
+    <View className="gap-5 pb-4">
       <SheetFormField
         label={t("workspace.create.name")}
         placeholder={t("workspace.create.namePlaceholder")}
@@ -390,7 +627,7 @@ function WorkspaceChannelCreateForm({
             trailing={
               <SettingsPicker
                 value={effectiveSpaceId}
-                options={spaces.data.spaces.map((space) => ({ value: space.id, label: space.name }))}
+                options={spaceOptions}
                 enabled={!disabled}
                 dark={isDarkTheme(theme)}
                 label={t("workspace.spaces.space")}
@@ -403,54 +640,80 @@ function WorkspaceChannelCreateForm({
         </SettingsSection>
       ) : null}
 
-      {people.length > 0 ? (
-        <SettingsSection title={t("workspace.picker.people")}>
-          {people.map((person) => {
-            const selected = selectedPeopleIds.includes(person.id);
-            return (
-              <SettingsRow
-                key={person.id}
-                disclosure={false}
-                checked={selected}
-                disabled={disabled}
-                trailing={selected ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-                onPress={() => togglePerson(person.id)}
-              >
-                <Typography.Paragraph>{person.name}</Typography.Paragraph>
-              </SettingsRow>
-            );
-          })}
-        </SettingsSection>
+      {people.length > 0 || serverAgents.length > 0 ? (
+        <SheetFormField
+          label={t("workspace.picker.placeholder")}
+          hideLabel
+          placeholder={t("workspace.picker.placeholder")}
+          appearance="soft"
+          value={memberQuery}
+          onChangeText={setMemberQuery}
+          editable={!disabled}
+        />
       ) : null}
+    </View>
+  );
 
-      <SettingsSection title={t("workspace.picker.agents")}>
-        {serverAgents.map((agent) => (
-          <MemberChoice
-            key={agent.id}
-            id={agent.id}
-            name={agent.name}
-            serverId={agent.serverId}
-            avatarSeed={agent.avatarSeed}
-            avatarHue={agent.avatarHue}
-            selected={selectedAgentIds.includes(agent.id)}
-            disabled={disabled}
-            onToggle={toggleAgent}
-          />
-        ))}
-        {serverAgents.length === 0 ? (
-          <SettingsRow disclosure={false}>
-            <Typography.Paragraph>{t("mobile.channel.form.noAgents")}</Typography.Paragraph>
-          </SettingsRow>
+  const listFooter =
+    !available || error ? (
+      <View className="gap-3 pt-4">
+        {!available ? <Typography.Paragraph>{t("mobile.channel.form.unavailable")}</Typography.Paragraph> : null}
+        {error ? (
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text">
+            {error}
+          </Typography.Paragraph>
         ) : null}
-      </SettingsSection>
+      </View>
+    ) : null;
 
-      {!available ? <Typography.Paragraph>{t("mobile.channel.form.unavailable")}</Typography.Paragraph> : null}
-      {error ? (
-        <Typography.Paragraph accessibilityRole="alert" className="text-danger-text">
-          {error}
-        </Typography.Paragraph>
-      ) : null}
-    </SheetScrollView>
+  return (
+    <>
+      {isAndroid ? (
+        <AndroidHeaderButton
+          placement="left"
+          icon={X}
+          accessibilityLabel={t("common.close")}
+          disabled={saving}
+          onPress={() => {
+            void haptics.impact("soft");
+            router.back();
+          }}
+        />
+      ) : (
+        <Stack.Toolbar placement="left">
+          <Stack.Toolbar.Button
+            icon="xmark"
+            accessibilityLabel={t("common.close")}
+            disabled={saving}
+            onPress={() => {
+              void haptics.impact("soft");
+              router.back();
+            }}
+          >
+            {t("common.close")}
+          </Stack.Toolbar.Button>
+        </Stack.Toolbar>
+      )}
+      <SheetSaveAction
+        dirty={dirty}
+        canSave={valid && !disabled}
+        pending={saving}
+        label={t("workspace.create.create")}
+        onSave={submit}
+      />
+
+      <SheetFlatList
+        data={rows}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 20, paddingBottom: insets.bottom + 20 }}
+        initialNumToRender={16}
+        maxToRenderPerBatch={16}
+        windowSize={7}
+        ListHeaderComponent={listHeader}
+        ListFooterComponent={listFooter ?? undefined}
+      />
+    </>
   );
 }
 
@@ -470,13 +733,18 @@ function ChannelForm({
   store: MobileChannelStore;
 }) {
   const { t, errorMessage } = useText();
+  const insets = useSafeAreaInsets();
   const workspace = useMobileWorkspaceReader();
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const canManage = useMobileWorkspaceSelector(
     (current) => current.servers.find((server) => server.id === serverId)?.role !== "member",
   );
+  const appearance = useWorkspaceAppearance(serverId);
+  const defaultFaceStyle = workspaceDefaultFaceStyle(appearance);
+  const defaultFaceSkin = appearance?.skin;
   const accent = String(useCSSVariable("--openbot-accent"));
   const [edits, setEdits] = useState<Partial<ChannelDraft>>({});
+  const [agentQuery, setAgentQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const [finished, setFinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -575,46 +843,141 @@ function ChannelForm({
       return { ...current, members: next.members, leadAgentId: next.leadAgentId };
     });
   }, []);
-  return (
-    <SheetScrollView
-      className="bg-sheet"
-      contentContainerClassName="gap-5 px-5 pt-5 pb-safe-offset-5"
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-    >
-      {create && isAndroid ? (
-        <AndroidHeaderButton
-          placement="left"
-          icon={X}
-          accessibilityLabel={t("common.close")}
-          disabled={saving}
-          onPress={() => {
-            void haptics.impact("soft");
-            router.back();
-          }}
+  const selectLead = useCallback((leadAgentId: string) => {
+    setEdits((current) => ({ ...current, leadAgentId }));
+  }, []);
+
+  const filteredChoices = useMemo(() => {
+    const normalized = agentQuery.trim().toLocaleLowerCase();
+    if (!normalized) return choices;
+    return choices.filter((agent) => agent.name.toLocaleLowerCase().includes(normalized));
+  }, [agentQuery, choices]);
+
+  const unavailableMembers = useMemo(
+    () => draft.members.filter((member) => !availableIds.has(member.agentId)),
+    [availableIds, draft.members],
+  );
+
+  const selectedChoices = useMemo(() => choices.filter((agent) => selectedIds.has(agent.id)), [choices, selectedIds]);
+
+  const rows = useMemo<LegacyFormRow[]>(() => {
+    const out: LegacyFormRow[] = [
+      { kind: "section", id: "sec:agents", title: t("mobile.channel.form.agents"), spaced: false },
+    ];
+    const agentGroupCount = filteredChoices.length + unavailableMembers.length;
+    if (agentGroupCount === 0) {
+      out.push({
+        kind: "empty",
+        id: "empty:agents",
+        message: agentQuery.trim()
+          ? t("workspace.picker.noMatch", { query: agentQuery.trim() })
+          : t("mobile.channel.form.noAgents"),
+      });
+    } else {
+      let groupIndex = 0;
+      const lastGroupIndex = agentGroupCount - 1;
+      for (const agent of filteredChoices) {
+        out.push({
+          kind: "agent",
+          id: `agent:${agent.id}`,
+          agent,
+          isFirst: groupIndex === 0,
+          isLast: groupIndex === lastGroupIndex,
+        });
+        groupIndex += 1;
+      }
+      for (const member of unavailableMembers) {
+        out.push({
+          kind: "unavailable",
+          id: `unavailable:${member.agentId}`,
+          agentId: member.agentId,
+          isFirst: groupIndex === 0,
+          isLast: groupIndex === lastGroupIndex,
+        });
+        groupIndex += 1;
+      }
+    }
+    if (selectedChoices.length > 0) {
+      out.push({ kind: "section", id: "sec:lead", title: t("mobile.channel.form.lead"), spaced: true });
+      const lastLeadIndex = selectedChoices.length - 1;
+      for (let i = 0; i < selectedChoices.length; i += 1) {
+        const agent = selectedChoices[i];
+        if (!agent) continue;
+        out.push({
+          kind: "lead",
+          id: `lead:${agent.id}`,
+          agent,
+          isFirst: i === 0,
+          isLast: i === lastLeadIndex,
+        });
+      }
+    }
+    return out;
+  }, [agentQuery, filteredChoices, selectedChoices, t, unavailableMembers]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: LegacyFormRow }) => {
+      if (item.kind === "section") {
+        return (
+          <View className={item.spaced ? "px-4 pt-5 pb-2" : "px-4 pb-2"}>
+            <Typography type="body-xs" className="text-grouped-secondary">
+              {item.title}
+            </Typography>
+          </View>
+        );
+      }
+      if (item.kind === "empty") {
+        return (
+          <View className="overflow-hidden rounded-grouped bg-grouped">
+            <SettingsRow disclosure={false}>
+              <Typography.Paragraph className="text-grouped-secondary">{item.message}</Typography.Paragraph>
+            </SettingsRow>
+          </View>
+        );
+      }
+      if (item.kind === "unavailable") {
+        return (
+          <View className={groupedRowClass(item.isFirst, item.isLast)}>
+            {!item.isFirst ? <View className="ml-4 h-px bg-grouped-border" /> : null}
+            <SettingsRow disabled={disabled} onPress={() => toggle(item.agentId)} disclosure={false}>
+              <Typography.Paragraph>{t("mobile.channel.form.removeUnavailable")}</Typography.Paragraph>
+            </SettingsRow>
+          </View>
+        );
+      }
+      if (item.kind === "lead") {
+        return (
+          <LeadChoice
+            id={item.agent.id}
+            name={item.agent.name}
+            accent={accent}
+            selected={draft.leadAgentId === item.agent.id}
+            disabled={disabled}
+            isFirst={item.isFirst}
+            isLast={item.isLast}
+            onSelect={selectLead}
+          />
+        );
+      }
+      return (
+        <MemberChoice
+          agent={item.agent}
+          accent={accent}
+          defaultFaceStyle={defaultFaceStyle}
+          defaultFaceSkin={defaultFaceSkin}
+          selected={selectedIds.has(item.agent.id)}
+          disabled={disabled}
+          isFirst={item.isFirst}
+          isLast={item.isLast}
+          onToggle={toggle}
         />
-      ) : create ? (
-        <Stack.Toolbar placement="left">
-          <Stack.Toolbar.Button
-            icon="xmark"
-            accessibilityLabel={t("common.close")}
-            disabled={saving}
-            onPress={() => {
-              void haptics.impact("soft");
-              router.back();
-            }}
-          >
-            {t("common.close")}
-          </Stack.Toolbar.Button>
-        </Stack.Toolbar>
-      ) : null}
-      <SheetSaveAction
-        dirty={dirty}
-        canSave={valid && !disabled}
-        pending={saving}
-        label={t(create ? "mobile.channel.form.create" : "mobile.channel.form.save")}
-        onSave={save}
-      />
+      );
+    },
+    [accent, defaultFaceSkin, defaultFaceStyle, disabled, draft.leadAgentId, selectLead, selectedIds, t, toggle],
+  );
+
+  const listHeader = (
+    <View className="gap-5 pb-4">
       <SheetFormField
         label={t("mobile.channel.form.name")}
         placeholder={t("mobile.channel.form.namePlaceholder")}
@@ -647,56 +1010,22 @@ function ChannelForm({
           />
         </>
       ) : null}
-      <SettingsSection title={t("mobile.channel.form.agents")}>
-        {choices.map((agent) => (
-          <MemberChoice
-            key={agent.id}
-            id={agent.id}
-            name={agent.name}
-            serverId={agent.serverId}
-            avatarSeed={agent.avatarSeed}
-            avatarHue={agent.avatarHue}
-            selected={selectedIds.has(agent.id)}
-            disabled={disabled}
-            onToggle={toggle}
-          />
-        ))}
-        {!choices.length ? (
-          <SettingsRow>
-            <Typography.Paragraph>{t("mobile.channel.form.noAgents")}</Typography.Paragraph>
-          </SettingsRow>
-        ) : null}
-        {draft.members
-          .filter((member) => !availableIds.has(member.agentId))
-          .map((member) => (
-            <SettingsRow
-              key={member.agentId}
-              disabled={disabled}
-              onPress={() => toggle(member.agentId)}
-              disclosure={false}
-            >
-              <Typography.Paragraph>{t("mobile.channel.form.removeUnavailable")}</Typography.Paragraph>
-            </SettingsRow>
-          ))}
-      </SettingsSection>
-      {draft.members.length > 0 ? (
-        <SettingsSection title={t("mobile.channel.form.lead")}>
-          {choices
-            .filter((agent) => selectedIds.has(agent.id))
-            .map((agent) => (
-              <SettingsRow
-                key={agent.id}
-                disabled={disabled}
-                disclosure={false}
-                checked={draft.leadAgentId === agent.id}
-                trailing={draft.leadAgentId === agent.id ? <Check size={18} color={accent} strokeWidth={2} /> : null}
-                onPress={() => setEdits((current) => ({ ...current, leadAgentId: agent.id }))}
-              >
-                <Typography.Paragraph>{agent.name}</Typography.Paragraph>
-              </SettingsRow>
-            ))}
-        </SettingsSection>
+      {choices.length > 0 ? (
+        <SheetFormField
+          label={t("workspace.picker.placeholder")}
+          hideLabel
+          placeholder={t("workspace.picker.placeholder")}
+          appearance="soft"
+          value={agentQuery}
+          onChangeText={setAgentQuery}
+          editable={!disabled}
+        />
       ) : null}
+    </View>
+  );
+
+  const listFooter = (
+    <View className="gap-5 pt-5">
       {!create && !channel?.archived ? (
         <SettingsSection>
           <SettingsRow
@@ -757,6 +1086,55 @@ function ChannelForm({
           {error}
         </Typography.Paragraph>
       ) : null}
-    </SheetScrollView>
+    </View>
+  );
+
+  return (
+    <>
+      {create && isAndroid ? (
+        <AndroidHeaderButton
+          placement="left"
+          icon={X}
+          accessibilityLabel={t("common.close")}
+          disabled={saving}
+          onPress={() => {
+            void haptics.impact("soft");
+            router.back();
+          }}
+        />
+      ) : create ? (
+        <Stack.Toolbar placement="left">
+          <Stack.Toolbar.Button
+            icon="xmark"
+            accessibilityLabel={t("common.close")}
+            disabled={saving}
+            onPress={() => {
+              void haptics.impact("soft");
+              router.back();
+            }}
+          >
+            {t("common.close")}
+          </Stack.Toolbar.Button>
+        </Stack.Toolbar>
+      ) : null}
+      <SheetSaveAction
+        dirty={dirty}
+        canSave={valid && !disabled}
+        pending={saving}
+        label={t(create ? "mobile.channel.form.create" : "mobile.channel.form.save")}
+        onSave={save}
+      />
+      <SheetFlatList
+        data={rows}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 20, paddingBottom: insets.bottom + 20 }}
+        initialNumToRender={16}
+        maxToRenderPerBatch={16}
+        windowSize={7}
+        ListHeaderComponent={listHeader}
+        ListFooterComponent={listFooter ?? undefined}
+      />
+    </>
   );
 }

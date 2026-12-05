@@ -9,8 +9,9 @@ import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Globe from "lucide-react-native/icons/globe";
 import KeyRound from "lucide-react-native/icons/key-round";
+import MessageSquare from "lucide-react-native/icons/message-square";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
@@ -52,27 +53,26 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
   const [picks, setPicks] = useState<Record<string, string[]>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [opening, setOpening] = useState(false);
-  const openingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (openingTimerRef.current !== null) clearTimeout(openingTimerRef.current);
-    },
-    [],
-  );
+  const busyRef = useRef(false);
+  const submittedRef = useRef(false);
+  const lastOpenAtRef = useRef(0);
 
   const currentQuestion: AgentPromptQuestion | undefined =
     canAnswerInline && questions ? (questions[index] ?? questions[0]) : undefined;
-  const disabled = !canAnswer || busy;
+  const disabled = !canAnswer || busy || submitted;
 
   const submitAll = async (finalAnswers: Record<string, string[]>) => {
-    if (!request.onAnswer || disabled) return;
+    if (!request.onAnswer || disabled || busyRef.current || submittedRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setFailed(false);
     try {
       const ok = await request.onAnswer(finalAnswers);
       if (ok) {
+        submittedRef.current = true;
+        setSubmitted(true);
         void haptics.notification("success");
       } else {
         void haptics.notification("error");
@@ -82,12 +82,13 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
       void haptics.notification("error");
       setFailed(true);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const answerQuestion = (values: string[]) => {
-    if (!currentQuestion || !questions || disabled) return;
+    if (!currentQuestion || !questions || disabled || busyRef.current || submittedRef.current) return;
     void haptics.selection();
     const nextAnswers = { ...answers, [currentQuestion.id]: values };
     const nextIndex = nextUnansweredQuestion(questions, nextAnswers, index);
@@ -136,19 +137,25 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
         ? `${t("workspace.needsYou.action.apiKey")} · ${attention.summary}`
         : t("workspace.needsYou.action.apiKey");
     }
+    if (attention?.kind === "secret") {
+      if (attention.summary) return attention.summary;
+      return attention.origin
+        ? t("workspace.needsYou.action.secretAt", { site: attention.origin })
+        : t("workspace.needsYou.action.secret");
+    }
     if (attention?.summary) return attention.summary;
-    if (attention?.kind === "form") return t("workspace.needsYou.action.form");
-    return t("workspace.needsYou.action.secret");
+    if (attention?.kind === "form") {
+      return attention.decision ? t("workspace.needsYou.action.decision") : t("workspace.needsYou.action.form");
+    }
+    return t("workspace.needsYou.action.question");
   })();
 
+  const isSecretPrompt = attention?.kind === "api-key" || attention?.kind === "secret";
+
   const handleOpen = () => {
-    if (opening) return;
-    setOpening(true);
-    if (openingTimerRef.current !== null) clearTimeout(openingTimerRef.current);
-    openingTimerRef.current = setTimeout(() => {
-      openingTimerRef.current = null;
-      setOpening(false);
-    }, 600);
+    const now = Date.now();
+    if (now - lastOpenAtRef.current < 450) return;
+    lastOpenAtRef.current = now;
     void haptics.selection();
     if (request.kind === "browser-takeover" && onOpenBrowser) {
       onOpenBrowser();
@@ -188,8 +195,6 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
         <Button
           variant={canAnswerInline ? "ghost" : "primary"}
           size="sm"
-          isDisabled={opening}
-          style={opening ? { opacity: 0.65 } : undefined}
           accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: request.name })}
           onPress={handleOpen}
         >
@@ -327,8 +332,10 @@ export const TeammateRequestCard = memo(function TeammateRequestCard({
             <ShieldAlert size={15} color={String(warningText)} strokeWidth={2.2} />
           ) : request.kind === "browser-takeover" ? (
             <Globe size={15} color={String(muted)} strokeWidth={2} />
-          ) : (
+          ) : isSecretPrompt ? (
             <KeyRound size={15} color={String(warningText)} strokeWidth={2} />
+          ) : (
+            <MessageSquare size={15} color={String(muted)} strokeWidth={2} />
           )}
           <Typography.Paragraph type="body-sm" className="min-w-0 flex-1 text-text-secondary" numberOfLines={2}>
             {summary}

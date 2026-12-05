@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useState } from "react";
 import type { ChatMessage } from "@/features/chat/model/chat-messages";
 
 const EMPTY_ARRIVALS: ReadonlySet<string> = new Set();
@@ -47,21 +47,18 @@ function nextArrivals(
 // Only messages appended to an already visible conversation get an entrance.
 // Opening history, reconnecting, and returning from the background establish a new baseline.
 export function useMessageArrivals(agentId: string, messages: ChatMessage[], enabled: boolean): ReadonlySet<string> {
-  const previous = useRef<ArrivalSnapshot>({
+  const [snapshot, setSnapshot] = useState<ArrivalSnapshot>(() => ({
     agentId,
     messages,
     enabled,
     arriving: EMPTY_ARRIVALS,
-  });
+  }));
 
-  const arriving = useMemo(
-    () => nextArrivals(previous.current, agentId, messages, enabled),
-    [agentId, messages, enabled],
-  );
+  if (snapshot.agentId !== agentId || snapshot.messages !== messages || snapshot.enabled !== enabled) {
+    const arriving = nextArrivals(snapshot, agentId, messages, enabled);
+    setSnapshot({ agentId, messages, enabled, arriving });
+    return arriving;
+  }
 
-  useLayoutEffect(() => {
-    previous.current = { agentId, messages, enabled, arriving };
-  }, [agentId, messages, enabled, arriving]);
-
-  return arriving;
+  return snapshot.arriving;
 }

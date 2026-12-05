@@ -1,6 +1,6 @@
 import { Image } from "expo-image";
 import { Button, Typography } from "heroui-native";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Modal, Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { haptics } from "@/shared/lib/haptics";
@@ -38,9 +38,9 @@ export function AttachmentPreviewSheet({
   const insets = useSafeAreaInsets();
   const afterClose = useRef<(() => void) | null>(null);
   // The sheet slides away after `preview` clears, so it keeps drawing what it showed until then.
-  const last = useRef(preview);
-  if (preview) last.current = preview;
-  const shown = preview ?? last.current;
+  const [lastPreview, setLastPreview] = useState<AttachmentPreview | null>(preview);
+  if (preview && preview !== lastPreview) setLastPreview(preview);
+  const shown = preview ?? lastPreview;
   function run(action: AttachmentPreviewAction) {
     void haptics.selection();
     if (Platform.OS === "ios") {
@@ -58,6 +58,7 @@ export function AttachmentPreviewSheet({
       presentationStyle="pageSheet"
       onRequestClose={onClose}
       onDismiss={() => {
+        setLastPreview(null);
         const action = afterClose.current;
         afterClose.current = null;
         action?.();

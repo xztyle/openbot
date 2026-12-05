@@ -40,13 +40,16 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   AccessibilityInfo,
   type GestureResponderEvent,
+  type LayoutChangeEvent,
   Pressable,
   type StyleProp,
   StyleSheet,
@@ -297,24 +300,34 @@ const REPLY_SIZE = { duration: 180, easing: Easing.bezier(0.23, 1, 0.32, 1), red
 // measurement is already the size of the first revealed word.
 const REPLY_APPEAR = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1), reduceMotion: ReduceMotion.Never };
 
-function AnimatedAgentBubble({
-  children,
+function AnimatedAgentBackground({
   collapsed,
-  animateSize,
-  className,
-  style,
-}: PropsWithChildren<{
+  sized,
+  layoutListenerRef,
+}: {
   collapsed: boolean;
-  animateSize: boolean;
-  className: string;
-  style: ComponentProps<typeof Animated.View>["style"];
-}>) {
-  // An animated size needs a layout event in JS for each new size. Android sends them late enough
-  // that the background trails the text, so there, as with the animation off, the background fills
-  // the bubble in the same layout pass as the text.
-  const sized = animateSize && !isAndroid;
+  sized: boolean;
+  layoutListenerRef: { current: ((width: number, height: number) => void) | null };
+}) {
   const size = useSharedValue({ width: 0, height: 0, measured: false });
   const shown = useSharedValue(collapsed ? 0 : 1);
+  useLayoutEffect(() => {
+    if (!sized) {
+      layoutListenerRef.current = null;
+      return;
+    }
+    layoutListenerRef.current = (width, height) => {
+      const previous = size.get();
+      size.set({
+        width,
+        height,
+        measured: previous.measured || previous.width > 0,
+      });
+    };
+    return () => {
+      layoutListenerRef.current = null;
+    };
+  }, [sized, size, layoutListenerRef]);
   useEffect(() => {
     shown.set(collapsed ? 0 : withTiming(1, REPLY_APPEAR));
   }, [collapsed, shown]);
@@ -330,32 +343,12 @@ function AnimatedAgentBubble({
   });
   return (
     <Animated.View
-      className={className}
-      style={style}
-      onLayout={
-        sized
-          ? ({ nativeEvent }) => {
-              const previous = size.get();
-              size.set({
-                width: nativeEvent.layout.width,
-                height: nativeEvent.layout.height,
-                measured: previous.measured || previous.width > 0,
-              });
-            }
-          : undefined
-      }
-    >
-      {/* Only the childless background resizes. The list measures the actual
-          content once, without a layout animation moving its native anchor. */}
-      <Animated.View
-        // A new view when the setting changes, so a filled background keeps no animated size.
-        key={sized ? "sized" : "filled"}
-        pointerEvents="none"
-        className="absolute left-0 top-0 rounded-[30px] bg-control/60"
-        style={[{ borderCurve: "circular" }, sized ? null : StyleSheet.absoluteFill, background]}
-      />
-      {children}
-    </Animated.View>
+      // A new view when the setting changes, so a filled background keeps no animated size.
+      key={sized ? "sized" : "filled"}
+      pointerEvents="none"
+      className="absolute left-0 top-0 rounded-[30px] bg-control/60"
+      style={[{ borderCurve: "circular" }, sized ? null : StyleSheet.absoluteFill, background]}
+    />
   );
 }
 
@@ -377,16 +370,28 @@ const ChatBubble = memo(function ChatBubble({
   className: string;
   style: StyleProp<ViewStyle>;
 }>) {
+  const layoutListenerRef = useRef<((width: number, height: number) => void) | null>(null);
+  const handleLayout = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
+    layoutListenerRef.current?.(nativeEvent.layout.width, nativeEvent.layout.height);
+  }, []);
   if (agent) {
-    if (animateSize || collapsed) {
-      return (
-        <AnimatedAgentBubble collapsed={collapsed} animateSize={animateSize} className={className} style={style}>
-          {children}
-        </AnimatedAgentBubble>
-      );
-    }
+    const showAnimatedBackground = animateSize || collapsed;
+    // An animated size needs a layout event in JS for each new size. Android sends them late enough
+    // that the background trails the text, so there, as with the animation off, the background fills
+    // the bubble in the same layout pass as the text.
+    const sized = animateSize && !isAndroid;
+    // Keep one stable outer View so toggling animateSize or collapsed never unmounts ChatMarkdown.
     return (
-      <View className={`${className} bg-control/60`} style={style}>
+      <View
+        className={showAnimatedBackground ? className : `${className} bg-control/60`}
+        style={style}
+        onLayout={sized ? handleLayout : undefined}
+      >
+        {/* Only the childless background resizes. The list measures the actual
+            content once, without a layout animation moving its native anchor. */}
+        {showAnimatedBackground ? (
+          <AnimatedAgentBackground collapsed={collapsed} sized={sized} layoutListenerRef={layoutListenerRef} />
+        ) : null}
         {children}
       </View>
     );
@@ -1730,6 +1735,35 @@ const MessageRow = memo(function MessageRow({
 });
 
 /**
+ * Subscription-backed lookup of messages by ID so streaming chunks do not invalidate RowContext
+ * for unrelated rows; each row re-renders only when its own reply source or thread root changes.
+ */
+interface MessageLookupStore {
+  get: (id: string) => ChatMessage | undefined;
+  subscribe: (listener: () => void) => () => void;
+  publish: (map: ReadonlyMap<string, ChatMessage>) => void;
+}
+
+function createMessageLookupStore(initial: ReadonlyMap<string, ChatMessage>): MessageLookupStore {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: (id) => current.get(id),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    publish: (map) => {
+      if (map === current) return;
+      current = map;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/**
  * What the rows read besides their message. The list renders a row again only when its message
  * changes, so the rows read the rest from this context and render again when it changes.
  */
@@ -1742,7 +1776,7 @@ interface RowContextValue {
   responseVisible: boolean;
   responseStyle: ComponentProps<typeof Animated.View>["style"];
   firstUserId: string | null;
-  messagesById: ReadonlyMap<string, ChatMessage>;
+  messageLookup: MessageLookupStore;
   savedMessageIds: ReadonlySet<string> | undefined;
   followedThreadIds: ReadonlySet<string> | undefined;
   expandedBackgroundFolds: ReadonlySet<string>;
@@ -1754,9 +1788,19 @@ interface RowContextValue {
 }
 
 const RowContext = createContext<RowContextValue | null>(null);
+const NOOP_SUBSCRIBE = () => () => {};
 
 function ChatRow({ message }: { message: VisibleMessage }) {
   const row = useContext(RowContext);
+  const replyToMessageId = message.kind === "message" ? (message.replyToMessageId ?? null) : null;
+  const threadRootId = message.kind === "message" ? (message.threadRootId ?? null) : null;
+  const subscribeLookup = row?.messageLookup.subscribe ?? NOOP_SUBSCRIBE;
+  const source = useSyncExternalStore(subscribeLookup, () =>
+    row && replyToMessageId ? row.messageLookup.get(replyToMessageId) : undefined,
+  );
+  const threadRoot = useSyncExternalStore(subscribeLookup, () =>
+    row && threadRootId ? row.messageLookup.get(threadRootId) : undefined,
+  );
   if (!row) return null;
   const response = row.responseIds.has(message.id);
   const highlighted = row.highlightedMessageId === message.id;
@@ -1784,14 +1828,8 @@ function ChatRow({ message }: { message: VisibleMessage }) {
       <MessageRow
         message={message}
         isFirstUser={message.id === row.firstUserId}
-        source={
-          message.kind === "message" && message.replyToMessageId
-            ? row.messagesById.get(message.replyToMessageId)
-            : undefined
-        }
-        threadRoot={
-          message.kind === "message" && message.threadRootId ? row.messagesById.get(message.threadRootId) : undefined
-        }
+        source={source}
+        threadRoot={threadRoot}
         saved={row.savedMessageIds?.has(message.id) ?? false}
         followedThread={row.followedThreadIds?.has(message.id) ?? false}
         backgroundFoldExpanded={
@@ -1860,7 +1898,7 @@ function TurnFailure({ reason }: { reason: string | undefined }) {
 }
 
 /** The motion state that only the screen reads. It changes while the reader scrolls. */
-const SCREEN_MOTION = new Set(["atLatest", "userScrolled"]);
+const SCREEN_MOTION = new Set(["atLatest"]);
 const LIST_IGNORED_PROPS = new Set(["motion"]);
 
 /** Whether the props or the motion state hold the same values, apart from the keys in `ignored`. */
@@ -1890,6 +1928,30 @@ function sameListProps(previous: ChatMessageListProps, next: ChatMessageListProp
 const NO_APPROVALS: readonly PendingApproval[] = [];
 const NO_BROWSER_REQUESTS: readonly BrowserTakeoverRequest[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
+const NO_ACTIVITY_SPECS: readonly ChatActivitySpec[] = [];
+
+function sameActivitySpecs(left: readonly ChatActivitySpec[], right: readonly ChatActivitySpec[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      !a ||
+      !b ||
+      a.key !== b.key ||
+      a.label !== b.label ||
+      a.accessibilityLabel !== b.accessibilityLabel ||
+      a.agent !== b.agent ||
+      a.mood !== b.mood ||
+      a.online !== b.online ||
+      a.animateAvatar !== b.animateAvatar ||
+      a.shimmer !== b.shimmer
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export const ChatMessageList = memo(function ChatMessageList({
   upload,
@@ -1954,6 +2016,10 @@ export const ChatMessageList = memo(function ChatMessageList({
     () => indexChatMessages(messages, messageAliases, referenceMessages),
     [messages, messageAliases, referenceMessages],
   );
+  const [messageLookup] = useState(() => createMessageLookupStore(messagesById));
+  useLayoutEffect(() => {
+    messageLookup.publish(messagesById);
+  }, [messageLookup, messagesById]);
   const [screenReaderEnabled, setScreenReaderEnabled] = useState(false);
   useEffect(() => {
     let active = true;
@@ -2399,7 +2465,19 @@ export const ChatMessageList = memo(function ChatMessageList({
   // The prompt controller is a new object on each render. Without a prompt it is left out, so the
   // list does not render every row again.
   const promptController = questionForm?.messageId ? questionForm : undefined;
-  const responseIds = useMemo(() => new Set(rows.slice(tailIndex + 1).map((row) => row.id)), [rows, tailIndex]);
+  const responseIdKey = useMemo(() => {
+    if (tailIndex < 0 || tailIndex >= rows.length - 1) return "";
+    let key = "";
+    for (let index = tailIndex + 1; index < rows.length; index += 1) {
+      const row = rows[index];
+      if (row) key += `${row.id}\n`;
+    }
+    return key;
+  }, [rows, tailIndex]);
+  const responseIds = useMemo<ReadonlySet<string>>(
+    () => (responseIdKey ? new Set(responseIdKey.slice(0, -1).split("\n")) : NO_IDS),
+    [responseIdKey],
+  );
   // The opening rows do not start at the first message of the chat. Ignore leading dividers.
   const firstContentIndex = rows.findIndex((row) => row.kind !== "day-divider" && row.kind !== "unread-divider");
   const firstUserId =
@@ -2413,7 +2491,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       responseVisible,
       responseStyle,
       firstUserId,
-      messagesById,
+      messageLookup,
       savedMessageIds,
       followedThreadIds,
       expandedBackgroundFolds,
@@ -2431,7 +2509,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       responseVisible,
       responseStyle,
       firstUserId,
-      messagesById,
+      messageLookup,
       savedMessageIds,
       followedThreadIds,
       expandedBackgroundFolds,
@@ -2514,12 +2592,20 @@ export const ChatMessageList = memo(function ChatMessageList({
         activity?.phase !== "waiting",
     };
   };
-  const activityRows = useActivityPresence(
-    (activities?.length ? activities : [activity]).flatMap((entry) => activitySpec(entry) ?? []),
+  const liveActivitySpecs = (activities?.length ? activities : [activity]).flatMap(
+    (entry) => activitySpec(entry) ?? [],
   );
+  const [stableLiveActivityRows, setStableLiveActivityRows] = useState<readonly ChatActivitySpec[]>(() =>
+    liveActivitySpecs.length === 0 ? NO_ACTIVITY_SPECS : liveActivitySpecs,
+  );
+  if (!sameActivitySpecs(stableLiveActivityRows, liveActivitySpecs)) {
+    setStableLiveActivityRows(liveActivitySpecs.length === 0 ? NO_ACTIVITY_SPECS : liveActivitySpecs);
+  }
+  const activityRows = useActivityPresence(stableLiveActivityRows);
+  const startReachedEnabled = rowsShown && motion.historyVisible && canLoadOlder && !olderError && motion.userScrolled;
   const onStartReached = useCallback(() => {
-    if (rowsShown && motion.historyVisible && canLoadOlder && !olderError) onLoadOlder();
-  }, [rowsShown, motion.historyVisible, canLoadOlder, olderError, onLoadOlder]);
+    if (startReachedEnabled) onLoadOlder();
+  }, [startReachedEnabled, onLoadOlder]);
   const contentContainerStyle = useMemo(() => ({ paddingHorizontal: LIST_PADDING, paddingTop: header }), [header]);
   const listHeaderComponent = useMemo(
     () => (
@@ -2722,7 +2808,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               applyWorkaroundForContentInsetHitTestBug
               automaticallyAdjustKeyboardInsets={false}
               onReady={onReady}
-              onStartReached={onStartReached}
+              onStartReached={startReachedEnabled ? onStartReached : undefined}
               onStartReachedThreshold={0.5}
               style={LIST_STYLE}
               contentContainerStyle={contentContainerStyle}

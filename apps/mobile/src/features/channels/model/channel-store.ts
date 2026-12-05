@@ -59,6 +59,8 @@ export interface ChannelState {
   error: { cause: unknown } | null;
   /** The last failure to read the history of each channel, by channel id. A read that works clears it. */
   pageErrors: ReadonlyMap<string, { cause: unknown }>;
+  /** The last failure to read each open thread, by `threadKey`. A read that works clears it. */
+  threadErrors: ReadonlyMap<string, { cause: unknown }>;
 }
 const EMPTY: ChannelState = {
   channels: [],
@@ -71,6 +73,7 @@ const EMPTY: ChannelState = {
   listed: false,
   error: null,
   pageErrors: new Map(),
+  threadErrors: new Map(),
 };
 export interface WorkChannelRef {
   readonly id: string;
@@ -231,7 +234,8 @@ export class MobileChannelStore {
       next.loading === entry.state.loading &&
       next.listed === entry.state.listed &&
       next.error === entry.state.error &&
-      next.pageErrors === entry.state.pageErrors
+      next.pageErrors === entry.state.pageErrors &&
+      next.threadErrors === entry.state.threadErrors
     )
       return;
     const channelsChanged = next.channels !== entry.state.channels;
@@ -352,7 +356,10 @@ export class MobileChannelStore {
       this.publish(entry, { pageErrors });
     }
     const current = entry.state.pages.get(channelId);
-    if (current && page.channel.revision < current.channel.revision) return;
+    if (current && page.channel.revision < current.channel.revision) {
+      this.finishHistory(entry, channelId, true);
+      return;
+    }
     const merged = mergeLatestChannelPage(current, page);
     if (merged !== current) {
       const nextPages = new Map(entry.state.pages);
@@ -395,7 +402,15 @@ export class MobileChannelStore {
       else {
         entry.observedThreads.delete(key);
         const threads = new Map(entry.state.threads);
-        if (threads.delete(key)) this.publish(entry, { threads });
+        const removedThread = threads.delete(key);
+        const threadErrors = new Map(entry.state.threadErrors);
+        const removedError = threadErrors.delete(key);
+        if (removedThread || removedError) {
+          this.publish(entry, {
+            ...(removedThread ? { threads } : {}),
+            ...(removedError ? { threadErrors } : {}),
+          });
+        }
       }
     };
   }
@@ -676,9 +691,16 @@ export class MobileChannelStore {
         entry.readChannels.clear();
         const readThreads = [...entry.readThreads];
         entry.readThreads.clear();
+        let nextThreadErrors = entry.state.threadErrors;
+        if (readThreads.some((key) => nextThreadErrors.has(key))) {
+          const cleared = new Map(nextThreadErrors);
+          for (const key of readThreads) cleared.delete(key);
+          nextThreadErrors = cleared;
+        }
         this.publish(entry, {
           loading: entry.state.channels.length === 0 && entry.state.pages.size === 0,
           error: null,
+          ...(nextThreadErrors !== entry.state.threadErrors ? { threadErrors: nextThreadErrors } : {}),
         });
         try {
           const writes = entry.writes;
@@ -729,7 +751,10 @@ export class MobileChannelStore {
               this.publish(entry, { pageErrors });
             }
             const current = entry.state.pages.get(id);
-            if (current && page.channel.revision < current.channel.revision) return;
+            if (current && page.channel.revision < current.channel.revision) {
+              this.finishHistory(entry, id, true);
+              return;
+            }
             const merged = mergeLatestChannelPage(current, page);
             if (merged !== current) {
               const nextPages = new Map(entry.state.pages);
@@ -752,6 +777,11 @@ export class MobileChannelStore {
               return;
             }
             if (!entry.observedThreads.has(key)) return;
+            if (entry.state.threadErrors.has(key)) {
+              const threadErrors = new Map(entry.state.threadErrors);
+              threadErrors.delete(key);
+              this.publish(entry, { threadErrors });
+            }
             const current = entry.state.threads.get(key);
             if (current && page.channel.revision < current.channel.revision) return;
             const merged = mergeLatestChannelPage(current, page);
@@ -761,10 +791,15 @@ export class MobileChannelStore {
             this.publish(entry, { threads });
           };
           // Publish history as soon as it arrives; a slow sidebar request must not block opening a chat.
-          // A failed read marks its own channel, so one channel that fails does not mark the others.
+          // A failed read marks its own channel or thread, so one failure does not mark the others.
           const results = await Promise.allSettled([
             list(),
-            ...readThreads.map(readThread),
+            ...readThreads.map((key) =>
+              readThread(key).catch((error: unknown) => {
+                if (writes !== entry.writes || !entry.valid) return;
+                this.publish(entry, { threadErrors: new Map(entry.state.threadErrors).set(key, { cause: error }) });
+              }),
+            ),
             ...readChannels.map((id) =>
               read(id).catch((error: unknown) => {
                 if (writes !== entry.writes || !entry.valid) return;

@@ -1,7 +1,8 @@
 import * as Clipboard from "expo-clipboard";
+import { File } from "expo-file-system";
 import { GlassView } from "expo-glass-effect";
 import * as Linking from "expo-linking";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, useNavigation } from "expo-router";
 import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import AppWindow from "lucide-react-native/icons/app-window";
@@ -12,7 +13,7 @@ import FileCode from "lucide-react-native/icons/file-code";
 import FileText from "lucide-react-native/icons/file-text";
 import Sheet from "lucide-react-native/icons/sheet";
 import Workflow from "lucide-react-native/icons/workflow";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ScrollView, View, type ViewStyle } from "react-native";
 import Animated, { cubicBezier, Easing, Keyframe } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -72,19 +73,32 @@ function webLink(href: string): string | null {
  */
 export function CodePreviewScreen() {
   const { previewId } = useLocalSearchParams<{ previewId: string }>();
+  const { t } = useText();
   const entry = codePreview(previewId);
 
   // The blocks are kept in memory only, so a screen restored after a restart has nothing to show.
   useEffect(() => {
     if (entry) return;
-    if (router.canGoBack()) router.back();
+    if (router.canGoBack()) backGuarded();
     else router.replace(HOME_TAB_ROUTE);
   }, [entry]);
-  return entry ? <PreviewContent entry={entry} /> : null;
+  if (!entry) {
+    return (
+      <View className="flex-1 items-center justify-center bg-background px-6">
+        <Typography.Paragraph className="text-center text-muted">
+          {t("mobile.chat.attachment.unavailable")}
+        </Typography.Paragraph>
+      </View>
+    );
+  }
+  return <PreviewContent entry={entry} />;
 }
+
+const MAX_WEBVIEW_RETRIES = 2;
 
 function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
   const { t, format } = useText();
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const liquidGlass = useLiquidGlass();
@@ -93,10 +107,34 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
   // A page, a diagram and a Markdown file have both views. A text file is its code.
   const switchable = entry.kind === "html" || entry.kind === "mermaid" || entry.kind === "markdown";
   const documentFile = entry.kind === "pdf" || entry.kind === "spreadsheet";
+  const heavyPreview = entry.kind !== "markdown" && entry.kind !== "text";
   const [view, setView] = useState<PreviewView>(entry.kind === "text" ? "code" : "preview");
+  const [previewMounted, setPreviewMounted] = useState(entry.kind !== "text");
   const [codeMounted, setCodeMounted] = useState(entry.kind === "text");
   const [wrap, setWrap] = useState(false);
+  const [htmlKey, setHtmlKey] = useState(0);
+  const htmlRetriesRef = useRef(0);
   const headerBottom = insets.top + HEADER_OFFSET + HEADER_HEIGHT + HEADER_OFFSET;
+
+  // Disable stack edge swipe-back while an interactive horizontal/pan-zoom surface fills the screen
+  // so rightward pans and horizontal code scrolling do not fight the native back gesture.
+  const blocksEdgeSwipe =
+    (view === "preview" && (entry.kind === "mermaid" || entry.kind === "spreadsheet")) || (view === "code" && !wrap);
+  useEffect(() => {
+    navigation.setOptions({ gestureEnabled: !blocksEdgeSwipe });
+  }, [navigation, blocksEdgeSwipe]);
+
+  // Unmount heavy WebView previews after the switch transition hides them so they do not stay live
+  // in memory behind the code view or trigger Android opacity compositing glitches.
+  useEffect(() => {
+    if (!heavyPreview) return;
+    if (view === "preview") {
+      setPreviewMounted(true);
+      return;
+    }
+    const timer = setTimeout(() => setPreviewMounted(false), reducedMotion ? 0 : SWITCH_DURATION);
+    return () => clearTimeout(timer);
+  }, [heavyPreview, view, reducedMotion]);
   const title =
     entry.file?.name ??
     (entry.kind === "html"
@@ -137,16 +175,23 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
     if (next === view) return;
     void haptics.selection();
     if (next === "code") setCodeMounted(true);
+    else setPreviewMounted(true);
     setView(next);
   };
   const copy = async () => {
     try {
-      await Clipboard.setStringAsync(entry.source);
+      const text = entry.truncated && file ? await new File(file.uri).text() : entry.source;
+      await Clipboard.setStringAsync(text);
       void haptics.notification("success");
     } catch (error) {
       void haptics.notification("error");
       showFailureAlert(error, "turn", t("mobile.chat.code.copyFailed"), t("mobile.chat.copyFailedMessage"));
     }
+  };
+  const recoverHtmlPreview = () => {
+    if (htmlRetriesRef.current >= MAX_WEBVIEW_RETRIES) return;
+    htmlRetriesRef.current += 1;
+    setHtmlKey((current) => current + 1);
   };
   const wrapAction: MenuAction = {
     id: "wrap",
@@ -187,45 +232,63 @@ function PreviewContent({ entry }: { entry: CodePreviewEntry }) {
 
   return (
     <View className="flex-1 bg-background">
-      <SwitchLayer shown={view === "preview"} reducedMotion={reducedMotion}>
-        {entry.kind === "text" ? null : entry.kind === "pdf" && file ? (
-          <PdfPreview uri={file.uri} title={title} insets={{ top: headerBottom, bottom: insets.bottom }} />
-        ) : entry.kind === "spreadsheet" && file ? (
-          <SpreadsheetFilePreview uri={file.uri} title={title} insets={{ top: headerBottom, bottom: insets.bottom }} />
-        ) : entry.kind === "html" && file && HtmlPage ? (
-          // An HTML file runs its scripts, as on desktop; a ```html block from a reply does not.
-          <HtmlPage
-            source={entry.source}
-            title={title}
-            mode="screen"
-            insets={{ top: headerBottom, bottom: insets.bottom }}
-          />
-        ) : entry.kind === "html" ? (
-          <HtmlPreview
-            source={entry.source}
-            title={title}
-            mode="screen"
-            topInset={headerBottom}
-            bottomInset={insets.bottom}
-            background={String(background)}
-            onOpenLink={async (href) => {
-              const url = webLink(href);
-              if (url) await Linking.openURL(url);
-            }}
-            dom={{ ...expoGoDomOptions, style: { flex: 1 }, containerStyle: { flex: 1 }, scrollEnabled: false }}
-          />
-        ) : entry.kind === "markdown" ? (
-          <MarkdownPreview source={entry.source} insets={{ top: headerBottom, bottom: insets.bottom }} />
-        ) : entry.kind === "mermaid" ? (
-          <DiagramPreview
-            source={entry.source}
-            title={title}
-            dark={isDarkTheme(theme)}
-            insets={{ top: headerBottom, bottom: insets.bottom }}
-            background={String(background)}
-          />
-        ) : null}
-      </SwitchLayer>
+      {previewMounted ? (
+        <SwitchLayer shown={view === "preview"} reducedMotion={reducedMotion}>
+          {entry.kind === "text" ? null : entry.kind === "pdf" && file ? (
+            <PdfPreview uri={file.uri} title={title} insets={{ top: headerBottom, bottom: insets.bottom }} />
+          ) : entry.kind === "spreadsheet" && file ? (
+            <SpreadsheetFilePreview
+              uri={file.uri}
+              title={title}
+              insets={{ top: headerBottom, bottom: insets.bottom }}
+            />
+          ) : entry.kind === "html" && file && HtmlPage ? (
+            // An HTML file runs its scripts, as on desktop; a ```html block from a reply does not.
+            <HtmlPage
+              source={entry.source}
+              title={title}
+              mode="screen"
+              insets={{ top: headerBottom, bottom: insets.bottom }}
+            />
+          ) : entry.kind === "html" ? (
+            <HtmlPreview
+              key={htmlKey}
+              source={entry.source}
+              title={title}
+              mode="screen"
+              topInset={headerBottom}
+              bottomInset={insets.bottom}
+              background={String(background)}
+              onOpenLink={async (href) => {
+                const url = webLink(href);
+                if (url) await Linking.openURL(url);
+              }}
+              dom={{
+                ...expoGoDomOptions,
+                style: { flex: 1 },
+                containerStyle: { flex: 1 },
+                scrollEnabled: false,
+                onContentProcessDidTerminate: recoverHtmlPreview,
+                onRenderProcessGone: recoverHtmlPreview,
+              }}
+            />
+          ) : entry.kind === "markdown" ? (
+            <MarkdownPreview
+              source={entry.source}
+              insets={{ top: headerBottom, bottom: insets.bottom }}
+              note={entry.truncated ? truncatedNote : null}
+            />
+          ) : entry.kind === "mermaid" ? (
+            <DiagramPreview
+              source={entry.source}
+              title={title}
+              dark={isDarkTheme(theme)}
+              insets={{ top: headerBottom, bottom: insets.bottom }}
+              background={String(background)}
+            />
+          ) : null}
+        </SwitchLayer>
+      ) : null}
       {documentFile || !codeMounted ? null : (
         <SwitchLayer shown={view === "code"} reducedMotion={reducedMotion}>
           <CodeDocument
@@ -334,7 +397,15 @@ function GlassCapsule({
 }
 
 /** A Markdown file, drawn as the chat draws a reply, with selectable text. */
-function MarkdownPreview({ source, insets }: { source: string; insets: { top: number; bottom: number } }) {
+function MarkdownPreview({
+  source,
+  insets,
+  note,
+}: {
+  source: string;
+  insets: { top: number; bottom: number };
+  note?: string | null;
+}) {
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="never"
@@ -342,6 +413,11 @@ function MarkdownPreview({ source, insets }: { source: string; insets: { top: nu
       scrollIndicatorInsets={{ top: insets.top, bottom: insets.bottom }}
     >
       <ChatMarkdown body={source} color={undefined} finished selectable />
+      {note ? (
+        <Typography.Paragraph type="body-sm" className="mt-3 text-muted">
+          {note}
+        </Typography.Paragraph>
+      ) : null}
     </ScrollView>
   );
 }
@@ -362,21 +438,53 @@ function DiagramPreview({
 }) {
   const { t } = useText();
   const diagram = useMermaidDiagram(source, dark);
-  if (diagram?.status !== "ready")
+  const svgUrl = diagram?.status === "ready" ? diagram.svgUrl : null;
+  const [canvasState, setCanvasState] = useState<{
+    url: string | null;
+    generation: number;
+    retries: number;
+    failed: boolean;
+  }>({
+    url: svgUrl,
+    generation: 0,
+    retries: 0,
+    failed: false,
+  });
+  if (canvasState.url !== svgUrl) {
+    setCanvasState({ url: svgUrl, generation: 0, retries: 0, failed: false });
+  }
+  const failed = diagram?.status === "failed" || (canvasState.url === svgUrl && canvasState.failed);
+  if (diagram?.status !== "ready" || failed)
     return (
       <View className="flex-1 items-center justify-center px-6">
         <Typography.Paragraph className="text-center text-muted">
-          {diagram?.status === "failed" ? t("mobile.chat.preview.failed") : t("mobile.chat.preview.drawing")}
+          {failed ? t("mobile.chat.preview.failed") : t("mobile.chat.preview.drawing")}
         </Typography.Paragraph>
       </View>
     );
+  const recover = () => {
+    setCanvasState((current) => {
+      if (current.url !== svgUrl) return current;
+      if (current.retries >= MAX_WEBVIEW_RETRIES) return { ...current, failed: true };
+      return { ...current, generation: current.generation + 1, retries: current.retries + 1 };
+    });
+  };
   return (
     <DiagramCanvas
+      key={canvasState.generation}
       url={diagram.svgUrl}
       alt={title}
       insets={insets}
       background={background}
-      dom={{ ...expoGoDomOptions, style: { flex: 1 }, containerStyle: { flex: 1 }, scrollEnabled: false }}
+      dom={{
+        ...expoGoDomOptions,
+        style: { flex: 1 },
+        containerStyle: { flex: 1 },
+        scrollEnabled: false,
+        onContentProcessDidTerminate: recover,
+        onRenderProcessGone: recover,
+        onError: () => setCanvasState((current) => (current.url === svgUrl ? { ...current, failed: true } : current)),
+      }}
     />
   );
 }

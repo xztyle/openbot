@@ -3,7 +3,7 @@ import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-st
 import { router, type UnknownOutputParams, useGlobalSearchParams, useSegments } from "expo-router";
 import { Stack } from "expo-router/stack";
 import { useThemeColor } from "heroui-native/hooks";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TextInput } from "react-native";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { AgentPinTransitionProvider } from "@/features/agents/components/agent-pin-transition";
@@ -42,7 +42,13 @@ import {
 } from "@/features/workspace/context/mobile-workspace-context";
 import { androidBackOptions } from "@/shared/components/android-header-button";
 import { themeHeaderFontOptions } from "@/shared/lib/app-font";
-import { clearAppNavigationLock, registerAppNavigationBridge } from "@/shared/lib/app-navigation";
+import {
+  clearAppNavigationLock,
+  openAgentChat,
+  openTopLevel,
+  pushGuarded,
+  registerAppNavigationBridge,
+} from "@/shared/lib/app-navigation";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
@@ -117,20 +123,20 @@ function AuthenticatedStack() {
     agentId: openAgentId,
     channelId: openChannelId,
     rootId: openRootId,
+    serverId: openServerId,
   } = useGlobalSearchParams<{
     agentId?: string;
     channelId?: string;
     rootId?: string;
+    serverId?: string;
   }>();
-  const openChat = useRef<string | null>(null);
-  openChat.current =
+  const currentOpenChat =
     segments.at(-2) === "chat" && typeof openAgentId === "string"
       ? openAgentId
       : (segments.at(-2) === "channel" || segments.at(-2) === "channel-thread") && typeof openChannelId === "string"
         ? openChannelId
         : null;
-  const activeTargetKeyRef = useRef<string | null>(null);
-  activeTargetKeyRef.current =
+  const currentActiveTargetKey =
     segments.at(-2) === "chat" && typeof openAgentId === "string"
       ? `chat:${openAgentId}`
       : segments.at(-2) === "channel" && typeof openChannelId === "string"
@@ -139,9 +145,40 @@ function AuthenticatedStack() {
           ? `thread:${openChannelId}:${openRootId}`
           : segments.at(-2) === "business" && typeof segments.at(-1) === "string"
             ? `business:/business/${segments.at(-1)}`
-            : null;
-  const onChatList = useRef(false);
-  onChatList.current = segments.at(-1) === "connected" || segments.some((segment) => segment === "(tabs)");
+            : segments.at(-1) === "needs-you"
+              ? "sheet:needs-you"
+              : segments.some((segment) => segment === "share")
+                ? "sheet:share"
+                : segments.at(-1) === "server-routines" && typeof openServerId === "string"
+                  ? `routines:${openServerId}`
+                  : null;
+  const currentOnChatList = segments.at(-1) === "connected" || segments.some((segment) => segment === "(tabs)");
+  const openChat = useRef<string | null>(currentOpenChat);
+  const activeTargetKeyRef = useRef<string | null>(currentActiveTargetKey);
+  const onChatList = useRef(currentOnChatList);
+  useLayoutEffect(() => {
+    openChat.current = currentOpenChat;
+    activeTargetKeyRef.current = currentActiveTargetKey;
+    onChatList.current = currentOnChatList;
+  }, [currentActiveTargetKey, currentOnChatList, currentOpenChat]);
+  const routeKey = `${segments.join("/")}|${openAgentId ?? ""}|${openChannelId ?? ""}|${openRootId ?? ""}|${openServerId ?? ""}`;
+  const lastRouteKeyRef = useRef(routeKey);
+  const pendingNotificationSeqRef = useRef(0);
+  const cancelPendingNotification = useCallback(() => {
+    pendingNotificationSeqRef.current += 1;
+  }, []);
+  useEffect(() => {
+    if (lastRouteKeyRef.current !== routeKey) {
+      lastRouteKeyRef.current = routeKey;
+      pendingNotificationSeqRef.current += 1;
+    }
+  }, [routeKey]);
+  useEffect(
+    () => () => {
+      pendingNotificationSeqRef.current += 1;
+    },
+    [],
+  );
   const stackDepthRef = useRef(1);
   const topIsModalRef = useRef(false);
   useEffect(
@@ -171,34 +208,32 @@ function AuthenticatedStack() {
   );
   /** Opens a chat, or the chat list for `null`, from a Live Activity or a notification. */
   const openFromOutside = useCallback(
-    (agentId: string | null, serverId?: string) =>
+    (agentId: string | null, serverId?: string) => {
+      cancelPendingNotification();
       // A locked app opens the chat after the user unlocks it.
       whenUnlocked(() => {
-        closeDrawer();
         const ws = workspace();
         const targetServerId =
           serverId ??
           (agentId ? ws.agents.find((agent) => agent.id === agentId)?.serverId : undefined) ??
           ws.activeServer.id;
         const resolvedServerId = focusServer(targetServerId);
-        // Opening the chat that shows already would mount it again and load it again.
-        if (agentId !== null && openChat.current === agentId) return;
-        // The chat opens on top of the main screen, so Back returns there and not to an earlier chat.
-        if (router.canDismiss()) router.dismissAll();
-        if (agentId === null) return;
+        if (agentId === null) {
+          closeDrawer();
+          // Return to the main screen when no specific chat is targeted.
+          if (router.canDismiss()) router.dismissAll();
+          return;
+        }
         ws.spacesStore.followConversation(resolvedServerId, { agentId });
         ws.sidebarStore.reopenDm(resolvedServerId, agentDmConversationId(agentId));
         // The home row opens the chat, as it does for search, so the chat zooms from the row avatar
-        // and back. The gate waits until the list shows. A chat without a row opens without zoom.
-        navigationGate.request(
-          () => {
-            if (!navigationGate.openFromHome(agentId))
-              router.push({ pathname: "/chat/[agentId]", params: { agentId } });
-          },
-          () => onChatList.current,
-        );
-      }),
-    [closeDrawer, focusServer, navigationGate, workspace],
+        // and back when at tabs. A chat without a row opens without zoom.
+        openAgentChat(agentId, {
+          forcePushFromHome: () => navigationGate.openFromHome(agentId),
+        });
+      });
+    },
+    [cancelPendingNotification, closeDrawer, focusServer, navigationGate, workspace],
   );
   /** Opens the screen of a quick action of the app icon, on top of the main screen. */
   const openQuickAction = useCallback(
@@ -207,27 +242,30 @@ function AuthenticatedStack() {
         openFromOutside(target.agentId);
         return;
       }
+      cancelPendingNotification();
       whenUnlocked(() => {
+        if (target.type === "routines") {
+          openTopLevel(
+            { pathname: "/server-routines", params: { serverId: target.serverId } },
+            `routines:${target.serverId}`,
+          );
+          return;
+        }
         closeDrawer();
         if (router.canDismiss()) router.dismissAll();
-        navigationGate.request(
-          () =>
-            target.type === "routines"
-              ? router.push({ pathname: "/server-routines", params: { serverId: target.serverId } })
-              : requestHomeSearch(),
-          () => onChatList.current,
-        );
+        navigationGate.request(requestHomeSearch, () => onChatList.current);
       });
     },
-    [closeDrawer, navigationGate, openFromOutside],
+    [cancelPendingNotification, closeDrawer, navigationGate, openFromOutside],
   );
   const openIncomingLink = useCallback(
-    (action: PendingIncomingLinkAction) =>
+    (action: PendingIncomingLinkAction) => {
+      cancelPendingNotification();
       whenUnlocked(() => {
         closeDrawer();
         const run = () => {
           if (action.kind === "push") {
-            router.push(action.href);
+            pushGuarded(action.href);
             return;
           }
           const serverId = applyWorkspaceTargetContext(action.target, workspace());
@@ -239,62 +277,67 @@ function AuthenticatedStack() {
           return;
         }
         run();
-      }),
-    [closeDrawer, navigationGate, workspace],
+      });
+    },
+    [cancelPendingNotification, closeDrawer, navigationGate, workspace],
   );
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
   useEffect(() => setIncomingLinkOpener(openIncomingLink), [openIncomingLink]);
   useEffect(() => setQuickActionNavigator(openQuickAction), [openQuickAction]);
   useEffect(
     () =>
-      setShareSheetOpener(() =>
+      setShareSheetOpener(() => {
+        cancelPendingNotification();
         whenUnlocked(() => {
           closeDrawer();
-          router.push("/share");
-        }),
-      ),
-    [closeDrawer],
+          pushGuarded("/share", "sheet:share");
+        });
+      }),
+    [cancelPendingNotification, closeDrawer],
   );
   /** Opens a channel or a channel thread from a notification tap, switching servers first when needed. */
   const openChannelFromNotification = useCallback(
     (targetServerId: string | null, channelId: string, rootId: string | null, messageId: string | null) => {
+      cancelPendingNotification();
       whenUnlocked(() => {
-        closeDrawer();
-        if (!rootId && !messageId && activeTargetKeyRef.current === `channel:${channelId}`) return;
-        if (router.canDismiss()) router.dismissAll();
         const ws = workspace();
         const resolvedServerId = focusServer(targetServerId);
         ws.spacesStore.followConversation(resolvedServerId, { channelId });
         ws.sidebarStore.reopenDm(resolvedServerId, channelId);
-        navigationGate.request(
-          () => {
-            if (rootId) {
-              router.push({
-                pathname: "/channel-thread/[channelId]",
-                params: {
-                  channelId,
-                  rootId,
-                  serverId: resolvedServerId,
-                  ...(messageId ? { messageId } : {}),
-                },
-              });
-              return;
-            }
-            if (!messageId && navigationGate.openFromHome(channelId)) return;
-            router.push({
-              pathname: "/channel/[channelId]",
+        if (rootId) {
+          openTopLevel(
+            {
+              pathname: "/channel-thread/[channelId]",
               params: {
                 channelId,
+                rootId,
                 serverId: resolvedServerId,
                 ...(messageId ? { messageId } : {}),
               },
-            });
+            },
+            `thread:${channelId}:${rootId}`,
+            messageId ? { messageId } : undefined,
+          );
+          return;
+        }
+        openTopLevel(
+          {
+            pathname: "/channel/[channelId]",
+            params: {
+              channelId,
+              serverId: resolvedServerId,
+              ...(messageId ? { messageId } : {}),
+            },
           },
-          () => onChatList.current,
+          `channel:${channelId}`,
+          {
+            ...(messageId ? { messageId } : {}),
+            ...(!messageId ? { forcePushFromHome: () => navigationGate.openFromHome(channelId) } : {}),
+          },
         );
       });
     },
-    [closeDrawer, focusServer, navigationGate, workspace],
+    [cancelPendingNotification, focusServer, navigationGate, workspace],
   );
   const openFromLiveActivity = useCallback(
     (target: LiveActivityNavigationTarget) => {
@@ -303,25 +346,26 @@ function AuthenticatedStack() {
         return;
       }
       if (target.type === "agent") {
-        if (target.serverId) focusServer(target.serverId);
-        openFromOutside(target.agentId);
+        openFromOutside(target.agentId, target.serverId);
         return;
       }
       if (target.type === "channel") {
         openChannelFromNotification(target.serverId ?? null, target.channelId, null, null);
         return;
       }
+      cancelPendingNotification();
       whenUnlocked(() => {
         closeDrawer();
-        if (router.canDismiss()) router.dismissAll();
         if (target.serverId) focusServer(target.serverId);
+        if (activeTargetKeyRef.current === "sheet:needs-you") return;
+        if (router.canDismiss()) router.dismissAll();
         navigationGate.request(
-          () => router.push("/needs-you"),
+          () => pushGuarded("/needs-you", "sheet:needs-you"),
           () => onChatList.current,
         );
       });
     },
-    [closeDrawer, focusServer, navigationGate, openChannelFromNotification, openFromOutside],
+    [cancelPendingNotification, closeDrawer, focusServer, navigationGate, openChannelFromNotification, openFromOutside],
   );
   useEffect(() => setLiveActivityNavigator(openFromLiveActivity), [openFromLiveActivity]);
   /**
@@ -330,6 +374,7 @@ function AuthenticatedStack() {
    */
   const openFromNotification = useCallback(
     (target: NotificationTarget) => {
+      const requestSeq = ++pendingNotificationSeqRef.current;
       const { agentId, serverId, threadId } = target;
       const channelId = readNotificationField(target, "channelId");
       const messageId = readNotificationField(target, "messageId");
@@ -345,9 +390,12 @@ function AuthenticatedStack() {
         if (kind === "summary") {
           whenUnlocked(() => {
             closeDrawer();
-            if (router.canDismiss()) router.dismissAll();
             focusServer(serverId);
-            router.navigate({ pathname: "/(app)/(tabs)/inbox", params: { section: "activity" } });
+            if (router.canDismiss()) router.dismissAll();
+            navigationGate.request(
+              () => router.navigate({ pathname: "/(app)/(tabs)/inbox", params: { section: "activity" } }),
+              () => onChatList.current,
+            );
           });
           return;
         }
@@ -374,18 +422,24 @@ function AuthenticatedStack() {
         openFromOutside(agentId, serverId);
         return;
       }
-      void ws.channelStore.whenListed(serverId, NOTIFICATION_CHANNEL_WAIT_MS).then((state) => {
-        const channel = state.channels.find(
-          (item) => !item.archived && item.threads?.some((thread) => thread.threadId === threadId),
-        );
-        if (!channel) {
-          openFromOutside(agentId, serverId);
-          return;
-        }
-        openChannelFromNotification(serverId, channel.id, null, null);
-      });
+      const activeServerIdAtTap = ws.activeServer.id;
+      void ws.channelStore
+        .whenListed(serverId, NOTIFICATION_CHANNEL_WAIT_MS)
+        .then((state) => {
+          if (pendingNotificationSeqRef.current !== requestSeq) return;
+          if (workspace().activeServer.id !== activeServerIdAtTap) return;
+          const channel = state.channels.find(
+            (item) => !item.archived && item.threads?.some((thread) => thread.threadId === threadId),
+          );
+          if (!channel) {
+            openFromOutside(agentId, serverId);
+            return;
+          }
+          openChannelFromNotification(serverId, channel.id, null, null);
+        })
+        .catch(() => undefined);
     },
-    [closeDrawer, focusServer, openChannelFromNotification, openFromOutside, workspace],
+    [closeDrawer, focusServer, navigationGate, openChannelFromNotification, openFromOutside, workspace],
   );
   useNotificationTaps(openFromNotification, () => openChat.current);
 

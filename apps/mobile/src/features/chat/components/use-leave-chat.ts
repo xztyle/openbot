@@ -7,6 +7,8 @@ import { HOME_TAB_ROUTE } from "@/shared/lib/app-navigation";
 
 /** No touch is right of -1, so no swipe can start while the Back button is closing the chat. */
 const NO_DISMISSAL = { maxX: -1 };
+/** Fallback timeout to clear stuck close locks if a close transition never completes or cancels. */
+const CLOSE_LOCK_TIMEOUT_MS = 1_200;
 
 /**
  * Leaves the chat, once. The back button sits in the edge that the iOS swipe back starts from, so
@@ -18,32 +20,67 @@ const NO_DISMISSAL = { maxX: -1 };
 export function useLeaveChat(): () => void {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
   const closing = useRef(false);
+  const programmaticLeaving = useRef(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [leaving, setLeaving] = useState(false);
   usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: leaving ? NO_DISMISSAL : undefined });
+
+  const clearResetTimer = useCallback(() => {
+    if (resetTimer.current !== null) {
+      clearTimeout(resetTimer.current);
+      resetTimer.current = null;
+    }
+  }, []);
+
+  const resetLocks = useCallback(() => {
+    clearResetTimer();
+    programmaticLeaving.current = false;
+    closing.current = false;
+    setLeaving(false);
+  }, [clearResetTimer]);
+
+  const scheduleFallbackReset = useCallback(() => {
+    clearResetTimer();
+    resetTimer.current = setTimeout(() => {
+      resetTimer.current = null;
+      if (navigation.isFocused()) {
+        programmaticLeaving.current = false;
+        closing.current = false;
+        setLeaving(false);
+      }
+    }, CLOSE_LOCK_TIMEOUT_MS);
+  }, [clearResetTimer, navigation]);
+
   useEffect(() => {
     const unsubscribes = [
       navigation.addListener("focus", () => {
-        closing.current = false;
-        setLeaving(false);
+        resetLocks();
+      }),
+      navigation.addListener("blur", () => {
+        clearResetTimer();
       }),
       navigation.addListener("transitionStart", (event) => {
-        if (event.data.closing) closing.current = true;
+        if (event.data.closing) {
+          closing.current = true;
+          scheduleFallbackReset();
+        }
       }),
       navigation.addListener("transitionEnd", (event) => {
-        if (!event.data.closing) {
-          closing.current = false;
-          setLeaving(false);
+        // An open transition finishing (`!closing`) must not cancel an in-flight programmatic leave.
+        if (!event.data.closing && !programmaticLeaving.current) {
+          resetLocks();
         }
       }),
       navigation.addListener("gestureCancel", () => {
-        closing.current = false;
-        setLeaving(false);
+        resetLocks();
       }),
     ];
     return () => {
+      clearResetTimer();
       for (const unsubscribe of unsubscribes) unsubscribe();
     };
-  }, [navigation]);
+  }, [navigation, clearResetTimer, resetLocks, scheduleFallbackReset]);
+
   useEffect(() => {
     if (!leaving) return;
     // iOS applies the new swipe bounds after the commit that sets them. The frame after it pops the
@@ -54,10 +91,13 @@ export function useLeaveChat(): () => void {
     });
     return () => cancelAnimationFrame(frame);
   }, [leaving]);
+
   return useCallback(() => {
-    if (closing.current) return;
+    if (closing.current || programmaticLeaving.current) return;
     closing.current = true;
+    programmaticLeaving.current = true;
+    scheduleFallbackReset();
     void KeyboardController.dismiss();
     setLeaving(true);
-  }, []);
+  }, [scheduleFallbackReset]);
 }

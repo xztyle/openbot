@@ -274,8 +274,9 @@ function FileReference({ text, presentation }: { text: string; presentation: Tex
     >
       <FileBadge name={name} color={String(color)} soft={String(soft)} />
       <Typography
-        selectable={presentation.selectable}
+        selectable={presentation.selectable || Boolean(presentation.nativeSelection)}
         numberOfLines={1}
+        ellipsizeMode="middle"
         type={small ? "body-xs" : presentation.type}
         className="shrink"
         style={{ ...presentation.style, color: String(color), fontWeight: "600" }}
@@ -856,21 +857,29 @@ function MarkdownTable({ token, presentation }: { token: Tokens.Table; presentat
       {sourceEntries([token.header, ...token.rows], (row) => row.map((cell) => cell.text).join("|")).map(
         ({ value: row, offset: rowOffset }) => (
           <View key={rowOffset} className="flex-row border-b border-separator">
-            {sourceEntries(row, (cell) => cell.text).map(({ value: cell, offset: cellOffset }) => (
-              <View key={cellOffset} className="w-44 px-2 py-2">
-                <Typography
-                  selectable={presentation.selectable}
-                  type={presentation.type}
-                  style={{
-                    ...textContainerStyle(cell.tokens, presentation),
-                    textAlign: cell.align ?? "left",
-                    fontWeight: cell.header ? "600" : "400",
-                  }}
-                >
-                  {inline(cell.tokens, presentation)}
-                </Typography>
-              </View>
-            ))}
+            {sourceEntries(row, (cell) => cell.text).map(({ value: cell, offset: cellOffset }) => {
+              const cellStyle: TextStyle = {
+                ...textContainerStyle(cell.tokens, presentation),
+                textAlign: cell.align ?? "left",
+                fontWeight: cell.header ? "600" : "400",
+              };
+              const { nativeSelection } = presentation;
+              return (
+                <View key={cellOffset} className="w-44 px-2 py-2">
+                  {nativeSelection ? (
+                    <SelectableParagraph
+                      tokens={cell.tokens}
+                      presentation={{ ...presentation, nativeSelection }}
+                      style={cellStyle}
+                    />
+                  ) : (
+                    <Typography selectable={presentation.selectable} type={presentation.type} style={cellStyle}>
+                      {inline(cell.tokens, presentation)}
+                    </Typography>
+                  )}
+                </View>
+              );
+            })}
           </View>
         ),
       )}
@@ -916,6 +925,9 @@ const MarkdownBlock = memo(function MarkdownBlock({
   token: Token;
   presentation: TextPresentation;
 }) {
+  // Keep StreamingBlock mounted across the streaming -> finished transition so code, preview,
+  // and math blocks keep their scroll positions, WebViews, and highlight state.
+  const [mountedStreaming] = useState(() => !presentation.finished);
   // The list row draws the task mark, so the checkbox token adds nothing.
   if (token.type === "space" || token.type === "def" || token.type === "checkbox") return null;
   if (tokenIs(token, "paragraph") || tokenIs(token, "text")) {
@@ -971,7 +983,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
         color={presentation.style.color}
         fallback={
           <ChatCodeBlock
-            selectable={presentation.selectable}
+            selectable={presentation.selectable || Boolean(presentation.nativeSelection)}
             text={token.text}
             language="latex"
             finished={presentation.finished}
@@ -979,10 +991,10 @@ const MarkdownBlock = memo(function MarkdownBlock({
         }
       />
     );
-    return presentation.finished ? (
-      content
-    ) : (
+    return mountedStreaming || !presentation.finished ? (
       <StreamingBlock enabled={presentation.animateTail}>{content}</StreamingBlock>
+    ) : (
+      content
     );
   }
   if (tokenIs(token, "code")) {
@@ -991,16 +1003,16 @@ const MarkdownBlock = memo(function MarkdownBlock({
       <ChatCodePreview kind={preview} text={token.text} language={token.lang} streaming={presentation.streaming} />
     ) : (
       <ChatCodeBlock
-        selectable={presentation.selectable}
+        selectable={presentation.selectable || Boolean(presentation.nativeSelection)}
         text={token.text}
         language={token.lang}
         finished={presentation.finished}
       />
     );
-    return presentation.finished ? (
-      content
-    ) : (
+    return mountedStreaming || !presentation.finished ? (
       <StreamingBlock enabled={presentation.animateTail}>{content}</StreamingBlock>
+    ) : (
+      content
     );
   }
   if (tokenIs(token, "blockquote")) {
@@ -1030,6 +1042,16 @@ const MarkdownBlock = memo(function MarkdownBlock({
     return <MarkdownTable token={token} presentation={presentation} />;
   }
   if (token.type === "hr") return <View className="h-px bg-separator" />;
+  const { nativeSelection } = presentation;
+  if (nativeSelection) {
+    return (
+      <SelectableParagraph
+        tokens={[{ type: "text", raw: token.raw, text: token.raw, escaped: false }]}
+        presentation={{ ...presentation, nativeSelection }}
+        style={presentation.style}
+      />
+    );
+  }
   return (
     <Typography selectable={presentation.selectable} type={presentation.type} style={presentation.style}>
       {token.raw}
@@ -1228,6 +1250,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     animateTail,
     nativeSelectionTarget,
   ]);
+  const [mountedWithReveal] = useState(() => needsReveal);
   const blocks = <MarkdownBlocks tokens={visibleTokens} presentation={presentation} />;
-  return needsReveal ? <StreamRevealProvider>{blocks}</StreamRevealProvider> : blocks;
+  return needsReveal || mountedWithReveal ? <StreamRevealProvider>{blocks}</StreamRevealProvider> : blocks;
 });

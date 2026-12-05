@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { haptics } from "@/shared/lib/haptics";
 import { replyWordFeedback } from "../model/reply-reveal";
 
@@ -11,6 +11,17 @@ const FLUSH_KNOCKS = [
 
 /** Feedback follows local playback, never network chunks or row layout events. */
 export function useReplyHaptics(enabled: boolean) {
+  const flushTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+
+  useEffect(() => {
+    const clear = () => {
+      for (const timer of flushTimers.current) clearTimeout(timer);
+      flushTimers.current.clear();
+    };
+    if (!enabled) clear();
+    return clear;
+  }, [enabled]);
+
   return useMemo(
     () => ({
       onWord(word: string, index: number) {
@@ -21,7 +32,15 @@ export function useReplyHaptics(enabled: boolean) {
       },
       onFlush() {
         if (!enabled) return;
-        for (const { style, at } of FLUSH_KNOCKS) setTimeout(() => void haptics.impact(style), at);
+        for (const timer of flushTimers.current) clearTimeout(timer);
+        flushTimers.current.clear();
+        for (const { style, at } of FLUSH_KNOCKS) {
+          const timer = setTimeout(() => {
+            flushTimers.current.delete(timer);
+            void haptics.impact(style);
+          }, at);
+          flushTimers.current.add(timer);
+        }
       },
       onComplete() {
         if (enabled) void haptics.notification("success");

@@ -17,7 +17,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AppState, Keyboard, type LayoutChangeEvent, Pressable, useColorScheme, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardGestureArea } from "react-native-keyboard-controller";
-import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { useUniwind } from "uniwind";
@@ -394,6 +394,9 @@ export function ChatView({
   const draftRef = useRef(draft);
   const draftEditedRef = useRef(false);
   const lastPersistedDraftRef = useRef(initialDraft);
+  // The messages whose text and files are in the composer. The outbox keeps them until sent,
+  // and they return stopped when the chat closes, so their restored text is never persisted as a draft.
+  const editedMessages = useRef(new Set<string>());
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
@@ -402,6 +405,7 @@ export function ChatView({
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    if (editedMessages.current.size > 0) return;
     const text = value ?? draftRef.current;
     if (!draftEditedRef.current || text === lastPersistedDraftRef.current) return;
     lastPersistedDraftRef.current = text;
@@ -409,6 +413,7 @@ export function ChatView({
   }, []);
   const scheduleDraftPersistence = useCallback(
     (resolved: string) => {
+      if (editedMessages.current.size > 0) return;
       if (!resolved.trim()) {
         flushDraftPersistence(resolved);
         return;
@@ -809,22 +814,32 @@ export function ChatView({
     if (!isFocused || !composerFocus || target.kind !== "agent") return;
     if (takeComposerFocus(target.serverId, target.id)) setHandoffFocusVersion((version) => version + 1);
   }, [isFocused, composerFocus, target.kind, target.serverId, target.id]);
-  const { lastUserId, tailUserIndex, hasNonThinkingRows } = useMemo(() => {
+  const { lastUserId, tailUserIndex, hasNonThinkingRows, hasContentRows } = useMemo(() => {
     let foundTailUserIndex = -1;
     let foundNonThinking = false;
+    let foundContent = false;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
       if (!message) continue;
       if (!foundNonThinking && message.kind !== "thinking") foundNonThinking = true;
+      if (
+        !foundContent &&
+        message.kind !== "thinking" &&
+        message.kind !== "day-divider" &&
+        message.kind !== "unread-divider"
+      ) {
+        foundContent = true;
+      }
       if (foundTailUserIndex < 0 && message.kind === "message" && message.author === "user") {
         foundTailUserIndex = index;
       }
-      if (foundTailUserIndex >= 0 && foundNonThinking) break;
+      if (foundTailUserIndex >= 0 && foundNonThinking && foundContent) break;
     }
     return {
       tailUserIndex: foundTailUserIndex,
       lastUserId: foundTailUserIndex >= 0 ? (messages[foundTailUserIndex]?.id ?? null) : null,
       hasNonThinkingRows: foundNonThinking,
+      hasContentRows: foundContent,
     };
   }, [messages]);
   // The host accepted a message to an idle agent, and nothing shows its turn yet. Turn events can
@@ -971,6 +986,14 @@ export function ChatView({
   useEffect(() => {
     menuOpenValue.set(attachments.menuOpen);
   }, [attachments.menuOpen, menuOpenValue]);
+  const closeAttachmentMenu = attachments.closeMenu;
+  useEffect(() => {
+    if (!isFocused) {
+      closeAttachmentMenu();
+      cancelAnimation(menuProgress);
+      menuProgress.set(0);
+    }
+  }, [isFocused, closeAttachmentMenu, menuProgress]);
   // The same for the voice mode: the edge swipe stops or cancels it, as the
   // back button does, instead of leaving the chat with the spoken text.
   const voiceOpenValue = useSharedValue(false);
@@ -1049,19 +1072,20 @@ export function ChatView({
       if (!safeBody || questionForm.disabled) return;
       Keyboard.dismiss();
       void haptics.impact();
+      const cancelled = takeEditedMessages();
       setDraft("");
       // A multi-select answer keeps the ticked options before the typed one, as on the desktop.
       if (questionForm.question?.multiSelect) questionForm.sendPicks(parseMentionDraft(safeBody).text);
       else questionForm.answer([parseMentionDraft(safeBody).text]);
       if (scanned.found.length > 0) offerSecrets(scanned.found);
-      for (const id of takeEditedMessages()) void outbox.cancel(id);
+      for (const id of cancelled) void outbox.cancel(id);
       return;
     }
 
+    const replaces = takeEditedMessages();
     setDraft("");
     const submittedReply = replyTarget;
     setReplyTarget(null);
-    const replaces = takeEditedMessages();
     // While text of a message is selected, the composer text says how to change it, as Describe
     // edits on desktop. A message with files goes as a usual message.
     if (selection && safeBody && files.length === 0) {
@@ -1098,7 +1122,7 @@ export function ChatView({
     if (detached) showLatest();
     // The send animation starts from the loaded history. Without it, as offline, the row shows at once:
     // the animation would hide the first message until a history that does not load.
-    if (!sendsToQueue && ready) motion.beginSend();
+    if (!sendsToQueue && ready) motion.beginSend(rowsShown && !hasOlder && !hasContentRows);
     Keyboard.dismiss();
     void haptics.impact();
     setShowStarter(false);
@@ -1129,9 +1153,6 @@ export function ChatView({
     deliver(serializeSelectionInstruction(instruction, selectionQuote), hostMessageId(selection.message.id), []);
   }
 
-  // The messages whose text and files are in the composer. The composer draft is not saved, so the
-  // outbox keeps them until it sends, and they come back stopped when the chat closes.
-  const editedMessages = useRef(new Set<string>());
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -1166,6 +1187,9 @@ export function ChatView({
       outbox.stopEditing([clientMessageId]);
       return;
     }
+    // Persist any unsaved user draft before entering outbox-edit mode so restored outbox text
+    // never overwrites or leaks into the persisted draft on leave.
+    flushDraftPersistence();
     editedMessages.current.add(clientMessageId);
     const { text: body, replyToMessageId, files } = restored;
     if (body) setDraft((current) => (current ? `${body}\n${current}` : body));

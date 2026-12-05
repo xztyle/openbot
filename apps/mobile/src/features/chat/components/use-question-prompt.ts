@@ -46,14 +46,22 @@ export function useQuestionPrompt(
   const state = stored.scope === scope ? stored : initialState(scope);
   if (stored.scope !== scope) setState(state);
   const submitting = useRef(new Set<string>());
+  const latestAnswers = useRef<{ scope: string; answers: Record<string, string[]> }>({ scope, answers: {} });
+  const answeredStep = useRef<string | null>(null);
   const prompt = message?.prompt;
   const resolution = prompt?.resolution ?? state.resolution;
   const question = resolution ? undefined : prompt?.questions[state.index];
+  const questionId = question?.id;
+  const isMultiSelect = question?.multiSelect === true;
+  const stepKey = `${scope}\n${state.index}`;
   const disabled = !canSend || state.pending || Boolean(resolution) || !prompt;
 
   const update = useCallback(
-    (change: Partial<PromptState>): void => {
-      setState((current) => (current.scope === scope ? { ...current, ...change } : current));
+    (change: Partial<PromptState> | ((current: PromptState) => PromptState)): void => {
+      setState((current) => {
+        if (current.scope !== scope) return current;
+        return typeof change === "function" ? change(current) : { ...current, ...change };
+      });
     },
     [scope],
   );
@@ -65,9 +73,11 @@ export function useQuestionPrompt(
       update({ pending: true, failedAnswers: null });
       try {
         await respond(agentId, { requestId: prompt.requestId, answers });
+        latestAnswers.current = { scope, answers: {} };
         update({ resolution: answeredPromptResolution(prompt.questions, answers), answers: {}, drafts: {} });
         void haptics.notification("success");
       } catch {
+        answeredStep.current = null;
         void haptics.notification("error");
         update({ failedAnswers: answers });
       } finally {
@@ -80,21 +90,26 @@ export function useQuestionPrompt(
 
   const answer = useCallback(
     (values: string[]): void => {
-      if (disabled || !question || !prompt || submitting.current.has(scope)) return;
-      const answers = { ...state.answers, [question.id]: values };
-      const next = nextUnansweredQuestion(prompt.questions, answers, state.index);
-      update({
-        answers,
-        drafts: { ...state.drafts, [question.id]: "" },
+      if (disabled || !questionId || !prompt || submitting.current.has(scope) || answeredStep.current === stepKey)
+        return;
+      answeredStep.current = stepKey;
+      const baseAnswers = latestAnswers.current.scope === scope ? latestAnswers.current.answers : {};
+      const nextAnswers = { ...baseAnswers, [questionId]: values };
+      latestAnswers.current = { scope, answers: nextAnswers };
+      const next = nextUnansweredQuestion(prompt.questions, nextAnswers, state.index);
+      update((current) => ({
+        ...current,
+        answers: nextAnswers,
+        drafts: { ...current.drafts, [questionId]: "" },
         failedAnswers: null,
-        index: next ?? state.index,
+        index: next ?? current.index,
         // The choice to answer in the chat belongs to one question. The next question asks again,
         // so a later message does not answer a question the person did not choose to answer.
         replyInChat: false,
-      });
-      if (next === null) void submit(answers);
+      }));
+      if (next === null) void submit(nextAnswers);
     },
-    [disabled, question, prompt, scope, state.answers, state.drafts, state.index, update, submit],
+    [disabled, questionId, prompt, scope, stepKey, state.index, update, submit],
   );
 
   /** The ticked options in the order the question lists them, as the desktop sends them. */
@@ -109,13 +124,15 @@ export function useQuestionPrompt(
 
   const togglePick = useCallback(
     (label: string): void => {
-      if (disabled || !question?.multiSelect) return;
-      const current = state.picks[question.id] ?? [];
-      const next = current.includes(label) ? current.filter((item) => item !== label) : [...current, label];
+      if (disabled || !questionId || !isMultiSelect) return;
       void haptics.selection();
-      update({ picks: { ...state.picks, [question.id]: next } });
+      update((current) => {
+        const existing = current.picks[questionId] ?? [];
+        const next = existing.includes(label) ? existing.filter((item) => item !== label) : [...existing, label];
+        return { ...current, picks: { ...current.picks, [questionId]: next } };
+      });
     },
-    [disabled, question, state.picks, update],
+    [disabled, questionId, isMultiSelect, update],
   );
 
   const sendPicks = useCallback(
@@ -128,9 +145,10 @@ export function useQuestionPrompt(
 
   const setDraft = useCallback(
     (text: string) => {
-      if (question && !disabled) update({ drafts: { ...state.drafts, [question.id]: text } });
+      if (!questionId || disabled) return;
+      update((current) => ({ ...current, drafts: { ...current.drafts, [questionId]: text } }));
     },
-    [question, disabled, state.drafts, update],
+    [questionId, disabled, update],
   );
 
   const setReplyInChat = useCallback(
@@ -145,6 +163,7 @@ export function useQuestionPrompt(
   const setIndex = useCallback(
     (index: number) => {
       if (disabled || !prompt?.questions[index]) return;
+      answeredStep.current = null;
       void haptics.selection();
       update({ index, replyInChat: false });
     },

@@ -5,7 +5,7 @@ import { useThemeColor } from "heroui-native/hooks";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CodeXml from "lucide-react-native/icons/code-xml";
 import Workflow from "lucide-react-native/icons/workflow";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import Animated, { cubicBezier } from "react-native-reanimated";
 import { useUniwind } from "uniwind";
@@ -30,6 +30,50 @@ const PREVIEW_ASPECT = 2;
 const DIAGRAM_MIN_HEIGHT = 72;
 /** The card is as wide as the bubble allows, as an image attachment is. */
 const CARD_SIDE_SPACE = 80;
+/**
+ * Cap concurrently mounted inline HTML card WebViews so long chats with `recycleItems={false}` do
+ * not accumulate unbounded native WebView processes. Older cards fall back to `CodeExcerpt` while
+ * tapping any card still opens the full-screen preview.
+ */
+const MAX_LIVE_HTML_CARDS = 3;
+const MAX_HTML_CARD_RETRIES = 2;
+
+const liveHtmlCards = new Set<symbol>();
+const htmlCardListeners = new Set<() => void>();
+
+function notifyHtmlCardListeners(): void {
+  for (const listener of htmlCardListeners) listener();
+}
+
+function subscribeHtmlCards(listener: () => void): () => void {
+  htmlCardListeners.add(listener);
+  return () => htmlCardListeners.delete(listener);
+}
+
+function claimHtmlCardSlot(id: symbol): void {
+  liveHtmlCards.delete(id);
+  liveHtmlCards.add(id);
+  while (liveHtmlCards.size > MAX_LIVE_HTML_CARDS) {
+    const oldest = liveHtmlCards.values().next().value;
+    if (!oldest) break;
+    liveHtmlCards.delete(oldest);
+  }
+  notifyHtmlCardListeners();
+}
+
+function releaseHtmlCardSlot(id: symbol): void {
+  if (!liveHtmlCards.delete(id)) return;
+  notifyHtmlCardListeners();
+}
+
+function useHtmlCardSlot(): boolean {
+  const [slotId] = useState(() => Symbol("html-card"));
+  useEffect(() => {
+    claimHtmlCardSlot(slotId);
+    return () => releaseHtmlCardSlot(slotId);
+  }, [slotId]);
+  return useSyncExternalStore(subscribeHtmlCards, () => liveHtmlCards.has(slotId));
+}
 
 /**
  * A ```html or ```mermaid block in a reply, or the page of a visual reply: a card with a header and
@@ -149,9 +193,23 @@ function CodeExcerpt({ text }: { text: string }) {
 /** The page at a phone width, scaled down to the card. It takes no touches, so the card opens it. */
 function HtmlCardPreview({ text, title, height }: { text: string; title: string; height: number }) {
   const background = useThemeColor("background");
+  const hasSlot = useHtmlCardSlot();
+  const [generation, setGeneration] = useState(0);
+  const [crashed, setCrashed] = useState(false);
+  const retriesRef = useRef(0);
+  if (!hasSlot || crashed) return <CodeExcerpt text={text} />;
+  const recover = () => {
+    if (retriesRef.current >= MAX_HTML_CARD_RETRIES) {
+      setCrashed(true);
+      return;
+    }
+    retriesRef.current += 1;
+    setGeneration((current) => current + 1);
+  };
   return (
     <View style={{ height }} pointerEvents="none">
       <HtmlPreview
+        key={generation}
         source={text}
         title={title}
         mode="card"
@@ -162,6 +220,8 @@ function HtmlCardPreview({ text, title, height }: { text: string; title: string;
           containerStyle: { flex: 1 },
           pointerEvents: "none",
           scrollEnabled: false,
+          onContentProcessDidTerminate: recover,
+          onRenderProcessGone: recover,
         }}
       />
     </View>

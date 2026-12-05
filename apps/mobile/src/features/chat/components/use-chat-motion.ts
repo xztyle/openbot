@@ -4,7 +4,6 @@ import { Keyboard, type LayoutChangeEvent, type NativeScrollEvent } from "react-
 import { useKeyboardHandler } from "react-native-keyboard-controller";
 import {
   cancelAnimation,
-  Easing,
   ReduceMotion,
   useAnimatedReaction,
   useAnimatedStyle,
@@ -46,70 +45,73 @@ export function useChatMotion(
   const listRef = useRef<LegendListRef>(null);
   const reducedMotion = useReducedMotion();
   const keyboardHeight = useSharedValue(0);
+  const targetKeyboardHeight = useSharedValue(0);
   // 0 while the keyboard is down, 1 while it is fully up, and every value
   // between during an interactive dismissal. The composer reads this to size
   // itself, so a swipe drives the shape change frame by frame.
   const keyboardProgress = useSharedValue(0);
-  const keyboardDismissed = useSharedValue(false);
-  // Track opening and interactive frames. Once dismissal starts, finish the
-  // return independently so a missing completion cannot retain keyboard space.
+  const keyboardClosing = useSharedValue(false);
+  const keyboardInteractive = useSharedValue(false);
+  // Track native opening, closing, and interactive frames so composer motion stays
+  // synchronized with KeyboardAwareLegendList padding across every transition.
   useKeyboardHandler(
     {
       onStart: (event) => {
         "worklet";
+        cancelAnimation(keyboardHeight);
+        cancelAnimation(keyboardProgress);
+        keyboardInteractive.set(false);
+        targetKeyboardHeight.set(Math.max(0, event.height));
         if (event.height > 0) {
-          cancelAnimation(keyboardHeight);
-          cancelAnimation(keyboardProgress);
-          keyboardDismissed.set(false);
+          keyboardClosing.set(false);
         } else {
-          // Complete the return from the destination event. An interrupted iOS
-          // dismissal can omit its final frame; subsequent drag frames must not
-          // cancel this animation and leave the composer above an absent keyboard.
-          keyboardDismissed.set(true);
-          const timing = {
-            duration: Math.max(0, event.duration),
-            easing: Easing.out(Easing.cubic),
-            reduceMotion: ReduceMotion.System,
-          };
-          keyboardHeight.set(withTiming(0, timing));
-          keyboardProgress.set(withTiming(0, timing));
+          keyboardClosing.set(true);
+          if (event.duration <= 0) {
+            keyboardHeight.set(0);
+            keyboardProgress.set(0);
+          }
         }
       },
       onMove: (event) => {
         "worklet";
-        if (keyboardDismissed.get()) return;
         keyboardHeight.set(event.progress === 0 ? 0 : event.height);
         keyboardProgress.set(event.progress);
       },
       onInteractive: (event) => {
         "worklet";
-        if (keyboardDismissed.get()) return;
+        if (keyboardClosing.get()) return;
+        keyboardInteractive.set(true);
         keyboardHeight.set(event.progress === 0 ? 0 : event.height);
         keyboardProgress.set(event.progress);
       },
       onEnd: (event) => {
         "worklet";
+        keyboardClosing.set(false);
+        keyboardInteractive.set(false);
         if (event.height <= 0 || event.progress === 0) {
-          keyboardDismissed.set(true);
+          targetKeyboardHeight.set(0);
           keyboardHeight.set(0);
           keyboardProgress.set(0);
-        } else if (!keyboardDismissed.get()) {
+        } else {
+          targetKeyboardHeight.set(event.height);
           keyboardHeight.set(event.height);
           keyboardProgress.set(event.progress);
         }
       },
     },
-    [keyboardHeight, keyboardProgress, keyboardDismissed],
+    [keyboardHeight, targetKeyboardHeight, keyboardProgress, keyboardClosing, keyboardInteractive],
   );
   useEffect(() => {
     // A native picker or interrupted dismissal can omit the controller's final frame.
     const subscription = Keyboard.addListener("keyboardDidHide", () => {
-      keyboardDismissed.set(true);
+      keyboardClosing.set(false);
+      keyboardInteractive.set(false);
+      targetKeyboardHeight.set(0);
       keyboardHeight.set(0);
       keyboardProgress.set(0);
     });
     return () => subscription.remove();
-  }, [keyboardHeight, keyboardProgress, keyboardDismissed]);
+  }, [keyboardHeight, targetKeyboardHeight, keyboardProgress, keyboardClosing, keyboardInteractive]);
   const composerStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: -Math.max(0, keyboardHeight.get() - keyboardOffset) }],
   }));
@@ -150,8 +152,10 @@ export function useChatMotion(
   // first rows and get their sizes, and the latest page can add messages after the kept ones.
   const [openingFollow, setOpeningFollow] = useState(!holdOpening);
   const heldOpening = useRef(holdOpening);
-  const current = useRef({ lastUserId });
-  current.current = { lastUserId };
+  const current = useRef({ lastUserId, hasRows });
+  useLayoutEffect(() => {
+    current.current = { lastUserId, hasRows };
+  }, [lastUserId, hasRows]);
 
   const finishFirstMessage = useCallback(() => setResponseVisible(true), []);
   const updateAtLatest = useCallback((visible: boolean) => {
@@ -235,10 +239,19 @@ export function useChatMotion(
   );
   const onContentSizeChange = useCallback(
     (_width: number, height: number) => {
+      const previousHeight = measurements.current.content;
       measurements.current.content = height;
       content.set(height);
+      if (height < previousHeight) {
+        const m = measurements.current;
+        const maxOffset = Math.max(
+          0,
+          height - m.viewport + m.composer + Math.max(0, targetKeyboardHeight.get() - keyboardOffset),
+        );
+        lowestOffset.set(Math.min(lowestOffset.get(), maxOffset));
+      }
     },
-    [content],
+    [content, lowestOffset, targetKeyboardHeight, keyboardOffset],
   );
   const onComposerLayout = useCallback(
     (event: Pick<LayoutChangeEvent, "nativeEvent">) => {
@@ -275,7 +288,7 @@ export function useChatMotion(
       }
       if (!send.first || info.anchorIndex === undefined) return;
       const m = measurements.current;
-      const lift = Math.max(0, keyboardHeight.get() - keyboardOffset);
+      const lift = Math.max(0, targetKeyboardHeight.get() - keyboardOffset);
       const userHeight = Math.max(0, list.getState().sizeAtIndex(info.anchorIndex) - CHAT_ROW_GAP);
       // The first message rises from the composer to its place under the header.
       firstOffset.set(Math.max(0, m.viewport - lift - m.composer - header - userHeight));
@@ -293,13 +306,21 @@ export function useChatMotion(
       firstOffset,
       firstOpacity,
       header,
-      keyboardHeight,
+      targetKeyboardHeight,
       keyboardOffset,
       reducedMotion,
       responseOpacity,
       reveal,
     ],
   );
+
+  /** The reader, not the chat, now chooses the position. */
+  const leaveLatest = useCallback(() => {
+    setOpeningFollow(false);
+    setUserScrolled(true);
+    followLatest.current = false;
+    setKeyboardLiftBehavior("never");
+  }, []);
 
   useAnimatedReaction(
     () =>
@@ -315,14 +336,28 @@ export function useChatMotion(
     },
   );
   useAnimatedReaction(
-    () => scrollOffset.get(),
-    (y) => {
+    () => ({
+      y: scrollOffset.get(),
+      h: content.get(),
+      v: viewport.get(),
+      obs: composerHeight.get() + Math.max(0, keyboardHeight.get() - keyboardOffset),
+    }),
+    (next, prev) => {
       if (!revealed.get() || scrolledUp.get()) return;
+      if (prev && next.h < prev.h) {
+        const maxOffset = Math.max(0, next.h - next.v + next.obs);
+        lowestOffset.set(Math.min(lowestOffset.get(), maxOffset, next.y));
+        return;
+      }
       // A status-bar tap or an assistive scroll moves the list up without a drag.
-      lowestOffset.set(Math.max(lowestOffset.get(), y));
-      if (y >= lowestOffset.get() - 24) return;
+      lowestOffset.set(Math.max(lowestOffset.get(), next.y));
+      if (next.y >= lowestOffset.get() - 24) return;
+      if (chatContentIsVisible(next.h, next.v, next.y, next.obs)) {
+        lowestOffset.set(next.y);
+        return;
+      }
       scrolledUp.set(true);
-      scheduleOnRN(setUserScrolled, true);
+      scheduleOnRN(leaveLatest);
     },
   );
   const historyStyle = useAnimatedStyle(() => ({
@@ -334,20 +369,23 @@ export function useChatMotion(
   }));
   const responseStyle = useAnimatedStyle(() => ({ opacity: responseOpacity.get() }));
 
-  const beginSend = useCallback(() => {
-    // A sent message takes its own place in the list.
-    setOpeningFollow(false);
-    followLatest.current = true;
-    setKeyboardLiftBehavior("whenAtEnd");
-    const baseline = current.current.lastUserId;
-    const first = baseline === null;
-    pending.current = { baseline, first, fromLatest: atLatestNow.current };
-    if (first) {
-      firstOpacity.set(0);
-      responseOpacity.set(0);
-      setResponseVisible(false);
-    }
-  }, [firstOpacity, responseOpacity]);
+  const beginSend = useCallback(
+    (canRise = !current.current.hasRows) => {
+      // A sent message takes its own place in the list.
+      setOpeningFollow(false);
+      followLatest.current = true;
+      setKeyboardLiftBehavior("whenAtEnd");
+      const baseline = current.current.lastUserId;
+      const first = canRise && baseline === null;
+      pending.current = { baseline, first, fromLatest: atLatestNow.current };
+      if (first) {
+        firstOpacity.set(0);
+        responseOpacity.set(0);
+        setResponseVisible(false);
+      }
+    },
+    [firstOpacity, responseOpacity],
+  );
   const cancelSend = useCallback(() => {
     pending.current = null;
     if (sendScrollFrame.current !== null) cancelAnimationFrame(sendScrollFrame.current);
@@ -358,15 +396,8 @@ export function useChatMotion(
     responseOpacity.set(1);
     setResponseVisible(true);
   }, [firstOffset, firstOpacity, responseOpacity]);
-  /** The reader, not the chat, now chooses the position. */
-  const leaveLatest = useCallback(() => {
-    setUserScrolled(true);
-    followLatest.current = false;
-    setKeyboardLiftBehavior("never");
-  }, []);
   const onScrollBeginDrag = useCallback(() => {
     // A drag is the reader's choice. A move of the list while rows get their sizes is not.
-    setOpeningFollow(false);
     leaveLatest();
     reveal();
     cancelSend();
@@ -383,23 +414,34 @@ export function useChatMotion(
   /** Positions the chat at the latest message again, after the latest page replaces a window around a searched message. */
   const returnToLatest = useCallback(() => {
     followLatest.current = true;
+    shown.current = false;
+    heldOpening.current = false;
+    revealed.set(false);
+    scrolledUp.set(false);
+    lowestOffset.set(0);
+    setUserScrolled(false);
+    setHistoryVisible(false);
+    setPlacedWithRows(null);
+    setOpeningFollow(true);
     setKeyboardLiftBehavior("whenAtEnd");
     setLatestGeneration((generation) => generation + 1);
-  }, []);
+  }, [lowestOffset, revealed, scrolledUp]);
   const onScrollEndDrag = useCallback(
     (event: { nativeEvent: Pick<NativeScrollEvent, "contentOffset"> }) => {
       // Only a user scroll can resume following. Keyboard dismissal can make the
       // reply visible without the user choosing to return to it.
       const m = measurements.current;
+      const effectiveKeyboardHeight =
+        keyboardClosing.get() || keyboardInteractive.get() ? 0 : targetKeyboardHeight.get();
       followLatest.current = chatContentIsVisible(
         m.content,
         m.viewport,
         event.nativeEvent.contentOffset.y,
-        m.composer + Math.max(0, keyboardHeight.get() - keyboardOffset),
+        m.composer + Math.max(0, effectiveKeyboardHeight - keyboardOffset),
       );
       setKeyboardLiftBehavior(followLatest.current ? "whenAtEnd" : "never");
     },
-    [keyboardHeight, keyboardOffset],
+    [keyboardClosing, keyboardInteractive, targetKeyboardHeight, keyboardOffset],
   );
   const scrollToLatest = useCallback(() => {
     followLatest.current = true;

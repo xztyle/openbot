@@ -28,7 +28,7 @@ import Target from "lucide-react-native/icons/target";
 import WifiOff from "lucide-react-native/icons/wifi-off";
 import X from "lucide-react-native/icons/x";
 import Zap from "lucide-react-native/icons/zap";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, Linking, Pressable, RefreshControl, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import Animated, {
@@ -45,7 +45,7 @@ import { useCSSVariable, withUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
-import { useChannels } from "@/features/channels/components/use-channels";
+import { useChannelList } from "@/features/channels/components/use-channels";
 import { useAttachmentFile } from "@/features/chat/components/attachment-preview";
 import { isViewableImage } from "@/features/chat/components/chat-image-viewer";
 import { ImageViewer, type ImageViewerPage } from "@/features/chat/components/image-viewer";
@@ -74,6 +74,7 @@ import {
   useMobileWorkspaceActions,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
+import { registerWorkspaceCacheCleanup } from "@/features/workspace/model/live-workspace-store";
 import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
 import { openAgentChat, openBusinessScreen, openChannelChat, pushGuarded } from "@/shared/lib/app-navigation";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
@@ -116,13 +117,100 @@ function artifactFileAttachment(file: WorkspaceArtifactFile): AttachmentSummary 
   };
 }
 
-interface CachedInsightEntry {
-  data: WorkspaceInsight;
+interface CachedEntry<T> {
+  data: T;
   fetchedAt: number;
 }
 
-const insightCacheByServer = new Map<string, CachedInsightEntry>();
+interface TodayServerCache {
+  fleet: CachedEntry<WorkspaceFleet> | null;
+  insight: CachedEntry<WorkspaceInsight> | null;
+  artifacts: CachedEntry<WorkspaceArtifactRecord[]> | null;
+}
+
+const EMPTY_TODAY_CACHE: TodayServerCache = { fleet: null, insight: null, artifacts: null };
+const EMPTY_ARTIFACTS: WorkspaceArtifactRecord[] = [];
+const MAX_TODAY_CACHE_SERVERS = 16;
+const TODAY_WORKING_LIMIT = 20;
+
+const todayCacheByServer = new Map<string, TodayServerCache>();
+const todayCacheListeners = new Set<() => void>();
 const insightInFlightByServer = new Map<string, Promise<WorkspaceInsight>>();
+
+function subscribeTodayCache(listener: () => void): () => void {
+  todayCacheListeners.add(listener);
+  return () => {
+    todayCacheListeners.delete(listener);
+  };
+}
+
+function getTodayServerCache(serverId: string): TodayServerCache {
+  return todayCacheByServer.get(serverId) ?? EMPTY_TODAY_CACHE;
+}
+
+function setTodayServerCache(serverId: string, patch: Partial<TodayServerCache>): void {
+  const existing = todayCacheByServer.get(serverId) ?? EMPTY_TODAY_CACHE;
+  const next: TodayServerCache = { ...existing, ...patch };
+  if (todayCacheByServer.has(serverId)) todayCacheByServer.delete(serverId);
+  todayCacheByServer.set(serverId, next);
+  while (todayCacheByServer.size > MAX_TODAY_CACHE_SERVERS) {
+    const oldest = todayCacheByServer.keys().next().value;
+    if (oldest === undefined) break;
+    todayCacheByServer.delete(oldest);
+  }
+  for (const listener of todayCacheListeners) listener();
+}
+
+const minuteClockListeners = new Set<() => void>();
+let minuteClockNow = Date.now();
+let minuteClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeMinuteClock(listener: () => void): () => void {
+  minuteClockListeners.add(listener);
+  if (minuteClockTimer === null) {
+    minuteClockNow = Date.now();
+    minuteClockTimer = setInterval(() => {
+      minuteClockNow = Date.now();
+      for (const cb of minuteClockListeners) cb();
+    }, 60_000);
+  }
+  return () => {
+    minuteClockListeners.delete(listener);
+    if (minuteClockListeners.size === 0 && minuteClockTimer !== null) {
+      clearInterval(minuteClockTimer);
+      minuteClockTimer = null;
+    }
+  };
+}
+
+function subscribeNever(): () => void {
+  return () => undefined;
+}
+
+function getMinuteClockSnapshot(): number {
+  return minuteClockNow;
+}
+
+function useMinuteClock(active: boolean): number {
+  return useSyncExternalStore(active ? subscribeMinuteClock : subscribeNever, getMinuteClockSnapshot);
+}
+
+registerWorkspaceCacheCleanup({
+  onEvictServers: (serverIds) => {
+    let changed = false;
+    for (const serverId of serverIds) {
+      if (todayCacheByServer.delete(serverId)) changed = true;
+    }
+    if (changed) {
+      for (const listener of todayCacheListeners) listener();
+    }
+  },
+  onReset: () => {
+    if (todayCacheByServer.size === 0) return;
+    todayCacheByServer.clear();
+    for (const listener of todayCacheListeners) listener();
+  },
+});
 
 const PACE_KEY: Record<
   InsightGoalPace,
@@ -175,10 +263,13 @@ export function TodayTabScreen() {
   const { session } = useMobileSession();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
+  const hasSelectedServer = useMobileWorkspaceSelector((current) => current.servers.length > 0);
+  const serverDirectoryState = useMobileWorkspaceSelector((current) => current.serverDirectoryState);
+  const serverDirectoryError = useMobileWorkspaceSelector((current) => current.serverDirectoryError);
   const agents = useMobileWorkspaceSelector((current) => current.agents);
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const spaces = useServerSpaces(activeServer.id);
-  const channelsState = useChannels(activeServer.id);
+  const channels = useChannelList(activeServer.id);
   const [foreground, muted, warning] = useThemeColor(["foreground", "muted", "warning"]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
@@ -188,53 +279,43 @@ export function TodayTabScreen() {
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
   const live = useIsServerLive(serverId);
+  const directoryError = serverDirectoryState === "error" && !hasSelectedServer;
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
   const isFocused = useIsFocused();
   const appForeground = useAppForeground();
   const activeServerIdRef = useRef(serverId);
   activeServerIdRef.current = serverId;
-
-  // Clock ticks every minute only while Today is focused and the app is foregrounded.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!isFocused || !appForeground) return;
-    setNow(Date.now());
-    const handle = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(handle);
-  }, [appForeground, isFocused]);
+  const clockActive = isFocused && appForeground;
 
   // `(tabs)/_layout.tsx` owns the single foreground pollers for owner-away and decision queue.
   const ownerAway = useOwnerAway(serverId, { poll: false });
   const queue = useDecisionQueue(serverId, { poll: false });
 
-  const [fleetState, setFleetState] = useState<{ serverId: string; data: WorkspaceFleet | null }>({
-    serverId,
-    data: null,
-  });
-  const [insightState, setInsightState] = useState<{ serverId: string; data: WorkspaceInsight | null }>(() => ({
-    serverId,
-    data: insightCacheByServer.get(serverId)?.data ?? null,
-  }));
-  const [artifactsState, setArtifactsState] = useState<{
-    serverId: string;
-    data: WorkspaceArtifactRecord[];
-  }>({ serverId, data: [] });
+  const getCacheSnapshot = useCallback(() => getTodayServerCache(serverId), [serverId]);
+  const serverCache = useSyncExternalStore(subscribeTodayCache, getCacheSnapshot);
+
   const [unsupported, setUnsupported] = useState<{
     serverId: string;
     fleet: boolean;
     insight: boolean;
     artifacts: boolean;
   }>({ serverId, fleet: false, insight: false, artifacts: false });
+  const [fleetError, setFleetError] = useState<{ serverId: string; failed: boolean }>({ serverId, failed: false });
+  const [artifactsError, setArtifactsError] = useState<{ serverId: string; failed: boolean }>({
+    serverId,
+    failed: false,
+  });
 
   const fleetUnsupported = unsupported.serverId === serverId && unsupported.fleet;
   const insightUnsupported = unsupported.serverId === serverId && unsupported.insight;
   const artifactsUnsupported = unsupported.serverId === serverId && unsupported.artifacts;
+  const fleetFailed = fleetError.serverId === serverId && fleetError.failed;
+  const artifactsFailed = artifactsError.serverId === serverId && artifactsError.failed;
 
-  const fleet = fleetState.serverId === serverId ? fleetState.data : null;
-  const insight =
-    insightState.serverId === serverId ? insightState.data : (insightCacheByServer.get(serverId)?.data ?? null);
-  const artifacts = artifactsState.serverId === serverId ? artifactsState.data : [];
+  const fleet = serverCache.fleet?.data ?? null;
+  const insight = serverCache.insight?.data ?? null;
+  const artifacts = serverCache.artifacts?.data ?? EMPTY_ARTIFACTS;
   const [refreshing, setRefreshing] = useState(false);
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [openingArtifactId, setOpeningArtifactId] = useState<string | null>(null);
@@ -257,18 +338,25 @@ export function TodayTabScreen() {
   const pollFleet = useCallback(async () => {
     try {
       const next = await actions.channelsApi(serverId).workspaceFleet({ timeZone: deviceTimeZone() });
+      setTodayServerCache(serverId, { fleet: { data: next, fetchedAt: Date.now() } });
       if (activeServerIdRef.current !== serverId) return;
-      setFleetState({ serverId, data: next });
+      setFleetError((current) =>
+        current.serverId === serverId && !current.failed ? current : { serverId, failed: false },
+      );
     } catch (error: unknown) {
       if (isExpectedUnsupportedError(error)) {
+        setTodayServerCache(serverId, { fleet: null });
         if (activeServerIdRef.current !== serverId) return;
         setUnsupported((current) =>
           current.serverId === serverId
             ? { ...current, fleet: true }
             : { serverId, fleet: true, insight: false, artifacts: false },
         );
-        setFleetState({ serverId, data: null });
+        setFleetError({ serverId, failed: false });
         return;
+      }
+      if (activeServerIdRef.current === serverId) {
+        setFleetError({ serverId, failed: true });
       }
       throw error;
     }
@@ -277,11 +365,8 @@ export function TodayTabScreen() {
   const fetchBriefing = useCallback(
     async (force = false) => {
       if (!force) {
-        const cached = insightCacheByServer.get(serverId);
+        const cached = getTodayServerCache(serverId).insight;
         if (cached && Date.now() - cached.fetchedAt < POLL_INTERVALS_MS.insight) {
-          if (activeServerIdRef.current === serverId) {
-            setInsightState({ serverId, data: cached.data });
-          }
           return;
         }
       }
@@ -302,19 +387,16 @@ export function TodayTabScreen() {
           insightInFlightByServer.set(serverId, pending);
         }
         const report = await pending;
-        insightCacheByServer.set(serverId, { data: report, fetchedAt: Date.now() });
-        if (activeServerIdRef.current !== serverId) return;
-        setInsightState({ serverId, data: report });
+        setTodayServerCache(serverId, { insight: { data: report, fetchedAt: Date.now() } });
       } catch (error: unknown) {
         if (isExpectedUnsupportedError(error)) {
-          insightCacheByServer.delete(serverId);
+          setTodayServerCache(serverId, { insight: null });
           if (activeServerIdRef.current !== serverId) return;
           setUnsupported((current) =>
             current.serverId === serverId
               ? { ...current, insight: true }
               : { serverId, fleet: false, insight: true, artifacts: false },
           );
-          setInsightState({ serverId, data: null });
           return;
         }
         throw error;
@@ -328,18 +410,25 @@ export function TodayTabScreen() {
   const pollArtifacts = useCallback(async () => {
     try {
       const next = await actions.channelsApi(serverId).workspaceArtifacts({ limit: 20 });
+      setTodayServerCache(serverId, { artifacts: { data: next.artifacts, fetchedAt: Date.now() } });
       if (activeServerIdRef.current !== serverId) return;
-      setArtifactsState({ serverId, data: next.artifacts });
+      setArtifactsError((current) =>
+        current.serverId === serverId && !current.failed ? current : { serverId, failed: false },
+      );
     } catch (error: unknown) {
       if (isExpectedUnsupportedError(error)) {
+        setTodayServerCache(serverId, { artifacts: null });
         if (activeServerIdRef.current !== serverId) return;
         setUnsupported((current) =>
           current.serverId === serverId
             ? { ...current, artifacts: true }
             : { serverId, fleet: false, insight: false, artifacts: true },
         );
-        setArtifactsState({ serverId, data: [] });
+        setArtifactsError({ serverId, failed: false });
         return;
+      }
+      if (activeServerIdRef.current === serverId) {
+        setArtifactsError({ serverId, failed: true });
       }
       throw error;
     }
@@ -370,10 +459,21 @@ export function TodayTabScreen() {
     requireFocus: true,
   });
 
+  const retryConnection = useCallback(() => {
+    void haptics.impact("soft");
+    if (hasSelectedServer) {
+      return actions.refreshServer(serverId).catch(() => undefined);
+    }
+    return actions.refreshServers().catch(() => undefined);
+  }, [actions, hasSelectedServer, serverId]);
+
   const onRefresh = useCallback(async () => {
-    if (!online) return;
     setRefreshing(true);
     try {
+      if (!online) {
+        await (hasSelectedServer ? actions.refreshServer(serverId) : actions.refreshServers()).catch(() => undefined);
+        return;
+      }
       await Promise.allSettled([
         queue.refresh(),
         ownerAway.refresh(),
@@ -385,25 +485,25 @@ export function TodayTabScreen() {
       setRefreshing(false);
     }
   }, [
+    actions,
     artifactsPoller,
     artifactsUnsupported,
     fetchBriefing,
     fleetPoller,
     fleetUnsupported,
     forkHost,
+    hasSelectedServer,
     insightUnsupported,
     isAdmin,
     online,
     ownerAway,
     queue,
+    serverId,
   ]);
 
   const serverAgents = useMemo(() => agents.filter((agent) => agent.serverId === serverId), [agents, serverId]);
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
-  const channelsById = useMemo(
-    () => new Map(channelsState.channels.map((channel) => [channel.id, channel.name])),
-    [channelsState.channels],
-  );
+  const channelsById = useMemo(() => new Map(channels.map((channel) => [channel.id, channel.name])), [channels]);
   const spaceNamesById = useMemo(
     () => new Map(spaces.data.spaces.map((space) => [space.id, space.name])),
     [spaces.data.spaces],
@@ -452,6 +552,22 @@ export function TodayTabScreen() {
       })
       .slice(0, 4);
   }, [artifacts, membership]);
+
+  const visibleWorkingAgents = useMemo(() => workingAgents.slice(0, TODAY_WORKING_LIMIT), [workingAgents]);
+
+  const openWorker = useCallback(
+    (entry: WorkspaceFleetAgent) => {
+      void haptics.impact("soft");
+      if (entry.status.kind === "working" && entry.status.channelId) {
+        actions.spacesStore.followConversation(serverId, { channelId: entry.status.channelId });
+        openChannelChat(entry.status.channelId, serverId);
+      } else {
+        actions.spacesStore.followConversation(serverId, { agentId: entry.agentId });
+        openAgentChat(entry.agentId);
+      }
+    },
+    [actions, serverId],
+  );
 
   const stopWorker = useCallback(
     async (entry: WorkspaceFleetAgent) => {
@@ -569,8 +685,6 @@ export function TodayTabScreen() {
   );
 
   const firstName = firstNameOf(session?.user.name, session?.user.email);
-  const greeting = t(greetingKey(new Date(now).getHours()), { name: firstName });
-  const dateSubtitle = format.date(now, { weekday: "long", month: "long", day: "numeric" });
 
   const weekUsd = insight?.costs.weekUsd;
   const previousWeekUsd = insight?.costs.previousWeekUsd;
@@ -581,12 +695,12 @@ export function TodayTabScreen() {
 
   // A count of 0 or $0.00 is a fact only once the host has answered; until then show quiet skeletons
   // while connecting, or a calm offline state when the server is disconnected.
-  const disconnected = !online && !activeServer.initialConnectionPending;
+  const disconnected = (!online && !activeServer.initialConnectionPending) || directoryError;
   const waitingPending = !disconnected && (!live || (forkHost && !queue.answered));
-  const workingPending = !disconnected && (!live || (forkHost && !fleetUnsupported && fleet === null));
-  const costPending = !disconnected && (!live || (forkHost && !fleetUnsupported && fleet === null));
+  const workingPending = !disconnected && !fleetFailed && (!live || (forkHost && !fleetUnsupported && fleet === null));
+  const costPending = !disconnected && !fleetFailed && (!live || (forkHost && !fleetUnsupported && fleet === null));
   const waitingUnknown = (waitingPending || disconnected) && queue.here.length === 0;
-  const workingUnknown = (workingPending || disconnected) && workingAgents.length === 0;
+  const workingUnknown = (workingPending || disconnected || fleetFailed) && workingAgents.length === 0;
   const showSpendCard = (forkHost && !fleetUnsupported) || todayCostUsd !== undefined || weekUsd !== undefined;
 
   const briefingSentAt = insight?.briefing.lastSentAt ? Date.parse(insight.briefing.lastSentAt) : Number.NaN;
@@ -616,12 +730,28 @@ export function TodayTabScreen() {
       >
         <View className="gap-5 px-4 pt-4">
           {/* Dynamic greeting and date */}
-          <View className="gap-0.5 px-1">
-            <Typography.Heading type="h3">{greeting}</Typography.Heading>
-            <Typography.Paragraph type="body-sm" className="text-muted">
-              {dateSubtitle}
-            </Typography.Paragraph>
-          </View>
+          <TodayGreetingHeader firstName={firstName} active={clockActive} />
+
+          {/* Persistent offline banner when cached content would otherwise hide the empty offline card */}
+          {disconnected && (queue.here.length > 0 || workingAgents.length > 0) ? (
+            <View
+              className="flex-row items-center gap-3 rounded-grouped bg-grouped px-3.5 py-3"
+              style={{ borderCurve: "continuous" }}
+            >
+              <WifiOff size={18} color={mutedColor} strokeWidth={1.8} />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.small}>
+                  {directoryError ? t("mobile.workspace.status.offline") : serverStatusLabel(activeServer, t)}
+                </Typography.Paragraph>
+                <Typography.Paragraph numberOfLines={2} className="text-text-secondary" style={typeScale.caption}>
+                  {directoryError && serverDirectoryError ? serverDirectoryError : t("mobile.browser.status.offline")}
+                </Typography.Paragraph>
+              </View>
+              <Button variant="secondary" size="sm" onPress={() => void retryConnection()}>
+                <Button.Label>{t("common.tryAgain")}</Button.Label>
+              </Button>
+            </View>
+          ) : null}
 
           {/* One-shot welcome-back banner */}
           {ownerAway.welcomeText ? (
@@ -671,20 +801,15 @@ export function TodayTabScreen() {
                   <WifiOff size={24} color={mutedColor} strokeWidth={1.8} />
                   <View className="items-center gap-1">
                     <Typography.Paragraph weight="semibold" align="center" style={typeScale.body}>
-                      {serverStatusLabel(activeServer, t)}
+                      {directoryError ? t("mobile.workspace.status.offline") : serverStatusLabel(activeServer, t)}
                     </Typography.Paragraph>
                     <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.small}>
-                      {t("mobile.browser.status.offline")}
+                      {directoryError && serverDirectoryError
+                        ? serverDirectoryError
+                        : t("mobile.browser.status.offline")}
                     </Typography.Paragraph>
                   </View>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onPress={() => {
-                      void haptics.impact("soft");
-                      void actions.refreshServer(serverId).catch(() => undefined);
-                    }}
-                  >
+                  <Button variant="secondary" size="sm" onPress={() => void retryConnection()}>
                     <Button.Label>{t("common.tryAgain")}</Button.Label>
                   </Button>
                 </View>
@@ -766,6 +891,23 @@ export function TodayTabScreen() {
                       {t("mobile.browser.status.offline")}
                     </Typography.Paragraph>
                   </View>
+                ) : fleetFailed ? (
+                  <View className="flex-row items-center justify-between gap-3 rounded-grouped bg-grouped px-4 py-3.5">
+                    <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.small}>
+                      {t("error.remote.serverRequestFailed")}
+                    </Typography.Paragraph>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onPress={() => {
+                        void haptics.impact("soft");
+                        setFleetError({ serverId, failed: false });
+                        void fleetPoller.trigger();
+                      }}
+                    >
+                      <Button.Label>{t("common.tryAgain")}</Button.Label>
+                    </Button>
+                  </View>
                 ) : (
                   <View className="rounded-grouped bg-grouped px-4 py-4">
                     <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
@@ -774,8 +916,8 @@ export function TodayTabScreen() {
                   </View>
                 )
               ) : (
-                <View className="gap-2.5">
-                  {workingAgents.map((entry) => {
+                <View className="gap-2.5" style={disconnected ? { opacity: 0.72 } : undefined}>
+                  {visibleWorkingAgents.map((entry) => {
                     const agent = agentsById.get(entry.agentId);
                     const status = entry.status;
                     if (status.kind !== "working") return null;
@@ -790,8 +932,6 @@ export function TodayTabScreen() {
                       ]
                         .filter(Boolean)
                         .join(" · ") || undefined;
-                    const elapsed =
-                      status.startedAt > 0 ? formatElapsedMs(Math.max(0, now - status.startedAt), t) : undefined;
                     return (
                       <TodayWorkerRow
                         key={entry.agentId}
@@ -800,24 +940,31 @@ export function TodayTabScreen() {
                         agent={agent}
                         what={status.what}
                         where={workerWhere}
-                        elapsed={elapsed}
+                        startedAt={status.startedAt}
+                        clockActive={clockActive && !disconnected}
                         online={online}
                         hasTaskStop={hasTaskStop}
                         stopping={stoppingIds.has(entry.agentId)}
-                        onStop={() => void stopWorker(entry)}
-                        onOpen={() => {
-                          void haptics.impact("soft");
-                          if (status.channelId) {
-                            actions.spacesStore.followConversation(serverId, { channelId: status.channelId });
-                            openChannelChat(status.channelId, serverId);
-                          } else {
-                            actions.spacesStore.followConversation(serverId, { agentId: entry.agentId });
-                            openAgentChat(entry.agentId);
-                          }
-                        }}
+                        onStop={stopWorker}
+                        onOpen={openWorker}
                       />
                     );
                   })}
+                  {workingAgents.length > visibleWorkingAgents.length ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void haptics.impact("soft");
+                        openBusinessScreen({ pathname: "/business/fleet", params: { serverId } });
+                      }}
+                      className="items-center rounded-grouped bg-grouped px-4 py-3"
+                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                    >
+                      <Typography.Paragraph type="body-sm" className="font-medium text-accent-text">
+                        {t("workspace.needsYou.stack.showAll")}
+                      </Typography.Paragraph>
+                    </Pressable>
+                  ) : null}
                 </View>
               )}
             </View>
@@ -884,8 +1031,14 @@ export function TodayTabScreen() {
                           <Typography.Paragraph className="text-muted" style={typeScale.body}>
                             {t("mobile.workspace.status.offline")}
                           </Typography.Paragraph>
+                        ) : fleetFailed && todayCostUsd === undefined ? (
+                          <Typography.Paragraph className="text-muted" style={typeScale.body}>
+                            {"—"}
+                          </Typography.Paragraph>
                         ) : (
-                          <Typography.Heading type="h4">{format.currencyUsd(todayCostUsd ?? 0)}</Typography.Heading>
+                          <Typography.Heading type="h4" style={disconnected ? { opacity: 0.72 } : undefined}>
+                            {format.currencyUsd(todayCostUsd ?? 0)}
+                          </Typography.Heading>
                         )}
                       </View>
                     ) : null}
@@ -933,54 +1086,7 @@ export function TodayTabScreen() {
                       <ChevronRight size={14} color={mutedColor} strokeWidth={2} />
                     </View>
                   </View>
-                  <View className="gap-3">
-                    {spaceGoals.map((goal) => {
-                      const pace = insightGoalPace(goal, now);
-                      const share = goal.target > 0 ? Math.min(1, Math.max(0, goal.current / goal.target)) : 0;
-                      const gap = pace === "behind" ? goalGap(goal, now, deviceTimeZone()) : null;
-                      return (
-                        <View key={goal.id} className="gap-1.5">
-                          <View className="flex-row items-baseline justify-between gap-2">
-                            <Typography.Paragraph
-                              weight="medium"
-                              numberOfLines={1}
-                              className="min-w-0 flex-1"
-                              style={typeScale.small}
-                            >
-                              {goal.title}
-                            </Typography.Paragraph>
-                            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                              {`${format.number(goal.current)}/${format.number(goal.target)}`}
-                            </Typography.Paragraph>
-                          </View>
-                          <View className="h-1.5 overflow-hidden rounded-full bg-control">
-                            <View
-                              className={
-                                pace === "behind"
-                                  ? "h-full rounded-full bg-warning"
-                                  : pace === "done" || pace === "ahead"
-                                    ? "h-full rounded-full bg-success"
-                                    : "h-full rounded-full bg-accent"
-                              }
-                              style={{ width: `${Math.round(share * 100)}%` }}
-                            />
-                          </View>
-                          <Typography.Paragraph
-                            className={pace === "behind" ? "text-warning-text" : "text-muted"}
-                            style={typeScale.caption}
-                          >
-                            {gap
-                              ? `${t(PACE_KEY[pace])} · ${
-                                  gap.days === null
-                                    ? t("workspace.today.goalNeeds", { count: gap.needed })
-                                    : t("workspace.today.goalNeedsBy", { count: gap.needed, days: gap.days })
-                                }`
-                              : t(PACE_KEY[pace])}
-                          </Typography.Paragraph>
-                        </View>
-                      );
-                    })}
-                  </View>
+                  <TodayGoalsList goals={spaceGoals} active={clockActive} />
                 </Pressable>
               ) : null}
 
@@ -1037,6 +1143,24 @@ export function TodayTabScreen() {
           ) : null}
 
           {/* Shipped (recent artifacts) */}
+          {shippedItems.length === 0 && artifactsFailed && !disconnected && forkHost && !artifactsUnsupported ? (
+            <View className="flex-row items-center justify-between gap-3 rounded-grouped bg-grouped px-4 py-3.5">
+              <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.small}>
+                {t("error.remote.serverRequestFailed")}
+              </Typography.Paragraph>
+              <Button
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  void haptics.impact("soft");
+                  setArtifactsError({ serverId, failed: false });
+                  void artifactsPoller.trigger();
+                }}
+              >
+                <Button.Label>{t("common.tryAgain")}</Button.Label>
+              </Button>
+            </View>
+          ) : null}
           {shippedItems.length > 0 ? (
             <View className="gap-3">
               <View className="flex-row items-center justify-between gap-2 px-1">
@@ -1146,13 +1270,113 @@ function TodayImageViewer({
   );
 }
 
-function TodayWorkerRow({
+const TodayGreetingHeader = memo(function TodayGreetingHeader({
+  firstName,
+  active,
+}: {
+  firstName: string;
+  active: boolean;
+}) {
+  const { t, format } = useText();
+  const now = useMinuteClock(active);
+  const greeting = t(greetingKey(new Date(now).getHours()), { name: firstName });
+  const dateSubtitle = format.date(now, { weekday: "long", month: "long", day: "numeric" });
+  return (
+    <View className="gap-0.5 px-1">
+      <Typography.Heading type="h3">{greeting}</Typography.Heading>
+      <Typography.Paragraph type="body-sm" className="text-muted">
+        {dateSubtitle}
+      </Typography.Paragraph>
+    </View>
+  );
+});
+
+const TodayGoalsList = memo(function TodayGoalsList({
+  goals,
+  active,
+}: {
+  goals: WorkspaceInsight["goals"];
+  active: boolean;
+}) {
+  const { t, format } = useText();
+  const now = useMinuteClock(active);
+  return (
+    <View className="gap-3">
+      {goals.map((goal) => {
+        const pace = insightGoalPace(goal, now);
+        const share = goal.target > 0 ? Math.min(1, Math.max(0, goal.current / goal.target)) : 0;
+        const gap = pace === "behind" ? goalGap(goal, now, deviceTimeZone()) : null;
+        return (
+          <View key={goal.id} className="gap-1.5">
+            <View className="flex-row items-baseline justify-between gap-2">
+              <Typography.Paragraph
+                weight="medium"
+                numberOfLines={1}
+                className="min-w-0 flex-1"
+                style={typeScale.small}
+              >
+                {goal.title}
+              </Typography.Paragraph>
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {`${format.number(goal.current)}/${format.number(goal.target)}`}
+              </Typography.Paragraph>
+            </View>
+            <View className="h-1.5 overflow-hidden rounded-full bg-control">
+              <View
+                className={
+                  pace === "behind"
+                    ? "h-full rounded-full bg-warning"
+                    : pace === "done" || pace === "ahead"
+                      ? "h-full rounded-full bg-success"
+                      : "h-full rounded-full bg-accent"
+                }
+                style={{ width: `${Math.round(share * 100)}%` }}
+              />
+            </View>
+            <Typography.Paragraph
+              className={pace === "behind" ? "text-warning-text" : "text-muted"}
+              style={typeScale.caption}
+            >
+              {gap
+                ? `${t(PACE_KEY[pace])} · ${
+                    gap.days === null
+                      ? t("workspace.today.goalNeeds", { count: gap.needed })
+                      : t("workspace.today.goalNeedsBy", { count: gap.needed, days: gap.days })
+                  }`
+                : t(PACE_KEY[pace])}
+            </Typography.Paragraph>
+          </View>
+        );
+      })}
+    </View>
+  );
+});
+
+const TodayWorkerElapsed = memo(function TodayWorkerElapsed({
+  startedAt,
+  active,
+}: {
+  startedAt: number;
+  active: boolean;
+}) {
+  const { t } = useText();
+  const now = useMinuteClock(active);
+  if (startedAt <= 0) return null;
+  return (
+    <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+      {formatElapsedMs(Math.max(0, now - startedAt), t)}
+    </Typography.Paragraph>
+  );
+});
+
+const TodayWorkerRow = memo(function TodayWorkerRow({
   serverId,
   entry,
   agent,
   what,
   where,
-  elapsed,
+  startedAt,
+  clockActive,
   online,
   hasTaskStop,
   stopping,
@@ -1164,12 +1388,13 @@ function TodayWorkerRow({
   agent: MobileAgent | undefined;
   what: string;
   where: string | undefined;
-  elapsed: string | undefined;
+  startedAt: number;
+  clockActive: boolean;
   online: boolean;
   hasTaskStop: boolean;
   stopping: boolean;
-  onStop: () => void;
-  onOpen: () => void;
+  onStop: (entry: WorkspaceFleetAgent) => void | Promise<void>;
+  onOpen: (entry: WorkspaceFleetAgent) => void;
 }) {
   const { t, format } = useText();
   const foreground = String(useThemeColor("foreground"));
@@ -1183,7 +1408,7 @@ function TodayWorkerRow({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName })}
-          onPress={onOpen}
+          onPress={() => onOpen(entry)}
           className="min-w-0 flex-1 flex-row items-center gap-3"
           style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
         >
@@ -1201,11 +1426,7 @@ function TodayWorkerRow({
               <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
                 {agentName}
               </Typography.Paragraph>
-              {elapsed ? (
-                <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                  {elapsed}
-                </Typography.Paragraph>
-              ) : null}
+              <TodayWorkerElapsed startedAt={startedAt} active={clockActive} />
               {entry.todayCostUsd !== undefined ? (
                 <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                   {t("workspace.today.costToday", { cost: format.currencyUsd(entry.todayCostUsd) })}
@@ -1229,7 +1450,7 @@ function TodayWorkerRow({
             size="sm"
             isDisabled={stopping}
             accessibilityLabel={t("workspace.typing.stopLabel", { name: agentName })}
-            onPress={onStop}
+            onPress={() => void onStop(entry)}
           >
             <Square size={12} color={foreground} fill={foreground} />
             <Button.Label>{t("workspace.typing.stop")}</Button.Label>
@@ -1240,7 +1461,7 @@ function TodayWorkerRow({
       {entry.currentTicket ? <TicketChip ticket={entry.currentTicket} /> : null}
     </View>
   );
-}
+});
 
 function useSkeletonPulseStyle() {
   const reducedMotion = useReducedMotion();

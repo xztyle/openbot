@@ -5,15 +5,7 @@ import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import Copy from "lucide-react-native/icons/copy";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  type ColorValue,
-  type LayoutChangeEvent,
-  Pressable,
-  ScrollView,
-  Text,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { type ColorValue, type LayoutChangeEvent, Pressable, ScrollView, Text, View } from "react-native";
 import { ScrollView as GestureScrollView } from "react-native-gesture-handler";
 import { useCSSVariable } from "uniwind";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -73,7 +65,6 @@ const CodeBlockBody = memo(function CodeBlockBody({
   finished = false,
   highlight: highlightAllowed,
 }: ChatCodeBlockProps & { highlight: boolean }) {
-  const { fontScale } = useWindowDimensions();
   const { t } = useText();
   const { foreground, muted, colors } = useCodeTokenColors();
   const swipeGesture = useChatMessageSwipeGesture();
@@ -155,7 +146,6 @@ const CodeBlockBody = memo(function CodeBlockBody({
   const scrollStyle = {
     flexGrow: 0,
     flexShrink: 0,
-    height: text.split("\n").length * 20 * fontScale + 20,
     maxWidth: "100%" as const,
   };
   const scrollContentStyle = {

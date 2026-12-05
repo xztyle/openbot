@@ -246,6 +246,7 @@ export function ensureNativeWebRtc(): NativeWebRtcStatus {
 const SIGNAL_URL_FOLDER = "openbot-signal-url";
 const signalUrlMemory = new Map<string, string>();
 let signalUrlWrites: Promise<void> = Promise.resolve();
+let signalUrlGeneration = 0;
 
 function signalUrlDirectory(): Directory {
   return new Directory(Paths.cache, SIGNAL_URL_FOLDER);
@@ -280,13 +281,16 @@ export function createNativeSignalUrlStore(accountScope: string) {
       const trimmed = url.trim();
       if (!trimmed || signalUrlMemory.get(accountScope) === trimmed) return;
       signalUrlMemory.set(accountScope, trimmed);
+      const generation = signalUrlGeneration;
       signalUrlWrites = signalUrlWrites.then(async () => {
+        if (generation !== signalUrlGeneration) return;
         try {
           const directory = signalUrlDirectory();
           if (!directory.exists) directory.create({ intermediates: true, idempotent: true });
           const target = signalUrlFile(accountScope);
           const temporary = new File(directory, `${encodeURIComponent(accountScope)}.tmp`);
           await temporary.write(trimmed);
+          if (generation !== signalUrlGeneration) return;
           await temporary.move(target, { overwrite: true });
         } catch (error) {
           supportLog.add("warn", "connection", `Signal URL cache write failed: ${supportLogValue(error)}`);
@@ -298,6 +302,7 @@ export function createNativeSignalUrlStore(accountScope: string) {
 
 /** Removes all cached Signal URLs on sign-out. */
 export function clearCachedSignalUrls(): void {
+  const clearGeneration = ++signalUrlGeneration;
   signalUrlMemory.clear();
   try {
     const directory = signalUrlDirectory();
@@ -305,11 +310,21 @@ export function clearCachedSignalUrls(): void {
   } catch {
     // Non-fatal: cache folder is optional.
   }
+  signalUrlWrites = signalUrlWrites.then(() => {
+    if (clearGeneration !== signalUrlGeneration) return;
+    try {
+      const directory = signalUrlDirectory();
+      if (directory.exists) directory.delete();
+    } catch {
+      // Non-fatal: cache folder is optional.
+    }
+  });
 }
 
 const DIRECT_URL_FOLDER = "openbot-direct-url";
 const directUrlMemory = new Map<string, Record<string, string>>();
 let directUrlWrites: Promise<void> = Promise.resolve();
+let directUrlGeneration = 0;
 
 function directUrlDirectory(): Directory {
   return new Directory(Paths.cache, DIRECT_URL_FOLDER);
@@ -362,13 +377,16 @@ export function createNativeDirectUrlStore(accountScope: string) {
       if (next) map[hostId] = next;
       else delete map[hostId];
       const snapshot = JSON.stringify(map);
+      const generation = directUrlGeneration;
       directUrlWrites = directUrlWrites.then(async () => {
+        if (generation !== directUrlGeneration) return;
         try {
           const directory = directUrlDirectory();
           if (!directory.exists) directory.create({ intermediates: true, idempotent: true });
           const target = directUrlFile(accountScope);
           const temporary = new File(directory, `${encodeURIComponent(accountScope)}.tmp`);
           await temporary.write(snapshot);
+          if (generation !== directUrlGeneration) return;
           await temporary.move(target, { overwrite: true });
         } catch (error) {
           supportLog.add("warn", "connection", `Direct URL cache write failed: ${supportLogValue(error)}`);
@@ -380,6 +398,7 @@ export function createNativeDirectUrlStore(accountScope: string) {
 
 /** Removes all cached direct URLs on sign-out. */
 export function clearCachedDirectUrls(): void {
+  const clearGeneration = ++directUrlGeneration;
   directUrlMemory.clear();
   try {
     const directory = directUrlDirectory();
@@ -387,4 +406,13 @@ export function clearCachedDirectUrls(): void {
   } catch {
     // Non-fatal: cache folder is optional.
   }
+  directUrlWrites = directUrlWrites.then(() => {
+    if (clearGeneration !== directUrlGeneration) return;
+    try {
+      const directory = directUrlDirectory();
+      if (directory.exists) directory.delete();
+    } catch {
+      // Non-fatal: cache folder is optional.
+    }
+  });
 }

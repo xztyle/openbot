@@ -11,7 +11,7 @@ import { type MobileTextKey, sourceText } from "@openbot/i18n/mobile";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import {
   useMobileWorkspaceReader,
@@ -93,31 +93,41 @@ export function useChatQueue(
   });
   const [error, setError] = useState<string | null>(null);
   const [restoredError, setRestoredError] = useState<string | null>(null);
-  const cachedDraft = queueEditDraftCache.get(storageKey) ?? null;
-  const [edit, setEdit] = useState<QueueEditDraft | null>(cachedDraft);
-  const editRef = useRef(edit);
-  editRef.current = edit;
-  const [confirmed, setConfirmed] = useState(Boolean(cachedDraft?.pendingSave));
-  const userModifiedEditRef = useRef(false);
-  const lastStorageKeyRef = useRef(storageKey);
-  if (lastStorageKeyRef.current !== storageKey) {
-    lastStorageKeyRef.current = storageKey;
-    userModifiedEditRef.current = false;
-  }
+  const [editState, setEditState] = useState<{ key: string; draft: QueueEditDraft | null }>(() => ({
+    key: storageKey,
+    draft: queueEditDraftCache.get(storageKey) ?? null,
+  }));
+  const edit = editState.key === storageKey ? editState.draft : null;
+  const editRef = useRef<{ key: string; draft: QueueEditDraft | null }>({ key: storageKey, draft: null });
+  useLayoutEffect(() => {
+    editRef.current = editState;
+  }, [editState]);
+  const [confirmedState, setConfirmedState] = useState<{ key: string; value: boolean }>(() => ({
+    key: storageKey,
+    value: Boolean(queueEditDraftCache.get(storageKey)?.pendingSave),
+  }));
+  const confirmed = confirmedState.key === storageKey ? confirmedState.value : false;
+  const userModifiedEditKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (queueEditDraftCache.has(storageKey)) {
       const cached = queueEditDraftCache.get(storageKey) ?? null;
-      if (!userModifiedEditRef.current && editRef.current !== cached) {
-        editRef.current = cached;
-        setEdit(cached);
-        setConfirmed(Boolean(cached?.pendingSave));
+      if (
+        userModifiedEditKeyRef.current !== storageKey &&
+        (editRef.current.key !== storageKey || editRef.current.draft !== cached)
+      ) {
+        editRef.current = { key: storageKey, draft: cached };
+        setEditState({ key: storageKey, draft: cached });
+        setConfirmedState({ key: storageKey, value: Boolean(cached?.pendingSave) });
       }
       return;
     }
-    if (!userModifiedEditRef.current && editRef.current !== null) {
-      editRef.current = null;
-      setEdit(null);
-      setConfirmed(false);
+    if (
+      userModifiedEditKeyRef.current !== storageKey &&
+      (editRef.current.key !== storageKey || editRef.current.draft !== null)
+    ) {
+      editRef.current = { key: storageKey, draft: null };
+      setEditState({ key: storageKey, draft: null });
+      setConfirmedState({ key: storageKey, value: false });
     }
     let active = true;
     void SecureStore.getItemAsync(storageKey)
@@ -125,10 +135,10 @@ export function useChatQueue(
         if (!active) return;
         const decoded = decodeQueueEditDraft(raw);
         queueEditDraftCache.set(storageKey, decoded);
-        if (!userModifiedEditRef.current) {
-          editRef.current = decoded;
-          setEdit(decoded);
-          setConfirmed(Boolean(decoded?.pendingSave));
+        if (userModifiedEditKeyRef.current !== storageKey) {
+          editRef.current = { key: storageKey, draft: decoded };
+          setEditState({ key: storageKey, draft: decoded });
+          setConfirmedState({ key: storageKey, value: Boolean(decoded?.pendingSave) });
         }
       })
       .catch((cause: unknown) => {
@@ -177,37 +187,38 @@ export function useChatQueue(
   // The person can close the rows when every teammate is done, as on desktop. A closed row that
   // works again shows.
   const { hiddenReplyIds, hideReplies } = useHiddenReplies();
-  const waitingRef = useRef<readonly AwaitingReply[]>(EMPTY_AWAITING_REPLIES);
-  const waiting = useMemo(() => {
-    const next = awaitingReplies(messages, replies).filter(
-      (row) => !(hiddenReplyIds.has(row.id) && (row.state === "replied" || row.state === "failed")),
-    );
-    if (next.length === 0) {
-      waitingRef.current = EMPTY_AWAITING_REPLIES;
-      return EMPTY_AWAITING_REPLIES;
-    }
-    if (sameAwaitingReplies(waitingRef.current, next)) return waitingRef.current;
-    waitingRef.current = next;
-    return next;
-  }, [messages, replies, hiddenReplyIds]);
+  const nextWaiting = useMemo(
+    () =>
+      awaitingReplies(messages, replies).filter(
+        (row) => !(hiddenReplyIds.has(row.id) && (row.state === "replied" || row.state === "failed")),
+      ),
+    [messages, replies, hiddenReplyIds],
+  );
+  const [waiting, setWaiting] = useState<readonly AwaitingReply[]>(() =>
+    nextWaiting.length === 0 ? EMPTY_AWAITING_REPLIES : nextWaiting,
+  );
+  if (!sameAwaitingReplies(waiting, nextWaiting)) {
+    setWaiting(nextWaiting.length === 0 ? EMPTY_AWAITING_REPLIES : nextWaiting);
+  }
   // Persist typing after a pause, without blocking each key event. The edit identity is
   // persisted synchronously BEFORE requesting the host hold, so a restart can recover it.
   useEffect(() => {
-    if (!edit) return;
-    queueEditDraftCache.set(storageKey, edit);
+    if (editState.key !== storageKey || !editState.draft) return;
+    const currentDraft = editState.draft;
+    queueEditDraftCache.set(storageKey, currentDraft);
     const timer = setTimeout(() => {
-      if (editRef.current !== edit) return;
-      void SecureStore.setItemAsync(storageKey, JSON.stringify(edit)).catch((cause: unknown) => {
+      if (editRef.current.key !== storageKey || editRef.current.draft !== currentDraft) return;
+      void SecureStore.setItemAsync(storageKey, JSON.stringify(currentDraft)).catch((cause: unknown) => {
         const { t, errorMessage } = currentText();
         setError(errorMessage(cause, t("mobile.chat.queue.saveEditFailed")));
       });
     }, 300);
     return () => clearTimeout(timer);
-  }, [edit, storageKey]);
+  }, [editState, storageKey]);
   useEffect(
     () => () => {
-      if (editRef.current) {
-        const pending = editRef.current;
+      if (editRef.current.key === storageKey && editRef.current.draft) {
+        const pending = editRef.current.draft;
         queueEditDraftCache.set(storageKey, pending);
         // The host still holds the original if the final local write fails.
         void SecureStore.setItemAsync(storageKey, JSON.stringify(pending)).catch(() => undefined);
@@ -267,13 +278,13 @@ export function useChatQueue(
     [online, queryClient, scheduleRefresh, serverId],
   );
   const clearEdit = useCallback(async () => {
-    userModifiedEditRef.current = true;
+    const previous = editRef.current.key === storageKey ? editRef.current.draft : null;
+    userModifiedEditKeyRef.current = storageKey;
+    editRef.current = { key: storageKey, draft: null };
+    setEditState({ key: storageKey, draft: null });
+    setConfirmedState({ key: storageKey, value: false });
     queueEditDraftCache.set(storageKey, null);
     await SecureStore.deleteItemAsync(storageKey);
-    const previous = editRef.current;
-    editRef.current = null;
-    setEdit(null);
-    setConfirmed(false);
     if (previous)
       await Promise.allSettled([
         ...previous.addedAttachments.map((file) => removeQueueAttachment(previous.editId, file)),
@@ -286,7 +297,7 @@ export function useChatQueue(
     async (delivery: QueueDelivery) => {
       if (edit && edit.delivery.id !== delivery.id) return;
       if (edit?.pendingSave) {
-        setConfirmed(true);
+        setConfirmedState({ key: storageKey, value: true });
         return;
       }
       const next = edit ?? {
@@ -298,11 +309,11 @@ export function useChatQueue(
         addedAttachments: [],
       };
       await run(async () => {
-        userModifiedEditRef.current = true;
+        userModifiedEditKeyRef.current = storageKey;
         queueEditDraftCache.set(storageKey, next);
         await SecureStore.setItemAsync(storageKey, JSON.stringify(next)).catch(() => undefined);
-        editRef.current = next;
-        setEdit(next);
+        editRef.current = { key: storageKey, draft: next };
+        setEditState({ key: storageKey, draft: next });
         const currentQueue = await workspace()
           .editQueue(agentId, serverId, {
             action: "begin",
@@ -327,10 +338,10 @@ export function useChatQueue(
           };
           queueEditDraftCache.set(storageKey, ready);
           await SecureStore.setItemAsync(storageKey, JSON.stringify(ready)).catch(() => undefined);
-          editRef.current = ready;
-          setEdit(ready);
+          editRef.current = { key: storageKey, draft: ready };
+          setEditState({ key: storageKey, draft: ready });
         }
-        setConfirmed(true);
+        setConfirmedState({ key: storageKey, value: true });
         return currentQueue;
       });
     },
@@ -338,7 +349,7 @@ export function useChatQueue(
   );
   const changeAttachments = useCallback(
     async (files: ChatAttachment[]) => {
-      const current = editRef.current;
+      const current = editRef.current.key === storageKey ? editRef.current.draft : null;
       if (!current || busyRef.current || current.pendingSave)
         throw new Error(currentText().t("mobile.chat.queue.editBusy"));
       busyRef.current = true;
@@ -355,13 +366,14 @@ export function useChatQueue(
             addedAttachments.push(stored);
           }
         }
-        if (editRef.current?.editId !== current.editId) throw new Error(currentText().t("mobile.chat.queue.editEnded"));
-        const next = { ...editRef.current, addedAttachments };
-        userModifiedEditRef.current = true;
+        const latest = editRef.current.key === storageKey ? editRef.current.draft : null;
+        if (latest?.editId !== current.editId) throw new Error(currentText().t("mobile.chat.queue.editEnded"));
+        const next = { ...latest, addedAttachments };
+        userModifiedEditKeyRef.current = storageKey;
         queueEditDraftCache.set(storageKey, next);
         await SecureStore.setItemAsync(storageKey, JSON.stringify(next)).catch(() => undefined);
-        editRef.current = next;
-        setEdit(next);
+        editRef.current = { key: storageKey, draft: next };
+        setEditState({ key: storageKey, draft: next });
         await Promise.allSettled(
           current.addedAttachments
             .filter((file) => !addedAttachments.some((item) => item.id === file.id))
@@ -388,13 +400,19 @@ export function useChatQueue(
       cancelled.current = false;
       const saved = await run(async () => {
         if (edit.pendingSave) {
-          const updated = await workspace().editQueue(agentId, serverId, edit.pendingSave);
+          const updated = await workspace()
+            .editQueue(agentId, serverId, edit.pendingSave)
+            .catch(async (cause) => {
+              if (isQueueEditRejected(cause)) await clearEdit();
+              throw cause;
+            });
           await clearEdit();
           return updated;
         }
         if (edit.keepAttachmentIds.length + files.length > INPUT_LIMITS.attachments)
           throw new Error(currentText().t("mobile.chat.attachment.limit", { limit: INPUT_LIMITS.attachments }));
         let updatedQueue: QueueSnapshot | undefined;
+        let editRejected = false;
         await uploadChatAttachments(files, {
           upload: async (file) => {
             const stored = edit.addedAttachments.find((item) => item.id === file.id);
@@ -406,7 +424,8 @@ export function useChatQueue(
           },
           // Once Save can reach the host, these IDs must survive an uncertain response.
           discard: async (id) => {
-            if (!editRef.current?.pendingSave) await workspace().discardAttachment(agentId, id, serverId);
+            if (!editRejected && !(editRef.current.key === storageKey && editRef.current.draft?.pendingSave))
+              await workspace().discardAttachment(agentId, id, serverId);
           },
           cancelled: () => cancelled.current,
           progress: files.length ? setProgress : undefined,
@@ -427,12 +446,20 @@ export function useChatQueue(
               attachmentDraftIds: ids,
             };
             const next = { ...edit, text, pendingSave };
-            userModifiedEditRef.current = true;
+            userModifiedEditKeyRef.current = storageKey;
             queueEditDraftCache.set(storageKey, next);
             await SecureStore.setItemAsync(storageKey, JSON.stringify(next)).catch(() => undefined);
-            editRef.current = next;
-            setEdit(next);
-            updatedQueue = await workspace().editQueue(agentId, serverId, pendingSave);
+            editRef.current = { key: storageKey, draft: next };
+            setEditState({ key: storageKey, draft: next });
+            updatedQueue = await workspace()
+              .editQueue(agentId, serverId, pendingSave)
+              .catch(async (cause) => {
+                if (isQueueEditRejected(cause)) {
+                  editRejected = true;
+                  await clearEdit();
+                }
+                throw cause;
+              });
             return edit.delivery.id;
           },
         });
@@ -482,14 +509,24 @@ export function useChatQueue(
       save,
       refresh,
       changeText: (text: string) => {
-        userModifiedEditRef.current = true;
-        setEdit((current) => (current && !current.pendingSave && !busyRef.current ? { ...current, text } : current));
+        userModifiedEditKeyRef.current = storageKey;
+        setEditState((current) =>
+          current.key === storageKey && current.draft && !current.draft.pendingSave && !busyRef.current
+            ? { key: storageKey, draft: { ...current.draft, text } }
+            : current,
+        );
       },
       removeAttachment: (id: string) => {
-        userModifiedEditRef.current = true;
-        setEdit((current) =>
-          current && !current.pendingSave && !busyRef.current
-            ? { ...current, keepAttachmentIds: current.keepAttachmentIds.filter((item) => item !== id) }
+        userModifiedEditKeyRef.current = storageKey;
+        setEditState((current) =>
+          current.key === storageKey && current.draft && !current.draft.pendingSave && !busyRef.current
+            ? {
+                key: storageKey,
+                draft: {
+                  ...current.draft,
+                  keepAttachmentIds: current.draft.keepAttachmentIds.filter((item) => item !== id),
+                },
+              }
             : current,
         );
       },
@@ -569,6 +606,7 @@ export function useChatQueue(
       workspace,
       agentId,
       serverId,
+      storageKey,
       clearEdit,
       text,
     ],

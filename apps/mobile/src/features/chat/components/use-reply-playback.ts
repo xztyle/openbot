@@ -15,12 +15,13 @@ export interface ReplyPlayback {
 
 export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, playback?: ReplyPlayback) {
   const [visible, setVisible] = useState(() =>
-    playback?.enabled ? (playback.progress.get(playback.id) ?? 0) : plan.words.length,
+    playback?.enabled ? Math.min(playback.progress.get(playback.id) ?? 0, plan.words.length) : plan.words.length,
   );
   const [flushed, setFlushed] = useState(false);
   const [finishedPlayback, setFinishedPlayback] = useState(false);
   const callbacks = useRef(playback);
   const currentPlan = useRef(plan);
+  const wakeRef = useRef<((wordCount: number, isComplete: boolean) => void) | null>(null);
   useEffect(() => {
     callbacks.current = playback;
     currentPlan.current = plan;
@@ -28,36 +29,44 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
   const enabled = playback?.enabled ?? false;
   const id = playback?.id;
   const progress = playback?.progress;
-  const lastSessionRef = useRef<{ id: string; progress: Map<string, number> } | null>(null);
-  if (id && progress) {
-    lastSessionRef.current = { id, progress };
-  }
+  const complete = playback?.complete ?? false;
+
   useEffect(() => {
     if (enabled && !finishedPlayback) return;
     setVisible(plan.words.length);
-    const session = id && progress ? { id, progress } : lastSessionRef.current;
-    if (session) {
-      const prev = session.progress.get(session.id) ?? 0;
-      if (plan.words.length > prev) session.progress.set(session.id, plan.words.length);
-    }
-  }, [enabled, finishedPlayback, id, progress, plan.words.length]);
+  }, [enabled, finishedPlayback, plan.words.length]);
+
   useEffect(() => {
     if (!enabled || !id || !progress) {
+      wakeRef.current = null;
       setFinishedPlayback(false);
+      setFlushed(false);
       return;
     }
-    if (callbacks.current?.complete && currentPlan.current.words.length === 0) {
+    const initialWords = currentPlan.current.words;
+    let position = Math.min(progress.get(id) ?? 0, initialWords.length);
+    setVisible(position);
+    setFlushed(false);
+    if (callbacks.current?.complete && position >= initialWords.length) {
+      progress.set(id, initialWords.length);
       setFinishedPlayback(true);
       callbacks.current.onFlush();
       return;
     }
     setFinishedPlayback(false);
-    let position = progress.get(id) ?? 0;
     let played = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let waiting = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const started = Date.now();
     const tick = () => {
+      timer = null;
       const words = currentPlan.current.words;
+      // Re-tokenization can collapse multi-word plain text into a single whole-word token.
+      if (position > words.length) {
+        position = words.length;
+        progress.set(id, position);
+        setVisible(position);
+      }
       // The host already has the whole reply, as desktop shows it. After a short start of
       // playback, do not make the reader wait for the rest.
       if (
@@ -78,12 +87,11 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
         if (callbacks.current?.complete) {
           setFinishedPlayback(true);
           if (played) callbacks.current.onComplete();
-          else if (words.length === 0) callbacks.current.onFlush();
+          else callbacks.current.onFlush();
           return;
         }
-        // Keep one clock while the provider streams. Incoming chunks must not
-        // reset the next reveal and starve playback during rapid updates.
-        timer = setTimeout(tick, 32);
+        // Caught up to the stream: pause without polling until new words arrive or the reply completes.
+        waiting = true;
         return;
       }
       position += 1;
@@ -93,8 +101,29 @@ export function useReplyPlayback(plan: ReturnType<typeof createReplyReveal>, pla
       callbacks.current?.onWord(word, position - 1);
       timer = setTimeout(tick, position < words.length ? replyWordDelay(word) : 180);
     };
+    wakeRef.current = (wordCount, isComplete) => {
+      if (position > wordCount) {
+        position = wordCount;
+        progress.set(id, position);
+        setVisible(position);
+      }
+      if (!waiting) return;
+      if (wordCount > position || isComplete) {
+        waiting = false;
+        timer = setTimeout(tick, 0);
+      }
+    };
     timer = setTimeout(tick, 32);
-    return () => clearTimeout(timer);
+    return () => {
+      wakeRef.current = null;
+      if (timer !== null) clearTimeout(timer);
+    };
   }, [enabled, id, progress]);
+
+  useEffect(() => {
+    if (!enabled || !id || !progress) return;
+    wakeRef.current?.(plan.words.length, complete);
+  }, [enabled, id, progress, plan.words.length, complete]);
+
   return { tokens: enabled && !finishedPlayback ? plan.at(visible) : plan.at(plan.words.length), flushed };
 }

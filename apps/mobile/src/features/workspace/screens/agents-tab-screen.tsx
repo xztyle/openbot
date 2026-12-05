@@ -1,4 +1,5 @@
 import { LegendList } from "@legendapp/list/react-native";
+import type { FaceState } from "@openbot/brand/faces";
 import { canAdministerServer } from "@openbot/contracts/ipc";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { Button, Typography } from "heroui-native";
@@ -60,9 +61,11 @@ const AGENT_STATUS_FILTERS: readonly AgentStatusFilter[] = ["all", "working", "w
 const AgentDirectoryRow = memo(function AgentDirectoryRow({
   agent,
   forkHost,
+  online,
 }: {
   agent: MobileAgent;
   forkHost: boolean;
+  online: boolean;
 }) {
   const { t } = useText();
   const { theme } = useUniwind();
@@ -73,6 +76,21 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({
   const hasFailedTurn = Boolean(useAgentFailedTurn(agent.serverId, agent.id));
   const isWorking = activity?.phase === "working" || activity?.phase === "responding";
   const isSleeping = Boolean(agent.sleepingSince) && !isWorking && !waitReason;
+  const faceState: FaceState = !online
+    ? agent.sleepingSince
+      ? "sleeping"
+      : "idle"
+    : waitReason
+      ? "waiting"
+      : activity?.phase === "responding"
+        ? "talking"
+        : isWorking
+          ? "working"
+          : isSleeping
+            ? "sleeping"
+            : hasFailedTurn
+              ? "failed"
+              : "idle";
 
   const menuActions = useMemo<MenuAction[]>(() => {
     const actions: MenuAction[] = [
@@ -134,8 +152,9 @@ const AgentDirectoryRow = memo(function AgentDirectoryRow({
             serverId={agent.serverId}
             hue={agent.avatarHue}
             seed={agent.avatarSeed}
+            faceState={faceState}
             size={48}
-            disconnected={isSleeping}
+            disconnected={!online}
           />
           {waitReason ? <AgentWaitBadge reason={waitReason} /> : null}
         </View>
@@ -223,12 +242,16 @@ export function AgentsTabScreen() {
   const workspace = useMobileWorkspaceReader();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
+  const hasSelectedServer = useMobileWorkspaceSelector((current) => current.servers.length > 0);
+  const serverDirectoryState = useMobileWorkspaceSelector((current) => current.serverDirectoryState);
+  const serverDirectoryError = useMobileWorkspaceSelector((current) => current.serverDirectoryError);
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const spaces = useServerSpaces(activeServer.id);
   const waitingAgentIds = useWaitingAgentIds();
 
   const serverId = activeServer.id;
   const online = showsOnline(activeServer);
+  const directoryError = serverDirectoryState === "error" && !hasSelectedServer;
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
 
@@ -244,6 +267,10 @@ export function AgentsTabScreen() {
   }, [serverId, spaces.currentSpaceId]);
 
   // Primitive working-agent key so unrelated activity field updates do not re-render the list.
+  const subscribeWorkingKey = useCallback(
+    (listener: () => void) => liveState.subscribeServerKey("activityByServer", serverId, listener),
+    [liveState, serverId],
+  );
   const selectWorkingKey = useCallback((): string => {
     if (!online) return "";
     const activities = liveState.get().activityByServer[serverId];
@@ -254,7 +281,7 @@ export function AgentsTabScreen() {
     }
     return ids.length > 0 ? ids.sort().join("\n") : "";
   }, [liveState, online, serverId]);
-  const workingKey = useSyncExternalStore(liveState.subscribe, selectWorkingKey);
+  const workingKey = useSyncExternalStore(subscribeWorkingKey, selectWorkingKey);
   const workingAgentIds = useMemo(() => new Set(workingKey ? workingKey.split("\n") : []), [workingKey]);
 
   const membership = useMemo(() => createSpaceMembership(spaces), [spaces]);
@@ -282,17 +309,31 @@ export function AgentsTabScreen() {
     return { all: spaceAgents.length, working, waiting, idle, sleeping };
   }, [spaceAgents, waitingAgentIds, workingAgentIds]);
 
+  const effectiveStatusFilter: AgentStatusFilter =
+    statusFilter !== "all" && agentCounts[statusFilter] === 0 ? "all" : statusFilter;
+
+  useEffect(() => {
+    if (statusFilter !== "all" && agentCounts[statusFilter] === 0) {
+      setStatusFilter("all");
+    }
+  }, [agentCounts, statusFilter]);
+
+  const visibleStatusFilters = useMemo(
+    () => AGENT_STATUS_FILTERS.filter((filter) => filter === "all" || agentCounts[filter] > 0),
+    [agentCounts],
+  );
+
   const filteredAgents = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase();
     return spaceAgents.filter((agent) => {
-      if (statusFilter !== "all") {
+      if (effectiveStatusFilter !== "all") {
         const isWaiting = waitingAgentIds.has(agent.id);
         const isWorking = !isWaiting && workingAgentIds.has(agent.id);
         const isSleeping = !isWaiting && !isWorking && Boolean(agent.sleepingSince);
-        if (statusFilter === "waiting" && !isWaiting) return false;
-        if (statusFilter === "working" && !isWorking) return false;
-        if (statusFilter === "sleeping" && !isSleeping) return false;
-        if (statusFilter === "idle" && (isWaiting || isWorking || isSleeping)) return false;
+        if (effectiveStatusFilter === "waiting" && !isWaiting) return false;
+        if (effectiveStatusFilter === "working" && !isWorking) return false;
+        if (effectiveStatusFilter === "sleeping" && !isSleeping) return false;
+        if (effectiveStatusFilter === "idle" && (isWaiting || isWorking || isSleeping)) return false;
       }
       if (!query) return true;
       return (
@@ -301,7 +342,7 @@ export function AgentsTabScreen() {
         (agent.playbookRole?.toLocaleLowerCase().includes(query) ?? false)
       );
     });
-  }, [searchQuery, spaceAgents, statusFilter, waitingAgentIds, workingAgentIds]);
+  }, [effectiveStatusFilter, searchQuery, spaceAgents, waitingAgentIds, workingAgentIds]);
 
   const openAddAgent = useCallback(() => {
     pushGuarded("/add-agent");
@@ -320,11 +361,11 @@ export function AgentsTabScreen() {
   };
 
   const renderItem = useCallback(
-    ({ item }: { item: MobileAgent }) => <AgentDirectoryRow agent={item} forkHost={forkHost} />,
-    [forkHost],
+    ({ item }: { item: MobileAgent }) => <AgentDirectoryRow agent={item} forkHost={forkHost} online={online} />,
+    [forkHost, online],
   );
 
-  const hasFilters = statusFilter !== "all" || searchQuery.trim().length > 0;
+  const hasFilters = effectiveStatusFilter !== "all" || searchQuery.trim().length > 0;
 
   return (
     <View className="flex-1 bg-background">
@@ -339,6 +380,7 @@ export function AgentsTabScreen() {
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
             contentContainerClassName="flex-row items-center gap-2 px-4"
           >
             <Pressable
@@ -463,10 +505,11 @@ export function AgentsTabScreen() {
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
             contentContainerClassName="flex-row items-center gap-2 px-4"
           >
-            {AGENT_STATUS_FILTERS.map((filter) => {
-              const active = statusFilter === filter;
+            {visibleStatusFilters.map((filter) => {
+              const active = effectiveStatusFilter === filter;
               return (
                 <Pressable
                   key={filter}
@@ -544,39 +587,43 @@ export function AgentsTabScreen() {
                 <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
               </Button>
             </View>
-          ) : activeServer.initialConnectionPending ? (
+          ) : activeServer.initialConnectionPending && !directoryError ? (
             <View className="flex-1 items-center justify-center gap-3 px-8 py-16">
               <ActivityIndicator size="small" color={mutedColor} />
               <Typography.Paragraph align="center" className="text-text-secondary">
                 {t("mobile.agent.home.connecting")}
               </Typography.Paragraph>
             </View>
-          ) : !online && activeAgents.length === 0 ? (
+          ) : directoryError || (!online && activeAgents.length === 0) ? (
             <View className="flex-1 items-center justify-center gap-4 px-8 py-16">
               <View className="size-16 items-center justify-center rounded-3xl bg-control">
                 <WifiOff size={28} color={mutedColor} strokeWidth={1.6} />
               </View>
               <View className="items-center gap-1.5">
                 <Typography.Heading type="h4" align="center">
-                  {serverStatusLabel(activeServer, t)}
+                  {directoryError ? t("mobile.workspace.status.offline") : serverStatusLabel(activeServer, t)}
                 </Typography.Heading>
                 <Typography.Paragraph align="center" className="text-text-secondary">
-                  {t("mobile.browser.status.offline")}
+                  {directoryError && serverDirectoryError ? serverDirectoryError : t("mobile.browser.status.offline")}
                 </Typography.Paragraph>
               </View>
-              {serverId ? (
-                <Button
-                  variant="secondary"
-                  onPress={() => {
-                    void haptics.impact("soft");
+              <Button
+                variant="secondary"
+                onPress={() => {
+                  void haptics.impact("soft");
+                  if (hasSelectedServer) {
                     void workspace()
                       .refreshServer(serverId)
                       .catch(() => undefined);
-                  }}
-                >
-                  <Button.Label>{t("common.tryAgain")}</Button.Label>
-                </Button>
-              ) : null}
+                  } else {
+                    void workspace()
+                      .refreshServers()
+                      .catch(() => undefined);
+                  }
+                }}
+              >
+                <Button.Label>{t("common.tryAgain")}</Button.Label>
+              </Button>
             </View>
           ) : (
             <View className="flex-1 items-center justify-center gap-4 px-8 py-16">

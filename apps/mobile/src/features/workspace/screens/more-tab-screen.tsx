@@ -9,7 +9,6 @@ import ChartColumn from "lucide-react-native/icons/chart-column";
 import CircleDollarSign from "lucide-react-native/icons/circle-dollar-sign";
 import ClipboardCheck from "lucide-react-native/icons/clipboard-check";
 import FileStack from "lucide-react-native/icons/file-stack";
-import FolderKanban from "lucide-react-native/icons/folder-kanban";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import KeyRound from "lucide-react-native/icons/key-round";
 import MessagesSquare from "lucide-react-native/icons/messages-square";
@@ -25,14 +24,11 @@ import UsersRound from "lucide-react-native/icons/users-round";
 import { useCallback, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAppDrawer } from "@/features/servers/components/app-drawer-shell";
-import { ServerAvatar } from "@/features/servers/components/server-avatar";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
-import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
-import { serverStatusLabel, showsOnline } from "@/features/workspace/model/server-status";
+import { showsOnline } from "@/features/workspace/model/server-status";
 import { openBusinessScreen, pushGuarded } from "@/shared/lib/app-navigation";
 import { useText } from "@/shared/lib/text";
 
@@ -44,12 +40,10 @@ import { useText } from "@/shared/lib/text";
 export function MoreTabScreen() {
   const { t } = useText();
   const insets = useSafeAreaInsets();
-  const { openDrawer } = useAppDrawer();
   const activeServer = useMobileWorkspaceSelector((current) => current.activeServer);
   const activeAgents = useMobileWorkspaceSelector((current) => current.activeAgents);
   const canUseTasks = useMobileWorkspaceSelector((current) => current.canUseTasks);
   const liveState = useMobileWorkspaceSelector(selectLiveState);
-  const spaces = useServerSpaces(activeServer.id);
   const muted = String(useThemeColor("muted"));
 
   const serverId = activeServer.id;
@@ -57,9 +51,11 @@ export function MoreTabScreen() {
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
   const tasksSupported = canUseTasks(serverId);
-  const statusText = serverStatusLabel(activeServer, t);
-  const currentSpace = spaces.data.spaces.find((space) => space.id === spaces.currentSpaceId) ?? spaces.data.spaces[0];
 
+  const subscribeWorkingCount = useCallback(
+    (listener: () => void) => liveState.subscribeServerKey("activityByServer", serverId, listener),
+    [liveState, serverId],
+  );
   const selectWorkingCount = useCallback(() => {
     if (!online) return 0;
     const activities = liveState.get().activityByServer[serverId];
@@ -71,7 +67,7 @@ export function MoreTabScreen() {
     }
     return count;
   }, [activeAgents, liveState, online, serverId]);
-  const workingCount = useSyncExternalStore(liveState.subscribe, selectWorkingCount);
+  const workingCount = useSyncExternalStore(subscribeWorkingCount, selectWorkingCount);
 
   return (
     <View className="flex-1 bg-background">
@@ -81,28 +77,6 @@ export function MoreTabScreen() {
         contentContainerClassName="gap-6 px-4 pt-4"
         contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
       >
-        <SettingsSection title={t("workspace.phone.server")}>
-          <SettingsRow
-            leading={<ServerAvatar server={activeServer} size={36} />}
-            supportingText={`${statusText} · ${t("mobile.server.drawer.title")}`}
-            accessibilityLabel={`${activeServer.name}, ${t("mobile.server.drawer.title")}`}
-            onPress={openDrawer}
-          >
-            <Typography.Paragraph weight="semibold" numberOfLines={1}>
-              {activeServer.name}
-            </Typography.Paragraph>
-          </SettingsRow>
-          {forkHost ? (
-            <SettingsRow
-              leading={<FolderKanban size={19} color={muted} strokeWidth={1.8} />}
-              supportingText={currentSpace?.name}
-              onPress={() => pushGuarded("/space-switcher")}
-            >
-              <Typography.Paragraph>{t("workspace.spaces.label")}</Typography.Paragraph>
-            </SettingsRow>
-          ) : null}
-        </SettingsSection>
-
         {forkHost ? (
           <SettingsSection title={t("workspace.phone.agentViews")}>
             {isAdmin ? (

@@ -31,17 +31,25 @@ export function TicketChip({ ticket }: TicketChipProps) {
     <Pressable
       accessibilityRole="link"
       accessibilityLabel={t("workspace.ticket.open", { key: ticket.key, title: ticket.title })}
+      hitSlop={{ top: 6, bottom: 10, left: 6, right: 6 }}
       onPress={openTicket}
       className="max-w-full flex-row items-center gap-1.5 self-start rounded-full bg-control px-2.5 py-1"
       style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
     >
       <Ticket size={13} color={accent} strokeWidth={2} />
-      <Typography.Paragraph weight="semibold" numberOfLines={1} className="text-accent-text" style={typeScale.caption}>
+      <Typography.Paragraph
+        weight="semibold"
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.2}
+        className="text-accent-text"
+        style={typeScale.caption}
+      >
         {ticket.key}
       </Typography.Paragraph>
       {ticket.title ? (
         <Typography.Paragraph
           numberOfLines={1}
+          maxFontSizeMultiplier={1.2}
           className="min-w-0 shrink text-text-secondary"
           style={typeScale.caption}
         >

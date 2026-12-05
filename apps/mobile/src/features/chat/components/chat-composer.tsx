@@ -199,6 +199,42 @@ function sameTriggerQuery(a: WorkspaceTriggerQuery | null, b: WorkspaceTriggerQu
   return a.trigger === b.trigger && a.start === b.start && a.end === b.end && a.rawQuery === b.rawQuery;
 }
 
+const MENTION_TRIGGER_PATTERN = /(?:^|\s)([@#])([^@#\n\uFFFC]{0,60})$/u;
+
+function activeMentionTriggerFromDraft(
+  parsed: ReturnType<typeof parseMentionDraft>,
+  displayCursor: number,
+): WorkspaceTriggerQuery | null {
+  if (displayCursor < 0) return null;
+  const clamped = Math.min(displayCursor, parsed.text.length);
+  const match = MENTION_TRIGGER_PATTERN.exec(parsed.text.slice(0, clamped));
+  const rawTrigger = match?.[1];
+  const rawQuery = match?.[2];
+  if ((rawTrigger !== "@" && rawTrigger !== "#") || rawQuery === undefined) return null;
+  const start = clamped - rawQuery.length - 1;
+  if (parsed.mentions.some((mention) => start >= mention.start && start < mention.end)) return null;
+  return {
+    trigger: rawTrigger,
+    start,
+    end: clamped,
+    query: rawQuery.toLocaleLowerCase(),
+    rawQuery,
+  };
+}
+
+function estimatePostEditCursor(previous: string, next: string, fallbackCursor: number): number {
+  if (previous === next) return Math.min(fallbackCursor, next.length);
+  let start = 0;
+  while (start < previous.length && start < next.length && previous[start] === next[start]) start += 1;
+  let prevEnd = previous.length;
+  let nextEnd = next.length;
+  while (prevEnd > start && nextEnd > start && previous[prevEnd - 1] === next[nextEnd - 1]) {
+    prevEnd -= 1;
+    nextEnd -= 1;
+  }
+  return nextEnd;
+}
+
 export const ChatComposer = memo(function ChatComposer({
   sendLabel,
   action,
@@ -247,17 +283,37 @@ export const ChatComposer = memo(function ChatComposer({
   const display = useMemo(() => parseMentionDraft(draft), [draft]);
   const displayText = display.text;
   const hasMentions = display.mentions.length > 0;
+  const displaySpans = useMemo(() => {
+    const counts = new Map<string, number>();
+    return display.mentions.map((mention, index) => {
+      const occurrence = counts.get(mention.wire) ?? 0;
+      counts.set(mention.wire, occurrence + 1);
+      return {
+        key: `${mention.wire}#${occurrence}`,
+        before: display.text.slice(index ? (display.mentions[index - 1]?.end ?? 0) : 0, mention.start),
+        label: display.text.slice(mention.start, mention.end),
+      };
+    });
+  }, [display]);
+  const latestDisplayRef = useRef({ source: draft, parsed: display });
   // Store cursor in a ref so typing and selection moves never trigger React re-renders
   // unless an active `@` or `#` mention trigger actually opens, changes, or closes.
   const cursorRef = useRef(0);
   const [query, setQuery] = useState<WorkspaceTriggerQuery | null>(null);
-  const syncMentionTrigger = useCallback((source: string, nextCursor: number) => {
-    setQuery((current) => {
-      if (current === null && !source.includes("@") && !source.includes("#")) return current;
-      const next = activeMentionTrigger(source, nextCursor);
-      return sameTriggerQuery(current, next) ? current : next;
-    });
-  }, []);
+  const syncMentionTrigger = useCallback(
+    (source: string, nextCursor: number, parsed?: ReturnType<typeof parseMentionDraft>) => {
+      setQuery((current) => {
+        if (current === null && !source.includes("@") && !source.includes("#")) return current;
+        const next = parsed
+          ? activeMentionTriggerFromDraft(parsed, nextCursor)
+          : latestDisplayRef.current.source === source
+            ? activeMentionTriggerFromDraft(latestDisplayRef.current.parsed, nextCursor)
+            : activeMentionTrigger(source, nextCursor);
+        return sameTriggerQuery(current, next) ? current : next;
+      });
+    },
+    [],
+  );
   // The file whose preview is open. An ID, not a copy: a removed file closes its own preview.
   const [previewId, setPreviewId] = useState<string | null>(null);
   const previewItem = files.find((item) => item.id === previewId) ?? null;
@@ -475,9 +531,11 @@ export const ChatComposer = memo(function ChatComposer({
   }, [sendGate, sendRetryVersion]);
 
   useEffect(() => {
+    const externalChange = latestTextRef.current !== draft;
     latestTextRef.current = draft;
-    syncMentionTrigger(draft, Math.min(cursorRef.current, displayText.length));
-  }, [draft, displayText.length, syncMentionTrigger]);
+    latestDisplayRef.current = { source: draft, parsed: display };
+    if (externalChange) syncMentionTrigger(draft, Math.min(cursorRef.current, display.text.length), display);
+  }, [draft, display, syncMentionTrigger]);
 
   useEffect(() => {
     if (disabled) {
@@ -538,8 +596,16 @@ export const ChatComposer = memo(function ChatComposer({
   function requestSend(): void {
     if (disabled || preparing) return;
     const action = sendGate.request();
-    if (action === "blur") inputRef.current?.blur();
-    else if (action === "send") onSend(latestTextRef.current);
+    if (action === "blur") {
+      if (inputRef.current?.isFocused()) {
+        inputRef.current.blur();
+      } else if (sendGate.commit()) {
+        // Native focus was already lost without firing onEndEditing; commit directly instead of deadlocking.
+        onSend(latestTextRef.current);
+      }
+    } else if (action === "send") {
+      onSend(latestTextRef.current);
+    }
   }
 
   function pressControl(): void {
@@ -856,20 +922,31 @@ export const ChatComposer = memo(function ChatComposer({
                       onBlur={() => setFocused(false)}
                       onChangeText={(text) => {
                         sendGate.edit();
+                        const source = latestTextRef.current;
+                        const previous =
+                          latestDisplayRef.current.source === source
+                            ? latestDisplayRef.current.parsed.text
+                            : parseMentionDraft(source).text;
                         // A text-only composer keeps a long paste as text: it has no file to turn it into.
-                        const pasted = attachments ? largePastedText(latestTextRef.current, text) : null;
+                        const pasted = attachments ? largePastedText(previous, text) : null;
                         if (pasted && attachments) {
                           // Keep the pasted text until its attachment is durable. A failed write must not lose it.
-                          latestTextRef.current = text;
-                          onChangeDraft(text);
-                          syncMentionTrigger(text, cursorRef.current);
+                          const interimDraft = editMentionDraft(source, text);
+                          const restoredDraft = editMentionDraft(source, pasted.draft);
+                          const interimCursor = estimatePostEditCursor(previous, text, cursorRef.current);
+                          const restoredCursor = estimatePostEditCursor(previous, pasted.draft, cursorRef.current);
+                          cursorRef.current = interimCursor;
+                          latestTextRef.current = interimDraft;
+                          onChangeDraft(interimDraft);
+                          syncMentionTrigger(interimDraft, interimCursor);
                           void Promise.resolve()
-                            .then(() => attachments?.pasteText(pasted.text, () => {}))
+                            .then(() => attachments.pasteText(pasted.text, () => {}))
                             .then(() => {
-                              if (latestTextRef.current !== text) return;
-                              latestTextRef.current = pasted.draft;
-                              onChangeDraft(pasted.draft);
-                              syncMentionTrigger(pasted.draft, cursorRef.current);
+                              if (latestTextRef.current !== interimDraft) return;
+                              cursorRef.current = restoredCursor;
+                              latestTextRef.current = restoredDraft;
+                              onChangeDraft(restoredDraft);
+                              syncMentionTrigger(restoredDraft, restoredCursor);
                             })
                             .catch((error) => {
                               void haptics.notification("error");
@@ -882,12 +959,11 @@ export const ChatComposer = memo(function ChatComposer({
                             });
                           return;
                         }
-                        const source = latestTextRef.current;
-                        const previous = parseMentionDraft(source).text;
                         const caret = cursorRef.current;
                         const listEdit = markdownListReturn(previous, text, caret);
+                        const nextCursor = listEdit ? listEdit.caret : estimatePostEditCursor(previous, text, caret);
+                        cursorRef.current = nextCursor;
                         if (listEdit) {
-                          cursorRef.current = listEdit.caret;
                           pendingCursor.current = listEdit.caret;
                         }
                         const next = listEdit
@@ -895,28 +971,29 @@ export const ChatComposer = memo(function ChatComposer({
                           : editMentionDraft(source, text);
                         latestTextRef.current = next;
                         onChangeDraft(next);
-                        syncMentionTrigger(next, cursorRef.current);
+                        syncMentionTrigger(next, nextCursor);
                       }}
                       onSubmitEditing={({ nativeEvent }) => {
-                        if (!disabled && sendGate.submit())
+                        if (!disabled && !preparing && sendGate.submit())
                           onSend(editMentionDraft(latestTextRef.current, nativeEvent.text));
                       }}
                       onEndEditing={({ nativeEvent: { text } }) => {
                         // Native editing can end before the send button's release event,
                         // while TextInput.isFocused() is still waiting for onBlur.
                         latestTextRef.current = editMentionDraft(latestTextRef.current, text);
-                        if (sendGate.commit() && !disabled) onSend(latestTextRef.current);
+                        if (sendGate.commit()) {
+                          if (!disabled && !preparing) onSend(latestTextRef.current);
+                          else sendGate.allowRetry();
+                        }
                       }}
                     >
                       {hasMentions ? (
                         /* TextInput requires native text children for editable attributed text. */
                         <NativeText>
-                          {display.mentions.map((mention, index) => (
-                            <NativeText key={mention.start}>
-                              {displayText.slice(index ? (display.mentions[index - 1]?.end ?? 0) : 0, mention.start)}
-                              <NativeText style={{ color: action }}>
-                                {displayText.slice(mention.start, mention.end)}
-                              </NativeText>
+                          {displaySpans.map((span) => (
+                            <NativeText key={span.key}>
+                              {span.before}
+                              <NativeText style={{ color: action }}>{span.label}</NativeText>
                             </NativeText>
                           ))}
                           {displayText.slice(display.mentions.at(-1)?.end ?? 0)}

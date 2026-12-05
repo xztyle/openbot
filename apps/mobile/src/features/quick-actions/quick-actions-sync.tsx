@@ -4,6 +4,7 @@ import { supportLog, supportLogValue } from "@/features/support/model/support-lo
 import type { MobileAgent, MobileServer } from "@/features/workspace/model/workspace-types";
 import * as LockedKeychain from "@/shared/lib/locked-keychain";
 import { useText } from "@/shared/lib/text";
+import { untilForeground } from "@/shared/lib/until-foreground";
 import { currentRecentAgents, quickActionItems, type RecentAgent, withOpenedAgent } from "./model/quick-action-items";
 import { decodeRecentAgents, recentAgentsKey, useOpenedChat } from "./model/recent-agents";
 import { publishQuickActions } from "./quick-actions-native";
@@ -39,18 +40,50 @@ export function QuickActionsSync({
   const key = recentAgentsKey(apiUrl, userId);
   // `null` when the phone cannot read the saved chats. Then nothing changes, so nothing is lost.
   const [recents, setRecents] = useState(() => readRecentAgents(key));
+  const lastKey = useRef(key);
   const saved = useRef(recents === null ? null : JSON.stringify(recents));
   const openedAgentId = useOpenedChat((state) => state.agentId);
   const hiddenIds = useCallback((serverId: string) => preferences[serverId]?.hidden ?? NO_IDS, [preferences]);
 
   useEffect(() => {
+    if (lastKey.current === key) return;
+    lastKey.current = key;
+    const next = readRecentAgents(key);
+    saved.current = next === null ? null : JSON.stringify(next);
+    setRecents(next);
+  }, [key]);
+
+  // A cold start while the device is locked fails the synchronous keychain read above.
+  // Wait until the app reaches foreground (device unlocked) and hydrate recents asynchronously.
+  const recentsLoaded = recents !== null;
+  useEffect(() => {
+    if (recentsLoaded) return;
+    let active = true;
+    void untilForeground().then(async () => {
+      if (!active) return;
+      try {
+        const loaded = decodeRecentAgents(await LockedKeychain.getItemAsync(key));
+        if (!active) return;
+        saved.current = JSON.stringify(loaded);
+        setRecents(loaded);
+      } catch (error: unknown) {
+        supportLog.add("warn", "app", `Recent agents not loaded: ${supportLogValue(error)}`);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [recentsLoaded, key]);
+
+  useEffect(() => {
+    if (!recentsLoaded) return;
     // A chat that opens before its agent loads goes first when the agent loads.
     const opened = openedAgentId === null ? undefined : agents.find((agent) => agent.id === openedAgentId);
     if (!opened) return;
     useOpenedChat.setState({ agentId: null });
     if (hiddenIds(opened.serverId).includes(opened.id)) return;
     setRecents((current) => current && withOpenedAgent(current, opened));
-  }, [openedAgentId, agents, hiddenIds]);
+  }, [recentsLoaded, openedAgentId, agents, hiddenIds]);
 
   const current = useMemo(
     () => (recents && serversReady ? currentRecentAgents(recents, { servers, agents, hiddenIds }) : null),

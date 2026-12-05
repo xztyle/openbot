@@ -1,4 +1,5 @@
 import { attachmentFileExtension } from "@openbot/contracts/attachment-files";
+import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
@@ -96,20 +97,54 @@ async function sourceFiles(payloads: SharePayload[]): Promise<{ uri: string; nam
   );
 }
 
+function fileSizeOrNull(file: File): number | null {
+  try {
+    return file.exists ? file.size : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeDelete(entry: File | Directory): void {
+  try {
+    if (entry.exists) entry.delete();
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
+
+function createFileSlot(folder: Directory, index: number): Directory {
+  const slot = new Directory(folder, String(index));
+  slot.create({ intermediates: true });
+  return slot;
+}
+
 /** HEIC is not an attachment type. As the photo picker does, the share sends a JPEG copy. */
-async function compatibleImage(file: File, name: string, folder: Directory): Promise<SharedFile> {
+async function compatibleImage(file: File, name: string, folder: Directory): Promise<SharedFile | null> {
   const image = await ImageManipulator.manipulate(file.uri).renderAsync();
   const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.9 });
   const jpeg = new File(saved.uri);
+  const jpegSize = fileSizeOrNull(jpeg);
+  if (jpegSize !== null && jpegSize > MOBILE_ATTACHMENT_BYTES) {
+    safeDelete(jpeg);
+    safeDelete(file);
+    return null;
+  }
   const jpegName = `${name.replace(/\.(heic|heif)$/iu, "")}.jpg`;
-  await jpeg.move(new File(folder, jpegName));
-  file.delete();
-  return { uri: jpeg.uri, name: jpegName, size: jpeg.size };
+  const destination = new File(folder, jpegName);
+  await jpeg.move(destination, { overwrite: true });
+  safeDelete(file);
+  return { uri: destination.uri, name: jpegName, size: fileSizeOrNull(destination) ?? jpegSize };
 }
 
-/** The file as the receiver gets it: a HEIC image as JPEG. */
-async function sharedFile(file: File, name: string, folder: Directory): Promise<SharedFile> {
-  const kept = { uri: file.uri, name, size: file.exists ? file.size : null };
+/** The file as the receiver gets it: a HEIC image as JPEG. Returns null when over the mobile size limit. */
+async function sharedFile(file: File, name: string, folder: Directory): Promise<SharedFile | null> {
+  const size = fileSizeOrNull(file);
+  if (size !== null && size > MOBILE_ATTACHMENT_BYTES) {
+    safeDelete(file);
+    return null;
+  }
+  const kept = { uri: file.uri, name, size };
   if (!/\.(heic|heif)$/iu.test(name)) return kept;
   try {
     return await compatibleImage(file, name, folder);
@@ -119,13 +154,19 @@ async function sharedFile(file: File, name: string, folder: Directory): Promise<
   }
 }
 
-async function moveInto(folder: Directory, source: { uri: string; name: string }): Promise<SharedFile> {
+async function moveInto(slot: Directory, source: { uri: string; name: string }): Promise<SharedFile | null> {
   // The receiver refuses a name without a known extension and names the file in its error.
   const name = source.name.replace(/[/\\]/gu, "_") || "shared-file";
   const file = new File(source.uri);
-  // Another share can use the same name in the App Group, so each share keeps its files apart.
-  await file.move(new File(folder, name), { overwrite: true });
-  return sharedFile(file, name, folder);
+  const initialSize = fileSizeOrNull(file);
+  if (initialSize !== null && initialSize > MOBILE_ATTACHMENT_BYTES) {
+    if (!isAndroid) safeDelete(file);
+    return null;
+  }
+  // Each file lives in its own subfolder so duplicate filenames never collide or produce duplicate keys.
+  const destination = new File(slot, name);
+  await file.move(destination, { overwrite: true });
+  return sharedFile(destination, name, slot);
 }
 
 /** A name with the extension of the image type, which decides how the host reads the file. */
@@ -159,17 +200,19 @@ async function linkedImages(payloads: SharePayload[]): Promise<LinkedImage[]> {
   });
 }
 
-async function download(folder: Directory, image: LinkedImage): Promise<SharedFile> {
+async function download(slot: Directory, image: LinkedImage): Promise<SharedFile> {
   // A response can have no size. The download stops after the attachment limit, and the link stays.
   const controller = new AbortController();
-  const file = await File.downloadFileAsync(image.uri, new File(folder, image.name), {
+  const file = await File.downloadFileAsync(image.uri, new File(slot, image.name), {
     idempotent: true,
     signal: controller.signal,
     onProgress: ({ bytesWritten }) => {
       if (bytesWritten > MOBILE_ATTACHMENT_BYTES) controller.abort();
     },
   });
-  return sharedFile(file, image.name, folder);
+  const shared = await sharedFile(file, image.name, slot);
+  if (!shared) throw new Error("Linked image exceeds mobile attachment size limit.");
+  return shared;
 }
 
 /**
@@ -187,21 +230,35 @@ export async function takeIncomingShare(): Promise<IncomingShare> {
   const folder = new Directory(root, Crypto.randomUUID());
   folder.create({ intermediates: true });
   const files: SharedFile[] = [];
+  let slotIndex = 0;
   for (const source of sources) {
+    if (files.length >= INPUT_LIMITS.attachments) {
+      if (!isAndroid) safeDelete(new File(source.uri));
+      continue;
+    }
+    const slot = createFileSlot(folder, slotIndex);
+    slotIndex += 1;
     try {
-      files.push(await moveInto(folder, source));
+      const shared = await moveInto(slot, source);
+      if (shared) files.push(shared);
+      else safeDelete(slot);
     } catch {
+      safeDelete(slot);
       // The receiver reports a file it cannot read, with its name.
       files.push({ uri: source.uri, name: source.name, size: null });
     }
   }
-  // A link whose image came replaces its address, as in Messages. A failed download keeps the link.
+  // A link whose image came replaces its address, as in Messages. A failed or over-limit download keeps the link.
   const replacedLinks = new Set<string>();
   for (const image of images) {
+    if (files.length >= INPUT_LIMITS.attachments) break;
+    const slot = createFileSlot(folder, slotIndex);
+    slotIndex += 1;
     try {
-      files.push(await download(folder, image));
+      files.push(await download(slot, image));
       replacedLinks.add(image.link);
     } catch {
+      safeDelete(slot);
       // The link stays in the text.
     }
   }

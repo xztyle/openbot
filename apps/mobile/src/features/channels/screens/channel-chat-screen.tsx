@@ -18,6 +18,7 @@ import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { useIsFocused, useLocalSearchParams } from "expo-router";
+import { type NavigationProp, type ParamListBase, useNavigation } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bell from "lucide-react-native/icons/bell";
@@ -160,7 +161,7 @@ interface LiveChannelTypingBarProps {
   channelId: string;
   threadRootId: string | null;
   messages: readonly ChannelMessage[];
-  allMessages: readonly (readonly ChannelMessage[] | undefined)[];
+  allMessages?: readonly (readonly ChannelMessage[] | undefined)[];
   tasks: readonly ChannelTask[];
   leadAgentId: string | null;
   directory: ChannelDirectory;
@@ -202,11 +203,12 @@ const LiveChannelTypingBar = memo(function LiveChannelTypingBar({
 
 /** A channel, or with `rootId` one thread of it: the root message and its replies. */
 export function ChannelChatScreen() {
-  const { channelId, serverId, rootId, messageId } = useLocalSearchParams<{
+  const { channelId, serverId, rootId, messageId, focusNonce } = useLocalSearchParams<{
     channelId: string;
     serverId: string;
     rootId?: string;
     messageId?: string;
+    focusNonce?: string;
   }>();
   return (
     <ChannelChat
@@ -215,6 +217,7 @@ export function ChannelChatScreen() {
       serverId={serverId}
       rootId={rootId || null}
       focusMessageId={messageId || null}
+      focusNonce={focusNonce || null}
     />
   );
 }
@@ -224,14 +227,17 @@ function ChannelChat({
   serverId,
   rootId,
   focusMessageId,
+  focusNonce,
 }: {
   channelId: string;
   serverId: string;
   rootId: string | null;
   focusMessageId: string | null;
+  focusNonce: string | null;
 }) {
   const { t } = useText();
   const isFocused = useIsFocused();
+  const navigation = useNavigation<NavigationProp<ParamListBase>>();
   const { session } = useMobileSession();
   const leaveChat = useLeaveChat();
   const { channelsApi } = useMobileWorkspaceActions();
@@ -292,8 +298,9 @@ function ChannelChat({
     });
   }, [channelId, draftKey]);
 
+  const activeThreadKey = rootId ? threadKey(channelId, rootId) : null;
   const channelPage = state.pages.get(channelId);
-  const page = rootId ? state.threads.get(threadKey(channelId, rootId)) : channelPage;
+  const page = activeThreadKey ? state.threads.get(activeThreadKey) : channelPage;
   const summary = state.channels.find((item) => item.id === channelId);
   const channel = summary ?? page?.channel;
   const online = server?.state === "online";
@@ -397,11 +404,15 @@ function ChannelChat({
     },
     [],
   );
-  const clearFocus = useCallback(() => setActiveFocusMessageId(null), []);
+  const clearFocus = useCallback(() => {
+    setActiveFocusMessageId(null);
+    navigation.setParams({ messageId: undefined, focusNonce: undefined });
+  }, [navigation]);
   useEffect(() => {
+    void focusNonce;
     setActiveFocusMessageId(focusMessageId);
     if (focusMessageId) setFocusNotFound(false);
-  }, [focusMessageId]);
+  }, [focusMessageId, focusNonce]);
 
   const membersAnswer = channel ? channelMembersAnswer(channel) : true;
   const messages = useMemo(
@@ -425,7 +436,7 @@ function ChannelChat({
     if (!activeFocusMessageId || !hasPage || !online || hasFocusInMessages) return;
     if (hasFocusInPage) {
       // The message is in the page but produces no visible row (e.g. deleted or a filtered step entry).
-      setActiveFocusMessageId(null);
+      clearFocus();
       showFocusNotFound();
       return;
     }
@@ -451,7 +462,7 @@ function ChannelChat({
       const finalState = store.get(serverId);
       const finalPage = rootId ? finalState.threads.get(threadKey(channelId, rootId)) : finalState.pages.get(channelId);
       if (!finalPage?.messages.some((item) => item.id === activeFocusMessageId)) {
-        setActiveFocusMessageId(null);
+        clearFocus();
         showFocusNotFound();
       }
     })();
@@ -460,6 +471,7 @@ function ChannelChat({
     };
   }, [
     activeFocusMessageId,
+    clearFocus,
     hasPage,
     hasFocusInPage,
     online,
@@ -1106,8 +1118,8 @@ function ChannelChat({
   const pageMessages = page?.messages ?? EMPTY_CHANNEL_MESSAGES;
   const pageTasks = page?.tasks ?? EMPTY_CHANNEL_TASKS;
   const allMessages = useMemo(
-    () => (rootId ? [channelPage?.messages, page?.messages] : [page?.messages]),
-    [rootId, channelPage?.messages, page?.messages],
+    () => (rootId && channelPage?.messages ? [channelPage.messages] : undefined),
+    [rootId, channelPage?.messages],
   );
 
   const composerAccessory = useMemo(() => {
@@ -1229,7 +1241,11 @@ function ChannelChat({
       referenceMessages={messages}
       ready={Boolean(page)}
       historyLoadFailed={
-        Boolean(state.pageErrors.get(channelId)) || (!page && Boolean(state.error)) || (!state.loading && !channel)
+        activeThreadKey
+          ? Boolean(state.threadErrors.get(activeThreadKey)) ||
+            (!page && Boolean(state.error)) ||
+            (!state.supported && state.listed)
+          : Boolean(state.pageErrors.get(channelId)) || (!page && Boolean(state.error)) || (!state.loading && !channel)
       }
       canSend={canSend}
       readOnly={readOnly}

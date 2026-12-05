@@ -60,7 +60,10 @@ function trustTechnicalText(trust: { action: string[]; details: string }): strin
 }
 
 export function approvalTitle(approval: PendingApproval, t: MobileText["t"]): string {
-  if (approval.kind === "permissions" && parseTrustApprovalCard(approval.command))
+  if (
+    approval.kind === "permissions" &&
+    (parseTrustApprovalCard(approval.command) || parseMailDraftApproval(approval.command))
+  )
     return t("mobile.chat.approval.title.trust");
   if (approval.kind === "command") return t("mobile.chat.approval.title.command");
   if (approval.kind === "file-change") return t("mobile.chat.approval.title.fileChange");
@@ -102,6 +105,9 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
   const { t, errorMessage, sourceText } = useText();
   const workspace = useMobileWorkspaceActions();
   const canManageAccess = useMobileWorkspaceSelector((current) => current.canManageAgentAccess(serverId));
+  const serverRole = useMobileWorkspaceSelector(
+    (current) => current.servers.find((server) => server.id === serverId)?.role,
+  );
   const queryScope = useQueryScope();
   const queryClient = useQueryClient();
   const [foreground, muted] = useThemeColor(["foreground", "muted"]);
@@ -122,17 +128,20 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
     .map((line) => line.trim())
     .filter(Boolean);
   const partial = approvalIsPartial(approval);
-  const disabled = !canAnswer || pending !== null;
+  const ownerOnly = Boolean(trust || mailDraft);
+  const ownerOnlyBlocked = ownerOnly && serverRole !== undefined && serverRole !== "owner";
+  const disabled = !canAnswer || ownerOnlyBlocked || pending !== null;
   const adminKey = queryKeys.agentRecord(queryScope, serverId, approval.agentId, "admin");
+  const allowAlwaysAllowQuery = !trust && !mailDraft && !partial && canManageAccess && canAnswer && !ownerOnlyBlocked;
   const adminSettings = useQuery({
     queryKey: adminKey,
     queryFn: () => workspace.loadAgentAdminSettings(approval.agentId, serverId),
-    enabled: canManageAccess && canAnswer,
+    enabled: allowAlwaysAllowQuery,
     retry: false,
     staleTime: 30_000,
   });
   const canAlwaysAllow =
-    canManageAccess &&
+    allowAlwaysAllowQuery &&
     adminSettings.data !== null &&
     adminSettings.data !== undefined &&
     agentPermissionLevel(adminSettings.data) === "ask";
@@ -145,12 +154,16 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
       ]
     : [];
   const names = { name: agentName, server: serverName };
+  // Trust and mail-draft cards carry action-specific copy in their body/reason lines; showing the
+  // generic permissions effect would misstate what Allow and Deny do.
   const effect =
     approval.kind === "command"
       ? t("mobile.chat.approval.effect.command", names)
       : approval.kind === "file-change"
         ? t("mobile.chat.approval.effect.fileChange", names)
-        : t("mobile.chat.approval.effect.permissions", names);
+        : trust || mailDraft
+          ? null
+          : t("mobile.chat.approval.effect.permissions", names);
   const showNonCommandBody =
     (!trust && approval.kind !== "command" && Boolean(approval.command)) ||
     approval.kind === "file-change" ||
@@ -169,7 +182,11 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
       void haptics.notification("error");
       if (error instanceof InactiveRequestError) {
         // The card is gone with its request. The alert says why the answer did not count.
-        showWarningAlert("turn", t("mobile.chat.approval.inactiveTitle"), error.message);
+        showWarningAlert(
+          "turn",
+          t("mobile.chat.approval.inactiveTitle"),
+          errorMessage(error, t("mobile.workspace.error.approvalInactive")),
+        );
         return;
       }
       setFailed(errorMessage(error, t("mobile.chat.approval.sendFailed")));
@@ -185,20 +202,32 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
     void haptics.selection();
     setPending("always");
     setFailed(null);
+    let accepted = false;
     try {
       // Answer this request first: moving to Full access auto-approves waiting cards, so answering
       // after the update would find this request gone.
       await respond("accept");
+      accepted = true;
       const saved = await workspace.updateAgentAdminSettings(agentPermissionUpdate(approval.agentId, "full"), serverId);
       queryClient.setQueryData<AgentAdminSettings | null>(adminKey, saved);
       void haptics.notification("success");
     } catch (error) {
       void haptics.notification("error");
       if (error instanceof InactiveRequestError) {
-        showWarningAlert("turn", t("mobile.chat.approval.inactiveTitle"), error.message);
+        showWarningAlert(
+          "turn",
+          t("mobile.chat.approval.inactiveTitle"),
+          errorMessage(error, t("mobile.workspace.error.approvalInactive")),
+        );
         return;
       }
-      setFailed(errorMessage(error, t("mobile.chat.approval.grantFailed")));
+      const message = errorMessage(error, t("mobile.chat.approval.grantFailed"));
+      if (accepted) {
+        // The card unmounts once respond("accept") completes, so inline state would be lost.
+        showWarningAlert("turn", t("mobile.chat.approval.alwaysAllow"), message);
+        return;
+      }
+      setFailed(message);
     } finally {
       busyRef.current = false;
       setPending(null);
@@ -388,9 +417,11 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
           </Typography.Paragraph>
         ) : null}
 
-        <Typography.Paragraph type="body-xs" className="text-text-secondary">
-          {effect}
-        </Typography.Paragraph>
+        {effect ? (
+          <Typography.Paragraph type="body-xs" className="text-text-secondary">
+            {effect}
+          </Typography.Paragraph>
+        ) : null}
       </View>
 
       {/* Answer pills under the bubble, as the quick replies of the chat design. */}
@@ -431,7 +462,11 @@ export const ChatApprovalCard = memo(function ChatApprovalCard({
           </Button.Label>
         </Button>
       </View>
-      {!canAnswer ? (
+      {ownerOnlyBlocked ? (
+        <Typography.Paragraph type="body-xs" className="text-text-secondary">
+          {t("error.backend.approvalOwnerOnly")}
+        </Typography.Paragraph>
+      ) : !canAnswer ? (
         <Typography.Paragraph type="body-xs" className="text-text-secondary">
           {t("mobile.chat.approval.reconnect", { server: serverName })}
         </Typography.Paragraph>

@@ -6,7 +6,7 @@ import {
 } from "@openbot/team-client/workspace-channel-model";
 import * as Crypto from "expo-crypto";
 import { useLocalSearchParams } from "expo-router";
-import { Button, Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Hash from "lucide-react-native/icons/hash";
 import Lock from "lucide-react-native/icons/lock";
@@ -338,6 +338,7 @@ export function BrowseChannelsScreen() {
 
       <ScrollView
         horizontal
+        keyboardShouldPersistTaps="handled"
         showsHorizontalScrollIndicator={false}
         contentContainerClassName="flex-row items-center gap-2"
       >
@@ -397,6 +398,54 @@ export function BrowseChannelsScreen() {
     </View>
   );
 
+  const hasActiveFilters = query.trim().length > 0 || typeFilter !== "all" || hideMine;
+  const listEmpty = channelsState.loading ? (
+    <View className="flex-row items-center gap-2 px-4 py-4">
+      <Spinner size="sm" />
+      <Typography.Paragraph className="text-grouped-secondary">{t("common.loading")}</Typography.Paragraph>
+    </View>
+  ) : channelsState.error ? (
+    <View className="gap-3 px-2 py-2">
+      <Typography.Paragraph accessibilityRole="alert" className="text-danger-text">
+        {errorMessage(channelsState.error.cause, t("mobile.channel.loadFailed"))}
+      </Typography.Paragraph>
+      {online ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          className="self-start"
+          onPress={() => {
+            void haptics.selection();
+            void channelsState.store.refresh(serverId);
+          }}
+        >
+          <Button.Label>{t("common.retry")}</Button.Label>
+        </Button>
+      ) : null}
+    </View>
+  ) : !online && !channelsState.listed && channelsState.channels.length === 0 ? (
+    <SettingsNote>{t("mobile.workspace.status.offline")}</SettingsNote>
+  ) : hasActiveFilters ? (
+    <View className="gap-2">
+      <SettingsNote>{`${t("workspace.app.browse.empty")} ${t("workspace.view.noMatchHint")}`}</SettingsNote>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="mx-4 self-start"
+        onPress={() => {
+          void haptics.selection();
+          setQuery("");
+          setTypeFilter("all");
+          setHideMine(false);
+        }}
+      >
+        <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
+      </Button>
+    </View>
+  ) : (
+    <SettingsNote>{t("workspace.app.browse.empty")}</SettingsNote>
+  );
+
   return (
     <SheetFlatList
       data={filteredChannels}
@@ -405,7 +454,7 @@ export function BrowseChannelsScreen() {
       contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 20 }}
       windowSize={7}
       ListHeaderComponent={listHeader}
-      ListEmptyComponent={<SettingsNote>{t("workspace.app.browse.empty")}</SettingsNote>}
+      ListEmptyComponent={listEmpty}
     />
   );
 }

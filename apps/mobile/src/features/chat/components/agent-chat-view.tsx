@@ -14,6 +14,8 @@ import {
 } from "@openbot/team-client/teammate-requests";
 import { agentDmConversationId } from "@openbot/team-client/workspace-sidebar-state";
 import { useQuery } from "@tanstack/react-query";
+import type { NativeStackNavigationProp } from "expo-router/native-stack";
+import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
 import { useMobileSession, useQueryScope } from "@/features/auth/context/mobile-session-context";
@@ -55,21 +57,28 @@ import { TeammateRequestCard } from "./teammate-request-card";
 import { useChatQueue } from "./use-chat-queue";
 import { useQuestionPrompt } from "./use-question-prompt";
 
-function sameAgentIdentity(left: MobileAgent, right: MobileAgent): boolean {
-  return (
-    left.id === right.id &&
-    left.serverId === right.serverId &&
-    left.name === right.name &&
-    left.avatarUrl === right.avatarUrl &&
-    left.avatarSeed === right.avatarSeed &&
-    left.avatarHue === right.avatarHue &&
-    left.sleepingSince === right.sleepingSince &&
-    left.faceStyle === right.faceStyle &&
-    left.faceSeed === right.faceSeed &&
-    left.faceSkin === right.faceSkin &&
-    left.provider === right.provider &&
-    left.model === right.model
-  );
+function serverAgentsIdentityKey(agents: readonly MobileAgent[], serverId: string): string {
+  const parts: string[] = [];
+  for (const item of agents) {
+    if (item.serverId !== serverId) continue;
+    parts.push(
+      JSON.stringify([
+        item.id,
+        item.serverId,
+        item.name,
+        item.avatarUrl === undefined ? 0 : item.avatarUrl,
+        item.avatarSeed === undefined ? 0 : item.avatarSeed,
+        item.avatarHue === undefined ? 0 : item.avatarHue,
+        item.sleepingSince === undefined ? 0 : item.sleepingSince,
+        item.faceStyle === undefined ? 0 : item.faceStyle,
+        item.faceSeed === undefined ? 0 : item.faceSeed,
+        item.faceSkin === undefined ? 0 : item.faceSkin,
+        item.provider === undefined ? 0 : item.provider,
+        item.model === undefined ? 0 : item.model,
+      ]),
+    );
+  }
+  return parts.join("\n");
 }
 
 /** `focusMessageId` opens the chat at a message from search instead of at the latest message. */
@@ -83,23 +92,15 @@ export function MobileChatView({
   onLeave: () => void;
 }) {
   const { t } = useText();
+  const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
   const workspace = useMobileWorkspaceReader();
-  const serverAgentsRef = useRef<MobileAgent[]>([]);
-  const serverAgents = useMobileWorkspaceSelector((current) => {
-    const next = current.agents.filter((item) => item.serverId === agent.serverId);
-    const prev = serverAgentsRef.current;
-    if (
-      prev.length === next.length &&
-      prev.every((item, index) => {
-        const candidate = next[index];
-        return candidate !== undefined && sameAgentIdentity(item, candidate);
-      })
-    ) {
-      return prev;
-    }
-    serverAgentsRef.current = next;
-    return next;
-  });
+  const serverAgentsKey = useMobileWorkspaceSelector((current) =>
+    serverAgentsIdentityKey(current.agents, agent.serverId),
+  );
+  const serverAgents = useMemo(() => {
+    void serverAgentsKey;
+    return workspace().agents.filter((item) => item.serverId === agent.serverId);
+  }, [serverAgentsKey, workspace, agent.serverId]);
   const conversationStore = useMobileWorkspaceSelector((current) => current.conversationStore);
   const server = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === agent.serverId));
   const draftKey = useMemo(
@@ -372,9 +373,18 @@ export function MobileChatView({
   // The message from search, until the chat shows it. `loaded` is set when its page is in the store.
   const [focus, setFocus] = useState(focusMessageId ? { messageId: focusMessageId, loaded: false } : null);
   const focusRef = useRef(focus);
-  focusRef.current = focus;
+  useEffect(() => {
+    focusRef.current = focus;
+  }, [focus]);
   const lastFocusMessageIdRef = useRef(focusMessageId);
-  const clearFocus = useCallback(() => setFocus(null), []);
+  const clearFocus = useCallback(() => {
+    focusRef.current = null;
+    setFocus(null);
+    if (lastFocusMessageIdRef.current !== undefined) {
+      lastFocusMessageIdRef.current = undefined;
+      navigation.setParams({ messageId: undefined });
+    }
+  }, [navigation]);
   const request = useRef(0);
   const fetchHistory = useCallback(() => {
     if (!online) return;
@@ -385,14 +395,16 @@ export function MobileChatView({
       if (messageId && !conversationStore.get(agent.id)?.messages.some((message) => message.id === messageId)) {
         if (!(await loadConversationAround(agent.id, messageId, agent.serverId))) {
           // The host no longer has the message. The chat opens at the latest message.
-          if (request.current === id) setFocus(null);
+          if (request.current === id) clearFocus();
           await loadLatestMessages(agent.id, agent.serverId);
           return;
         }
       }
       // The list can show the message, and clear the focus, before the request ends.
-      if (messageId && request.current === id)
+      if (messageId && request.current === id) {
+        if (focusRef.current?.messageId === messageId) focusRef.current = { messageId, loaded: true };
         setFocus((current) => (current?.messageId === messageId ? { messageId, loaded: true } : current));
+      }
       // Events keep a loaded chat up to date while the connection stays, so it opens without a read.
       if (conversationStore.isUpToDate(agent.id)) return;
       // The chat shows the messages that the phone kept while the latest page loads.
@@ -409,7 +421,7 @@ export function MobileChatView({
       if (request.current !== id) return;
       setHistoryLoadFailed(true);
       // Show what the phone has rather than wait for a message that did not load.
-      setFocus(null);
+      clearFocus();
     });
   }, [
     agent.id,
@@ -419,6 +431,7 @@ export function MobileChatView({
     loadConversation,
     loadConversationAround,
     loadLatestMessages,
+    clearFocus,
   ]);
   useEffect(() => {
     if (lastFocusMessageIdRef.current === focusMessageId) return;
@@ -441,9 +454,9 @@ export function MobileChatView({
   const focusRowMissing = focus?.loaded === true && chatRowIndex(messages, focus.messageId) < 0;
   useEffect(() => {
     if (!focusRowMissing) return;
-    setFocus(null);
+    clearFocus();
     if (detached) void loadLatestMessages(agent.id, agent.serverId).catch(() => undefined);
-  }, [focusRowMissing, detached, agent.id, agent.serverId, loadLatestMessages]);
+  }, [focusRowMissing, detached, agent.id, agent.serverId, loadLatestMessages, clearFocus]);
   const showLatestMessages = useCallback(
     () => loadLatestMessages(agent.id, agent.serverId),
     [agent.id, agent.serverId, loadLatestMessages],
@@ -465,11 +478,11 @@ export function MobileChatView({
       message.turnId === conversation?.activeTurnId,
   );
   const viewOnly = useAgentViewOnly(agent.serverId, agent.id);
-  const mentionSkills = useAgentMentionSkills(agent.id, agent.serverId, showsOnline(server));
+  const mentionSkills = useAgentMentionSkills(agent.id, agent.serverId, serverOnline);
   const questionForm = useQuestionPrompt(
     agent.id,
     activePrompt?.kind === "question" ? activePrompt : undefined,
-    showsOnline(server) && !viewOnly,
+    serverOnline && !viewOnly,
     respondToPrompt,
   );
   const workActivity = workChannel ? liveActivity : undefined;
@@ -497,7 +510,7 @@ export function MobileChatView({
           onDismissError={dismissError}
           onAcknowledgeFailure={acknowledgeFailure}
         />
-        <PinnedCards serverId={agent.serverId} agentId={agent.id} canAnswer={showsOnline(server) && !viewOnly} />
+        <PinnedCards serverId={agent.serverId} agentId={agent.id} canAnswer={serverOnline && !viewOnly} />
       </>
     ),
     [
@@ -510,11 +523,11 @@ export function MobileChatView({
       acknowledgeFailure,
       agent.serverId,
       agent.id,
-      server,
+      serverOnline,
       viewOnly,
     ],
   );
-  const canAnswerTeammate = showsOnline(server) && !viewOnly;
+  const canAnswerTeammate = serverOnline && !viewOnly;
   const composerAccessory = useMemo(() => {
     if (!canAnswerTeammate || teammateRequests.length === 0) return null;
     const cards = teammateRequests.map((view) => {

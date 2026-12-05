@@ -74,11 +74,6 @@ export const ChannelTypingBar = memo(function ChannelTypingBar({
   const [mutedColor, foregroundColor] = useThemeColor(["muted", "foreground"]);
   const [groupOpen, setGroupOpen] = useState(false);
 
-  const threadIndex = useMemo(
-    () => buildTaskThreadIndex(tasks, [...(allMessages ?? []), messages]),
-    [tasks, allMessages, messages],
-  );
-
   const agentStates = useMemo(
     () =>
       resolveChannelAgentStates({
@@ -109,7 +104,6 @@ export const ChannelTypingBar = memo(function ChannelTypingBar({
   const foreground = String(foregroundColor);
   const grouped = agentStates.length >= 2;
   const visibleAgents = grouped && !groupOpen ? [] : agentStates;
-  const inPlace = (task: ChannelTask) => taskBelongsToPlace(task, threadRootId, threadIndex);
 
   return (
     <View className="gap-1.5 px-4 pb-1.5" accessibilityLiveRegion="polite">
@@ -149,7 +143,14 @@ export const ChannelTypingBar = memo(function ChannelTypingBar({
       {visibleAgents.map((entry) => {
         const agent = agentsById.get(entry.agentId);
         const name = agent?.name ?? memberById(directory, entry.agentId).name;
-        const stopTaskIds = entry.stoppable && onStopAgent ? agentRunsToStop(tasks, entry.agentId, inPlace) : [];
+        const canStop =
+          entry.stoppable &&
+          Boolean(onStopAgent) &&
+          tasks.some(
+            (task) =>
+              task.ownerAgentId === entry.agentId &&
+              (task.state === "queued" || task.state === "running" || task.state === "waiting"),
+          );
         const stopping = stoppingAgentIds?.has(entry.agentId) ?? false;
         return (
           <View key={entry.agentId} className="flex-row items-center gap-2">
@@ -163,7 +164,7 @@ export const ChannelTypingBar = memo(function ChannelTypingBar({
             <Typography.Paragraph type="body-xs" numberOfLines={1} className="min-w-0 flex-1 text-muted">
               {t(agentStateMessageKey(entry.state), { name })}
             </Typography.Paragraph>
-            {stopTaskIds.length > 0 && onStopAgent ? (
+            {canStop && onStopAgent ? (
               <Button
                 variant="tertiary"
                 size="sm"
@@ -173,6 +174,11 @@ export const ChannelTypingBar = memo(function ChannelTypingBar({
                   name,
                 })}
                 onPress={() => {
+                  const threadIndex = buildTaskThreadIndex(tasks, [...(allMessages ?? []), messages]);
+                  const stopTaskIds = agentRunsToStop(tasks, entry.agentId, (task) =>
+                    taskBelongsToPlace(task, threadRootId, threadIndex),
+                  );
+                  if (stopTaskIds.length === 0) return;
                   void haptics.impact("soft");
                   onStopAgent(entry.agentId, stopTaskIds);
                 }}

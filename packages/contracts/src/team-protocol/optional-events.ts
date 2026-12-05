@@ -12,6 +12,7 @@ import { type ChannelEvent, channelEvent } from "./channels-v1";
 import { type DashboardEvent, dashboardEvent } from "./dashboard-v1";
 import { type HostRestartEvent, hostRestartEvent } from "./host-update-v1";
 import { type InputEscalationsEvent, inputEscalationsEvent } from "./input-escalations-v1";
+import { type LiveVoiceEvent, liveVoiceEvent } from "./live-voice-v1";
 import { type MachineAlertEvent, machineAlertEvent } from "./machine-resources-v1";
 import { type NotificationRulesEvent, notificationRulesEvent } from "./notification-rules-v1";
 import { type ProviderAccountsEvent, providerAccountsEvent } from "./provider-accounts-events-v1";
@@ -40,6 +41,7 @@ export type OptionalTeamEvent =
   | DashboardEvent
   | HostRestartEvent
   | InputEscalationsEvent
+  | LiveVoiceEvent
   | MachineAlertEvent
   | NotificationRulesEvent
   | ProviderAccountsEvent
@@ -70,6 +72,7 @@ export function optionalTeamEvent(value: unknown): OptionalTeamEvent | null {
     dashboardEvent(value) ??
     hostRestartEvent(value) ??
     inputEscalationsEvent(value) ??
+    liveVoiceEvent(value) ??
     machineAlertEvent(value) ??
     notificationRulesEvent(value) ??
     providerAccountsEvent(value) ??

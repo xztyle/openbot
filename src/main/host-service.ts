@@ -119,6 +119,7 @@ interface HostServiceOptions {
   googleSignInWindows?: Pick<GoogleSignInWindows, "ownsView" | "startView" | "dispatchViewInput">;
   providerAccounts?: ForwardedApiOptions["providerAccounts"];
   providerUsageResets?: ForwardedApiOptions["providerUsageResets"];
+  liveVoice?: ForwardedApiOptions["liveVoice"];
   mcpOAuth?: ForwardedApiOptions["mcpOAuth"];
   chatMcp?: ForwardedApiOptions["chatMcp"];
   eventChecks?: ForwardedApiOptions["eventChecks"];
@@ -524,6 +525,7 @@ export class HostService extends EventEmitter<HostEvents> {
       ...(options.providerHostSignIns === undefined ? {} : { providerHostSignIns: options.providerHostSignIns }),
       ...(options.providerAccounts === undefined ? {} : { providerAccounts: options.providerAccounts }),
       ...(options.providerUsageResets === undefined ? {} : { providerUsageResets: options.providerUsageResets }),
+      ...(options.liveVoice === undefined ? {} : { liveVoice: options.liveVoice }),
       ...(options.mcpOAuth === undefined ? {} : { mcpOAuth: options.mcpOAuth }),
       ...(options.chatMcp === undefined ? {} : { chatMcp: options.chatMcp }),
       ...(options.eventChecks === undefined ? {} : { eventChecks: options.eventChecks }),

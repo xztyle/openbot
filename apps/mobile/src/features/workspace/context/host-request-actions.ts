@@ -66,6 +66,7 @@ import { HOST_RELEASE_CAPABILITY } from "@openbot/contracts/team-protocol/host-r
 import { HOST_TIMEZONE_CAPABILITY } from "@openbot/contracts/team-protocol/host-timezone-v1";
 import { HOST_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/host-update-v1";
 import { HOSTED_SITES_CAPABILITY } from "@openbot/contracts/team-protocol/hosted-sites-v1";
+import { LIVE_VOICE_CAPABILITY } from "@openbot/contracts/team-protocol/live-voice-v1";
 import {
   MACHINE_RESOURCES_CAPABILITY,
   MACHINE_RESOURCES_ROUTES,
@@ -186,6 +187,8 @@ import {
   sendAgentTaskMessage,
   setAgentMemoryInclusion,
   startAgentTask,
+  startLiveVoice,
+  stopLiveVoice,
   type TeamApiRequest,
   TeamRequestError,
 } from "@openbot/team-client/team-api-requests";
@@ -318,6 +321,8 @@ type HostRequestActions = Pick<
   | "setAgentSessionSetting"
   | "resetAgentSessionSetting"
   | "listSharedTables"
+  | "startLiveVoice"
+  | "stopLiveVoice"
   | "deleteSharedTable"
   | "loadAgentTemplatePreview"
   | "publishAgentTemplate"
@@ -487,6 +492,7 @@ export function createHostRequestActions({
     canUseTasks: (serverId) => has(serverId, AGENT_TASKS_CAPABILITY),
     canReadServerStorage: (serverId) => has(serverId, STORAGE_CAPABILITY),
     canSetNotificationRules: (serverId) => has(serverId, NOTIFICATION_RULES_CAPABILITY),
+    canUseLiveVoice: (serverId) => has(serverId, LIVE_VOICE_CAPABILITY),
     canStartNewChat: (serverId) => has(serverId, CONTEXT_RESET_CAPABILITY),
     canChooseNewAgentModel: (serverId) => has(serverId, TEAM_AGENT_CREATE_MODEL_CAPABILITY),
     canInstallAgentTemplate: (serverId) => has(serverId, AGENT_INSTALL_CAPABILITY),
@@ -931,6 +937,17 @@ export function createHostRequestActions({
       if (!has(serverId, OWNER_AWAY_CAPABILITY)) return null;
       return request("POST", OWNER_AWAY_ROUTES.state, decodeOwnerAwayState, {}, serverId).catch(() => null);
     },
+    startLiveVoice: async (input, serverId) =>
+      runTeamRequest(
+        startLiveVoice(capabilityApi(serverId, LIVE_VOICE_CAPABILITY, "mobile.chat.liveVoice.gptUnsupported"), input),
+      ),
+    stopLiveVoice: async (sessionId, serverId) =>
+      runTeamRequest(
+        stopLiveVoice(
+          capabilityApi(serverId, LIVE_VOICE_CAPABILITY, "mobile.chat.liveVoice.gptUnsupported"),
+          sessionId,
+        ),
+      ),
     downloadAttachment: (serverId, attachmentId) => {
       const download = () =>
         request(

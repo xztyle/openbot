@@ -452,4 +452,61 @@ export const messages = {
   "mobile.chat.preview.diagramRemoteContent": "Dieses Diagramm lädt ein Bild von einer anderen Website.",
   "mobile.chat.preview.loadDiagram": "Diagramm laden",
   "mobile.chat.preview.runPage": "Seite ausführen",
+  "mobile.chat.dictation.modelLoadFailed":
+    "Das Sprachmodell konnte nicht geladen werden. Entferne es und lade es unter Einstellungen > Stimme erneut.",
+  "mobile.chat.dictation.elevenLabsPermission":
+    "Der Schlüssel hat die Berechtigung Speech to Text: Access nicht. Aktiviere sie für diesen Schlüssel in ElevenLabs.",
+  "mobile.chat.dictation.elevenLabsQuota": "Dein ElevenLabs-Konto hat kein Kontingent mehr.",
+  "mobile.chat.dictation.elevenLabsBusy": "ElevenLabs ist ausgelastet. Versuche es gleich erneut.",
+  "mobile.chat.dictation.elevenLabsTerms":
+    "Akzeptiere die Bedingungen für Speech to Text auf der Website von ElevenLabs und versuche es dann erneut.",
+  "mobile.chat.composer.voiceSettings": "Spracheinstellungen",
+  "mobile.chat.liveVoice.start": "Sprachgespräch starten",
+  "mobile.chat.liveVoice.status": "{name} · {phase}",
+  "mobile.chat.liveVoice.phase.starting": "Startet",
+  "mobile.chat.liveVoice.phase.listening": "Hört zu",
+  "mobile.chat.liveVoice.phase.muted": "Stumm",
+  "mobile.chat.liveVoice.phase.thinking": "Denkt nach",
+  "mobile.chat.liveVoice.phase.speaking": "Spricht",
+  "mobile.chat.liveVoice.phase.offline": "Nicht verbunden",
+  "mobile.chat.liveVoice.speakNow": "Sprich jetzt",
+  "mobile.chat.liveVoice.mute": "Mikrofon stummschalten",
+  "mobile.chat.liveVoice.unmute": "Mikrofon einschalten",
+  "mobile.chat.liveVoice.interrupt": "Unterbrechen",
+  "mobile.chat.liveVoice.end": "Sprachgespräch beenden",
+  "mobile.chat.liveVoice.ended": "Sprachgespräch beendet",
+  "mobile.chat.liveVoice.open": "Sprachgespräch öffnen",
+  "mobile.chat.liveVoice.notSent": "Die Nachricht wurde nicht gesendet. Sprich noch einmal.",
+  "mobile.chat.liveVoice.offline":
+    "Der Server ist nicht verbunden. Das Gespräch geht weiter, sobald er wieder verbunden ist.",
+  "mobile.chat.liveVoice.speakFailed": "Die Antwort konnte nicht vorgelesen werden.",
+  "mobile.chat.liveVoice.voiceNotReady": "Wähle eine Antwortstimme unter Einstellungen > Stimme.",
+  "mobile.chat.liveVoice.languageUnsupported":
+    "Supertonic 3 kann diese Sprache nicht lesen. Wähle eine andere Antwortstimme unter Einstellungen > Stimme.",
+  "mobile.chat.liveVoice.elevenLabsKeyInvalid": "ElevenLabs hat den API-Schlüssel nicht akzeptiert.",
+  "mobile.chat.liveVoice.elevenLabsPermission":
+    "Dem ElevenLabs-Schlüssel fehlt eine Berechtigung. Prüfe sie unter Einstellungen > Stimme.",
+  "mobile.chat.liveVoice.networkNeeded": "ElevenLabs braucht eine Netzwerkverbindung.",
+  "mobile.chat.liveVoice.voiceServerFailed":
+    "Dein Sprachserver konnte die Antwort nicht vorlesen. Prüfe ihn unter Einstellungen > Sprache.",
+  "mobile.chat.liveVoice.gptUnsupported":
+    "Dieser Server unterstützt GPT Live Voice nicht. Aktualisiere Atelier auf dem Computer, auf dem er läuft.",
+  "mobile.chat.liveVoice.gptFailed":
+    "GPT Live Voice konnte nicht starten. Hebe die Stummschaltung auf, um es erneut zu versuchen.",
+  "mobile.chat.liveVoice.gptEnded": "GPT Live Voice wurde beendet. Hebe die Stummschaltung auf, um es neu zu starten.",
+  "mobile.chat.liveVoice.gptFailedTitle": "GPT Live Voice konnte nicht starten",
+  "mobile.chat.liveVoice.gptEndedTitle": "GPT Live Voice wurde beendet",
+  "mobile.chat.liveVoice.gptMicrophoneOff":
+    "Erlaube Atelier in den Einstellungen, das Mikrofon zu verwenden. Hebe dann die Stummschaltung auf.",
+  "mobile.chat.liveVoice.gptCodexMissingTitle": "GPT Live Voice gibt es auf diesem Server nicht",
+  "mobile.chat.liveVoice.gptCodexMissing":
+    "ChatGPT ist auf dem Computer dieses Servers nicht geladen, darum kann GPT Live Voice nicht starten. Dieser Chat verwendet die Stimme dieses Telefons.",
+  "mobile.chat.message.readAloud": "Vorlesen",
+  "mobile.chat.message.stopReading": "Vorlesen beenden",
+  "mobile.chat.message.readAloudSpeed": "Wiedergabegeschwindigkeit: {speed}×",
+  "mobile.chat.message.readAloudSpeedValue": "{speed}×",
+  "mobile.chat.message.readAloudFailed": "Nachricht konnte nicht vorgelesen werden",
+  "mobile.chat.message.readAloudModelMissing":
+    "Lade das Sprachmodell unter Einstellungen > Stimme herunter, um Nachrichten zu hören.",
+  "mobile.chat.liveVoice.sendNow": "Jetzt senden",
 } as const satisfies PartialTranslation<typeof source>;

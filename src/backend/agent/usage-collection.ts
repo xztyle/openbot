@@ -326,7 +326,7 @@ export function memoryReviewUsageObserver(
  * wide research run. The performance reviews leave these sessions out of the agent's turns.
  */
 export function backgroundUsageObserver(
-  kind: "grader" | "fanout",
+  kind: "grader" | "fanout" | "voice-summary",
   usage: AgentUsage,
   provider: ProviderSession["provider"],
   model: AgentSummary["model"],

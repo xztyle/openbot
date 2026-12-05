@@ -437,4 +437,59 @@ export const messages = {
   "mobile.chat.preview.diagramRemoteContent": "この図は他のウェブサイトから画像を読み込みます。",
   "mobile.chat.preview.loadDiagram": "図を読み込む",
   "mobile.chat.preview.runPage": "ページを実行",
+  "mobile.chat.dictation.modelLoadFailed":
+    "音声モデルを読み込めませんでした。設定 > 音声 でモデルを削除し、もう一度ダウンロードしてください。",
+  "mobile.chat.dictation.elevenLabsPermission":
+    "このキーには Speech to Text: Access の権限がありません。ElevenLabs でこのキーの権限をオンにしてください。",
+  "mobile.chat.dictation.elevenLabsQuota": "ElevenLabs アカウントの利用枠が残っていません。",
+  "mobile.chat.dictation.elevenLabsBusy": "ElevenLabs が混み合っています。しばらくしてからもう一度お試しください。",
+  "mobile.chat.dictation.elevenLabsTerms":
+    "ElevenLabs のウェブサイトで Speech to Text の利用規約に同意してから、もう一度お試しください。",
+  "mobile.chat.composer.voiceSettings": "音声設定",
+  "mobile.chat.liveVoice.start": "音声会話を開始",
+  "mobile.chat.liveVoice.status": "{name} · {phase}",
+  "mobile.chat.liveVoice.phase.starting": "開始中",
+  "mobile.chat.liveVoice.phase.listening": "聞いています",
+  "mobile.chat.liveVoice.phase.muted": "ミュート中",
+  "mobile.chat.liveVoice.phase.thinking": "考えています",
+  "mobile.chat.liveVoice.phase.speaking": "話しています",
+  "mobile.chat.liveVoice.phase.offline": "未接続",
+  "mobile.chat.liveVoice.speakNow": "話してください",
+  "mobile.chat.liveVoice.mute": "マイクをミュート",
+  "mobile.chat.liveVoice.unmute": "マイクのミュートを解除",
+  "mobile.chat.liveVoice.interrupt": "中断",
+  "mobile.chat.liveVoice.end": "音声会話を終了",
+  "mobile.chat.liveVoice.ended": "音声会話が終了しました",
+  "mobile.chat.liveVoice.open": "音声会話を開く",
+  "mobile.chat.liveVoice.notSent": "メッセージを送信できませんでした。もう一度話してください。",
+  "mobile.chat.liveVoice.offline": "サーバーに接続していません。再接続すると会話を続けます。",
+  "mobile.chat.liveVoice.speakFailed": "返信を読み上げられませんでした。",
+  "mobile.chat.liveVoice.voiceNotReady": "設定 > 音声 で返信の声を選んでください。",
+  "mobile.chat.liveVoice.languageUnsupported":
+    "Supertonic 3 はこの言語を読み上げられません。設定 > 音声 で別の返信の声を選んでください。",
+  "mobile.chat.liveVoice.elevenLabsKeyInvalid": "ElevenLabs が API キーを受け付けませんでした。",
+  "mobile.chat.liveVoice.elevenLabsPermission":
+    "ElevenLabs のキーに権限が不足しています。設定 > 音声 で確認してください。",
+  "mobile.chat.liveVoice.networkNeeded": "ElevenLabs にはネットワーク接続が必要です。",
+  "mobile.chat.liveVoice.voiceServerFailed":
+    "音声サーバーが返信を読み上げられませんでした。設定 > 音声 で確認してください。",
+  "mobile.chat.liveVoice.gptUnsupported":
+    "このサーバーは GPT Live Voice に対応していません。サーバーを実行しているコンピューターの Atelier を更新してください。",
+  "mobile.chat.liveVoice.gptFailed": "GPT Live Voice を開始できませんでした。ミュートを解除して再試行してください。",
+  "mobile.chat.liveVoice.gptEnded": "GPT Live Voice が停止しました。ミュートを解除すると再開します。",
+  "mobile.chat.liveVoice.gptFailedTitle": "GPT Live Voice を開始できませんでした",
+  "mobile.chat.liveVoice.gptEndedTitle": "GPT Live Voice が停止しました",
+  "mobile.chat.liveVoice.gptMicrophoneOff":
+    "設定で Atelier にマイクの使用を許可してから、ミュートを解除して再試行してください。",
+  "mobile.chat.liveVoice.gptCodexMissingTitle": "このサーバーでは GPT ライブ音声を使えません",
+  "mobile.chat.liveVoice.gptCodexMissing":
+    "このサーバーを実行するコンピューターに ChatGPT がダウンロードされていないため、GPT ライブ音声を開始できません。このチャットではこの電話の音声を使います。",
+  "mobile.chat.message.readAloud": "読み上げ",
+  "mobile.chat.message.stopReading": "読み上げを停止",
+  "mobile.chat.message.readAloudSpeed": "再生速度：{speed}×",
+  "mobile.chat.message.readAloudSpeedValue": "{speed}×",
+  "mobile.chat.message.readAloudFailed": "メッセージを読み上げられませんでした",
+  "mobile.chat.message.readAloudModelMissing":
+    "メッセージを聞くには、設定 > 音声 で音声モデルをダウンロードしてください。",
+  "mobile.chat.liveVoice.sendNow": "今すぐ送信",
 } as const satisfies PartialTranslation<typeof source>;

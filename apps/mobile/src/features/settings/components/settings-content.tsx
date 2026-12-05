@@ -63,16 +63,21 @@ export function SettingsNote({ children }: PropsWithChildren) {
 export function SettingsRow({
   children,
   supportingText,
+  description,
+  value,
   onPress,
-  trailing,
+  trailing: trailingControl,
   disabled = false,
   leading,
   disclosure = true,
   accessibilityLabel,
   checked,
+  multiple = false,
   expanded,
 }: PropsWithChildren<{
   supportingText?: string;
+  description?: ReactNode;
+  value?: string;
   onPress?: () => void;
   trailing?: ReactNode;
   disabled?: boolean;
@@ -82,10 +87,21 @@ export function SettingsRow({
   accessibilityLabel?: string;
   /** Makes the row one choice of a list. True when it is the selected choice. */
   checked?: boolean;
+  /** Allows several choices in one section (`checkbox` instead of `radio`). */
+  multiple?: boolean;
   /** For a row that shows or hides the rows below it. */
   expanded?: boolean;
 }>) {
   const muted = String(useCSSVariable("--openbot-text-grouped-secondary"));
+  const chevron = onPress && disclosure ? <ChevronRight size={18} color={muted} strokeWidth={1.5} /> : null;
+  const trailing = value ? (
+    <View className="flex-row items-center gap-2">
+      <Typography.Paragraph className="text-grouped-secondary">{value}</Typography.Paragraph>
+      {chevron}
+    </View>
+  ) : (
+    trailingControl
+  );
   const content = (
     <>
       {leading}
@@ -96,13 +112,14 @@ export function SettingsRow({
             {supportingText}
           </Typography.Paragraph>
         ) : null}
+        {description}
       </View>
-      {trailing || (onPress && disclosure ? <ChevronRight size={18} color={muted} strokeWidth={1.5} /> : null)}
+      {trailing || chevron}
     </>
   );
   return onPress ? (
     <ListGroup.Item
-      accessibilityRole={checked === undefined ? "button" : "radio"}
+      accessibilityRole={checked === undefined ? "button" : multiple ? "checkbox" : "radio"}
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled, checked, expanded }}
       disabled={disabled}

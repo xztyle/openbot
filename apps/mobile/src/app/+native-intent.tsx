@@ -3,6 +3,7 @@ import { isWorkspaceIncomingLink, redirectIncomingLink } from "@/features/links/
 import { isLiveActivityLink, liveActivityRoute } from "@/features/live-activity/model/live-activity-link";
 import { isMessagingInstallReturn } from "@/features/servers/model/connectors";
 import { isIncomingShareLink } from "@/features/share/model/share-link";
+import { isVoiceCallLink, voiceCallRoute } from "@/features/voice/model/voice-call-link";
 
 export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }) {
   // `bun run dev:mobile` pairs a simulator without a tap. DevelopmentConnectLinkHandler redeems it.
@@ -11,6 +12,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
   // The same link from another place has no install to finish, so it opens nothing.
   if (isMessagingInstallReturn(path)) return null;
   try {
+    if (isVoiceCallLink(path)) return voiceCallRoute(initial);
     if (isLiveActivityLink(path)) return liveActivityRoute(path, initial);
     if (isIncomingShareLink(path)) return "/incoming-share";
     if (isWorkspaceIncomingLink(path)) return redirectIncomingLink(path);

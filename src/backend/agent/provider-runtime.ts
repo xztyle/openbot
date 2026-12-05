@@ -696,8 +696,14 @@ export class ProviderRuntime implements ProviderPort {
             ? this.#providerAccounts?.rows(row.id, row.email ?? null)
             : undefined;
         const pool = accounts ? this.accountPool(row.id) : null;
+        const liveVoiceAccount = accounts && row.id === "codex" ? this.liveVoiceAccount() : null;
         const withAccounts = accounts
-          ? { ...withSource, accounts, ...(pool ? { accountPool: pool } : {}) }
+          ? {
+              ...withSource,
+              accounts,
+              ...(pool ? { accountPool: pool } : {}),
+              ...(liveVoiceAccount ? { liveVoiceAccount } : {}),
+            }
           : withSource;
         return this.#restartsWhenIdle.has(row.id) ? { ...withAccounts, restartPending: true } : withAccounts;
       }),
@@ -938,16 +944,27 @@ export class ProviderRuntime implements ProviderPort {
     return this.#modelCatalog.list().filter((model) => !this.#off.has(model.provider));
   }
 
-  createProfileClient(provider: AgentProvider): AgentClient {
+  signInRequired(provider: AgentProvider): boolean {
+    return (
+      this.#status.providers?.some((status) => status.id === provider && status.state === "sign-in-required") ?? false
+    );
+  }
+
+  createProfileClient(provider: AgentProvider, accountId?: string): AgentClient {
     this.requireProviderOn(provider);
     if (provider === "acp" && this.#removingCustomRuntime)
       throw new Error(sourceText("error.provider.registryRemoveBusy"));
     const cli = this.#cli.get(provider);
     if (!cli || !this.#clients.has(provider)) throw new Error(sourceText("error.provider.connectBeforeProfile"));
-    if (this.#clientFactory) return this.#clientFactory(provider, cli);
+    const account = this.#providerAccounts?.account(provider, accountId) ?? null;
+    if (account && !this.#providerAccounts?.supported(provider))
+      throw new Error(sourceText("error.provider.accountsUnsupported", { provider: providerLabel(provider) }));
+    const accountEnvironment = account ? this.#providerAccounts?.environment(account) : undefined;
+    if (this.#clientFactory) return this.#clientFactory(provider, cli, undefined, accountEnvironment);
+    const context = accountEnvironment ? { ...this.#credentials, accountEnvironment } : this.#credentials;
     const driver = requireProviderDriver(provider);
-    if (driver.createProfileClient) return driver.createProfileClient(cli, this.#requestTimeoutMs, this.#credentials);
-    return driver.createClient(cli, this.#requestTimeoutMs, this.#credentials);
+    if (driver.createProfileClient) return driver.createProfileClient(cli, this.#requestTimeoutMs, context);
+    return driver.createClient(cli, this.#requestTimeoutMs, context);
   }
 
   preferredProvider(): AgentProvider {
@@ -1715,6 +1732,35 @@ export class ProviderRuntime implements ProviderPort {
     const pool = this.#providerAccounts?.pool(provider);
     if (!pool) return null;
     return { leftOut: [...pool.leftOut], inUse: this.#poolInUse.get(provider) ?? null };
+  }
+
+  liveVoiceAccount(): string | null {
+    return this.#providerAccounts?.liveVoiceAccount() ?? null;
+  }
+
+  readonly setLiveVoiceAccount = Effect.fn("ProviderRuntime.setLiveVoiceAccount")(function* (
+    this: ProviderRuntime,
+    accountId: string | null,
+  ) {
+    const accounts = yield* this.#requireAccounts("codex");
+    yield* accounts.setLiveVoiceAccount(accountId).pipe(toProviderOperationFailed);
+    return this.status();
+  }).bind(this);
+
+  codexPlanAccountInPlaceOfKey(): string | undefined {
+    if (this.#accounts.get("codex")?.type !== "apiKey") return undefined;
+    return this.#providerAccounts?.planAccounts("codex")[0];
+  }
+
+  otherCodexAccounts(inUse: string): boolean {
+    const ownSignIn =
+      this.status().providers?.find((row) => row.id === "codex")?.state === "available" &&
+      !this.ownSignInUsesKey("codex");
+    const accounts = [
+      ...(ownSignIn ? [DEFAULT_PROVIDER_ACCOUNT_ID] : []),
+      ...(this.#providerAccounts?.planAccounts("codex") ?? []),
+    ];
+    return accounts.some((accountId) => accountId !== inUse);
   }
 
   /**

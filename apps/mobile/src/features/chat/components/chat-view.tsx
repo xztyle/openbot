@@ -6,7 +6,7 @@ import { serializeSelectionInstruction } from "@openbot/contracts/selection-inst
 import { type CauseCode, classifyFailure, type FailureProperties } from "@openbot/telemetry";
 import { useQueryClient } from "@tanstack/react-query";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
-import { useIsFocused } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
@@ -14,7 +14,7 @@ import { useThemeColor } from "heroui-native/hooks";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
 import X from "lucide-react-native/icons/x";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Keyboard, type LayoutChangeEvent, Pressable, useColorScheme, View } from "react-native";
+import { AppState, Keyboard, type LayoutChangeEvent, Pressable, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardGestureArea } from "react-native-keyboard-controller";
 import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
@@ -33,7 +33,6 @@ import {
   type MentionChannel,
   type MentionMember,
   type MentionSkill,
-  VOICE_BUTTON_SIZE,
 } from "@/features/chat/components/chat-composer";
 import { ChatGlassIconButton } from "@/features/chat/components/chat-glass-icon-button";
 import { CHAT_HEADER_TICKET_EXTRA_HEIGHT, ChatHeader } from "@/features/chat/components/chat-header";
@@ -50,6 +49,19 @@ import {
   type PendingChatMessage,
   presentChatMessages,
 } from "@/features/chat/model/chat-messages";
+import { isDarkTheme } from "@/features/settings/model/appearance";
+import { liveVoiceWebRtc } from "@/features/voice/model/live-voice-webrtc";
+import { replyVoiceReady } from "@/features/voice/model/reply-voice";
+import { speechNative } from "@/features/voice/model/speech-native";
+import {
+  beginVoiceCall,
+  clearGptLiveMissing,
+  showVoiceCallChat,
+  useGptLiveMissing,
+  useVoiceCallFor,
+  useVoiceCallModeFor,
+} from "@/features/voice/model/voice-call";
+import { useVoiceSettings } from "@/features/voice/model/voice-settings";
 import { ConnectionStatus } from "@/features/workspace/components/connection-status";
 import { useBrowserRequests } from "@/features/workspace/components/use-live-workspace";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
@@ -87,9 +99,12 @@ import { ChatAttachmentPanel } from "./chat-attachment-panel";
 import type { OutboxRowStatus } from "./chat-outbox-status";
 import { ChatQueueButton } from "./chat-queue-button";
 import { ChatSelectionBar } from "./chat-selection-bar";
+import { type ComposerVoice, liveVoice } from "./composer-voice";
 import type { ChatQueueController } from "./use-chat-queue";
-import { useVoiceMode } from "./use-voice-mode";
-import { VoiceOverlay } from "./voice-overlay";
+import { useComposerDictation, useComposerDictationWithSettings } from "./use-composer-dictation";
+import type { LiveConversation } from "./use-live-conversation";
+import { useVoiceDictationAvailable } from "./use-voice-dictation";
+import { VoiceAgentAvatar } from "./voice-call-bar";
 
 export interface ChatViewProps {
   target: ChatTarget;
@@ -917,24 +932,91 @@ export function ChatView({
     void showLatestMessages().then(motion.returnToLatest, () => undefined);
   };
   const liquidGlassAvailable = isLiquidGlassAvailable() && !reducedTransparency;
-  // Speech goes to the voice mode's own transcript, and only Send makes it a
-  // message. Leaving the chat or losing the server stops listening and keeps it.
-  const voice = useVoiceMode({
-    enabled: isFocused && serverOnline && canSend && !readOnly && !notice && !composerReplacement,
+  const writable = canSend && !readOnly && !notice && !composerReplacement;
+  const dictation = useComposerDictation({
+    enabled: isFocused && writable,
     focused: isFocused,
-    sendable: serverOnline && canSend,
-    onSend: sendMessage,
+    readDraft: () => draftRef.current,
+    onDraft: setDraft,
   });
-  // Not gated on `appActive`. Notification Center and other system overlays make iOS report the app
-  // inactive, and a request must stay with its typed value. It goes when the app leaves.
+  const composerDictation = useComposerDictationWithSettings(dictation);
+  const voiceMissing = !speechNative;
+  const gptLiveChosen = useVoiceSettings((state) => state.gptLive);
+  const serverLiveVoice = useMobileWorkspaceSelector((current) => current.canUseLiveVoice(target.serverId));
+  const gptLiveMissing = useGptLiveMissing(target.serverId);
+  useEffect(() => {
+    if (!isFocused) clearGptLiveMissing(target.serverId);
+  }, [isFocused, target.serverId]);
+  const gptLiveAvailable =
+    target.kind === "agent" && gptLiveChosen && serverLiveVoice && liveVoiceWebRtc !== null && !gptLiveMissing;
+  const phoneLiveAvailable = useVoiceDictationAvailable() && Boolean(speechNative);
+  const call = useVoiceCallFor(outboxKey);
+  const callMode = useVoiceCallModeFor(outboxKey);
+  useEffect(() => (isFocused ? showVoiceCallChat(outboxKey) : undefined), [isFocused, outboxKey]);
+  const idleLevel = useSharedValue(0);
+  const idlePresence = useSharedValue(0);
+  const usesGptLive = callMode ? callMode === "gpt" : gptLiveAvailable;
+  const startCall = useCallback(() => {
+    if (!isFocused || !writable) return;
+    beginVoiceCall({ kind: target.kind, serverId: target.serverId, id: target.id }, usesGptLive ? "gpt" : "phone");
+  }, [isFocused, writable, target.kind, target.serverId, target.id, usesGptLive]);
+  const live = useMemo(
+    (): LiveConversation =>
+      call ?? {
+        available: gptLiveAvailable || phoneLiveAvailable,
+        open: false,
+        phase: "starting",
+        muted: false,
+        caption: "",
+        error: null,
+        exit: null,
+        speakerId: null,
+        micOpen: false,
+        spoke: false,
+        level: idleLevel,
+        presence: idlePresence,
+        start: startCall,
+        toggleMute: () => {},
+        interrupt: () => {},
+        sendNow: () => {},
+        end: () => {},
+      },
+    [call, gptLiveAvailable, phoneLiveAvailable, idleLevel, idlePresence, startCall],
+  );
+  const voiceAgent =
+    target.kind === "agent"
+      ? target
+      : (target.members.find((member) => member.id === (live.speakerId ?? channelLeadAgentId)) ?? null);
   const showBrowserRequests = serverOnline && foregroundVisit && isFocused && !readOnly;
-  const voiceOpen = voice.stage !== "closed";
+  const voiceOpen = live.open;
+  const voiceName = voiceAgent?.name ?? target.name;
+  const composerVoice = useMemo((): ComposerVoice | undefined => {
+    if (!live.available && !live.open && !voiceMissing) return undefined;
+    const openSettings = () => router.push("/settings/voice");
+    if (!live.available && !live.open)
+      return { ...liveVoice(live, voiceName, t), available: true, start: openSettings };
+    return {
+      ...liveVoice(live, voiceName, t),
+      start: () => (usesGptLive || replyVoiceReady() ? live.start() : openSettings()),
+    };
+  }, [live, voiceName, usesGptLive, voiceMissing, t]);
+  const voiceAvatar =
+    voiceAgent && voiceOpen ? (
+      <VoiceAgentAvatar
+        agentId={voiceAgent.id}
+        serverId={target.serverId}
+        seed={voiceAgent.avatarSeed}
+        hue={voiceAgent.avatarHue ?? null}
+      />
+    ) : undefined;
   // A password or a code is typed where the composer is, so the screen has one field. The voice
-  // mode and the attachment card keep the composer until they close. Other secret requests wait.
+  // call, dictation, and the attachment card keep the composer until they close. Other secret requests wait.
   const secretRequest =
-    showBrowserRequests && !voiceOpen && !attachments.menuOpen ? chatBrowserRequests.find(asksForSecret) : undefined;
+    showBrowserRequests && !voiceOpen && !dictation.active && !attachments.menuOpen
+      ? chatBrowserRequests.find(asksForSecret)
+      : undefined;
   const { theme: uniwindTheme } = useUniwind();
-  const dark = useColorScheme() === "dark";
+  const dark = isDarkTheme(uniwindTheme);
   // The glow and the filled voice controls take the agent's own Atelier colour. A channel mixes
   // the colours of its first members.
   const voiceColors = useMemo(
@@ -994,17 +1076,15 @@ export function ChatView({
       menuProgress.set(0);
     }
   }, [isFocused, closeAttachmentMenu, menuProgress]);
-  // The same for the voice mode: the edge swipe stops or cancels it, as the
-  // back button does, instead of leaving the chat with the spoken text.
+  const voiceEnd = useRef(live.end);
+  useEffect(() => {
+    voiceEnd.current = live.end;
+  });
+  const leaveVoiceMode = useCallback(() => voiceEnd.current(), []);
   const voiceOpenValue = useSharedValue(false);
   useEffect(() => {
     voiceOpenValue.set(voiceOpen);
   }, [voiceOpen, voiceOpenValue]);
-  const voiceBack = useRef(voice.back);
-  useEffect(() => {
-    voiceBack.current = voice.back;
-  });
-  const leaveVoiceMode = useCallback(() => voiceBack.current(), []);
   const edgeBackGesture = useMemo(
     () =>
       Gesture.Pan()
@@ -1409,20 +1489,6 @@ export function ChatView({
               outboxStatuses={outboxStatuses}
               channelActions={channelActions}
             />
-            {voiceOpen ? (
-              <VoiceOverlay
-                voice={voice}
-                palette={palette}
-                hint={voice.phase === "listening" ? t("mobile.chat.voice.listening") : ""}
-                reply={
-                  replyTarget ? parseMentionDraft(replyTarget.body).text || t("mobile.chat.reply.attachment") : null
-                }
-                muted={muted}
-                topInset={insets.top}
-                controlsHeight={Math.max(insets.bottom, 10) + VOICE_BUTTON_SIZE + 48}
-                reducedTransparency={reducedTransparency}
-              />
-            ) : null}
             {!voiceOpen &&
             !suggestionsOpen &&
             !attachments.menuOpen &&
@@ -1656,7 +1722,10 @@ export function ChatView({
                   menuOpen={attachments.menuOpen}
                   menuProgress={menuProgress}
                   stopping={stopping}
-                  voice={voice}
+                  dictation={composerDictation}
+                  voice={composerVoice}
+                  voiceAvatar={voiceAvatar}
+                  voicePalette={palette}
                   voiceAccent={accent}
                 />
               )}

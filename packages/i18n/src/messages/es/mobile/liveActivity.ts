@@ -65,4 +65,7 @@ export const messages = {
   "mobile.liveActivity.waitingInline": "{count} esperan: {names}",
   "mobile.liveActivity.moreRunning": "+{count} más",
   "mobile.liveActivity.reviewWaiting": "Revisar",
+  "mobile.liveActivity.voiceCall.mute": "Silenciar",
+  "mobile.liveActivity.voiceCall.unmute": "Activar",
+  "mobile.liveActivity.voiceCall.end": "Finalizar",
 } as const satisfies PartialTranslation<typeof source>;

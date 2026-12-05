@@ -26,4 +26,39 @@ export const messages = {
   "error.voice.speech.timedOut": "답변을 소리 내어 읽는 시간이 초과되었어요.",
   "error.voice.speech.failed": "Atelier가 답변을 소리 내어 읽지 못했어요.",
   "error.voice.recordingNotKept": "Atelier가 음성 녹음을 보관하지 못했어요.",
+  "error.voice.videoModelMissing": "설정 → 음성에 녹음용 음성 인식 모델이 설정되어 있지 않아요.",
+  "error.voice.videoModelMissingServer":
+    "이 서버에 음성 인식 모델이 설정되어 있지 않아요. 소유자나 관리자가 서버 설정의 음성 인식에서 모델을 설정할 수 있어요.",
+  "error.voice.speech.providerFailed": "{provider}에서 오디오를 보내지 않았어요. 다시 시도해 주세요.",
+  "error.voice.speech.providerRefused": "{provider}가 오디오 생성을 거부했어요: {reason}",
+  "error.voice.speech.providerUnreachable": "{provider}에 연결할 수 없어요. 연결을 확인해 주세요.",
+  "error.voice.live.timedOut": "Codex 라이브 음성이 제시간에 시작되지 않았어요. 다시 시도하세요.",
+  "error.voice.live.failed": "라이브 음성이 중지되었어요: {reason}",
+  "error.voice.live.disconnected": "라이브 음성 연결이 끊어졌어요.",
+  "error.voice.live.connectionLost": "라이브 음성 연결이 끊어졌어요. 마이크 음소거를 해제하면 다시 시작해요.",
+  "error.voice.live.startFailed":
+    "라이브 음성을 시작하지 못했어요. 나중에 다시 시도하거나, 음성으로 대화하려면 설정에서 라이브 음성을 끄세요. 이유: {reason}",
+  "error.voice.live.hostFailed":
+    "서버가 라이브 음성을 시작하지 못했어요. 서버의 Atelier가 이전 버전이면 소유자에게 그 컴퓨터의 Atelier를 업데이트해 달라고 요청한 다음 다시 시도하세요. 또는 음성으로 대화하려면 설정에서 라이브 음성을 끄세요.",
+  "error.voice.live.signIn": "라이브 음성을 사용하려면 ChatGPT 계정으로 Codex에 로그인하세요.",
+  "error.voice.live.chooseAccount":
+    "이 ChatGPT 계정은 라이브 음성을 사용할 수 없습니다. 설정 → 음성에서 요금제에 음성이 포함된 계정을 선택하세요.",
+  "error.voice.live.unavailable":
+    "OpenAI가 라이브 음성을 시작하지 못했습니다. OpenAI 측 문제입니다. 나중에 다시 시도하세요.",
+  "error.voice.live.refused":
+    "OpenAI가 라이브 음성 시작을 거부했습니다. 나중에 다시 시도하거나, 음성으로 대화하려면 설정에서 라이브 음성을 끄세요.",
+  "error.voice.live.off": "Codex 라이브 음성이 꺼져 있습니다. 설정 → 음성에서 켜세요.",
+  "error.voice.server.routeOff": "음성 서버가 이 기능에 맞게 설정되지 않았어요. 설정 → 음성을 확인해 주세요.",
+  "error.voice.server.keyRefused": "{host}에서 API 키를 거부했어요.",
+  "error.voice.server.invalidAnswer": "{host}에서 OpenAI 호환 응답을 보내지 않았어요.",
+  "error.voice.server.invalidAudio":
+    "{host}에서 Atelier가 재생할 수 없는 오디오를 보냈어요. WAV를 보내는 서버를 사용해 주세요.",
+  "error.voice.server.tooLarge": "{host}의 응답이 너무 커요.",
+  "error.voice.server.modelUnsupported":
+    "{host}에서 {model}(으)로 받아쓰기를 할 수 없습니다. 설정 → 음성에서 음성 서버의 다른 받아쓰기 모델을 선택하세요.",
+  "error.voice.host.preparing": "서버가 음성 인식 모델을 다운로드하고 있어요. 몇 분 뒤에 다시 시도해 주세요.",
+  "error.voice.host.notSetUp":
+    "이 서버에 음성 인식이 설정되지 않았어요. 소유자에게 설정 → 음성에서 설정해 달라고 요청하세요.",
+  "error.voice.host.invalidRecording": "녹음이 올바르지 않아요. 다시 녹음해 주세요.",
+  "error.voice.host.tooLong": "녹음이 너무 길어요. 2분 이내로 말해 주세요.",
 } as const satisfies PartialTranslation<typeof source>;

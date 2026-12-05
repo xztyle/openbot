@@ -19,6 +19,7 @@ import type { CustomEndpoints } from "./custom-endpoints";
 import type { DelegationFollowUp } from "./delegation-follow-up";
 import { agentNamesById, deliveryPromptInput } from "./delivery-content";
 import { type DrainScheduler, REMOVED_ENDPOINT_MESSAGE } from "./drain-scheduler";
+import type { LiveVoiceRelayed } from "./live-voice";
 import type { MailboxSync } from "./mailbox-sync";
 import type { ProviderRuntime } from "./provider-runtime";
 import type { RoutineScheduler } from "./routine-scheduler";
@@ -43,6 +44,8 @@ export interface QueueControlsHooks {
    * nothing until the takeover ends, so a message steered into it would wait as long.
    */
   endTakeoversForTurn?(agentId: string, turnId: string): void;
+  /** Live voice relay metadata for a delivery, or null for any other delivery. */
+  liveVoiceRelayed?(deliveryId: string): LiveVoiceRelayed | null;
 }
 
 export interface QueueControlsOptions {
@@ -321,6 +324,7 @@ export class QueueControls {
             routineRun:
               context.delivery.sender.kind === "routine" ? this.#routines.runForDelivery(input.deliveryId) : null,
             wokenWaits: context.delivery.sender.kind === "routine" ? this.#routines.wokenWaits(input.deliveryId) : [],
+            liveVoice: this.#hooks.liveVoiceRelayed?.(input.deliveryId) ?? null,
           }),
         },
         decodeRecordResponse,

@@ -942,4 +942,16 @@ export const messages = {
   "mobile.server.providers.disconnectBody":
     "Atelier 会在服务器上退出 {provider}。其助手会等待，直到你重新连接 {provider}。",
   "mobile.server.providers.disconnectBlocked": "重新登录之前，{agents} 无法运行。",
+  "mobile.server.route.voiceModel": "语音识别",
+  "mobile.server.settings.voiceModelDescription": "此服务器上的助手使用此模型转写没有字幕的视频中的声音。",
+  "mobile.server.settings.voiceModelLoading": "正在加载语音识别…",
+  "mobile.server.settings.voiceModelLoadFailed": "无法加载服务器的语音识别模型。",
+  "mobile.server.settings.voiceModelSaveFailed": "无法更改语音识别模型，请重试。",
+  "mobile.server.settings.voiceModelUnsupported": "请更新该服务器上的 Atelier，才能在此更改其语音识别。",
+  "mobile.server.settings.voiceModelReady": "就绪",
+  "mobile.server.settings.voiceModelDownloading": "正在下载：{percent}",
+  "mobile.server.settings.voiceModelSize": "下载 {size}",
+  "mobile.server.settings.voiceModelDownload": "下载",
+  "mobile.server.settings.voiceModelCancel": "停止下载",
+  "mobile.server.settings.voiceModelRemove": "移除",
 } as const satisfies PartialTranslation<typeof source>;

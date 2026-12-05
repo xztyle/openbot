@@ -71,6 +71,7 @@ import type {
   TeamPresenceSnapshot,
   UpdateHostIdentityInput,
   UpdateNotificationModesInput,
+  VoiceLiveEvent,
 } from "@openbot/contracts/ipc";
 import type { Logger } from "@openbot/logging";
 import type { AgentService } from "../../backend/agent-service";
@@ -311,6 +312,8 @@ export type TeamApiProviderAccounts = Pick<
   | "rename"
   | "remove"
   | "setAgentAccount"
+  | "liveVoiceAccount"
+  | "setLiveVoiceAccount"
 >;
 
 /** Its presence is what `#protocolSupport` advertises `provider-usage-reset-v1` on. The routes are admin-only. */
@@ -613,6 +616,11 @@ export interface TeamApiNotificationRules {
   subscribe(listener: (memberId: string) => void): () => void;
 }
 
+/** `live-voice-v1`: WebRTC live voice calls relayed to Codex on the host. */
+export type TeamApiLiveVoice = Pick<AgentService, "startLiveVoice" | "stopLiveVoice"> & {
+  subscribe(listener: (event: VoiceLiveEvent, memberId: string | null) => void): () => void;
+};
+
 export interface TeamApiOptions {
   /** `events-v1`: admin-only event source and routine management. */
   events?: HostEventsApi | undefined;
@@ -717,6 +725,8 @@ export interface TeamApiOptions {
   liveActivityPush?: LiveActivityPushService | undefined;
   /** Sends notifications to members' phones. Absent when this host has no account credential. */
   pushNotifications?: PushNotificationService | undefined;
+  /** `live-voice-v1`: host-relayed Codex live voice calls. */
+  liveVoice?: TeamApiLiveVoice | undefined;
   /** `focus-use-v1`: true on a hosted server, where a focused app keeps the server running. */
   focusUse?: boolean | undefined;
   rateLimitCapacity?: number | undefined;

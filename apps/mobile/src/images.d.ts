@@ -15,3 +15,9 @@ declare module "*.ttf" {
   const asset: number;
   export default asset;
 }
+
+// Voice cue audio assets, loaded with expo-asset.
+declare module "*.wav" {
+  const asset: number;
+  export default asset;
+}

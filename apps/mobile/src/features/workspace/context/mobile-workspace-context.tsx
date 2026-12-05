@@ -39,6 +39,7 @@ import { HOST_TIMEZONE_CAPABILITY } from "@openbot/contracts/team-protocol/host-
 import { HOST_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/host-update-v1";
 import { HOSTED_SITES_CAPABILITY } from "@openbot/contracts/team-protocol/hosted-sites-v1";
 import { LIVE_ACTIVITY_PUSH_CAPABILITY } from "@openbot/contracts/team-protocol/live-activity-push-v1";
+import { LIVE_VOICE_EVENT } from "@openbot/contracts/team-protocol/live-voice-v1";
 import { MACHINE_RESOURCES_CAPABILITY } from "@openbot/contracts/team-protocol/machine-resources-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
@@ -103,12 +104,20 @@ import { useMobileSession } from "@/features/auth/context/mobile-session-context
 import { decodeMobileBrowserTabs } from "@/features/browser/model/browser-tabs";
 import { MobileChannelStore } from "@/features/channels/model/channel-store";
 import { useLiveActivity } from "@/features/live-activity/use-live-activity";
+import {
+  removePushNotificationInboxForServer,
+  retainPushNotificationInboxServers,
+} from "@/features/push-notifications/push-notification-inbox";
+import type { PushNotificationPreview } from "@/features/push-notifications/push-notification-inbox-model";
 import { usePushNotifications } from "@/features/push-notifications/use-push-notifications";
 import { QuickActionsSync } from "@/features/quick-actions/quick-actions-sync";
 import { clearNotificationRules, setNotificationRules } from "@/features/settings/model/notification-rules";
+import { useShortcutVoiceServerId } from "@/features/shortcuts/model/shortcut-voice-request";
+import { ShortcutsSync } from "@/features/shortcuts/shortcuts-sync";
 import { markConnectCycle, recordConnectTiming } from "@/features/support/model/connect-timing";
 import { fetch } from "@/features/support/model/logged-fetch";
 import { supportLog, supportLogValue } from "@/features/support/model/support-log";
+import { useVoiceCall, voiceCallRunsInBackground } from "@/features/voice/model/voice-call";
 import type { RemoteTeamTransportRef } from "@/features/workspace/components/remote-team-transport";
 import {
   ServerConnection,
@@ -145,6 +154,7 @@ import {
 import { ConnectionWaits } from "@/features/workspace/model/connection-waits";
 import { conversationMessageId, decodeConversationPage } from "@/features/workspace/model/conversation";
 import { MobileConversationStore } from "@/features/workspace/model/conversation-store";
+import { publishLiveVoiceEvent } from "@/features/workspace/model/live-voice-events";
 import {
   LiveWorkspaceStore,
   notifyWorkspaceServersRemoved,
@@ -491,6 +501,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   const directoryGeneration = useRef(0);
   const unmountedRef = useRef(false);
   const foreground = useAppForeground();
+  const voiceCallServerId = useVoiceCall((state) =>
+    voiceCallRunsInBackground && state.request && !state.live?.exit ? state.request.target.serverId : null,
+  );
+  const shortcutVoiceServerId = useShortcutVoiceServerId();
   const [liveServerIds, setLiveServerIds] = useState<ReadonlySet<string>>(EMPTY_LIVE_SERVER_IDS);
   const [servers, setServers] = useState<MobileServer[]>(() => (initialCopy ? [initialCopy.server] : []));
   const [serverDirectoryState, setServerDirectoryState] = useState<MobileServerDirectoryState>("loading");
@@ -648,6 +662,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         removedServers.current.add(serverId);
         pendingHidden.current.delete(serverId);
         deleteServerAvatars(serverId);
+        removePushNotificationInboxForServer(serverId);
         connectionWaits.drop(serverId, new Error(currentText().t("mobile.workspace.error.transportNotReady")));
         readRefresh.invalidate(serverId);
         clearMobileQueueTimers(queryClient, serverId);
@@ -736,6 +751,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const available = new Set(hosts.map((host) => host.hostId));
       const removedIds = serversRef.current.filter((server) => !available.has(server.id)).map(({ id }) => id);
       if (removedIds.length > 0) dropServerState(new Set(removedIds));
+      retainPushNotificationInboxServers([...available]);
       for (const host of hosts) removedServers.current.delete(host.hostId);
       directoryAnswered.current = true;
       // The account service has confirmed the server of the copy and names its key.
@@ -885,11 +901,21 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       ),
     [],
   );
+  const applyPushPreviews = useCallback(
+    (previews: readonly PushNotificationPreview[]) => {
+      for (const preview of previews) {
+        if (removedServers.current.has(preview.serverId)) continue;
+        conversationStore.applyPushPreview(preview);
+      }
+    },
+    [conversationStore],
+  );
   usePushNotifications({
     servers,
     foreground,
     post: postLiveActivityAction,
     supportsPush: supportsPushNotifications,
+    onPushPreviews: applyPushPreviews,
   });
   /** The shared Team API requests, sent to one server. */
   const teamApi = useCallback(
@@ -1175,7 +1201,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     const pageSignatureParts: string[] = [];
     for (const agentId of conversationStore.keptIds()) {
       if (keptConversations.length >= COPY_CHATS) break;
-      const entry = conversationStore.get(agentId);
+      const entry = conversationStore.cachedEntry(agentId);
       if (!entry || entry.detached || !agentIds.has(agentId)) continue;
       keptConversations.push({ agentId, entry });
       const lastMessage = entry.messages.at(-1);
@@ -1777,6 +1803,10 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       applyLiveActivityEvent(serverId, event);
       applyApprovalEvent(liveState, serverId, event);
       applyBrowserEvent(liveState, serverId, event);
+      if (event.type === LIVE_VOICE_EVENT) {
+        publishLiveVoiceEvent(serverId, event);
+        return;
+      }
       if (event.type === "workspace-spaces-changed") {
         void spacesStore.applyHostEvent(serverId);
         return;
@@ -2878,13 +2908,25 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
             agents={agents}
             preferences={visiblePreferences}
           />
+          <ShortcutsSync
+            apiUrl={session.apiUrl}
+            userId={session.user.id}
+            servers={servers}
+            serversReady={serverDirectoryState === "ready"}
+            agents={agents}
+            preferences={visiblePreferences}
+          />
           {servers.map((server) =>
             server.id === uncheckedCopyId ? null : (
               <ServerConnection
                 key={server.id}
                 hostId={server.id}
                 publicKey={server.publicKey}
-                active={foreground && (!othersHeld || server.id === activeServerId)}
+                active={
+                  (foreground && (!othersHeld || server.id === activeServerId)) ||
+                  server.id === voiceCallServerId ||
+                  server.id === shortcutVoiceServerId
+                }
                 directory={directory}
                 register={registerConnection}
                 load={loadServer}

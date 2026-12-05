@@ -346,3 +346,58 @@ export function isSpeechVoice(value: unknown): value is SpeechVoice {
 export function isSpeechLanguage(value: unknown): value is SpeechLanguage {
   return isOneOf(SPEECH_LANGUAGES, value);
 }
+
+export const CODEX_LIVE_VOICES = [
+  "juniper",
+  "maple",
+  "spruce",
+  "ember",
+  "vale",
+  "breeze",
+  "arbor",
+  "sol",
+  "cove",
+  "aube",
+  "bubbie",
+  "haetsal",
+  "hanul",
+  "himari",
+  "leher",
+  "miko",
+  "neer",
+  "porto",
+  "rindo",
+  "rio",
+  "rivage",
+  "selva",
+  "sonna",
+  "tinta",
+  "viola",
+] as const;
+export type CodexLiveVoice = (typeof CODEX_LIVE_VOICES)[number];
+
+export function isCodexLiveVoice(value: unknown): value is CodexLiveVoice {
+  return isOneOf(CODEX_LIVE_VOICES, value);
+}
+
+export interface VoiceLiveStart {
+  agentId: string;
+  sdp: string;
+}
+
+export interface VoiceLiveSession {
+  sessionId: string;
+  sdp: string;
+}
+
+export interface VoiceLiveStop {
+  sessionId: string;
+}
+
+export type VoiceLiveEvent =
+  | { type: "transcript"; sessionId: string; role: "user" | "assistant"; text: string; final: boolean }
+  | { type: "ended"; sessionId: string; error: string | null };
+
+export const VOICE_LIVE_LIMITS = {
+  maximumSdpLength: 65_536,
+} as const;

@@ -1,4 +1,5 @@
 import type { HostRestartEvent } from "@openbot/contracts/team-protocol/host-update-v1";
+import type { LiveVoiceEvent } from "@openbot/contracts/team-protocol/live-voice-v1";
 import type { MachineAlertEvent } from "@openbot/contracts/team-protocol/machine-resources-v1";
 import {
   optionalTeamEventToCurrent,
@@ -123,6 +124,7 @@ export interface RemoteEventStreamOptions {
   onHostRestart: (serverId: string, event: HostRestartEvent) => void;
   onRemoteChatContent: (serverId: string, enabled: boolean) => void;
   onMachineAlert: (serverId: string, event: MachineAlertEvent) => void;
+  onLiveVoice?: (serverId: string, event: LiveVoiceEvent) => void;
   onOffline: (serverId: string) => void;
   onChanged: () => void;
 }
@@ -143,6 +145,7 @@ export class RemoteEventStream {
   readonly #onHostRestart: RemoteEventStreamOptions["onHostRestart"];
   readonly #onRemoteChatContent: RemoteEventStreamOptions["onRemoteChatContent"];
   readonly #onMachineAlert: RemoteEventStreamOptions["onMachineAlert"];
+  readonly #onLiveVoice: RemoteEventStreamOptions["onLiveVoice"];
   readonly #onOffline: RemoteEventStreamOptions["onOffline"];
   readonly #onChanged: RemoteEventStreamOptions["onChanged"];
   readonly #controllers = new Map<string, AbortController>();
@@ -172,6 +175,7 @@ export class RemoteEventStream {
     this.#onHostRestart = options.onHostRestart;
     this.#onRemoteChatContent = options.onRemoteChatContent;
     this.#onMachineAlert = options.onMachineAlert;
+    this.#onLiveVoice = options.onLiveVoice;
     this.#onOffline = options.onOffline;
     this.#onChanged = options.onChanged;
   }
@@ -584,6 +588,8 @@ export class RemoteEventStream {
               this.#onRemoteChatContent(serverId, event.enabled);
             } else if (event.type === "machine-alert") {
               this.#onMachineAlert(serverId, event);
+            } else if (event.type === "live-voice") {
+              this.#onLiveVoice?.(serverId, event);
             } else {
               if (!agentEventsReady) {
                 if (bufferedAgentEvents.length >= REMOTE_EVENT_INITIAL_BUFFER_LIMIT) {

@@ -364,6 +364,32 @@ export class ProviderAccounts {
       .map((account) => account.id);
   }
 
+  liveVoiceAccount(): string | null {
+    if (!this.#support("codex")) return null;
+    const accountId = this.#store.liveVoiceAccount();
+    if (accountId === DEFAULT_PROVIDER_ACCOUNT_ID) return accountId;
+    return accountId && this.#store.get("codex", accountId) ? accountId : null;
+  }
+
+  readonly setLiveVoiceAccount = Effect.fn("ProviderAccounts.setLiveVoiceAccount")(function* (
+    this: ProviderAccounts,
+    accountId: string | null,
+  ) {
+    const name = providerLabel("codex");
+    if (!this.#support("codex"))
+      return yield* accountFailure(sourceText("error.provider.accountsUnsupported", { provider: name }));
+    const stored =
+      accountId === null || accountId === DEFAULT_PROVIDER_ACCOUNT_ID ? null : this.#store.get("codex", accountId);
+    if (accountId !== null && accountId !== DEFAULT_PROVIDER_ACCOUNT_ID && !stored)
+      return yield* accountFailure(sourceText("error.provider.accountNotFound", { provider: name }));
+    if (stored && isKeyAccount(stored))
+      return yield* accountFailure(sourceText("error.provider.accountUsesKey", { provider: name }));
+    yield* this.#store
+      .setLiveVoiceAccount(accountId)
+      .pipe(Effect.mapError((error) => new ProviderAccountFailed({ cause: error.cause })));
+    this.#host.changed();
+  }).bind(this);
+
   /** The last usage reading of an account after the first, or null before one. */
   keptUsage(accountId: string): AccountUsageLimit | null {
     return this.#usage.get(accountId)?.limit ?? null;

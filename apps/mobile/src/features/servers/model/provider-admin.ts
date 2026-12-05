@@ -33,6 +33,8 @@ import {
   type SignInRelayStatus,
 } from "@openbot/contracts/ipc";
 import { isOneOf } from "@openbot/contracts/runtime-values";
+import { LIVE_VOICE_ACCOUNT_CAPABILITY } from "@openbot/contracts/team-protocol/live-voice-account-v1";
+import { PROVIDER_ACCOUNT_POOL_CAPABILITY } from "@openbot/contracts/team-protocol/provider-account-pool-v1";
 import { PROVIDER_ACCOUNT_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
 import { providerSignInRelay } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { PROVIDERS_V8_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v8";
@@ -43,7 +45,9 @@ import {
   providerRuntimeIds,
   providerSupportsApiKey,
 } from "@openbot/team-client/provider-admin-client";
+import { listProviderAccountsWithPools, setLiveVoiceAccount } from "@openbot/team-client/team-admin-requests";
 import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
+import { runTeamRequest } from "@/features/workspace/model/team-request";
 
 /**
  * How Connect signs in a provider of the host. A phone cannot take a sign-in callback.
@@ -247,6 +251,7 @@ export function createProviderAdmin(request: TeamApiRequest, capabilities: reado
       signInRelay: host.capabilities.signInRelay(),
       usageReset: host.capabilities.usageReset(),
       claudeApiKey: host.capabilities.claudeApiKey(),
+      liveVoiceAccount: has(LIVE_VOICE_ACCOUNT_CAPABILITY),
     },
     readStatus: (): Promise<AgentStatus> => host.readStatus(),
     readRuntimes: (): Promise<ProviderRuntimeSnapshot> => host.getRuntimes(),
@@ -272,7 +277,13 @@ export function createProviderAdmin(request: TeamApiRequest, capabilities: reado
     /** Only the key's state comes back. The phone does not keep the key. */
     setKey: (provider: AgentProviderId, key: string): Promise<AgentStatus> => host.setApiKey({ provider, key }),
     clearKey: (provider: AgentProviderId): Promise<AgentStatus> => host.clearApiKey(provider),
-    accounts: (): Promise<HostProviderAccounts> => host.accounts(),
+    accounts: (): Promise<HostProviderAccounts> =>
+      has(LIVE_VOICE_ACCOUNT_CAPABILITY)
+        ? runTeamRequest(listProviderAccountsWithPools(request, has(PROVIDER_ACCOUNT_POOL_CAPABILITY), true))
+        : host.accounts(),
+    setLiveVoiceAccount: has(LIVE_VOICE_ACCOUNT_CAPABILITY)
+      ? (accountId: string | null): Promise<void> => runTeamRequest(setLiveVoiceAccount(request, { accountId }))
+      : null,
     startAccountSignIn: (input: ConnectProviderAccountInput): Promise<void> => host.startAccountSignIn(input),
     accountSignInStatus: (provider: AgentProviderId): Promise<ProviderHostSignInStatus> =>
       host.accountSignInStatus(provider),

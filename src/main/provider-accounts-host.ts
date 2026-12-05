@@ -30,12 +30,14 @@ export interface ProviderAccountsHostDependencies {
     | "renameProviderAccount"
     | "removeProviderAccount"
     | "setProviderAccountPool"
-  >;
+  > &
+    Partial<Pick<AgentService, "setLiveVoiceAccount" | "liveVoiceAccount">>;
   /** This host's browser, or one that opens Google's pages in Chrome (`googlePagesInChrome`). */
   browser: SignInPageBrowser;
 }
 
 export interface AccountChangeSource extends Pick<AgentService, "getStatus" | "listAgents"> {
+  liveVoiceAccount?: AgentService["liveVoiceAccount"];
   on(event: "event", listener: (event: AgentEvent) => void): unknown;
   off(event: "event", listener: (event: AgentEvent) => void): unknown;
   emit(event: "event", payload: AgentEvent): unknown;
@@ -79,7 +81,7 @@ export class ProviderAccountsHost {
     if (this.#stopWatching) return;
     let status = source.getStatus();
     let agents: readonly AccountAgent[] = source.listAgents();
-    const keys = () => accountChangeKeys(status, agents);
+    const keys = () => accountChangeKeys(status, agents, source.liveVoiceAccount?.() ?? null);
     let seen = keys();
     let check: ReturnType<typeof setTimeout> | null = null;
     const compare = () => {
@@ -107,6 +109,21 @@ export class ProviderAccountsHost {
 
   setPool(provider: AgentProviderId, enabled: boolean, leftOut: readonly string[]) {
     return this.#dependencies.service.setProviderAccountPool(provider, enabled, leftOut).pipe(Effect.asVoid);
+  }
+
+  liveVoiceAccount() {
+    return { accountId: this.#dependencies.service.liveVoiceAccount?.() ?? null };
+  }
+
+  setLiveVoiceAccount(accountId: string | null) {
+    if (!this.#dependencies.service.setLiveVoiceAccount)
+      return Effect.fail(
+        new AgentLifecycleFailed({
+          operation: "setLiveVoiceAccount",
+          cause: new Error(sourceText("error.team.providersUnsupported")),
+        }),
+      );
+    return this.#dependencies.service.setLiveVoiceAccount(accountId).pipe(Effect.asVoid);
   }
   /** The readings of the accounts after the first. The released usage routes give the provider's own. */
   readonly usage = Effect.fn("ProviderAccountsHost.usage")(function* (this: ProviderAccountsHost) {
@@ -184,7 +201,11 @@ export class ProviderAccountsHost {
   }
 }
 
-function accountChangeKeys(status: AgentStatus, agents: readonly AccountAgent[]): Record<ProviderAccountsPart, string> {
+function accountChangeKeys(
+  status: AgentStatus,
+  agents: readonly AccountAgent[],
+  liveVoiceAccount: string | null,
+): Record<ProviderAccountsPart, string> {
   const rows = (status.providers ?? []).flatMap((row) => (row.accounts ? [{ row, accounts: row.accounts }] : []));
   const pooled = rows.flatMap(({ row }) => (row.accountPool ? [{ provider: row.id, pool: row.accountPool }] : []));
   const assigned = agents.flatMap((agent) =>
@@ -201,6 +222,7 @@ function accountChangeKeys(status: AgentStatus, agents: readonly AccountAgent[])
       assigned,
     ]),
     pools: JSON.stringify(pooled.map(({ provider, pool }) => [provider, pool.leftOut, pool.inUse])),
+    liveVoice: JSON.stringify(liveVoiceAccount),
   };
 }
 

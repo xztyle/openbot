@@ -6,6 +6,7 @@ export interface SheetFormFieldProps {
   autoCorrect?: boolean;
   autoFocus?: boolean;
   editable?: boolean;
+  error?: string | null;
   hint?: string;
   trailing?: ReactNode;
   inputMode?: TextInputProps["inputMode"];

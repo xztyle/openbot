@@ -104,6 +104,7 @@ import {
 import { useRemoteChatContent } from "@/features/servers/model/use-remote-chat-content";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useAgentColorMessages } from "@/features/settings/model/message-color";
+import { stopReadAloud } from "@/features/voice/model/message-reading";
 import { useConnectionAppearance } from "@/features/workspace/components/use-connection-appearance";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import { agentActivityMood, type MobileAgentActivity } from "@/features/workspace/model/agent-activity";
@@ -1719,6 +1720,7 @@ const MessageRow = memo(function MessageRow({
             align={message.author === "user" ? "end" : "start"}
             hasCopyText={Boolean(shownBody.trim())}
             getCopyText={getCopyText}
+            readAloudId={message.author === "agent" && shownBody.trim() ? message.id : undefined}
             createdAt={message.createdAt}
             reactions={message.reactions}
             agentsById={agentsById}
@@ -2055,6 +2057,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     };
   }, []);
   const announcedPromptId = useRef<string | null>(null);
+  useEffect(() => () => stopReadAloud(), []);
   useEffect(() => {
     const promptId = questionForm?.messageId ?? null;
     if (!questionForm?.question || !promptId || announcedPromptId.current === promptId) return;

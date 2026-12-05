@@ -77,6 +77,7 @@ import { TEAM_MEMBER_LEAVE_CAPABILITY, type TeamCurrentCapability } from "@openb
 import { FOCUS_USE_CAPABILITY, FOCUS_USE_ROUTES } from "@openbot/contracts/team-protocol/focus-use-v1";
 import type { HostRestartEvent } from "@openbot/contracts/team-protocol/host-update-v1";
 import { INSTANCE_TRANSFER_ROUTES } from "@openbot/contracts/team-protocol/instance-transfer-v1";
+import type { LiveVoiceEvent } from "@openbot/contracts/team-protocol/live-voice-v1";
 import type { MachineAlertEvent } from "@openbot/contracts/team-protocol/machine-resources-v1";
 import {
   NOTIFICATION_MODES_CAPABILITY,
@@ -175,6 +176,7 @@ interface RemoteServerEvents {
   directTyping: [serverId: string, event: DirectTypingRealtimeEvent];
   remoteChatContent: [serverId: string, enabled: boolean];
   machineAlert: [serverId: string, event: MachineAlertEvent];
+  liveVoice: [serverId: string, event: LiveVoiceEvent];
 }
 
 interface CentralAccountSession {
@@ -419,6 +421,7 @@ export class RemoteServerManager extends EventEmitter<RemoteServerEvents> {
       onHostRestart: (serverId, event) => this.#applyHostRestart(serverId, event),
       onRemoteChatContent: (serverId, enabled) => this.emit("remoteChatContent", serverId, enabled),
       onMachineAlert: (serverId, event) => this.emit("machineAlert", serverId, event),
+      onLiveVoice: (serverId, event) => this.emit("liveVoice", serverId, event),
       onOffline: (serverId) => {
         this.#knownRules.delete(serverId);
         this.#presence.markOffline(serverId);
@@ -2331,6 +2334,7 @@ export class RemoteServerManager extends EventEmitter<RemoteServerEvents> {
     else if (event.type === "host-restart") this.#applyHostRestart(serverId, event);
     else if (event.type === "remote-chat-content") this.emit("remoteChatContent", serverId, event.enabled);
     else if (event.type === "machine-alert") this.emit("machineAlert", serverId, event);
+    else if (event.type === "live-voice") this.emit("liveVoice", serverId, event);
     else this.#background(this.#owned(this.#refresh.forward(serverId, event)));
   }
 

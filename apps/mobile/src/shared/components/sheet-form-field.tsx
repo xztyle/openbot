@@ -4,6 +4,7 @@ import { View } from "react-native";
 import type { SheetFormFieldProps } from "@/shared/components/sheet-form-field.types";
 
 export function SheetFormField({
+  error,
   hint,
   trailing,
   isRequired = false,
@@ -37,7 +38,13 @@ export function SheetFormField({
         </View>
         {trailing}
       </View>
-      {hint ? (
+      {error ? (
+        <View className="px-1">
+          <Typography.Paragraph accessibilityRole="alert" type="body-xs" className="text-danger-text">
+            {error}
+          </Typography.Paragraph>
+        </View>
+      ) : hint ? (
         <View className="px-1">
           <Typography.Paragraph type="body-xs" className="text-text-secondary">
             {hint}

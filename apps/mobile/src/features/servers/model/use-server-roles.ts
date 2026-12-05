@@ -111,6 +111,29 @@ export function useAgentViewOnly(serverId: string, agentId: string): boolean {
   return !canAdministerServer(role) && access.data?.mine[agentId] === "view";
 }
 
+export function useAgentAccessLevels(serverId: string): {
+  limited: boolean;
+  level: (agentId: string) => AgentAccessLevel | null;
+} {
+  const limited = useMobileWorkspaceSelector((workspace) => workspace.hasAgentAccessLimits(serverId));
+  const role = useMobileWorkspaceSelector(
+    (workspace) => workspace.servers.find((server) => server.id === serverId)?.role,
+  );
+  const { loadServerRoles } = useMobileWorkspaceActions();
+  const queryScope = useQueryScope();
+  const access = useQuery({
+    queryKey: queryKeys.serverRoles(queryScope, serverId),
+    enabled: limited,
+    gcTime: Number.POSITIVE_INFINITY,
+    queryFn: () => loadServerRoles(serverId),
+  });
+  const mine = access.data?.mine;
+  return {
+    limited,
+    level: (agentId) => (canAdministerServer(role) ? "manage" : (mine?.[agentId] ?? null)),
+  };
+}
+
 /** Adds `memberId` to the role or takes it out. */
 export function setRoleMember(change: AgentAccessChange, roleId: string, memberId: string, on: boolean): void {
   const role = change.roles.find((item) => item.id === roleId);

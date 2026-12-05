@@ -77,6 +77,8 @@ export interface AgentProviderStatus {
   accounts?: ProviderAccountStatus[];
   /** The pool of `accounts`. Absent while the pool is off. Local only, like `accounts`. */
   accountPool?: ProviderAccountPool;
+  /** The Codex account selected for live voice calls. Local only, like `accounts`. */
+  liveVoiceAccount?: string;
 }
 
 /**
@@ -152,7 +154,8 @@ function isAgentProviderStatus(value: unknown): value is AgentProviderStatus {
       (Array.isArray(value.accounts) &&
         value.accounts.length <= MAX_PROVIDER_ACCOUNTS &&
         value.accounts.every(isProviderAccountStatus))) &&
-    (value.accountPool === undefined || isProviderAccountPool(value.accountPool))
+    (value.accountPool === undefined || isProviderAccountPool(value.accountPool)) &&
+    (value.liveVoiceAccount === undefined || isProviderAccountId(value.liveVoiceAccount))
   );
 }
 
@@ -344,6 +347,11 @@ export interface SetProviderAccountPoolInput {
   leftOut: string[];
 }
 
+/** Chooses the Codex account for live voice calls. Null lets the host pick automatically. */
+export interface SetLiveVoiceAccountInput {
+  accountId: string | null;
+}
+
 /** Removes an account and its credentials. Its agents move to the provider's own sign-in. */
 export interface RemoveProviderAccountInput {
   provider: AgentProviderId;
@@ -384,6 +392,8 @@ export interface HostProviderAccounts {
   pools?: { provider: AgentProviderId; pool: ProviderAccountPool }[];
   /** The agents on an account after the first. Every other agent uses the provider's own sign-in. */
   agents: { agentId: string; accountId: string }[];
+  /** The Codex account selected for live voice calls (`live-voice-account-v1`). Absent when unsupported. */
+  liveVoiceAccount?: string | null;
 }
 
 /** Moves an agent of a joined server to an account of its provider. Null is the provider's own sign-in. */

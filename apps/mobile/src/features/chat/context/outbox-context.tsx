@@ -13,12 +13,14 @@ import {
 import { reportMobileNotification } from "@/features/analytics/failure-reports";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChannelHistoryRefreshError } from "@/features/channels/model/channel-store";
+import { useVoiceCall, voiceCallRunsInBackground } from "@/features/voice/model/voice-call";
 import {
   useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import type { MobileWorkspaceContextValue } from "@/features/workspace/model/workspace-types";
 import { currentText } from "@/shared/lib/text";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import type { OutboxMessage } from "../model/outbox";
 import { createOutboxFiles } from "../model/outbox-files";
 import {
@@ -105,11 +107,20 @@ export function OutboxProvider({ children }: PropsWithChildren) {
       .sort()
       .join("\n"),
   );
+  const foreground = useAppForeground();
+  const callServerId = useVoiceCall((state) =>
+    voiceCallRunsInBackground && state.live?.open ? (state.request?.target.serverId ?? null) : null,
+  );
   const { session } = useMobileSession();
   const [{ store, readWorkspace: currentReader }] = useState(() =>
     accountOutbox(session ? `${session.apiUrl}:${session.user.id}` : null),
   );
-  const online = useMemo(() => new Set(onlineKey ? onlineKey.split("\n") : []), [onlineKey]);
+  const online = useMemo(() => {
+    if (!onlineKey) return NO_SERVERS;
+    const servers = onlineKey.split("\n");
+    if (foreground) return new Set(servers);
+    return callServerId && servers.includes(callServerId) ? new Set([callServerId]) : NO_SERVERS;
+  }, [foreground, onlineKey, callServerId]);
   useLayoutEffect(() => {
     currentReader.token += 1;
     currentReader.current = readWorkspace;

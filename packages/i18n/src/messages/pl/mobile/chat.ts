@@ -474,4 +474,59 @@ export const messages = {
   "mobile.chat.preview.diagramRemoteContent": "Ten diagram wczytuje obraz z innej witryny.",
   "mobile.chat.preview.loadDiagram": "Wczytaj diagram",
   "mobile.chat.preview.runPage": "Uruchom stronę",
+  "mobile.chat.dictation.modelLoadFailed":
+    "Nie udało się wczytać modelu mowy. Usuń go i pobierz ponownie w Ustawienia > Głos.",
+  "mobile.chat.dictation.elevenLabsPermission":
+    "Klucz nie ma uprawnienia Speech to Text: Access. Włącz je dla tego klucza w ElevenLabs.",
+  "mobile.chat.dictation.elevenLabsQuota": "Na Twoim koncie ElevenLabs nie ma już limitu.",
+  "mobile.chat.dictation.elevenLabsBusy": "ElevenLabs jest zajęty. Spróbuj ponownie za chwilę.",
+  "mobile.chat.dictation.elevenLabsTerms":
+    "Zaakceptuj warunki Speech to Text na stronie ElevenLabs, a potem spróbuj ponownie.",
+  "mobile.chat.composer.voiceSettings": "Ustawienia głosu",
+  "mobile.chat.liveVoice.start": "Rozpocznij rozmowę głosową",
+  "mobile.chat.liveVoice.status": "{name} · {phase}",
+  "mobile.chat.liveVoice.phase.starting": "Uruchamianie",
+  "mobile.chat.liveVoice.phase.listening": "Słucha",
+  "mobile.chat.liveVoice.phase.muted": "Wyciszono",
+  "mobile.chat.liveVoice.phase.thinking": "Myśli",
+  "mobile.chat.liveVoice.phase.speaking": "Mówi",
+  "mobile.chat.liveVoice.phase.offline": "Brak połączenia",
+  "mobile.chat.liveVoice.speakNow": "Mów teraz",
+  "mobile.chat.liveVoice.mute": "Wycisz mikrofon",
+  "mobile.chat.liveVoice.unmute": "Włącz mikrofon",
+  "mobile.chat.liveVoice.interrupt": "Przerwij",
+  "mobile.chat.liveVoice.end": "Zakończ rozmowę głosową",
+  "mobile.chat.liveVoice.ended": "Rozmowa głosowa zakończona",
+  "mobile.chat.liveVoice.open": "Otwórz rozmowę głosową",
+  "mobile.chat.liveVoice.notSent": "Wiadomość nie została wysłana. Powiedz to jeszcze raz.",
+  "mobile.chat.liveVoice.offline": "Serwer nie jest połączony. Rozmowa będzie kontynuowana po ponownym połączeniu.",
+  "mobile.chat.liveVoice.speakFailed": "Nie udało się odczytać odpowiedzi na głos.",
+  "mobile.chat.liveVoice.voiceNotReady": "Wybierz głos odpowiedzi w Ustawienia > Głos.",
+  "mobile.chat.liveVoice.languageUnsupported":
+    "Supertonic 3 nie czyta tego języka. Wybierz inny głos odpowiedzi w Ustawienia > Głos.",
+  "mobile.chat.liveVoice.elevenLabsKeyInvalid": "ElevenLabs nie przyjął klucza API.",
+  "mobile.chat.liveVoice.elevenLabsPermission":
+    "Kluczowi ElevenLabs brakuje uprawnienia. Sprawdź je w Ustawienia > Głos.",
+  "mobile.chat.liveVoice.networkNeeded": "ElevenLabs wymaga połączenia z siecią.",
+  "mobile.chat.liveVoice.voiceServerFailed":
+    "Serwer głosowy nie mógł odczytać odpowiedzi. Sprawdź go w Ustawienia > Głos.",
+  "mobile.chat.liveVoice.gptUnsupported":
+    "Ten serwer nie obsługuje GPT Live Voice. Zaktualizuj Atelier na komputerze, na którym działa.",
+  "mobile.chat.liveVoice.gptFailed":
+    "Nie udało się uruchomić GPT Live Voice. Wyłącz wyciszenie, aby spróbować ponownie.",
+  "mobile.chat.liveVoice.gptEnded": "GPT Live Voice zatrzymał się. Wyłącz wyciszenie, aby uruchomić go ponownie.",
+  "mobile.chat.liveVoice.gptFailedTitle": "Nie udało się uruchomić GPT Live Voice",
+  "mobile.chat.liveVoice.gptEndedTitle": "GPT Live Voice zatrzymał się",
+  "mobile.chat.liveVoice.gptMicrophoneOff":
+    "Zezwól Atelier na użycie mikrofonu w Ustawieniach. Potem wyłącz wyciszenie, aby spróbować ponownie.",
+  "mobile.chat.liveVoice.gptCodexMissingTitle": "Głos na żywo GPT nie działa na tym serwerze",
+  "mobile.chat.liveVoice.gptCodexMissing":
+    "ChatGPT nie jest pobrany na komputerze, na którym działa ten serwer, więc głos na żywo GPT nie może się uruchomić. Ten czat używa głosu tego telefonu.",
+  "mobile.chat.message.readAloud": "Czytaj na głos",
+  "mobile.chat.message.stopReading": "Zatrzymaj czytanie",
+  "mobile.chat.message.readAloudSpeed": "Szybkość odtwarzania: {speed}×",
+  "mobile.chat.message.readAloudSpeedValue": "{speed}×",
+  "mobile.chat.message.readAloudFailed": "Nie można odczytać wiadomości na głos",
+  "mobile.chat.message.readAloudModelMissing": "Aby słuchać wiadomości, pobierz model głosu w Ustawienia > Głos.",
+  "mobile.chat.liveVoice.sendNow": "Wyślij teraz",
 } as const satisfies PartialTranslation<typeof source>;

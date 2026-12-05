@@ -56,6 +56,8 @@ import { HOST_UPDATE_CAPABILITY } from "./host-update-v1";
 import { HOSTED_SITES_CAPABILITY } from "./hosted-sites-v1";
 import { INSTANCE_TRANSFER_CAPABILITY } from "./instance-transfer-v1";
 import { LIVE_ACTIVITY_PUSH_CAPABILITY } from "./live-activity-push-v1";
+import { LIVE_VOICE_ACCOUNT_CAPABILITY } from "./live-voice-account-v1";
+import { LIVE_VOICE_CAPABILITY } from "./live-voice-v1";
 import { MACHINE_RESOURCES_CAPABILITY } from "./machine-resources-v1";
 import { MCP_SIGN_IN_APP_CAPABILITY } from "./mcp-sign-in-app-v1";
 import { MCP_SIGN_IN_CAPABILITY } from "./mcp-sign-in-v1";
@@ -182,6 +184,8 @@ export {
   HOSTED_SITES_CAPABILITY,
   INSTANCE_TRANSFER_CAPABILITY,
   LIVE_ACTIVITY_PUSH_CAPABILITY,
+  LIVE_VOICE_ACCOUNT_CAPABILITY,
+  LIVE_VOICE_CAPABILITY,
   MACHINE_RESOURCES_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   MCP_SIGN_IN_APP_CAPABILITY,
@@ -351,6 +355,8 @@ export const TEAM_CURRENT_CAPABILITIES = [
   REMOTE_CHAT_CONTENT_CAPABILITY,
   SERVER_AUDIT_CAPABILITY,
   PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY,
+  LIVE_VOICE_CAPABILITY,
+  LIVE_VOICE_ACCOUNT_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -563,6 +569,8 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== MACHINE_RESOURCES_CAPABILITY &&
       capability !== REMOTE_CHAT_CONTENT_CAPABILITY &&
       capability !== SERVER_AUDIT_CAPABILITY &&
-      capability !== PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY,
+      capability !== PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY &&
+      capability !== LIVE_VOICE_CAPABILITY &&
+      capability !== LIVE_VOICE_ACCOUNT_CAPABILITY,
   );
 }

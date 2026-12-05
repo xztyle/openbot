@@ -1018,4 +1018,18 @@ export const messages = {
     "Atelier déconnecte {provider} sur le serveur. Ses agents attendent que vous reconnectiez {provider}.",
   "mobile.server.providers.disconnectBlocked":
     "{agents} ne pourront pas fonctionner tant que vous ne vous reconnectez pas.",
+  "mobile.server.route.voiceModel": "Reconnaissance vocale",
+  "mobile.server.settings.voiceModelDescription":
+    "Les agents de ce serveur utilisent ce modèle pour transcrire le son des vidéos sans sous-titres.",
+  "mobile.server.settings.voiceModelLoading": "Chargement de la reconnaissance vocale…",
+  "mobile.server.settings.voiceModelLoadFailed": "Impossible de charger le modèle de reconnaissance vocale du serveur.",
+  "mobile.server.settings.voiceModelSaveFailed": "Impossible de changer le modèle de reconnaissance vocale. Réessayez.",
+  "mobile.server.settings.voiceModelUnsupported":
+    "Mettez à jour Atelier sur ce serveur pour changer ici sa reconnaissance vocale.",
+  "mobile.server.settings.voiceModelReady": "Prêt",
+  "mobile.server.settings.voiceModelDownloading": "Téléchargement : {percent}",
+  "mobile.server.settings.voiceModelSize": "Téléchargement de {size}",
+  "mobile.server.settings.voiceModelDownload": "Télécharger",
+  "mobile.server.settings.voiceModelCancel": "Arrêter",
+  "mobile.server.settings.voiceModelRemove": "Supprimer",
 } as const satisfies PartialTranslation<typeof source>;

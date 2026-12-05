@@ -188,6 +188,18 @@ export const stopToolless = (client: AgentClient) =>
     Effect.catchDefect((cause) => Effect.fail(new ProfileGenerationFailed({ cause }))),
   );
 
+export const toollessConfig = Effect.fnUntraced(function* (client: AgentClient) {
+  const providerConfig =
+    client.provider === "codex"
+      ? yield* client
+          .request("config/read", { includeLayers: false }, decodeRecordResponse)
+          .pipe(toProfileGenerationFailed)
+      : {};
+  const configuredServers = getRecord(getRecord(providerConfig, "config"), "mcp_servers");
+  const mcpServers = Object.fromEntries(Object.keys(configuredServers ?? {}).map((name) => [name, { enabled: false }]));
+  return { web_search: "disabled", mcp_servers: mcpServers, features: CODEX_TOOLS_OFF_FEATURES };
+});
+
 /**
  * One turn on a new thread that has no tools. `prepare` runs after the listener is in place and
  * before the thread starts: it starts a new client, and does nothing for a started one.

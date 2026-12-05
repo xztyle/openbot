@@ -3,6 +3,7 @@ import { Typography } from "heroui-native";
 import { mobileUserName } from "@/features/auth/api/mobile-user-name";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { SettingsContent, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
+import { shortcutsSupported } from "@/features/shortcuts/shortcuts-native";
 import { ProfileAvatar } from "@/shared/components/profile-avatar";
 import { useText } from "@/shared/lib/text";
 
@@ -38,6 +39,14 @@ export function SettingsScreen() {
         <SettingsRow onPress={() => router.push("/settings/language")}>
           <Typography.Paragraph>{t("mobile.settings.language.title")}</Typography.Paragraph>
         </SettingsRow>
+        <SettingsRow onPress={() => router.push("/settings/voice")}>
+          <Typography.Paragraph>{t("mobile.settings.voice.title")}</Typography.Paragraph>
+        </SettingsRow>
+        {shortcutsSupported ? (
+          <SettingsRow onPress={() => router.push("/settings/shortcuts")}>
+            <Typography.Paragraph>{t("mobile.settings.shortcuts.title")}</Typography.Paragraph>
+          </SettingsRow>
+        ) : null}
         <SettingsRow onPress={() => router.push("/settings/haptics")}>
           <Typography.Paragraph>{t("mobile.settings.feedback.haptics")}</Typography.Paragraph>
         </SettingsRow>

@@ -186,7 +186,7 @@ export function useVoiceMode({
     // With no text yet, wait for the final result: a stop with nothing said
     // closes the voice mode, and the three buttons must not flash first.
     if (transcriptRef.current.trim()) showReview();
-    const done = finish();
+    const done = finish().then(() => undefined);
     finishing.current = done;
     void done.then(() => {
       if (intentRef.current !== intent || stageRef.current !== "review" || exitRef.current) return;

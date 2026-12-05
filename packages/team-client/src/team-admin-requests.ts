@@ -175,6 +175,7 @@ import {
   type SaveMcpSignInAppInput,
   type SetAgentProviderAccountInput,
   type SetEnabledSkillInput,
+  type SetLiveVoiceAccountInput,
   type SetMcpServerEnabledInput,
   type SetProviderAccountPoolInput,
   type SetProviderApiKeyInput,
@@ -223,6 +224,10 @@ import { GOOGLE_FLOW_CONNECTOR_ROUTES } from "@openbot/contracts/team-protocol/g
 import { HOST_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_UPDATE_ROUTES } from "@openbot/contracts/team-protocol/host-update-v1";
 import { HOSTED_SITES_ROUTES } from "@openbot/contracts/team-protocol/hosted-sites-v1";
+import {
+  decodeLiveVoiceAccount,
+  LIVE_VOICE_ACCOUNT_ROUTES,
+} from "@openbot/contracts/team-protocol/live-voice-account-v1";
 import { MCP_SIGN_IN_APP_ROUTES } from "@openbot/contracts/team-protocol/mcp-sign-in-app-v1";
 import { MCP_SIGN_IN_ROUTES } from "@openbot/contracts/team-protocol/mcp-sign-in-v1";
 import { MCP_ROUTES } from "@openbot/contracts/team-protocol/mcp-v1";
@@ -997,6 +1002,7 @@ export function listProviderAccounts(
 export interface ProviderAccountPartLoaders<E> {
   accounts: Effect.Effect<HostProviderAccounts, E>;
   pools: Effect.Effect<NonNullable<HostProviderAccounts["pools"]> | null, E>;
+  liveVoice: Effect.Effect<{ accountId: string | null } | null, E>;
 }
 
 export interface ProviderAccountPartsEntry {
@@ -1017,13 +1023,14 @@ type ProviderAccountPartResults<E> = {
 const PROVIDER_ACCOUNT_PARTS_NEVER_LOADED: Readonly<Record<ProviderAccountsPart, number>> = {
   accounts: 0,
   pools: 0,
+  liveVoice: 0,
 };
 
 let providerAccountLoadTicket = 0;
 
 function firstProviderAccountEntry(accounts: HostProviderAccounts): ProviderAccountPartsEntry {
   return {
-    parts: { accounts, pools: null },
+    parts: { accounts, pools: null, liveVoice: null },
     loadedAt: PROVIDER_ACCOUNT_PARTS_NEVER_LOADED,
     missing: [],
   };
@@ -1078,6 +1085,16 @@ function mergeProviderAccountResults<E>(
       parts.pools = null;
     },
   );
+  apply(
+    "liveVoice",
+    results.liveVoice,
+    (value) => {
+      parts.liveVoice = value;
+    },
+    () => {
+      parts.liveVoice = null;
+    },
+  );
   return { entry: { parts, loadedAt, missing: [...missing] }, failures };
 }
 
@@ -1102,6 +1119,7 @@ export function loadProviderAccountParts<E>(
         {
           accounts: loaders.accounts,
           pools: Effect.result(loaders.pools),
+          liveVoice: Effect.result(loaders.liveVoice),
         },
         { concurrency: "unbounded" },
       ).pipe(
@@ -1120,6 +1138,7 @@ export function loadProviderAccountParts<E>(
       {
         accounts: part("accounts", loaders.accounts),
         pools: part("pools", loaders.pools),
+        liveVoice: part("liveVoice", loaders.liveVoice),
       },
       { concurrency: "unbounded" },
     ).pipe(Effect.flatMap((results) => finish(results, store.current() ?? previous, false)));
@@ -1128,6 +1147,7 @@ export function loadProviderAccountParts<E>(
 
 export interface ProviderAccountsSupport {
   pools: boolean;
+  liveVoice?: boolean;
 }
 
 export function providerAccountPartLoaders(
@@ -1139,20 +1159,44 @@ export function providerAccountPartLoaders(
     pools: support.pools
       ? adminCall(() => request("POST", PROVIDER_ACCOUNT_POOL_ROUTES.list, decodeHostProviderAccountPools, {}))
       : Effect.succeed(null),
+    liveVoice: support.liveVoice
+      ? adminCall(() => request("POST", LIVE_VOICE_ACCOUNT_ROUTES.settings, decodeLiveVoiceAccount, {})).pipe(
+          Effect.map((accountId) => ({ accountId })),
+        )
+      : Effect.succeed(null),
   };
 }
 
 /**
- * `listProviderAccounts` with, on a host with `provider-account-pool-v1`, the pools that are on. When
- * the pool read fails, the accounts come without it, as from an older host.
+ * `listProviderAccounts` with, on a host with `provider-account-pool-v1` or `live-voice-account-v1`,
+ * the pools and live-voice account choice. When an optional read fails, the accounts come without
+ * it, as from an older host.
  */
 export function listProviderAccountsWithPools(
   request: TeamApiRequest,
   withPools: boolean,
+  withLiveVoice = false,
 ): Effect.Effect<HostProviderAccounts, TeamAdminRequestError> {
-  if (!withPools) return listProviderAccounts(request);
-  const loaders = providerAccountPartLoaders(request, { pools: withPools });
+  if (!withPools && !withLiveVoice) return listProviderAccounts(request);
+  const loaders = providerAccountPartLoaders(request, { pools: withPools, liveVoice: withLiveVoice });
   return loadProviderAccountParts(loaders, "all", { current: () => null, save: () => {} });
+}
+
+/** `live-voice-account-v1`: reads the Codex account selected for live voice calls on the host. */
+export function getLiveVoiceAccount(
+  request: TeamApiRequest,
+): Effect.Effect<{ accountId: string | null }, TeamAdminRequestError> {
+  return adminCall(() => request("POST", LIVE_VOICE_ACCOUNT_ROUTES.settings, decodeLiveVoiceAccount, {})).pipe(
+    Effect.map((accountId) => ({ accountId })),
+  );
+}
+
+/** `live-voice-account-v1`: selects the Codex account for live voice calls on the host. */
+export function setLiveVoiceAccount(
+  request: TeamApiRequest,
+  input: SetLiveVoiceAccountInput,
+): Effect.Effect<void, TeamAdminRequestError> {
+  return adminCall(() => request("POST", LIVE_VOICE_ACCOUNT_ROUTES.update, ignoreResponse, { ...input }));
 }
 
 /** `provider-account-pool-v1`: turns the pool of a provider's accounts on the host on or off. */

@@ -8,8 +8,8 @@ import { Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppState, Keyboard, Pressable, useColorScheme, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Keyboard, Pressable, View } from "react-native";
 import { KeyboardGestureArea } from "react-native-keyboard-controller";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -23,14 +23,16 @@ import {
   BrowserSecretComposer,
   BrowserTakeoverCard,
 } from "@/features/chat/components/browser-secret-card";
-import { ChatComposer, VOICE_BUTTON_SIZE } from "@/features/chat/components/chat-composer";
+import { ChatComposer } from "@/features/chat/components/chat-composer";
 import { ChatHeader } from "@/features/chat/components/chat-header";
 import { ChatMessageList } from "@/features/chat/components/chat-message-list";
 import { useRowsAfterOpenTransition } from "@/features/chat/components/chat-view";
 import { useChatMotion } from "@/features/chat/components/use-chat-motion";
+import {
+  useComposerDictation,
+  useComposerDictationWithSettings,
+} from "@/features/chat/components/use-composer-dictation";
 import { useQuestionPrompt } from "@/features/chat/components/use-question-prompt";
-import { useVoiceMode } from "@/features/chat/components/use-voice-mode";
-import { VoiceOverlay } from "@/features/chat/components/voice-overlay";
 import { mentionDraft } from "@/features/chat/model/chat-mentions";
 import { projectChatMessages } from "@/features/chat/model/chat-messages";
 import type { AgentChatTarget } from "@/features/chat/model/chat-target";
@@ -246,17 +248,20 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
   );
   const closed = task?.state === "closed";
   const canSend = Boolean(task) && online && !closed;
-  const voice = useVoiceMode({
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const dictation = useComposerDictation({
     enabled: isFocused && canSend,
     focused: isFocused,
-    sendable: canSend,
-    onSend: (text) => void send(text),
+    readDraft: () => draftRef.current,
+    onDraft: setDraft,
   });
-  const voiceOpen = voice.stage !== "closed";
+  const composerDictation = useComposerDictationWithSettings(dictation);
   // As in the agent's chat: a password or a code is typed where the composer is.
   const showBrowserRequests = online && foregroundVisit && isFocused;
-  const secretRequest = showBrowserRequests && !voiceOpen ? taskBrowserRequests.find(asksForSecret) : undefined;
-  const dark = useColorScheme() === "dark";
+  const secretRequest = showBrowserRequests && !dictation.active ? taskBrowserRequests.find(asksForSecret) : undefined;
+  const { theme: taskTheme } = useUniwind();
+  const dark = isDarkTheme(taskTheme);
   const palette = useMemo(
     () => voicePalette([getBloubAvatarColor(target.avatarSeed, target.avatarHue)], dark),
     [target.avatarSeed, target.avatarHue, dark],
@@ -427,13 +432,11 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
           liquidGlassAvailable={liquidGlassAvailable}
           topInset={insets.top}
           onBack={leaveTask}
-          accessibilityHidden={voiceOpen}
         />
         <ChatMessageList
           agents={serverAgents}
           rowsShown={rowsShown}
           target={target}
-          accessibilityHidden={voiceOpen}
           motion={motion}
           sending={sending}
           awaitingTurn={awaitingTurn}
@@ -480,23 +483,8 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
           onSendMessage={closed ? undefined : (text) => void send(text)}
           onRetryHistory={() => void conversation.refetch()}
         />
-        {voiceOpen ? (
-          <VoiceOverlay
-            voice={voice}
-            palette={palette}
-            hint={voice.phase === "listening" ? t("mobile.chat.voice.listening") : ""}
-            reply={null}
-            muted={muted}
-            topInset={insets.top}
-            controlsHeight={Math.max(insets.bottom, 10) + VOICE_BUTTON_SIZE + 48}
-            reducedTransparency={reducedTransparency}
-          />
-        ) : null}
         <Animated.View
-          style={[
-            { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: voiceOpen ? 31 : undefined },
-            motion.composerStyle,
-          ]}
+          style={[{ position: "absolute", left: 0, right: 0, bottom: 0 }, motion.composerStyle]}
           pointerEvents="box-none"
           onLayout={motion.onComposerLayout}
         >
@@ -586,7 +574,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
               onStop={task?.state === "running" && !answersQuestion ? () => void act("stop") : undefined}
               stopping={acting}
               keyboardProgress={motion.keyboardProgress}
-              voice={voice}
+              dictation={composerDictation}
               voiceAccent={accent}
             />
           )}

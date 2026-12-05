@@ -55,6 +55,8 @@ import { HOST_UPDATE_CODECS } from "./host-update-v1";
 import { HOSTED_SITES_CODECS } from "./hosted-sites-v1";
 import { INSTANCE_TRANSFER_CODECS } from "./instance-transfer-v1";
 import { LIVE_ACTIVITY_PUSH_CODECS } from "./live-activity-push-v1";
+import { LIVE_VOICE_ACCOUNT_CODECS } from "./live-voice-account-v1";
+import { LIVE_VOICE_CODECS } from "./live-voice-v1";
 import { MACHINE_RESOURCES_CODECS } from "./machine-resources-v1";
 import { MCP_CHAT_CODECS } from "./mcp-chat-v1";
 import { MCP_OAUTH_CODECS } from "./mcp-oauth-v1";
@@ -153,6 +155,8 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...INSTANCE_TRANSFER_CODECS,
   ...AGENT_PUBLISH_CODECS,
   ...LIVE_ACTIVITY_PUSH_CODECS,
+  ...LIVE_VOICE_CODECS,
+  ...LIVE_VOICE_ACCOUNT_CODECS,
   ...PUSH_NOTIFICATIONS_CODECS,
   ...ANDROID_PUSH_NOTIFICATIONS_CODECS,
   ...HOSTED_SITES_CODECS,

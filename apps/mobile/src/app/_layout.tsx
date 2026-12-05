@@ -36,7 +36,19 @@ import { loadAgentColorMessages } from "@/features/settings/model/message-color"
 import { useMotionPreferences } from "@/features/settings/model/motion";
 import { hydrateMotionPreferencesSync, loadMotionPreferences } from "@/features/settings/model/motion-storage";
 import { loadPushNotificationPreference } from "@/features/settings/model/push-notifications";
+import { resetShortcutDirectory } from "@/features/shortcuts/model/shortcut-directory";
+import {
+  installShortcuts,
+  logShortcutVoice,
+  onShortcutVoiceRequest,
+  resetShortcuts,
+  shortcutDataReadable,
+} from "@/features/shortcuts/shortcuts-native";
 import { installSupportLog } from "@/features/support/model/support-log-capture";
+import { checkRecognitionModels } from "@/features/voice/model/recognition-models";
+import { supertonicModel } from "@/features/voice/model/supertonic-model";
+import { loadVoiceServer } from "@/features/voice/model/voice-server";
+import { loadVoiceSettings } from "@/features/voice/model/voice-settings";
 import { AppLoadingOverlayProvider, useAppLoadingOverlay } from "@/shared/components/app-loading-overlay";
 import { BloubStage } from "@/shared/components/bloub-stage/bloub-stage";
 import { BloubStageProvider, useBloubStageRequest } from "@/shared/components/bloub-stage/bloub-stage-context";
@@ -57,6 +69,7 @@ export const unstable_settings = {
 installSupportLog();
 installQueryFocusManager();
 installQuickActions();
+installShortcuts();
 installAppLock();
 installNotificationHandler();
 // Read the two render-blocking preferences synchronously when the keychain is open so the first
@@ -118,7 +131,11 @@ function RootNavigator() {
 
   // A quick action stays on the app icon after the session ends, such as one that another device revoked.
   useEffect(() => {
-    if (!loading && !session) resetQuickActions();
+    if (!loading && !session) {
+      resetQuickActions();
+      resetShortcuts();
+      resetShortcutDirectory();
+    }
   }, [loading, session]);
 
   useLayoutEffect(() => {
@@ -208,9 +225,12 @@ export default function RootLayout() {
     void SystemUI.setBackgroundColorAsync(canvas).catch(() => undefined);
   }, [canvas]);
   // A locked phone does not open the settings, and a failed read keeps a default. So a start in the
-  // background reads them when the user first opens the app.
+  // background reads them when the user first opens the app (or immediately for a voice shortcut when unlocked).
   useEffect(() => {
-    void untilForeground().then(() => {
+    let started = false;
+    const loadSettings = () => {
+      if (started) return;
+      started = true;
       void loadAppearance().catch(() => undefined);
       void loadHapticsPreference().catch(() => undefined);
       void loadAgentColorMessages().catch(() => undefined);
@@ -220,6 +240,18 @@ export default function RootLayout() {
       void loadDictationLanguage().catch(() => undefined);
       void loadAppLanguage().catch(() => undefined);
       void loadOnboardingProgress().catch(() => undefined);
+      void loadVoiceSettings().catch(() => undefined);
+      void loadVoiceServer().catch(() => undefined);
+      supertonicModel.check();
+      checkRecognitionModels();
+    };
+    void untilForeground().then(loadSettings);
+    return onShortcutVoiceRequest(() => {
+      if (started) return;
+      void shortcutDataReadable().then((readable) => {
+        logShortcutVoice(`Shortcut voice launch: settings ${readable ? "load now" : "wait for the foreground"}`);
+        if (readable) loadSettings();
+      });
     });
   }, []);
 

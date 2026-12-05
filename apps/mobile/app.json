@@ -16,7 +16,7 @@
           "NSAllowsLocalNetworking": true
         },
         "ITSAppUsesNonExemptEncryption": false,
-        "UIBackgroundModes": ["remote-notification"]
+        "UIBackgroundModes": ["remote-notification", "audio"]
       },
       "entitlements": {
         "com.apple.developer.usernotifications.time-sensitive": true
@@ -242,7 +242,8 @@
           "bundleIdentifier": "com.delynith.atelier.NotificationService",
           "groupIdentifier": "group.com.delynith.atelier"
         }
-      ]
+      ],
+      "./plugins/with-shortcuts.js"
     ],
     "experiments": {
       "typedRoutes": true,

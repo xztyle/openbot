@@ -1,13 +1,13 @@
 import { GlassView } from "expo-glass-effect";
-import { useIsFocused } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import { Button, Spinner, Typography } from "heroui-native";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
-import Mic from "lucide-react-native/icons/mic";
+import AudioLines from "lucide-react-native/icons/audio-lines";
 import Plus from "lucide-react-native/icons/plus";
 import Reply from "lucide-react-native/icons/reply";
 import Square from "lucide-react-native/icons/square";
 import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Text as NativeText,
@@ -22,14 +22,11 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   cubicBezier,
-  Easing,
   Extrapolation,
   interpolate,
-  ReduceMotion,
   type SharedValue,
   useAnimatedStyle,
   useSharedValue,
-  withTiming,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -56,13 +53,17 @@ import { largePastedText } from "../model/composer-paste";
 import { deleteComposerFiles } from "../model/composer-requests";
 import { createComposerSendGate } from "../model/composer-send";
 import { composerAction } from "../model/voice-dictation";
+import type { VoicePalette } from "../model/voice-palette";
 import { attachmentTypeLabel, shareLocalAttachment } from "./attachment-preview";
 import { AttachmentPreviewSheet } from "./attachment-preview-sheet";
 import { ChatMentionPicker } from "./chat-mention-picker";
 import { ComposerAttachmentTile, localPreviewUri } from "./composer-attachment-tile";
+import { DictationMic, DictationStrip } from "./composer-dictation";
 import { ComposerPasteTarget, type PastedFiles } from "./composer-paste-target";
+import type { ComposerVoice } from "./composer-voice";
 import type { ChatAttachments } from "./use-chat-attachments";
-import type { VoiceMode } from "./use-voice-mode";
+import type { ComposerDictation } from "./use-composer-dictation";
+import { VoiceCallBar } from "./voice-call-bar";
 
 export type { MentionChannel, MentionMember, MentionSkill };
 
@@ -88,27 +89,11 @@ const SECONDARY_CONTROL_GAP = 6;
 const FIELD_TRAILING_GAP = 6;
 const TOOLBAR_PADDING = 8;
 
-// The voice mode turns the composer into one round button of this size. Stop
-// splits it: Cancel and Send come out of its sides, and it stays as Continue.
 export const VOICE_BUTTON_SIZE = 64;
-const VOICE_SIDE_SIZE = 56;
-const VOICE_SIDE_GAP = 20;
-const VOICE_SIDE_OFFSET = VOICE_BUTTON_SIZE / 2 + VOICE_SIDE_GAP + VOICE_SIDE_SIZE / 2;
 const CARD_RADIUS = 24;
-// The mic sits at the end of the toolbar. These move it to the centre of the
-// round button, which is where the card's own shrinking takes it most of the way.
-const VOICE_CONTROL_SHIFT_X = TOOLBAR_PADDING - (VOICE_BUTTON_SIZE - CONTROL_SIZE) / 2;
-const VOICE_CONTROL_SHIFT_Y = -(VOICE_BUTTON_SIZE - TOOLBAR_HEIGHT) / 2;
-// The glyph grows with the button instead of changing size, so the mic is the
-// same drawing when the composer comes back.
-const VOICE_CONTROL_SCALE = 1.15;
-// The voice glyph and the fill switch with the stage on this timing.
-const VOICE_FILL_DURATION = 220;
-const VOICE_BARS = [0.55, 1, 0.75, 0.4] as const;
 
 const AnimatedGlassView = Animated.createAnimatedComponent(GlassView);
 const SHAPE_EASING = cubicBezier(0.23, 1, 0.32, 1);
-const SHAPE_EASING_FN = Easing.bezier(0.23, 1, 0.32, 1);
 
 interface ChatComposerProps {
   sendLabel?: string;
@@ -159,8 +144,14 @@ interface ChatComposerProps {
   /** Focuses the field after another screen, such as Agent info > Skills, handed text to it. */
   handoffFocusVersion?: number;
   onCancelReply: () => void;
-  /** Absent for a text-only composer: the control never dictates. */
-  voice?: VoiceMode;
+  /** Inline voice dictation inside the composer field. */
+  dictation?: ComposerDictation;
+  /** Live two-way voice conversation bar. */
+  voice?: ComposerVoice;
+  /** Avatar shown inside the live voice conversation bar. */
+  voiceAvatar?: ReactNode;
+  /** Aurora palette behind the live voice conversation bar. */
+  voicePalette?: VoicePalette;
   /** The agent's colour for the filled voice controls, the glyph colour on it, and the glass tint. */
   voiceAccent?: { fill: string; glyph: string; tint: string };
 }
@@ -169,25 +160,6 @@ const NO_FILES: ChatAttachments["items"] = [];
 const NO_SKILLS: readonly MentionSkill[] = [];
 const NO_MEMBERS: readonly MentionMember[] = [];
 const NO_CHANNELS: readonly MentionChannel[] = [];
-
-/** Bars that follow the microphone level, drawn in the listening voice button. */
-function VoiceLevelBars({ level, color }: { level: SharedValue<number>; color: string }) {
-  return (
-    <View pointerEvents="none" style={{ flexDirection: "row", alignItems: "center", gap: 3, height: 24 }}>
-      {VOICE_BARS.map((weight) => (
-        <VoiceLevelBar key={weight} level={level} weight={weight} color={color} />
-      ))}
-    </View>
-  );
-}
-
-function VoiceLevelBar({ level, weight, color }: { level: SharedValue<number>; weight: number; color: string }) {
-  const reducedMotion = useReducedMotion();
-  const style = useAnimatedStyle(() => ({
-    height: reducedMotion ? 12 : 6 + 18 * Math.min(1, 0.12 + level.get() * weight * 1.4),
-  }));
-  return <Animated.View style={[{ width: 4, borderRadius: 2, backgroundColor: color }, style]} />;
-}
 
 /** How long a handoff focus keeps asking for the keyboard, and how often. */
 const FOCUS_RETRY_MS = 1500;
@@ -269,7 +241,10 @@ export const ChatComposer = memo(function ChatComposer({
   focusVersion = 0,
   handoffFocusVersion = 0,
   onCancelReply,
+  dictation,
   voice,
+  voiceAvatar,
+  voicePalette,
   voiceAccent,
 }: ChatComposerProps) {
   const { t, format, sourceText } = useText();
@@ -277,7 +252,7 @@ export const ChatComposer = memo(function ChatComposer({
   const still = useSharedValue(0);
   const menuMotion = menuProgress ?? still;
   const morph = voice?.presence ?? still;
-  const voiceSplit = voice?.split ?? still;
+  const dictationPresence = dictation?.presence ?? still;
   const files = attachments?.items ?? NO_FILES;
   const preparing = attachments?.preparing ?? false;
   const display = useMemo(() => parseMentionDraft(draft), [draft]);
@@ -342,9 +317,8 @@ export const ChatComposer = memo(function ChatComposer({
   const isFocused = useIsFocused();
   const latestTextRef = useRef(draft);
   const [sendGate] = useState(createComposerSendGate);
-  // The chat owns the voice mode: its overlay covers the whole chat. The
-  // composer only changes shape for it.
-  const voiceOpen = voice !== undefined && voice.stage !== "closed";
+  const voiceOpen = Boolean(voice?.open);
+  const dictating = Boolean(dictation?.active);
   const focusedReplyVersion = useRef(0);
   useEffect(() => {
     if (isFocused && !disabled && replyTarget && focusedReplyVersion.current !== replyFocusVersion) {
@@ -446,7 +420,7 @@ export const ChatComposer = memo(function ChatComposer({
   const cardStyle = useAnimatedStyle(() => {
     const voiced = morph.get();
     return {
-      width: cardWidth + (VOICE_BUTTON_SIZE - cardWidth) * voiced,
+      width: cardWidth,
       borderRadius: CARD_RADIUS + (VOICE_BUTTON_SIZE / 2 - CARD_RADIUS) * voiced,
     };
   });
@@ -458,68 +432,18 @@ export const ChatComposer = memo(function ChatComposer({
     };
   });
   const fieldFadeStyle = useAnimatedStyle(() => ({
+    opacity:
+      interpolate(morph.get(), [0, 0.4], [1, 0], Extrapolation.CLAMP) *
+      interpolate(dictationPresence.get(), [0, 0.4], [1, 0], Extrapolation.CLAMP),
+  }));
+  const controlFadeStyle = useAnimatedStyle(() => ({
     opacity: interpolate(morph.get(), [0, 0.4], [1, 0], Extrapolation.CLAMP),
   }));
-  // In the voice mode the control rides on to the centre of the round button,
-  // so the mic the user pressed is the button they speak with.
-  const controlStyle = useAnimatedStyle(() => {
-    const voiced = morph.get();
-    return {
-      transform: [
-        { translateX: VOICE_CONTROL_SHIFT_X * voiced },
-        { translateY: VOICE_CONTROL_SHIFT_Y * voiced },
-        { scale: 1 + (VOICE_CONTROL_SCALE - 1) * voiced },
-      ],
-    };
-  });
-  // With Liquid Glass the round button stays glass, so the glow under it shows
-  // through and spreads on it. Without glass the card is opaque, so the agent's
-  // colour fills it while it listens. Continue is the card again.
-  const voiceFilled = !liquidGlassAvailable && voiceAccent !== undefined;
-  const listeningGlyph = voiceFilled && voiceAccent ? voiceAccent.glyph : String(foreground);
-  const voiceFill = useSharedValue(0);
-  const listening = voice?.stage === "listening" && !voice.exit;
-  useEffect(() => {
-    voiceFill.set(
-      withTiming(listening ? 1 : 0, {
-        duration: VOICE_FILL_DURATION,
-        easing: SHAPE_EASING_FN,
-        reduceMotion: ReduceMotion.System,
-      }),
-    );
-  }, [listening, voiceFill]);
-  const voiceFillStyle = useAnimatedStyle(() => ({ opacity: voiceFill.get() * morph.get() }));
-  // Cancel and Send start behind the round button and come out of its sides.
-  // Glass does not fade: iOS does not draw a glass effect under a parent with
-  // an opacity below 1. The round button is glass too, so the two show through
-  // it, and they are hidden while they are fully in.
-  const sideOpacity = (open: number) => {
-    "worklet";
-    if (liquidGlassAvailable) return open > 0 ? 1 : 0;
-    return interpolate(open, [0, 0.5], [0, 1], Extrapolation.CLAMP);
-  };
-  const cancelSideStyle = useAnimatedStyle(() => {
-    const open = voiceSplit.get();
-    return {
-      opacity: sideOpacity(open),
-      transform: [{ translateX: -VOICE_SIDE_OFFSET * open }, { scale: 0.5 + 0.5 * open }],
-    };
-  });
-  const sendSideStyle = useAnimatedStyle(() => {
-    const open = voiceSplit.get();
-    return {
-      opacity: sideOpacity(open),
-      transform: [{ translateX: VOICE_SIDE_OFFSET * open }, { scale: 0.5 + 0.5 * open }],
-    };
-  });
-  const plusStyle = useAnimatedStyle(() => {
-    const voiced = morph.get();
-    const width = cardWidth + (VOICE_BUTTON_SIZE - cardWidth) * voiced;
-    return {
-      opacity: interpolate(voiced, [0, 0.3], [1, 0], Extrapolation.CLAMP),
-      transform: [{ translateX: (cardWidth - width) / 2 }],
-    };
-  });
+  const plusStyle = useAnimatedStyle(() => ({
+    opacity:
+      interpolate(morph.get(), [0, 0.3], [1, 0], Extrapolation.CLAMP) *
+      interpolate(dictationPresence.get(), [0, 0.3], [1, 0], Extrapolation.CLAMP),
+  }));
 
   useLayoutEffect(() => {
     // Selecting a file is a draft edit even when TextInput never receives focus.
@@ -588,13 +512,23 @@ export const ChatComposer = memo(function ChatComposer({
     stopping,
     voiceAvailable: voice?.available ?? false,
   });
-  const showSecondaryStop = !voiceOpen && Boolean(control.secondaryStop && onStop);
-  const trailingInset = showSecondaryStop
-    ? TOOLBAR_PADDING + CONTROL_SIZE + SECONDARY_CONTROL_GAP + SECONDARY_STOP_SIZE + FIELD_TRAILING_GAP
-    : TOOLBAR_PADDING + CONTROL_SIZE + FIELD_TRAILING_GAP;
+  const showDictationMic = Boolean(dictation?.available) && !voiceOpen;
+  const showSecondaryStop = !voiceOpen && !dictating && Boolean(control.secondaryStop && onStop);
+  const extraControlsWidth =
+    (showDictationMic ? CONTROL_SIZE + SECONDARY_CONTROL_GAP : 0) +
+    (showSecondaryStop ? SECONDARY_STOP_SIZE + SECONDARY_CONTROL_GAP : 0);
+  const trailingInset = TOOLBAR_PADDING + CONTROL_SIZE + extraControlsWidth + FIELD_TRAILING_GAP;
 
   function requestSend(): void {
     if (disabled || preparing) return;
+    if (dictating && dictation) {
+      void dictation.finishDraft().then((text) => {
+        if (text === null) return;
+        const resolved = text || latestTextRef.current;
+        if (resolved.trim() || files.length > 0) onSend(resolved);
+      });
+      return;
+    }
     const action = sendGate.request();
     if (action === "blur") {
       if (inputRef.current?.isFocused()) {
@@ -614,10 +548,8 @@ export const ChatComposer = memo(function ChatComposer({
         onStop?.();
         return;
       case "dictate":
-        // The keyboard has no place in the voice mode, and the field is
-        // read-only until it closes.
         inputRef.current?.blur();
-        voice?.open();
+        voice?.start();
         return;
       case "send":
         requestSend();
@@ -627,19 +559,8 @@ export const ChatComposer = memo(function ChatComposer({
   const controlLabel = {
     send: sendLabel ?? t("mobile.chat.composer.send"),
     stop: t("mobile.chat.composer.stop", { name: agentName }),
-    dictate: t("mobile.chat.composer.dictate"),
+    dictate: voice?.startLabel ?? t("mobile.chat.liveVoice.start"),
   }[control.mode];
-  // The round button: Stop while it listens, Continue after.
-  const voiceLabel =
-    voice?.stage === "listening" ? t("mobile.chat.composer.stopDictation") : t("mobile.chat.voice.continue");
-  // Stop is pressable while the recognizer starts too, and then closes the
-  // voice mode. Continue waits until the chat can listen again.
-  const voicePressable = voice !== undefined && !voice.exit && (voice.stage === "listening" || voice.canResume);
-  // If the connection drops after speech was captured, allow submitting the
-  // transcript into the offline outbox whenever the composer itself is enabled.
-  const voiceCanSend =
-    voice !== undefined && (voice.canSend || (!disabled && Boolean(voice.transcript.trim()) && voice.exit === null));
-  const pressVoiceSend = voice?.canSend ? voice.send : voice?.queueSend;
 
   const focusInput = useCallback(() => {
     if (!disabled) inputRef.current?.focus();
@@ -692,90 +613,6 @@ export const ChatComposer = memo(function ChatComposer({
           paddingBottom: Math.max(bottomInset, 10),
         }}
       >
-        {voiceOpen && voice ? (
-          // Drawn before the card, so the two buttons come out from under it.
-          <View
-            pointerEvents={voice.stage === "review" && !voice.exit ? "box-none" : "none"}
-            style={{
-              position: "absolute",
-              left: 0,
-              right: 0,
-              bottom: Math.max(bottomInset, 10),
-              height: VOICE_BUTTON_SIZE,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Animated.View style={[{ position: "absolute" }, cancelSideStyle]}>
-              <GlassView
-                glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
-                style={{
-                  width: VOICE_SIDE_SIZE,
-                  height: VOICE_SIDE_SIZE,
-                  borderRadius: VOICE_SIDE_SIZE / 2,
-                  overflow: "hidden",
-                  backgroundColor: liquidGlassAvailable ? "transparent" : fallbackBackground,
-                }}
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("mobile.chat.composer.cancelDictation")}
-                  className="flex-1 items-center justify-center"
-                  onPress={voice.cancel}
-                >
-                  <X color={String(foreground)} size={24} strokeWidth={1.8} />
-                </Pressable>
-              </GlassView>
-            </Animated.View>
-            <Animated.View style={[{ position: "absolute" }, sendSideStyle]}>
-              {liquidGlassAvailable ? (
-                // Glass in the agent's colour. Without a send to make it is
-                // plain glass, and only the glyph dims: an opacity on the glass
-                // would stop iOS from drawing it.
-                <GlassView
-                  glassEffectStyle="regular"
-                  tintColor={voiceCanSend ? voiceAccent?.tint : undefined}
-                  style={{
-                    width: VOICE_SIDE_SIZE,
-                    height: VOICE_SIDE_SIZE,
-                    borderRadius: VOICE_SIDE_SIZE / 2,
-                    overflow: "hidden",
-                  }}
-                >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={sendLabel ?? t("mobile.chat.composer.send")}
-                    accessibilityState={{ disabled: !voiceCanSend }}
-                    disabled={!voiceCanSend}
-                    className="flex-1 items-center justify-center"
-                    onPress={pressVoiceSend}
-                  >
-                    {/* The tint lets the glass and the glow through, so the glyph
-                        takes the text colour, like Cancel and Continue. */}
-                    <ArrowUp color={String(voiceCanSend ? foreground : muted)} size={24} strokeWidth={2.2} />
-                  </Pressable>
-                </GlassView>
-              ) : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={sendLabel ?? t("mobile.chat.composer.send")}
-                  accessibilityState={{ disabled: !voiceCanSend }}
-                  disabled={!voiceCanSend}
-                  className="items-center justify-center rounded-full"
-                  style={{
-                    width: VOICE_SIDE_SIZE,
-                    height: VOICE_SIDE_SIZE,
-                    backgroundColor: voiceAccent?.fill ?? action,
-                    opacity: voiceCanSend ? 1 : 0.45,
-                  }}
-                  onPress={pressVoiceSend}
-                >
-                  <ArrowUp color={voiceAccent?.glyph ?? String(actionForeground)} size={24} strokeWidth={2.2} />
-                </Pressable>
-              )}
-            </Animated.View>
-          </View>
-        ) : null}
         <GestureDetector gesture={pan}>
           <AnimatedGlassView
             glassEffectStyle={liquidGlassAvailable ? "regular" : "none"}
@@ -785,18 +622,11 @@ export const ChatComposer = memo(function ChatComposer({
                 borderCurve: "continuous",
                 borderRadius: CARD_RADIUS,
                 overflow: "hidden",
-                opacity: disabled ? 0.45 : 1,
+                opacity: disabled && !voiceOpen ? 0.45 : 1,
               },
               cardStyle,
             ]}
           >
-            {voiceFilled && voiceAccent ? (
-              <Animated.View
-                pointerEvents="none"
-                style={[{ position: "absolute", inset: 0, backgroundColor: voiceAccent.fill }, voiceFillStyle]}
-              />
-            ) : null}
-            {/* The voice mode shows the reply above the spoken words instead. */}
             {replyTarget && !voiceOpen ? (
               <View className="flex-row items-center gap-2 pt-2 pl-4 pr-2">
                 <Reply color={String(muted)} size={16} />
@@ -1003,19 +833,33 @@ export const ChatComposer = memo(function ChatComposer({
                   </ComposerPasteTarget>
                 </View>
               </Animated.View>
-              <View
-                pointerEvents="box-none"
-                style={{
-                  position: "absolute",
-                  right: 0,
-                  bottom: 0,
-                  height: TOOLBAR_HEIGHT,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "flex-end",
-                  gap: SECONDARY_CONTROL_GAP,
-                  paddingHorizontal: TOOLBAR_PADDING,
-                }}
+              {dictation && dictating && !voiceOpen ? (
+                <DictationStrip
+                  presence={dictationPresence}
+                  level={dictation.level}
+                  right={trailingInset}
+                  foreground={String(foreground)}
+                  accent={voiceAccent?.fill ?? String(action)}
+                />
+              ) : null}
+              <Animated.View
+                pointerEvents={voiceOpen ? "none" : "box-none"}
+                accessibilityElementsHidden={voiceOpen}
+                importantForAccessibility={voiceOpen ? "no-hide-descendants" : "auto"}
+                style={[
+                  {
+                    position: "absolute",
+                    right: 0,
+                    bottom: 0,
+                    height: TOOLBAR_HEIGHT,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "flex-end",
+                    gap: SECONDARY_CONTROL_GAP,
+                    paddingHorizontal: TOOLBAR_PADDING,
+                  },
+                  controlFadeStyle,
+                ]}
               >
                 {showSecondaryStop && control.secondaryStop && onStop ? (
                   <Pressable
@@ -1041,68 +885,62 @@ export const ChatComposer = memo(function ChatComposer({
                     )}
                   </Pressable>
                 ) : null}
-                <Animated.View style={controlStyle}>
-                  {voiceOpen && voice ? (
-                    <Pressable
-                      accessibilityLabel={voiceLabel}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: !voicePressable, busy: voice.phase === "starting" }}
-                      disabled={!voicePressable}
-                      // The round button is larger than the control, and all of it presses.
-                      hitSlop={(VOICE_BUTTON_SIZE - CONTROL_SIZE * VOICE_CONTROL_SCALE) / 2}
-                      className="size-10 items-center justify-center rounded-full"
-                      onPress={voice.stage === "listening" ? voice.stop : voice.resume}
-                    >
-                      {voice.stage === "listening" ? (
-                        voice.phase === "starting" ? (
-                          <Spinner size="sm" color={listeningGlyph} />
-                        ) : (
-                          <VoiceLevelBars level={voice.level} color={listeningGlyph} />
-                        )
-                      ) : (
-                        <Mic color={String(foreground)} size={21} strokeWidth={1.8} />
-                      )}
-                    </Pressable>
+                {showDictationMic && dictation ? (
+                  <DictationMic
+                    active={dictation.active}
+                    presence={dictationPresence}
+                    enabled={!disabled}
+                    label={t(dictation.active ? "mobile.chat.composer.stopDictation" : "mobile.chat.composer.dictate")}
+                    foreground={String(foreground)}
+                    onPress={() => {
+                      if (dictation.active) dictation.finish();
+                      else dictation.start();
+                    }}
+                    onLongPress={() => {
+                      inputRef.current?.blur();
+                      router.push("/settings/voice");
+                    }}
+                    longPressLabel={t("mobile.settings.voice.title")}
+                  />
+                ) : null}
+                <Pressable
+                  accessibilityLabel={controlLabel}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !control.pressable, busy: control.spinner }}
+                  disabled={!control.pressable}
+                  className="size-10 items-center justify-center rounded-full"
+                  style={{
+                    backgroundColor: control.primed ? action : "transparent",
+                    opacity: disabled || control.pressable ? 1 : 0.45,
+                  }}
+                  onPress={pressControl}
+                >
+                  {control.spinner ? (
+                    <Spinner size="sm" color={String(actionForeground)} />
+                  ) : control.mode === "stop" ? (
+                    <Square
+                      color={String(actionForeground)}
+                      fill={String(actionForeground)}
+                      size={14}
+                      strokeWidth={2}
+                    />
+                  ) : control.mode === "dictate" ? (
+                    <AudioLines color={String(foreground)} size={20} strokeWidth={1.9} />
                   ) : (
-                    <Pressable
-                      accessibilityLabel={controlLabel}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: !control.pressable, busy: control.spinner }}
-                      disabled={!control.pressable}
-                      className="size-10 items-center justify-center rounded-full"
-                      style={{
-                        // Nothing to send reads as a bare glyph on the card, not as a
-                        // filled control the user could press.
-                        backgroundColor: control.primed ? action : "transparent",
-                        // The card dims as a whole when the composer is disabled.
-                        // Dim only this control for a state the card does not show.
-                        opacity: disabled || control.pressable ? 1 : 0.45,
-                      }}
-                      onPress={pressControl}
-                    >
-                      {control.spinner ? (
-                        <Spinner size="sm" color={String(actionForeground)} />
-                      ) : control.mode === "stop" ? (
-                        <Square
-                          color={String(actionForeground)}
-                          fill={String(actionForeground)}
-                          size={14}
-                          strokeWidth={2}
-                        />
-                      ) : control.mode === "dictate" ? (
-                        <Mic color={String(foreground)} size={21} strokeWidth={1.8} />
-                      ) : (
-                        <ArrowUp
-                          color={String(control.primed ? actionForeground : muted)}
-                          size={21}
-                          strokeWidth={2.2}
-                        />
-                      )}
-                    </Pressable>
+                    <ArrowUp color={String(control.primed ? actionForeground : muted)} size={21} strokeWidth={2.2} />
                   )}
-                </Animated.View>
-              </View>
+                </Pressable>
+              </Animated.View>
             </Animated.View>
+            {voiceOpen && voice ? (
+              <VoiceCallBar
+                voice={voice}
+                bar={voice.bar}
+                avatar={voiceAvatar}
+                palette={voicePalette}
+                accent={voiceAccent}
+              />
+            ) : null}
           </AnimatedGlassView>
         </GestureDetector>
         {/* Outside the glass container on purpose. A SwiftUI Menu anchored
@@ -1110,10 +948,9 @@ export const ChatComposer = memo(function ChatComposer({
             the whole composer whenever the card was no taller than the row. */}
         {attachments ? (
           <Animated.View
-            // The plus fades out with the morph, and the voice mode has no attachments.
-            pointerEvents={voiceOpen ? "none" : "box-none"}
-            accessibilityElementsHidden={voiceOpen}
-            importantForAccessibility={voiceOpen ? "no-hide-descendants" : "auto"}
+            pointerEvents={voiceOpen || dictating ? "none" : "box-none"}
+            accessibilityElementsHidden={voiceOpen || dictating}
+            importantForAccessibility={voiceOpen || dictating ? "no-hide-descendants" : "auto"}
             // Absolute insets here are measured from the bar's outer edge, so they
             // have to carry the bar's own padding to land on the card.
             style={[

@@ -24,6 +24,7 @@ import {
 } from "./delivery-content";
 import type { DuplicationGate } from "./duplication-gate";
 import { HeldReplyTimer } from "./held-reply-timer";
+import type { LiveVoiceRelayed } from "./live-voice";
 import type { MailboxSync } from "./mailbox-sync";
 import type { MemoryHold } from "./memory-hold";
 import type { ModelPolicy } from "./model-policy";
@@ -114,7 +115,10 @@ export interface DrainHooks {
    * Whether a guardrails pause (a budget or a loop) holds this agent's own work. The owner's own
    * messages are never held: they start ahead of the held work (`isOwnerWork`).
    */
+  /** Guardrails pause hold check. */
   guardrailsHold?(agentId: string): boolean;
+  /** Live voice relay metadata for a delivery, or null for any other delivery. */
+  liveVoiceRelayed?(deliveryId: string): LiveVoiceRelayed | null;
   /**
    * Starts the move of this agent to another model for a usage limit, if one is due: back to its own
    * model, or to a backup model during a hold. True when a move started; the move schedules the drain
@@ -460,6 +464,11 @@ export class DrainScheduler {
       reason,
       ...(working ? { threadId: working.threadId, turnId: working.activeTurnId } : {}),
     });
+  }
+
+  /** Why the agent's own chat currently holds new work, or null when idle. */
+  ownChatHold(agentId: string): string | null {
+    return this.#heldBy({ agentId, taskId: null });
   }
 
   /** Why the next message of this task waits, or null when it can start or nothing waits. */
@@ -948,6 +957,7 @@ export class DrainScheduler {
               wokenWaits: item.delivery.sender.kind === "routine" ? this.#routines.wokenWaits(item.delivery.id) : [],
               taskReport: this.#taskReport(item),
               taskReportWaiting: this.#taskReportWaiting(item),
+              liveVoice: this.#hooks.liveVoiceRelayed?.(item.delivery.id) ?? null,
               ...(executionText === undefined ? {} : { executionText }),
               fromCreator:
                 item.delivery.sender.kind === "agent" &&

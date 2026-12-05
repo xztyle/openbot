@@ -15,6 +15,7 @@ import { AudioWaveformHost } from "@/features/chat/components/audio-waveform-hos
 import { MermaidRendererHost } from "@/features/chat/components/mermaid-renderer-host";
 import { OutboxProvider } from "@/features/chat/context/outbox-context";
 import { QueuedMessagesProvider } from "@/features/chat/context/queued-messages-context";
+import { requestComposerText } from "@/features/chat/model/composer-requests";
 import {
   applyWorkspaceTargetContext,
   navigateToWorkspaceTarget,
@@ -35,6 +36,10 @@ import { setQuickActionNavigator } from "@/features/quick-actions/quick-actions-
 import { requestHomeSearch } from "@/features/search/model/home-search-request";
 import { AppDrawerShell, useAppDrawer } from "@/features/servers/components/app-drawer-shell";
 import { setShareSheetOpener } from "@/features/share/model/share-sheet-opener";
+import type { ShortcutOpenTarget } from "@/features/shortcuts/model/shortcut-target";
+import { ShortcutVoiceCallStarter, startShortcutVoiceCall } from "@/features/shortcuts/shortcut-voice-call";
+import { logShortcutVoice, setShortcutNavigator } from "@/features/shortcuts/shortcuts-native";
+import { VoiceCallHost } from "@/features/voice/components/voice-call-host";
 import { WorkspaceThemeSync } from "@/features/workspace/components/workspace-theme-sync";
 import {
   MobileWorkspaceProvider,
@@ -325,6 +330,29 @@ function AuthenticatedStack() {
   useEffect(() => registerWorkspaceLinkBridge(workspace), [workspace]);
   useEffect(() => setIncomingLinkOpener(openIncomingLink), [openIncomingLink]);
   useEffect(() => setQuickActionNavigator(openQuickAction), [openQuickAction]);
+  const openShortcutTarget = useCallback(
+    (target: ShortcutOpenTarget) => {
+      if (target.screen === "chat") {
+        if (target.draft)
+          requestComposerText({ serverId: target.draft.serverId, agentId: target.agentId, text: target.draft.text });
+        openFromOutside(target.agentId, target.draft?.serverId ?? undefined);
+        return;
+      }
+      if (target.screen === "voice") {
+        logShortcutVoice("Shortcut voice open reached the app");
+        whenUnlocked(() => startShortcutVoiceCall(target.agentId, target.serverId));
+        return;
+      }
+      cancelPendingNotification();
+      whenUnlocked(() => {
+        closeDrawer();
+        if (router.canDismiss()) router.dismissAll();
+        if (target.screen === "settings") pushGuarded("/settings/shortcuts");
+      });
+    },
+    [cancelPendingNotification, closeDrawer, openFromOutside],
+  );
+  useEffect(() => setShortcutNavigator(openShortcutTarget), [openShortcutTarget]);
   useEffect(
     () =>
       setShareSheetOpener(() => {
@@ -494,6 +522,7 @@ function AuthenticatedStack() {
 
   return (
     <ChatNavigationGateContext value={navigationGate}>
+      <ShortcutVoiceCallStarter openChat={openFromOutside} />
       <Stack
         screenListeners={({ route, navigation }) => {
           const syncDepth = () => {
@@ -1026,6 +1055,7 @@ export default function AuthenticatedLayout() {
               <AuthenticatedStack />
               <MermaidRendererHost />
               <AudioWaveformHost />
+              <VoiceCallHost />
               <NeedsYouNotifications />
               <AgentsWorkingNotification />
               <WorkspaceThemeSync />

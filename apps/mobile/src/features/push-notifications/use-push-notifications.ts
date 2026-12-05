@@ -33,6 +33,8 @@ import type { MobileServer } from "@/features/workspace/model/workspace-types";
 import { isAndroid } from "@/shared/lib/platform";
 import { pushEnvironment } from "@/shared/lib/push-environment";
 import { currentLocale } from "@/shared/lib/text";
+import { drainPushNotificationInbox } from "./push-notification-inbox";
+import type { PushNotificationPreview } from "./push-notification-inbox-model";
 import { pushNotificationsNative as native } from "./push-notifications-native";
 
 interface PushNotificationsInput {
@@ -41,6 +43,7 @@ interface PushNotificationsInput {
   foreground: boolean;
   post(serverId: string, path: string, body: TeamProtocolV2Json): Promise<unknown>;
   supportsPush(serverId: string): boolean;
+  onPushPreviews?(previews: readonly PushNotificationPreview[]): void;
 }
 
 /** A request that failed is sent again after this time, or at the next change or connection. */
@@ -56,7 +59,13 @@ const ROUTES = isAndroid ? ANDROID_PUSH_NOTIFICATIONS_ROUTES : PUSH_NOTIFICATION
  * host again after each connection, and removes it when the user turns both off for that host or
  * signs out.
  */
-export function usePushNotifications({ servers, foreground, post, supportsPush }: PushNotificationsInput): void {
+export function usePushNotifications({
+  servers,
+  foreground,
+  post,
+  supportsPush,
+  onPushPreviews,
+}: PushNotificationsInput): void {
   const preference = usePushNotificationPreference();
   const liveActivities = useLiveActivitiesPreference();
   const activityHost = useLiveActivityHost();
@@ -68,6 +77,8 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
   const nextSeq = useRef(0);
   const postRef = useRef(post);
   postRef.current = post;
+  const onPushPreviewsRef = useRef(onPushPreviews);
+  onPushPreviewsRef.current = onPushPreviews;
   const queues = useRef(new Map<string, Promise<void>>());
   /**
    * A removal cannot reach a host before the registration that it removes. Each server has its own
@@ -107,6 +118,16 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
         supportLog.add("warn", "app", `Push notification preference load failed: ${supportLogValue(error)}`);
       });
   }, [foreground]);
+
+  useEffect(() => {
+    if (!native || isAndroid || !foreground || !secret) return;
+    try {
+      const previews = drainPushNotificationInbox(secret);
+      if (previews.length) onPushPreviewsRef.current?.(previews);
+    } catch (error: unknown) {
+      supportLog.add("warn", "app", `Push notification inbox read failed: ${supportLogValue(error)}`);
+    }
+  }, [foreground, secret]);
 
   // The phone asks once. The answer can change in the phone settings while the app is away, so it is read again.
   useEffect(() => {

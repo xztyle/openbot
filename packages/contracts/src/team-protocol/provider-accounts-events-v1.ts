@@ -3,7 +3,7 @@ import { isDynamicRecord } from "../runtime-values";
 
 export const PROVIDER_ACCOUNTS_EVENTS_CAPABILITY = "provider-accounts-events-v1";
 
-export const PROVIDER_ACCOUNTS_PARTS = ["accounts", "pools"] as const;
+export const PROVIDER_ACCOUNTS_PARTS = ["accounts", "pools", "liveVoice"] as const;
 
 export type ProviderAccountsPart = (typeof PROVIDER_ACCOUNTS_PARTS)[number];
 
@@ -14,6 +14,7 @@ export type ProviderAccountsEvent = { type: "provider-accounts-changed"; parts: 
 export interface HostProviderAccountParts {
   accounts: HostProviderAccounts;
   pools: NonNullable<HostProviderAccounts["pools"]> | null;
+  liveVoice: { accountId: string | null } | null;
 }
 
 const PART_NAMES: readonly string[] = PROVIDER_ACCOUNTS_PARTS;
@@ -51,5 +52,6 @@ export function providerAccountsEvent(value: unknown): ProviderAccountsEvent | n
 }
 
 export function mergeHostProviderAccountParts(parts: HostProviderAccountParts): HostProviderAccounts {
-  return parts.pools ? { ...parts.accounts, pools: parts.pools } : parts.accounts;
+  const withPools = parts.pools ? { ...parts.accounts, pools: parts.pools } : parts.accounts;
+  return parts.liveVoice ? { ...withPools, liveVoiceAccount: parts.liveVoice.accountId } : withPools;
 }

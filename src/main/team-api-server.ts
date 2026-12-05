@@ -26,6 +26,7 @@ import {
   type TeamMemberSummary,
   type TeamPresenceSnapshot,
   type TeamRealtimeEvent,
+  type VoiceLiveEvent,
   withoutChannelGateDecisions,
 } from "@openbot/contracts/ipc";
 import { isString } from "@openbot/contracts/runtime-values";
@@ -77,6 +78,8 @@ import {
   INSTANCE_TRANSFER_CAPABILITY,
   isTeamCurrentCapability,
   LIVE_ACTIVITY_PUSH_CAPABILITY,
+  LIVE_VOICE_ACCOUNT_CAPABILITY,
+  LIVE_VOICE_CAPABILITY,
   legacyTeamCapabilities,
   MCP_SERVERS_CAPABILITY,
   MCP_SIGN_IN_APP_CAPABILITY,
@@ -266,6 +269,7 @@ import { routeHostUpdate } from "./team-api/route-host-update";
 import { routeHostedSites } from "./team-api/route-hosted-sites";
 import { routeInstanceTransfer } from "./team-api/route-instance-transfer";
 import { routeLiveActivityPush } from "./team-api/route-live-activity-push";
+import { liveVoiceWireEvent, routeLiveVoice, TeamLiveVoiceSessions } from "./team-api/route-live-voice";
 import { routeMachineResources } from "./team-api/route-machine-resources";
 import { routeMcpServers } from "./team-api/route-mcp";
 import { routeMcpChat } from "./team-api/route-mcp-chat";
@@ -283,7 +287,11 @@ import { routeOnePasswordConnector } from "./team-api/route-onepassword-connecto
 import { routeOwnerAway } from "./team-api/route-owner-away";
 import { routePortfolio } from "./team-api/route-portfolio";
 import { routePromptCacheTtl } from "./team-api/route-prompt-cache-ttl";
-import { routeProviderAccountPool, routeProviderAccounts } from "./team-api/route-provider-accounts";
+import {
+  routeLiveVoiceAccount,
+  routeProviderAccountPool,
+  routeProviderAccounts,
+} from "./team-api/route-provider-accounts";
 import { routeProviderEnvironment } from "./team-api/route-provider-environment";
 import { routeProviderHostSignIn } from "./team-api/route-provider-host-sign-in";
 import { routeProviderUsageReset } from "./team-api/route-provider-usage-reset";
@@ -434,6 +442,8 @@ export class TeamApiServer {
   #stopAgentAccessListener: (() => void) | null = null;
   #stopMachineAlertListener: (() => void) | null = null;
   #stopNotificationRulesListener: (() => void) | null = null;
+  #stopLiveVoiceListener: (() => void) | null = null;
+  readonly #liveVoiceSessions = new TeamLiveVoiceSessions();
   #localTypingAgentId: string | null = null;
   readonly #reportedUnrepresentableAgents = new Set<string>();
   /** Per protocol view, whether the codec can describe an agent, by the agent's exact content. */
@@ -539,6 +549,11 @@ export class TeamApiServer {
       }) ?? null;
     this.#stopNotificationRulesListener =
       this.#options.notificationRules?.subscribe((memberId) => this.#sendNotificationRules(memberId)) ?? null;
+    this.#stopLiveVoiceListener =
+      this.#options.liveVoice?.subscribe((event, memberId) => {
+        if (event.type === "ended") this.#liveVoiceSessions.remove(event.sessionId);
+        if (memberId) this.#sendLiveVoice(memberId, event);
+      }) ?? null;
     this.#heartbeat = setInterval(() => {
       for (const [client, connection] of this.#eventClients) {
         if (!this.#options.store.authenticate(connection.token)) {
@@ -564,6 +579,14 @@ export class TeamApiServer {
     this.#stopMachineAlertListener = null;
     this.#stopNotificationRulesListener?.();
     this.#stopNotificationRulesListener = null;
+    this.#stopLiveVoiceListener?.();
+    this.#stopLiveVoiceListener = null;
+    const stopLiveVoice = this.#options.liveVoice;
+    if (stopLiveVoice)
+      for (const voice of this.#liveVoiceSessions.all()) {
+        this.#liveVoiceSessions.remove(voice.sessionId);
+        void runCauseEffect(stopLiveVoice.stopLiveVoice(voice.sessionId, voice.memberId)).catch(() => undefined);
+      }
     yield* Scope.close(this.#legacyConversationScope, Exit.void);
     this.#legacyConversationScope = Scope.makeUnsafe();
     for (const [client, connection] of this.#eventClients) {
@@ -741,6 +764,18 @@ export class TeamApiServer {
         client.readyState === webSockets.WebSocket.OPEN
       )
         client.send(JSON.stringify(event));
+    }
+  }
+
+  #sendLiveVoice(memberId: string, event: VoiceLiveEvent): void {
+    const payload = JSON.stringify(liveVoiceWireEvent(event));
+    for (const [client, connection] of this.#eventClients) {
+      if (
+        connection.memberId === memberId &&
+        connection.capabilities.has(LIVE_VOICE_CAPABILITY) &&
+        client.readyState === webSockets.WebSocket.OPEN
+      )
+        client.send(payload);
     }
   }
 
@@ -1119,6 +1154,7 @@ export class TeamApiServer {
       if ((await routeProviderHostSignIn(context, this.#options.providerHostSignIns)) === "handled") return;
       if ((await routeProviderAccounts(context, this.#options.providerAccounts)) === "handled") return;
       if ((await routeProviderAccountPool(context, this.#options.providerAccounts)) === "handled") return;
+      if ((await routeLiveVoiceAccount(context, this.#options.providerAccounts)) === "handled") return;
       if ((await routeProviderUsageReset(context, this.#options.providerUsageResets)) === "handled") return;
       if ((await routeStorage(context, this.#options.storage, hidden)) === "handled") return;
       if ((await routeStorageHygiene(context, this.#options.storageHygiene)) === "handled") return;
@@ -1213,6 +1249,23 @@ export class TeamApiServer {
       if ((await routeHostCloudBackups(context, this.#options.cloudBackups)) === "handled") return;
       if ((await routePushNotifications(context, this.#options.pushNotifications)) === "handled") return;
       if ((await routeComputerActivity(context, this.#options.pushNotifications)) === "handled") return;
+      if (
+        (await routeLiveVoice(context, {
+          liveVoice: this.#options.liveVoice,
+          agents: this.#options.agents,
+          hiddenAgentIds: hidden,
+          sessions: this.#liveVoiceSessions,
+          hasEventConnection: (teamSessionId, memberId) =>
+            [...this.#eventClients].some(
+              ([client, connection]) =>
+                connection.sessionId === teamSessionId &&
+                connection.memberId === memberId &&
+                connection.capabilities.has(LIVE_VOICE_CAPABILITY) &&
+                client.readyState === webSockets.WebSocket.OPEN,
+            ),
+        })) === "handled"
+      )
+        return;
       if (
         (await routeFocusUse(context, this.#options.focusUse ? (id) => this.#recordFocusUse(id) : undefined)) ===
         "handled"
@@ -2062,6 +2115,12 @@ export class TeamApiServer {
       // the pages that the session controls. Otherwise the agent waits for a person who is not there.
       if (sessionId && ![...this.#eventClients.values()].some((other) => other.sessionId === sessionId)) {
         this.#options.browser.releaseUserControlHeldBy({ kind: "session", sessionId });
+        const liveVoice = this.#options.liveVoice;
+        if (liveVoice)
+          for (const voice of this.#liveVoiceSessions.ofTeamSession(sessionId)) {
+            this.#liveVoiceSessions.remove(voice.sessionId);
+            void runCauseEffect(liveVoice.stopLiveVoice(voice.sessionId, voice.memberId)).catch(() => undefined);
+          }
       }
       if (directTypingRecipientId && !this.#hasDirectTyping(connection.memberId, directTypingRecipientId)) {
         this.#publishDirectTyping(connection.memberId, directTypingRecipientId, false);
@@ -2510,6 +2569,13 @@ export class TeamApiServer {
       if (connection.capabilities.has("agent-runtime-snapshots")) this.#sendRuntimeSnapshot(client, connection, false);
     this.#publishPresence();
     this.#endClosedAgentTabs();
+    const liveVoice = this.#options.liveVoice;
+    if (liveVoice)
+      for (const voice of this.#liveVoiceSessions.all())
+        if (this.#blockedAgentIds(voice.memberId).has(voice.agentId)) {
+          this.#liveVoiceSessions.remove(voice.sessionId);
+          void runCauseEffect(liveVoice.stopLiveVoice(voice.sessionId, voice.memberId)).catch(() => undefined);
+        }
   }
 
   /**
@@ -2589,6 +2655,9 @@ export class TeamApiServer {
         if (capability === PROVIDER_ACCOUNTS_CAPABILITY || capability === PROVIDER_ACCOUNTS_EVENTS_CAPABILITY)
           return this.#options.providerAccounts !== undefined;
         if (capability === PROVIDER_ACCOUNT_POOL_CAPABILITY) return this.#options.providerAccounts !== undefined;
+        if (capability === LIVE_VOICE_CAPABILITY) return this.#options.liveVoice !== undefined;
+        if (capability === LIVE_VOICE_ACCOUNT_CAPABILITY)
+          return this.#options.providerAccounts !== undefined && this.#options.liveVoice !== undefined;
         if (capability === PROVIDER_ENVIRONMENT_CAPABILITY)
           return this.#options.admin?.providerEnvironment !== undefined;
         if (capability === PROVIDER_USAGE_RESET_CAPABILITY) return this.#options.providerUsageResets !== undefined;

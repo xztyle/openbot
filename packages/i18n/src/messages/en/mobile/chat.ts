@@ -446,4 +446,58 @@ export const messages = defineMessages("mobile.chat", {
   "mobile.chat.preview.diagramRemoteContent": "This diagram loads a picture from another website.",
   "mobile.chat.preview.loadDiagram": "Load diagram",
   "mobile.chat.preview.runPage": "Run page",
+  "mobile.chat.dictation.modelLoadFailed":
+    "The speech model could not load. Remove it and download it again in Settings > Voice.",
+  "mobile.chat.dictation.elevenLabsPermission":
+    "The key does not have the Speech to Text: Access permission. Turn it on for this key in ElevenLabs.",
+  "mobile.chat.dictation.elevenLabsQuota": "Your ElevenLabs account has no quota left.",
+  "mobile.chat.dictation.elevenLabsBusy": "ElevenLabs is busy. Try again in a moment.",
+  "mobile.chat.dictation.elevenLabsTerms":
+    "Accept the ElevenLabs speech to text terms on the ElevenLabs website, then try again.",
+  "mobile.chat.composer.voiceSettings": "Voice settings",
+  "mobile.chat.liveVoice.start": "Start a voice conversation",
+  "mobile.chat.liveVoice.status": "{name} · {phase}",
+  "mobile.chat.liveVoice.phase.starting": "Starting",
+  "mobile.chat.liveVoice.phase.listening": "Listening",
+  "mobile.chat.liveVoice.phase.muted": "Muted",
+  "mobile.chat.liveVoice.phase.thinking": "Thinking",
+  "mobile.chat.liveVoice.phase.speaking": "Speaking",
+  "mobile.chat.liveVoice.phase.offline": "Not connected",
+  "mobile.chat.liveVoice.speakNow": "Speak now",
+  "mobile.chat.liveVoice.mute": "Mute the microphone",
+  "mobile.chat.liveVoice.unmute": "Unmute the microphone",
+  "mobile.chat.liveVoice.interrupt": "Interrupt",
+  "mobile.chat.liveVoice.end": "End voice conversation",
+  "mobile.chat.liveVoice.ended": "Voice conversation ended",
+  "mobile.chat.liveVoice.open": "Open the voice conversation",
+  "mobile.chat.liveVoice.notSent": "The message was not sent. Speak again.",
+  "mobile.chat.liveVoice.offline": "The server is not connected. The conversation continues when it connects again.",
+  "mobile.chat.liveVoice.speakFailed": "The reply could not be read aloud.",
+  "mobile.chat.liveVoice.voiceNotReady": "Choose a reply voice in Settings > Voice.",
+  "mobile.chat.liveVoice.languageUnsupported":
+    "Supertonic 3 cannot read this language. Choose another reply voice in Settings > Voice.",
+  "mobile.chat.liveVoice.elevenLabsKeyInvalid": "ElevenLabs did not accept the API key.",
+  "mobile.chat.liveVoice.elevenLabsPermission":
+    "The ElevenLabs key is missing a permission. Check it in Settings > Voice.",
+  "mobile.chat.liveVoice.networkNeeded": "ElevenLabs needs a network connection.",
+  "mobile.chat.liveVoice.voiceServerFailed":
+    "Your voice server could not read the reply. Check it in Settings > Voice.",
+  "mobile.chat.liveVoice.gptUnsupported":
+    "This server does not support GPT live voice. Update Atelier on the computer that runs it.",
+  "mobile.chat.liveVoice.gptFailed": "GPT live voice could not start. Unmute to try again.",
+  "mobile.chat.liveVoice.gptEnded": "GPT live voice stopped. Unmute to start it again.",
+  "mobile.chat.liveVoice.gptFailedTitle": "GPT live voice could not start",
+  "mobile.chat.liveVoice.gptEndedTitle": "GPT live voice stopped",
+  "mobile.chat.liveVoice.gptMicrophoneOff":
+    "Allow Atelier to use the microphone in Settings. Then unmute to try again.",
+  "mobile.chat.liveVoice.gptCodexMissingTitle": "GPT live voice is not on this server",
+  "mobile.chat.liveVoice.gptCodexMissing":
+    "ChatGPT is not downloaded on the computer that runs this server, so GPT live voice cannot start. This chat uses the voice of this phone.",
+  "mobile.chat.message.readAloud": "Read aloud",
+  "mobile.chat.message.stopReading": "Stop reading",
+  "mobile.chat.message.readAloudSpeed": "Playback speed: {speed}×",
+  "mobile.chat.message.readAloudSpeedValue": "{speed}×",
+  "mobile.chat.message.readAloudFailed": "Could not read the message aloud",
+  "mobile.chat.message.readAloudModelMissing": "To hear messages, download the voice model in Settings > Voice.",
+  "mobile.chat.liveVoice.sendNow": "Send now",
 });

@@ -7,11 +7,14 @@ import Copy from "lucide-react-native/icons/copy";
 import SmilePlus from "lucide-react-native/icons/face-slightly-smiling-plus";
 import Plus from "lucide-react-native/icons/plus";
 import Reply from "lucide-react-native/icons/reply";
+import Square from "lucide-react-native/icons/square";
 import TextSelect from "lucide-react-native/icons/square-dashed-text";
+import Volume2 from "lucide-react-native/icons/volume-2";
 import { memo, type PropsWithChildren, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AccessibilityState, Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { canReadAloud, toggleReadAloud, useReadingAloud } from "@/features/voice/model/message-reading";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { type MobileText, useText } from "@/shared/lib/text";
@@ -93,6 +96,7 @@ export const ChatMessageActions = memo(function ChatMessageActions({
   copyText,
   hasCopyText,
   getCopyText,
+  readAloudId,
   createdAt,
   reactions,
   agentsById,
@@ -108,6 +112,8 @@ export const ChatMessageActions = memo(function ChatMessageActions({
   hasCopyText?: boolean;
   /** Lazy copy-text resolver so rows skip expansion work until Copy is tapped. */
   getCopyText?: () => string;
+  /** Stable identifier for read-aloud toggling; absent hides the Read Aloud action. */
+  readAloudId?: string;
   createdAt?: string;
   reactions?: readonly ConversationReaction[];
   agentsById: ReadonlyMap<string, MobileAgent>;
@@ -139,6 +145,14 @@ export const ChatMessageActions = memo(function ChatMessageActions({
     }
   }, [copyText, getCopyText, t]);
   const showCopy = hasCopyText ?? Boolean(copyText);
+  const reading = useReadingAloud(readAloudId ?? "");
+  const readAloud = useCallback(() => {
+    if (!readAloudId) return;
+    const resolved = getCopyText ? getCopyText() : (copyText ?? "");
+    if (!resolved) return;
+    void haptics.selection();
+    toggleReadAloud(readAloudId, resolved);
+  }, [copyText, getCopyText, readAloudId]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [fullPickerOpen, setFullPickerOpen] = useState(false);
   // The reader's reaction shows at once. The host sends the saved list after it, and that list wins.
@@ -214,6 +228,20 @@ export const ChatMessageActions = memo(function ChatMessageActions({
             onPress={() => void copy()}
           >
             {copied ? <Check size={ICON_SIZE} color={muted} /> : <Copy size={ICON_SIZE} color={muted} />}
+          </ActionButton>
+        ) : null}
+        {showCopy && readAloudId && canReadAloud ? (
+          <ActionButton
+            selected={reading}
+            accessibilityLabel={t(reading ? "mobile.chat.message.stopReading" : "mobile.chat.message.readAloud")}
+            accessibilityState={{ selected: reading }}
+            onPress={readAloud}
+          >
+            {reading ? (
+              <Square size={ICON_SIZE - 4} color={String(foregroundColor)} fill={String(foregroundColor)} />
+            ) : (
+              <Volume2 size={ICON_SIZE} color={muted} />
+            )}
           </ActionButton>
         ) : null}
         {onReact ? (

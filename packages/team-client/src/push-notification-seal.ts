@@ -28,6 +28,8 @@ export const PUSH_NOTIFICATION_KINDS = [
   "input",
   "approval",
   "browser",
+  "sign-in",
+  "workflow",
   "summary",
   "alert",
   "mention",
@@ -48,6 +50,9 @@ export interface PushNotificationContent {
   channelId?: string;
   messageId?: string;
   requestId?: string;
+  createdAt?: string;
+  previewText?: string;
+  previewTruncated?: boolean;
 }
 
 const TAG_BYTES = 16;
@@ -69,7 +74,20 @@ export function sealPushNotification(
 }
 
 /** Opens a sealed notification, or returns `null` when the tag or the content is not valid. */
-export function openPushNotification(sealed: string, keys: PushNotificationKeys): PushNotificationContent | null {
+export function openPushNotification(sealed: string, keys: PushNotificationKeys): PushNotificationContent | null;
+export function openPushNotification(
+  sealed: string,
+  expectedServerId: string,
+  keys: PushNotificationKeys,
+): PushNotificationContent | null;
+export function openPushNotification(
+  sealed: string,
+  keysOrServerId: PushNotificationKeys | string,
+  maybeKeys?: PushNotificationKeys,
+): PushNotificationContent | null {
+  const expectedServerId = isString(keysOrServerId) ? keysOrServerId : undefined;
+  const keys = isString(keysOrServerId) ? maybeKeys : keysOrServerId;
+  if (!keys) return null;
   const bytes = decodeLiveActivityBytes(sealed);
   if (!bytes || bytes.length <= LIVE_ACTIVITY_NONCE_BYTES + TAG_BYTES) return null;
   const body = bytes.subarray(0, bytes.length - TAG_BYTES);
@@ -104,22 +122,42 @@ export function openPushNotification(sealed: string, keys: PushNotificationKeys)
     return null;
   }
   if (!isDynamicRecord(parsed)) return null;
-  const { serverId, agentId, threadId, kind, title, body: text, channelId, messageId, requestId } = parsed;
-  if (!isString(serverId) || !isString(agentId) || !isString(title) || !isString(text)) return null;
-  if (threadId !== null && !isString(threadId)) return null;
-  if (!isOneOf(PUSH_NOTIFICATION_KINDS, kind)) return null;
-  if (channelId !== undefined && !isString(channelId)) return null;
-  if (messageId !== undefined && !isString(messageId)) return null;
-  if (requestId !== undefined && !isString(requestId)) return null;
-  return {
+  const {
     serverId,
     agentId,
     threadId,
     kind,
     title,
     body: text,
+    channelId,
+    messageId,
+    requestId,
+    createdAt,
+    previewText,
+    previewTruncated,
+  } = parsed;
+  if (!isString(serverId) || !isString(agentId) || !isString(title) || !isString(text)) return null;
+  if (expectedServerId !== undefined && serverId !== expectedServerId) return null;
+  if (threadId !== null && threadId !== undefined && !isString(threadId)) return null;
+  if (!isOneOf(PUSH_NOTIFICATION_KINDS, kind)) return null;
+  if (channelId !== undefined && !isString(channelId)) return null;
+  if (messageId !== undefined && !isString(messageId)) return null;
+  if (requestId !== undefined && !isString(requestId)) return null;
+  if (createdAt !== undefined && !isString(createdAt)) return null;
+  if (previewText !== undefined && !isString(previewText)) return null;
+  if (previewTruncated !== undefined && typeof previewTruncated !== "boolean") return null;
+  return {
+    serverId,
+    agentId,
+    threadId: isString(threadId) ? threadId : null,
+    kind,
+    title,
+    body: text,
     ...(channelId !== undefined ? { channelId } : {}),
-    ...(messageId !== undefined ? { messageId } : {}),
+    ...(messageId ? { messageId } : {}),
     ...(requestId !== undefined ? { requestId } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(previewText ? { previewText } : {}),
+    ...(previewTruncated === true ? { previewTruncated: true } : {}),
   };
 }

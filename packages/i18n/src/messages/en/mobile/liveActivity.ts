@@ -56,4 +56,7 @@ export const messages = defineMessages("mobile.liveActivity", {
   "mobile.liveActivity.waitingInline": "{count} waiting: {names}",
   "mobile.liveActivity.moreRunning": "+{count} more",
   "mobile.liveActivity.reviewWaiting": "Review now",
+  "mobile.liveActivity.voiceCall.mute": "Mute",
+  "mobile.liveActivity.voiceCall.unmute": "Unmute",
+  "mobile.liveActivity.voiceCall.end": "End",
 });

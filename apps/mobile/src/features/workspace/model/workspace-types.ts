@@ -105,6 +105,7 @@ import type {
   SaveEventRoutineResult,
   WebhookSecret,
 } from "@openbot/contracts/ipc-events";
+import type { LiveVoiceSessionResponse, LiveVoiceStartRequest } from "@openbot/contracts/team-protocol/live-voice-v1";
 import type { OwnerAwayState } from "@openbot/contracts/team-protocol/owner-away-v1";
 import type { QueueEditRequest } from "@openbot/contracts/team-protocol/queue-edit-v1";
 import type { RemoteConnectionFailure, RemoteRecoveryStatus, RemoteTeamDirectoryClient } from "@openbot/team-client";
@@ -709,6 +710,12 @@ export interface MobileWorkspaceContextValue {
   isForkHost: (serverId?: string) => boolean;
   /** Acknowledges an unacknowledged failed turn on the host and clears its local badge. */
   acknowledgeAgentFailure: (agentId: string, turnId: string, serverId?: string) => Promise<void>;
+  /** Starts a GPT Live Voice WebRTC session with an agent on a server. */
+  startLiveVoice: (input: LiveVoiceStartRequest, serverId: string) => Promise<LiveVoiceSessionResponse>;
+  /** Stops a running GPT Live Voice session on a server. */
+  stopLiveVoice: (sessionId: string, serverId: string) => Promise<void>;
+  /** True when the host supports GPT Live Voice (`live-voice-v1`). */
+  canUseLiveVoice: (serverId: string) => boolean;
   /** Clears a conversation error banner for an agent chat. */
   dismissConversationError: (serverId: string, agentId: string) => void;
   /** Clears a server-wide error banner. */
@@ -740,7 +747,8 @@ export type MobileWorkspaceCapabilityCheck =
   | "canSearchFiles"
   | "canUseTasks"
   | "canReadServerStorage"
-  | "canSetNotificationRules";
+  | "canSetNotificationRules"
+  | "canUseLiveVoice";
 
 type MobileWorkspaceStateKey =
   | MobileWorkspaceCapabilityCheck

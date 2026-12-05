@@ -30,6 +30,11 @@ import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import type { TeamCurrentCapability } from "@openbot/contracts/team-protocol/current";
 import {
+  decodeLiveVoiceAccount,
+  LIVE_VOICE_ACCOUNT_CAPABILITY,
+  LIVE_VOICE_ACCOUNT_ROUTES,
+} from "@openbot/contracts/team-protocol/live-voice-account-v1";
+import {
   PROVIDER_ACCOUNT_POOL_CAPABILITY,
   PROVIDER_ACCOUNT_POOL_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-account-pool-v1";
@@ -168,6 +173,9 @@ export function providerAdminIpcHandlers({
         PROVIDER_ACCOUNT_POOL_ROUTES.list,
         decodeHostProviderAccountPools,
       ),
+      liveVoice: optional([LIVE_VOICE_ACCOUNT_CAPABILITY], LIVE_VOICE_ACCOUNT_ROUTES.settings, (value) => ({
+        accountId: decodeLiveVoiceAccount(value),
+      })),
     };
   }
   function remote<T>(serverId: string, path: string, body: unknown, decoder: ResponseDecoder<T>): Promise<T> {

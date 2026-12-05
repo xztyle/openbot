@@ -91,6 +91,12 @@ import {
 import { AGENT_TASKS_ROUTES } from "@openbot/contracts/team-protocol/agent-tasks-v1";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { CONTEXT_RESET_ROUTES } from "@openbot/contracts/team-protocol/context-reset-v1";
+import {
+  decodeLiveVoiceSessionResponse,
+  LIVE_VOICE_ROUTES,
+  type LiveVoiceSessionResponse,
+  type LiveVoiceStartRequest,
+} from "@openbot/contracts/team-protocol/live-voice-v1";
 import { ROUTINE_FLOWS_ROUTES } from "@openbot/contracts/team-protocol/routine-flows-v1";
 import { decodeTeamProtocolV2Json, type TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import { WORKSPACE_FLEET_ROUTES } from "@openbot/contracts/team-protocol/workspace-fleet-v1";
@@ -197,6 +203,22 @@ export const clearAgentContext = Effect.fn("TeamClient.clearAgentContext")(funct
   agentId: string,
 ): Effect.fn.Return<void, TeamRequestError> {
   return yield* teamCall(() => request("POST", CONTEXT_RESET_ROUTES.clear, ignoreResponse, { agentId }));
+});
+
+/** Starts a live voice call with an agent. Send only to a host that serves `live-voice-v1`. */
+export const startLiveVoice = Effect.fn("TeamClient.startLiveVoice")(function* (
+  request: TeamApiRequest,
+  input: LiveVoiceStartRequest,
+): Effect.fn.Return<LiveVoiceSessionResponse, TeamRequestError> {
+  return yield* teamCall(() => request("POST", LIVE_VOICE_ROUTES.start, decodeLiveVoiceSessionResponse, { ...input }));
+});
+
+/** Ends a live voice call started by this session. Send only to a host that serves `live-voice-v1`. */
+export const stopLiveVoice = Effect.fn("TeamClient.stopLiveVoice")(function* (
+  request: TeamApiRequest,
+  sessionId: string,
+): Effect.fn.Return<void, TeamRequestError> {
+  return yield* teamCall(() => request("POST", LIVE_VOICE_ROUTES.stop, ignoreResponse, { sessionId }));
 });
 
 const decodeAgentTasks = guardedDecoder(isAgentTasksSnapshot, "agent tasks response");

@@ -969,4 +969,18 @@ export const messages = {
   "mobile.server.providers.disconnectBody":
     "Atelier가 서버에서 {provider} 로그아웃을 합니다. 에이전트는 {provider}에 다시 연결할 때까지 기다립니다.",
   "mobile.server.providers.disconnectBlocked": "다시 로그인할 때까지 {agents}을(를) 실행할 수 없어요.",
+  "mobile.server.route.voiceModel": "음성 인식",
+  "mobile.server.settings.voiceModelDescription":
+    "이 서버의 에이전트는 자막이 없는 동영상의 소리를 이 모델로 받아 적어요.",
+  "mobile.server.settings.voiceModelLoading": "음성 인식을 불러오는 중…",
+  "mobile.server.settings.voiceModelLoadFailed": "서버의 음성 인식 모델을 불러오지 못했어요.",
+  "mobile.server.settings.voiceModelSaveFailed": "음성 인식 모델을 변경하지 못했어요. 다시 시도해 주세요.",
+  "mobile.server.settings.voiceModelUnsupported":
+    "여기에서 음성 인식을 변경하려면 이 서버의 Atelier를 업데이트해 주세요.",
+  "mobile.server.settings.voiceModelReady": "준비됨",
+  "mobile.server.settings.voiceModelDownloading": "다운로드 중: {percent}",
+  "mobile.server.settings.voiceModelSize": "{size} 다운로드",
+  "mobile.server.settings.voiceModelDownload": "다운로드",
+  "mobile.server.settings.voiceModelCancel": "다운로드 중지",
+  "mobile.server.settings.voiceModelRemove": "제거",
 } as const satisfies PartialTranslation<typeof source>;

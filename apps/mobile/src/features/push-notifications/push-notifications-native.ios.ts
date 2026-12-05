@@ -3,6 +3,7 @@ import { File, Paths } from "expo-file-system";
 import * as Notifications from "expo-notifications";
 import type { NotificationPermission } from "@/features/settings/model/push-notifications";
 import { APP_GROUP } from "@/shared/lib/app-identity";
+import { clearPushNotificationInbox } from "./push-notification-inbox";
 import { type PushNotificationsNative, SOUND_PREVIEW_KEY } from "./push-notifications-native.types";
 
 /** `NotificationService.swift` reads this file. */
@@ -44,6 +45,7 @@ export const pushNotificationsNative: PushNotificationsNative | null = {
     if (!directory) return;
     const file = new File(directory, KEYS_FILE);
     if (file.exists) file.delete();
+    clearPushNotificationInbox();
   },
   async previewSound(sound) {
     // A local notification goes through the same iOS sound path as a real one, with the iOS sound too.

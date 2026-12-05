@@ -473,4 +473,58 @@ export const messages = {
   "mobile.chat.preview.diagramRemoteContent": "Эта диаграмма загружает изображение с другого сайта.",
   "mobile.chat.preview.loadDiagram": "Загрузить диаграмму",
   "mobile.chat.preview.runPage": "Запустить страницу",
+  "mobile.chat.dictation.modelLoadFailed":
+    "Не удалось загрузить речевую модель. Удалите её и загрузите снова в Настройки > Голос.",
+  "mobile.chat.dictation.elevenLabsPermission":
+    "У ключа нет разрешения Speech to Text: Access. Включите его для этого ключа в ElevenLabs.",
+  "mobile.chat.dictation.elevenLabsQuota": "В вашем аккаунте ElevenLabs закончилась квота.",
+  "mobile.chat.dictation.elevenLabsBusy": "ElevenLabs занят. Повторите попытку чуть позже.",
+  "mobile.chat.dictation.elevenLabsTerms": "Примите условия Speech to Text на сайте ElevenLabs и повторите попытку.",
+  "mobile.chat.composer.voiceSettings": "Настройки голоса",
+  "mobile.chat.liveVoice.start": "Начать голосовой разговор",
+  "mobile.chat.liveVoice.status": "{name} · {phase}",
+  "mobile.chat.liveVoice.phase.starting": "Запуск",
+  "mobile.chat.liveVoice.phase.listening": "Слушает",
+  "mobile.chat.liveVoice.phase.muted": "Микрофон выключен",
+  "mobile.chat.liveVoice.phase.thinking": "Думает",
+  "mobile.chat.liveVoice.phase.speaking": "Говорит",
+  "mobile.chat.liveVoice.phase.offline": "Нет подключения",
+  "mobile.chat.liveVoice.speakNow": "Говорите",
+  "mobile.chat.liveVoice.mute": "Выключить микрофон",
+  "mobile.chat.liveVoice.unmute": "Включить микрофон",
+  "mobile.chat.liveVoice.interrupt": "Прервать",
+  "mobile.chat.liveVoice.end": "Завершить голосовой разговор",
+  "mobile.chat.liveVoice.ended": "Голосовой разговор завершён",
+  "mobile.chat.liveVoice.open": "Открыть голосовой разговор",
+  "mobile.chat.liveVoice.notSent": "Сообщение не отправлено. Скажите ещё раз.",
+  "mobile.chat.liveVoice.offline": "Сервер не подключён. Разговор продолжится, когда он снова подключится.",
+  "mobile.chat.liveVoice.speakFailed": "Не удалось прочитать ответ вслух.",
+  "mobile.chat.liveVoice.voiceNotReady": "Выберите голос ответов в Настройки > Голос.",
+  "mobile.chat.liveVoice.languageUnsupported":
+    "Supertonic 3 не читает этот язык. Выберите другой голос ответов в Настройки > Голос.",
+  "mobile.chat.liveVoice.elevenLabsKeyInvalid": "ElevenLabs не принял ключ API.",
+  "mobile.chat.liveVoice.elevenLabsPermission":
+    "У ключа ElevenLabs нет нужного разрешения. Проверьте его в Настройки > Голос.",
+  "mobile.chat.liveVoice.networkNeeded": "ElevenLabs нужно подключение к сети.",
+  "mobile.chat.liveVoice.voiceServerFailed":
+    "Голосовой сервер не смог прочитать ответ. Проверьте его в разделе «Настройки > Голос».",
+  "mobile.chat.liveVoice.gptUnsupported":
+    "Этот сервер не поддерживает GPT Live Voice. Обновите Atelier на компьютере, где он работает.",
+  "mobile.chat.liveVoice.gptFailed": "Не удалось запустить GPT Live Voice. Включите микрофон, чтобы повторить.",
+  "mobile.chat.liveVoice.gptEnded": "GPT Live Voice остановлен. Включите микрофон, чтобы запустить его снова.",
+  "mobile.chat.liveVoice.gptFailedTitle": "Не удалось запустить GPT Live Voice",
+  "mobile.chat.liveVoice.gptEndedTitle": "GPT Live Voice остановлен",
+  "mobile.chat.liveVoice.gptMicrophoneOff":
+    "Разрешите Atelier использовать микрофон в Настройках. Затем включите микрофон, чтобы повторить.",
+  "mobile.chat.liveVoice.gptCodexMissingTitle": "Живой голос GPT недоступен на этом сервере",
+  "mobile.chat.liveVoice.gptCodexMissing":
+    "ChatGPT не загружен на компьютер, на котором работает этот сервер, поэтому живой голос GPT не может запуститься. Этот чат использует голос этого телефона.",
+  "mobile.chat.message.readAloud": "Прочитать вслух",
+  "mobile.chat.message.stopReading": "Остановить чтение",
+  "mobile.chat.message.readAloudSpeed": "Скорость воспроизведения: {speed}×",
+  "mobile.chat.message.readAloudSpeedValue": "{speed}×",
+  "mobile.chat.message.readAloudFailed": "Не удалось прочитать сообщение вслух",
+  "mobile.chat.message.readAloudModelMissing":
+    "Чтобы слушать сообщения, скачайте голосовую модель в Настройки > Голос.",
+  "mobile.chat.liveVoice.sendNow": "Отправить сейчас",
 } as const satisfies PartialTranslation<typeof source>;

@@ -1042,4 +1042,18 @@ export const messages = defineMessages("mobile.server", {
   "mobile.server.providers.disconnectBody":
     "Atelier signs {provider} out on the server. Its agents wait until you connect {provider} again.",
   "mobile.server.providers.disconnectBlocked": "{agents} cannot run until you sign in again.",
+  "mobile.server.route.voiceModel": "Speech recognition",
+  "mobile.server.settings.voiceModelDescription":
+    "Agents on this server use this model to transcribe the sound of videos that have no captions.",
+  "mobile.server.settings.voiceModelLoading": "Loading speech recognition…",
+  "mobile.server.settings.voiceModelLoadFailed": "Could not load the speech recognition model of the server.",
+  "mobile.server.settings.voiceModelSaveFailed": "Could not change the speech recognition model. Try again.",
+  "mobile.server.settings.voiceModelUnsupported":
+    "Update Atelier on this server to change its speech recognition here.",
+  "mobile.server.settings.voiceModelReady": "Ready",
+  "mobile.server.settings.voiceModelDownloading": "Downloading: {percent}",
+  "mobile.server.settings.voiceModelSize": "{size} download",
+  "mobile.server.settings.voiceModelDownload": "Download",
+  "mobile.server.settings.voiceModelCancel": "Stop download",
+  "mobile.server.settings.voiceModelRemove": "Remove",
 });

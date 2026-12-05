@@ -331,6 +331,11 @@
   line-height: var(--openbot-leading-sm);
 }
 
+.subagents-error .ui-plain-error {
+  min-width: 0;
+  flex: 1;
+}
+
 .subagents-error-icon {
   width: var(--openbot-icon-xs);
   height: var(--openbot-icon-xs);

@@ -3,7 +3,7 @@ import type {
   ConversationSubagentStatus,
   ConversationSubagentStepKind,
 } from "@openbot/contracts/ipc";
-import type { AppTextKey } from "@openbot/i18n";
+import { type AppTextKey, matchingSourceKeys } from "@openbot/i18n";
 import {
   Badge,
   Brain,
@@ -17,13 +17,15 @@ import {
   MessageCircle,
   Minus,
   Pencil,
+  PlainErrorText,
   Puzzle,
   RadialProgress,
   Search,
   TriangleAlert,
   X,
 } from "@openbot/ui";
-import { useText } from "@openbot/ui/text";
+import { type TextValue, useText } from "@openbot/ui/text";
+import { classifyUserError } from "@openbot/user-errors";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 
@@ -34,8 +36,20 @@ const STATE_LABEL = {
   stopped: "chat.subagents.state.stopped",
 } as const satisfies Record<ConversationSubagentStatus, AppTextKey>;
 
-/** The Claude type of a subagent with no special role. The meta line does not name it. */
-const GENERAL_AGENT_TYPE = "general-purpose";
+/** Plain language for the owner; raw provider or tool text stays behind collapsed technical details. */
+function plainSubagentError(
+  raw: string,
+  t: TextValue["t"],
+  errorMessage: TextValue["errorMessage"],
+): { text: string; technical: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { text: t("conversation.tasks.panel.failed"), technical: null };
+  if (classifyUserError(trimmed) !== "unknown" || matchingSourceKeys(trimmed).length > 0) {
+    const plain = errorMessage(trimmed, t("conversation.tasks.panel.failed"));
+    return { text: plain, technical: trimmed !== plain ? trimmed : null };
+  }
+  return { text: t("conversation.tasks.panel.failed"), technical: trimmed };
+}
 
 /** The time now, once a second while `running` is true. */
 function createClock(running: () => boolean) {
@@ -134,7 +148,7 @@ function LiveLine(props: { subagent: ConversationSubagent }) {
   };
   const text = () => {
     const subagent = props.subagent;
-    if (subagent.status === "failed") return subagent.error ?? t(STATE_LABEL.failed);
+    if (subagent.status === "failed") return t(STATE_LABEL.failed);
     return shown()?.text ?? t(STATE_LABEL[subagent.status]);
   };
   return (
@@ -264,7 +278,7 @@ export interface SubagentPanelProps {
 
 /** The side panel pane of one subagent: its task, its state, and all of its steps. */
 export function SubagentPanel(props: SubagentPanelProps) {
-  const { t } = useText();
+  const { t, errorMessage } = useText();
   const duration = useDuration();
   const now = createClock(() => props.subagent?.status === "running");
   return (
@@ -290,13 +304,10 @@ export function SubagentPanel(props: SubagentPanelProps) {
             </div>
             <p class="subagents-panel-meta">
               {[
-                subagent().agentType === GENERAL_AGENT_TYPE ? null : subagent().agentType,
                 t(STATE_LABEL[subagent().status]),
                 duration(elapsedMs(subagent(), now())),
                 t("chat.subagents.stepCount", { count: subagent().steps.length }),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
+              ].join(" · ")}
             </p>
             <div class="subagents-steps">
               <Show when={subagent().prompt}>
@@ -323,12 +334,15 @@ export function SubagentPanel(props: SubagentPanelProps) {
                 </For>
               </ol>
               <Show when={subagent().error}>
-                {(error) => (
-                  <p class="subagents-error">
-                    <TriangleAlert class="subagents-error-icon" aria-hidden="true" />
-                    {error()}
-                  </p>
-                )}
+                {(error) => {
+                  const plain = () => plainSubagentError(error(), t, errorMessage);
+                  return (
+                    <div class="subagents-error">
+                      <TriangleAlert class="subagents-error-icon" aria-hidden="true" />
+                      <PlainErrorText text={plain().text} technical={plain().technical} />
+                    </div>
+                  );
+                }}
               </Show>
             </div>
           </section>

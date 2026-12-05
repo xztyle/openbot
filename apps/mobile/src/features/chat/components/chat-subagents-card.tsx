@@ -1,4 +1,6 @@
 import type { ConversationSubagent, ConversationSubagentStatus } from "@openbot/contracts/ipc";
+import { redactText } from "@openbot/logging";
+import { classifyUserError } from "@openbot/user-errors";
 import { Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Bot from "lucide-react-native/icons/bot";
@@ -62,12 +64,19 @@ function StatusIcon({
 
 /** Collapsible card rendering `CONVERSATION_SUBAGENTS_ITEM_TYPE` subagent activity in chat. */
 export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCardProps) {
-  const { t } = useText();
-  const [mutedColor, successColor, dangerColor, borderColor] = useThemeColor(["muted", "success", "danger", "border"]);
+  const { t, errorMessage } = useText();
+  const [foregroundColor, mutedColor, successColor, dangerColor, borderColor] = useThemeColor([
+    "foreground",
+    "muted",
+    "success",
+    "danger",
+    "border",
+  ]);
   const runningCount = subagents.filter((item) => item.status === "running").length;
   const hasRunning = runningCount > 0;
   const [open, setOpen] = useState(hasRunning);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [technicalErrorIds, setTechnicalErrorIds] = useState<ReadonlySet<string>>(() => new Set());
   const [now, setNow] = useState(() => Date.now());
   const timerActive = open && hasRunning;
   const focused = useScreenFocusedWhile(timerActive);
@@ -90,6 +99,7 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
     );
   }
 
+  const foreground = String(foregroundColor);
   const muted = String(mutedColor);
   const success = String(successColor);
   const danger = String(dangerColor);
@@ -104,6 +114,16 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
   const toggleSubagent = (id: string) => {
     void haptics.selection();
     setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleTechnicalError = (id: string) => {
+    void haptics.selection();
+    setTechnicalErrorIds((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -145,10 +165,19 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
       {open ? (
         <View className="gap-2 border-t px-3 py-2.5" style={{ borderTopColor: border }}>
           {subagents.map((subagent) => {
-            const title = subagent.title || subagent.agentType || subagent.id;
+            const title = subagent.title.trim() || t("mobile.chat.queue.replyAgentFallback");
             const durationMs = subagentDurationMs(subagent, now);
             const promptText = subagent.prompt?.trim() ?? "";
-            const hasDetails = subagent.steps.length > 0 || Boolean(subagent.error) || Boolean(promptText);
+            const rawError = subagent.error?.trim() ?? "";
+            const plainError = rawError
+              ? classifyUserError(rawError) !== "unknown"
+                ? errorMessage(rawError, t("mobile.chat.failure.fallback"))
+                : t("mobile.chat.failure.fallback")
+              : "";
+            const technicalError = rawError ? redactText(rawError) : "";
+            const hasTechnicalError = Boolean(technicalError);
+            const technicalOpen = technicalErrorIds.has(subagent.id);
+            const hasDetails = subagent.steps.length > 0 || Boolean(rawError) || Boolean(promptText);
             const detailOpen = expandedIds.has(subagent.id);
             const statusText =
               subagent.status === "running"
@@ -211,10 +240,39 @@ export function ChatSubagentsCard({ subagents, fallbackText }: ChatSubagentsCard
                         {step.text}
                       </Typography.Paragraph>
                     ))}
-                    {subagent.error ? (
-                      <Typography.Paragraph type="body-xs" className="text-danger-text">
-                        {subagent.error}
-                      </Typography.Paragraph>
+                    {plainError ? (
+                      <View className="gap-1">
+                        <Typography.Paragraph type="body-xs" className="text-danger-text">
+                          {plainError}
+                        </Typography.Paragraph>
+                        {hasTechnicalError ? (
+                          <View className="gap-1.5">
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityState={{ expanded: technicalOpen }}
+                              onPress={() => toggleTechnicalError(subagent.id)}
+                            >
+                              <Typography.Paragraph type="body-xs" className="text-muted">
+                                {t("mobile.chat.error.technicalDetails")}
+                              </Typography.Paragraph>
+                            </Pressable>
+                            {technicalOpen ? (
+                              <View
+                                className="rounded-[12px] bg-control px-2.5 py-2"
+                                style={{ borderCurve: "continuous" }}
+                              >
+                                <Typography.Code
+                                  selectable
+                                  className="bg-transparent p-0"
+                                  style={{ color: foreground, fontSize: 12, lineHeight: 17 }}
+                                >
+                                  {technicalError}
+                                </Typography.Code>
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : null}
+                      </View>
                     ) : null}
                   </View>
                 ) : null}

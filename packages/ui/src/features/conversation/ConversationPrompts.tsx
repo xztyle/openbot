@@ -49,22 +49,35 @@ export function ChoiceCard(props: {
   sendShortcut?: SendShortcut;
   onSubmit: (answer: string) => Promise<boolean>;
 }) {
-  const { t } = useText();
+  const { t, errorMessage } = useText();
   const [answer, setAnswer] = createSignal("");
   const [customSelected, setCustomSelected] = createSignal(false);
+  const [submitting, setSubmitting] = createSignal(false);
   let customInput: HTMLInputElement | undefined;
+  const busy = () => Boolean(props.pending || submitting());
   const selectedChoice = () => (customSelected() ? (props.customChoice ?? "") : answer());
-  const submit = async () => {
-    const value = answer().trim();
-    if (value && !props.pending) await props.onSubmit(value);
+  const submitValue = async (raw: string) => {
+    const value = raw.trim();
+    if (!value || busy()) return;
+    setSubmitting(true);
+    try {
+      const completed = await props.onSubmit(value);
+      if (!completed) setSubmitting(false);
+    } catch (error) {
+      toast.error(errorMessage(error, t("chat.errorStatus.send")), {
+        report: { operation: "turn", source: "system", cause_code: classifyFailure(error) },
+      });
+      setSubmitting(false);
+    }
   };
+  const submit = () => submitValue(answer());
   return (
-    <div class="choice-card conversation-interaction-card" aria-busy={props.pending ? "true" : undefined}>
+    <div class="choice-card conversation-interaction-card" aria-busy={busy() ? "true" : undefined}>
       <header class="conversation-interaction-header">
         <strong>{props.title}</strong>
         <Badge variant="warning-light" class="conversation-interaction-status" role="status">
           <LoaderCircle class="conversation-interaction-spinner" data-icon="inline-start" aria-hidden="true" />
-          {props.pending ? t("common.sending") : t("prompt.inputRequired")}
+          {busy() ? t("common.sending") : t("prompt.inputRequired")}
         </Badge>
       </header>
       <p class="choice-card-hint">{props.hint ?? t("prompt.choice.hint")}</p>
@@ -72,7 +85,7 @@ export function ChoiceCard(props: {
         class="choice-options"
         aria-label={props.title}
         value={selectedChoice()}
-        disabled={props.pending ?? false}
+        disabled={busy()}
         onChange={(choice) => {
           if (choice === props.customChoice) {
             setAnswer("");
@@ -82,12 +95,12 @@ export function ChoiceCard(props: {
           }
           setCustomSelected(false);
           setAnswer(choice);
-          void props.onSubmit(choice);
+          void submitValue(choice);
         }}
       >
         <For each={props.choices}>
           {(choice, index) => (
-            <RadioGroup.Item class="choice-option-item" value={choice} disabled={props.pending ?? false}>
+            <RadioGroup.Item class="choice-option-item" value={choice} disabled={busy()}>
               <RadioGroup.ItemInput aria-label={choice} />
               <RadioGroup.ItemControl
                 class={[
@@ -104,31 +117,44 @@ export function ChoiceCard(props: {
           )}
         </For>
       </RadioGroup.Root>
-      <Input
-        ref={(element) => (customInput = element)}
-        class="choice-input"
-        value={answer()}
-        placeholder={t("prompt.customPlaceholder")}
-        aria-label={t("prompt.choice.customLabel")}
-        aria-keyshortcuts={sendShortcutAriaKey(props.sendShortcut ?? "enter")}
-        maxlength={INPUT_LIMITS.promptAnswerText}
-        disabled={props.pending}
-        onValueChange={(value) => {
-          setCustomSelected(true);
-          setAnswer(value);
-        }}
-        onKeyDown={(event) => {
-          // The browser owns the key that commits an IME composition. Safari sends it
-          // after `compositionend` without `isComposing`; keyCode 229 marks it.
-          if (event.isComposing || event.keyCode === 229) return;
-          const sendShortcut = props.sendShortcut ?? "enter";
-          // Enter to send keeps the previous chord: every Enter sends.
-          if (sendShortcut === "enter") {
-            if (event.key !== "Enter") return;
-          } else if (!isSendShortcutKey(event, sendShortcut)) return;
-          void submit();
-        }}
-      />
+      <div class="choice-input-row">
+        <Input
+          ref={(element) => (customInput = element)}
+          class="choice-input"
+          value={answer()}
+          placeholder={t("prompt.customPlaceholder")}
+          aria-label={t("prompt.choice.customLabel")}
+          aria-keyshortcuts={sendShortcutAriaKey(props.sendShortcut ?? "enter")}
+          maxlength={INPUT_LIMITS.promptAnswerText}
+          disabled={busy()}
+          onValueChange={(value) => {
+            setCustomSelected(true);
+            setAnswer(value);
+          }}
+          onKeyDown={(event) => {
+            // The browser owns the key that commits an IME composition. Safari sends it
+            // after `compositionend` without `isComposing`; keyCode 229 marks it.
+            if (event.isComposing || event.keyCode === 229) return;
+            const sendShortcut = props.sendShortcut ?? "enter";
+            // Enter to send keeps the previous chord: every Enter sends.
+            if (sendShortcut === "enter") {
+              if (event.key !== "Enter") return;
+            } else if (!isSendShortcutKey(event, sendShortcut)) return;
+            event.preventDefault();
+            void submit();
+          }}
+        />
+        <Button
+          type="button"
+          variant="default"
+          class="choice-submit"
+          aria-keyshortcuts={sendShortcutAriaKey(props.sendShortcut ?? "enter")}
+          disabled={busy() || !answer().trim()}
+          onClick={() => void submit()}
+        >
+          {busy() ? t("common.sending") : t("prompt.question.submitAnswer")}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -229,6 +255,19 @@ export function ApprovalCard(props: {
       .map((line) => line.trim())
       .filter(Boolean),
   );
+  const hasPermissionPaths = createMemo(() => {
+    if (props.approval.kind !== "permissions" || !props.approval.permissions) return false;
+    return (
+      props.approval.permissions.fileSystem.read.length > 0 || props.approval.permissions.fileSystem.write.length > 0
+    );
+  });
+  const hasNonTrustTechnical = () =>
+    Boolean(
+      props.approval.command ||
+        props.approval.cwd ||
+        (props.approval.kind === "file-change" && props.approval.grantRoot) ||
+        hasPermissionPaths(),
+    );
   let alwaysAllowButton: HTMLButtonElement | undefined;
   const submit = async (decision: "accept" | "decline") => {
     if (submitting()) return;
@@ -290,7 +329,17 @@ export function ApprovalCard(props: {
       </header>
       <Show
         when={card()}
-        fallback={<For each={reasonLines()}>{(line) => <p class="approval-reason">{sourceText(line)}</p>}</For>}
+        fallback={
+          <>
+            <For each={reasonLines()}>{(line) => <p class="approval-reason">{sourceText(line)}</p>}</For>
+            <Show when={props.approval.kind === "file-change" && !props.approval.grantRoot}>
+              <p class="approval-reason">{t("prompt.approval.agentWorkspace")}</p>
+            </Show>
+            <Show when={props.approval.kind === "permissions" && props.approval.permissions?.network}>
+              <p class="approval-reason">{t("prompt.approval.network")}</p>
+            </Show>
+          </>
+        }
       >
         {(trust) => (
           <div class="approval-trust">
@@ -323,48 +372,67 @@ export function ApprovalCard(props: {
         <Show
           when={card()}
           fallback={
-            <Show when={props.approval.command}>
-              {(command) => (
-                <div class="approval-command-block">
-                  <Show when={props.approval.cwd}>
-                    <div class="approval-cwd">{props.approval.cwd}</div>
+            <Show when={hasNonTrustTechnical()}>
+              {/* Opt-in only: the owner opens it when they want the raw command or paths; it never opens by itself. */}
+              <details class="approval-technical">
+                <summary>{t("prompt.approval.technical")}</summary>
+                <div class="approval-technical-body">
+                  <Show when={props.approval.command || props.approval.cwd}>
+                    <div class="approval-command-block">
+                      <Show when={props.approval.cwd}>
+                        <div class="approval-cwd">{props.approval.cwd}</div>
+                      </Show>
+                      <Show when={props.approval.command}>
+                        {(command) => (
+                          <code>
+                            {props.approval.kind === "permissions"
+                              ? // A trust card's lines are source text from the host, such as a money card's effect.
+                                command()
+                                  .split("\n")
+                                  .map((line) => sourceText(line))
+                                  .join("\n")
+                              : command()}
+                          </code>
+                        )}
+                      </Show>
+                    </div>
                   </Show>
-                  <code>
-                    {props.approval.kind === "permissions"
-                      ? // A trust card's lines are source text from the host, such as a money card's effect.
-                        command()
-                          .split("\n")
-                          .map((line) => sourceText(line))
-                          .join("\n")
-                      : command()}
-                  </code>
+                  <Show when={props.approval.kind === "file-change" && props.approval.grantRoot}>
+                    {(grantRoot) => (
+                      <div class="approval-detail-row">
+                        <span class="approval-detail-label">{t("prompt.approval.files")}</span>
+                        <strong>{grantRoot()}</strong>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={hasPermissionPaths()}>
+                    <PermissionDetails permissions={props.approval.permissions} />
+                  </Show>
                 </div>
-              )}
+              </details>
             </Show>
           }
         >
           {(trust) => (
-            <Show when={technicalText(trust())}>
-              {(details) => (
-                // Opt-in only: the owner opens it when they want the raw call; it never opens by itself.
-                <details class="approval-technical">
-                  <summary>{t("prompt.approval.technical")}</summary>
-                  <div class="approval-command-block">
-                    <code>{details()}</code>
-                  </div>
-                </details>
-              )}
+            <Show when={technicalText(trust()) || hasPermissionPaths()}>
+              {/* Opt-in only: the owner opens it when they want the raw call; it never opens by itself. */}
+              <details class="approval-technical">
+                <summary>{t("prompt.approval.technical")}</summary>
+                <div class="approval-technical-body">
+                  <Show when={technicalText(trust())}>
+                    {(details) => (
+                      <div class="approval-command-block">
+                        <code>{details()}</code>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={hasPermissionPaths()}>
+                    <PermissionDetails permissions={props.approval.permissions} />
+                  </Show>
+                </div>
+              </details>
             </Show>
           )}
-        </Show>
-        <Show when={props.approval.kind === "file-change"}>
-          <div class="approval-detail-row">
-            <span class="approval-detail-label">{t("prompt.approval.files")}</span>
-            <strong>{props.approval.grantRoot ?? t("prompt.approval.agentWorkspace")}</strong>
-          </div>
-        </Show>
-        <Show when={props.approval.kind === "permissions"}>
-          <PermissionDetails permissions={props.approval.permissions} />
         </Show>
         {/* A copy from a runtime snapshot is cut to fit; the reader decides on what shows. */}
         <Show when={"truncated" in props.approval && props.approval.truncated === true}>
@@ -776,7 +844,6 @@ function PermissionDetails(props: { permissions: AgentApproval["permissions"] })
     const permissions = props.permissions;
     if (!permissions) return [];
     return [
-      ...(permissions.network ? [t("prompt.approval.network")] : []),
       ...permissions.fileSystem.read.map((path) => t("prompt.approval.read", { path })),
       ...permissions.fileSystem.write.map((path) => t("prompt.approval.write", { path })),
     ];

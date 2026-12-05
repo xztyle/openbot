@@ -411,7 +411,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
       ) {
         return;
       }
-      setOpen(false);
+      setPickerOpen(false);
     };
     window.addEventListener("pointerdown", closeOnOutsidePointer);
     return () => window.removeEventListener("pointerdown", closeOnOutsidePointer);
@@ -420,12 +420,12 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   createEffect(
     () => Boolean(props.disabled && open()),
     (mustClose) => {
-      if (mustClose) setOpen(false);
+      if (mustClose) setPickerOpen(false);
     },
   );
 
   function setPickerOpen(next: boolean): void {
-    if (props.disabled) return;
+    if (next && props.disabled) return;
     if (next) {
       setOpenedKeys(untrack(() => railKeys().filter(entryUsable)));
       const key = activeKey();
@@ -435,9 +435,15 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
     setOpen(next);
   }
 
+  function closeAndRestoreFocus(): void {
+    // Focus leaves the panel before it is hidden from assistive technology.
+    trigger?.focus({ preventScroll: true });
+    setPickerOpen(false);
+  }
+
   function selectModel(option: PickerModel, accountId: string | null): void {
     if (props.disabled || !modelAvailable(option)) return;
-    if (!showsReasoningEffort() && !option.variants.length) setOpen(false);
+    if (!showsReasoningEffort() && !option.variants.length) closeAndRestoreFocus();
     props.onChange(option.id, option.provider, chosenAccount(option.provider, accountId));
   }
 
@@ -598,7 +604,8 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             if (event.key !== "Escape") return;
             // Handled: a form that closes on Escape, such as the new-agent form, stays open.
             event.preventDefault();
-            setOpen(false);
+            event.stopPropagation();
+            closeAndRestoreFocus();
           }}
         >
           <ContentExitMotion panel={() => popover} />
@@ -646,17 +653,17 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                               queueMicrotask(() => target.focus({ preventScroll: true }));
                             }}
                             onKeyDown={(event) => {
-                              const delta =
-                                event.key === "ArrowDown" || event.key === "ArrowRight"
-                                  ? 1
-                                  : event.key === "ArrowUp" || event.key === "ArrowLeft"
-                                    ? -1
-                                    : 0;
+                              // Vertical ArrowUp/ArrowDown navigation is owned by Kobalte's vertical Tabs.List.
+                              const delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
                               if (!delta) return;
+                              event.preventDefault();
+                              event.stopPropagation();
                               const providers = visibleKeys();
                               const current = providers.indexOf(key);
                               const next = providers[(current + delta + providers.length) % providers.length];
-                              if (next) providerButtons.get(next)?.focus();
+                              if (!next) return;
+                              selectRailProvider(next);
+                              providerButtons.get(next)?.focus({ preventScroll: true });
                             }}
                           >
                             <ProviderMark provider={provider} large />
@@ -696,9 +703,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                         class="provider-model-rail-button provider-model-rail-add"
                         aria-label={t("provider.picker.addProvider")}
                         onClick={() => {
-                          // Focus leaves the panel before it is hidden from assistive technology.
-                          trigger?.focus({ preventScroll: true });
-                          setOpen(false);
+                          closeAndRestoreFocus();
                           if (trigger) manageProviders()(trigger);
                         }}
                       >
@@ -848,7 +853,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                           size="xs"
                           variant="default"
                           onClick={() => {
-                            setOpen(false);
+                            closeAndRestoreFocus();
                             if (trigger) props.onAddCustomProvider?.(trigger);
                           }}
                         >

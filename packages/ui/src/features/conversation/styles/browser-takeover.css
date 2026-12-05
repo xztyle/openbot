@@ -817,6 +817,16 @@
   margin-top: var(--openbot-space-2);
 }
 
+.approval-technical-body {
+  display: grid;
+  gap: var(--openbot-space-2);
+  margin-top: var(--openbot-space-2);
+}
+
+.approval-technical-body .approval-command-block {
+  margin-top: 0;
+}
+
 .approval-reason {
   margin: calc(-1 * var(--openbot-space-2)) 0 0;
   color: var(--openbot-text-muted);

@@ -1,4 +1,5 @@
 import {
+  Archive,
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
@@ -6,6 +7,7 @@ import {
   BellOff,
   Button,
   CheckCheck,
+  EyeOff,
   FolderInput,
   FolderPlus,
   Hash,
@@ -97,6 +99,16 @@ export function useWorkspaceMenu(): () => WorkspaceMenuItem[] {
           },
         ]
       : []),
+    ...(ws.channels.state.listed
+      ? [
+          {
+            id: "toggle-archived-channels",
+            label: t(ws.showingArchivedChannels() ? "sidebar.deletedChannels.hide" : "sidebar.deletedChannels.title"),
+            icon: <Archive aria-hidden="true" />,
+            onSelect: () => ws.toggleArchivedChannels(),
+          },
+        ]
+      : []),
     ...ws.env.menu(),
   ]);
 }
@@ -170,6 +182,16 @@ export function useConversationMenu(): (id: string, extra?: readonly WorkspaceMe
         onSelect: () => ws.setMuted(id, !muted),
       },
       ...extra,
+      ...(agentId && ws.env.hideAgent
+        ? [
+            {
+              id: "hide-agent",
+              label: t("sidebar.agentMenu.hide"),
+              icon: <EyeOff aria-hidden="true" />,
+              onSelect: () => ws.env.hideAgent?.(agentId),
+            },
+          ]
+        : []),
       ...(direct
         ? [
             {
@@ -396,6 +418,13 @@ export function WorkspaceSidebarPane(props: { searchShortcut: string }) {
         onAddChannel={() => ws.openDialog({ kind: "browse" })}
         onAddAgent={ws.env.createAgent}
         onAddTeammate={ws.env.inviteTeammates}
+        archivedChannels={ws.archivedChannels()}
+        showingArchivedChannels={ws.showingArchivedChannels()}
+        onToggleArchivedChannels={ws.channels.state.listed ? ws.toggleArchivedChannels : undefined}
+        onRestoreChannel={ws.channels.deletionSupported() ? (id) => void ws.restoreChannel(id) : undefined}
+        hiddenAgents={ws.hiddenAgents()}
+        onSelectHiddenAgent={(agentId) => ws.openAgent(agentId)}
+        onRestoreAgent={ws.env.restoreAgent}
       />
       <SidebarSectionDialogs />
     </div>

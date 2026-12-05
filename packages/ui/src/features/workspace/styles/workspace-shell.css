@@ -778,7 +778,8 @@
 
 @media (hover: none) {
   .ws-sidebar-group-add,
-  .ws-sidebar-group-options.ui-button {
+  .ws-sidebar-group-options.ui-button,
+  .ws-sidebar-row-action.ui-button {
     opacity: 1;
   }
 }

@@ -370,6 +370,13 @@
   animation: ws-pulse 1.6s var(--openbot-ease-in-out) infinite;
 }
 
+/* Pause ambient card and line animations when zoomed far out or showing many cards at once. */
+.ws-org-world[data-still] .ws-org-line[data-state="working"] .ws-org-line-flow,
+.ws-org-world[data-still] .ws-org-card[data-state="working"]::before,
+.ws-org-world[data-still] .ws-org-state[data-state="working"] .ws-org-state-dot {
+  animation: none;
+}
+
 .ws-org-state[data-state="waiting"] {
   background: var(--openbot-warning-soft);
   color: var(--openbot-warning-text);

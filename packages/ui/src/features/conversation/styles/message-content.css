@@ -1676,12 +1676,29 @@
   font-size: var(--openbot-text-sm);
 }
 
+.choice-input-row {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--openbot-space-2);
+}
+
 .choice-input {
   width: 100%;
   min-width: 0;
   border-radius: var(--openbot-radius-pill);
   background: var(--openbot-bg-surface);
   font-size: var(--openbot-text-lg);
+}
+
+.choice-input-row .choice-input {
+  flex: 1 1 12em;
+}
+
+.choice-submit {
+  flex: 0 0 auto;
+  border-radius: var(--openbot-radius-pill);
 }
 
 .choice-input::placeholder {

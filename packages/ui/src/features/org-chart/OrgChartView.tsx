@@ -95,9 +95,15 @@ export interface OrgChartViewProps {
   class?: string;
 }
 
-const MIN_SCALE = 0.2;
+const MIN_SCALE = 0.05;
+const ABS_MIN_SCALE = 0.02;
 const MAX_SCALE = 1.6;
 const ZOOM_STEP = 1.2;
+/** Overscan around the visible viewport (screen pixels) so panning reveals mounted cards smoothly. */
+const CULL_OVERSCAN_PX = 240;
+/** Pause avatar and ambient card animations when zoomed far out or showing many cards at once. */
+const ANIMATE_MIN_SCALE = 0.45;
+const ANIMATE_MAX_VISIBLE = 24;
 /** As on the workflow canvas: half of a scroll pans, and a pinch sends smaller steps than a wheel. */
 const WHEEL_PAN_SPEED = 0.5;
 const PINCH_ZOOM_RATE = 0.007;
@@ -113,8 +119,6 @@ const NARROW_VIEW = 600;
 const NARROW_FIT_SCALE = 0.75;
 /** How long a message pulse shows; its animation in org-chart.css is a little shorter. */
 const PULSE_MS = 1_600;
-
-const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 
 const STATE_LABEL = {
   working: "workspace.org.state.working",
@@ -222,19 +226,32 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
     ].join(" · ");
   });
 
-  const matches = createMemo(() => {
+  const allMatches = createMemo(() => {
     const text = ui.query.trim().toLocaleLowerCase();
     if (!text) return [];
-    return props.agents
-      .filter(
-        (agent) =>
-          agent.member.name.toLocaleLowerCase().includes(text) ||
-          (agent.title?.toLocaleLowerCase().includes(text) ?? false),
-      )
-      .slice(0, 8);
+    return props.agents.filter(
+      (agent) =>
+        agent.member.name.toLocaleLowerCase().includes(text) ||
+        (agent.title?.toLocaleLowerCase().includes(text) ?? false),
+    );
   });
+  const matchingIds = createMemo(() => new Set(allMatches().map((agent) => agent.member.id)));
+  const matches = createMemo(() => allMatches().slice(0, 8));
+  const hasQuery = () => ui.query.trim() !== "";
 
   /* ------------------------------------------------------------- Camera */
+
+  /** Minimum scale adapts to large org charts so Fit can show the whole tree cleanly. */
+  const minScale = createMemo(() => {
+    const { width, height } = view();
+    const bounds = layout().bounds;
+    if (!width || !height || bounds.width === 0 || bounds.height === 0) return MIN_SCALE;
+    const roomWidth = Math.max(1, width - FIT_MARGIN * 2);
+    const roomHeight = Math.max(1, height - FIT_MARGIN - FIT_TOP);
+    const fitScale = Math.min(roomWidth / bounds.width, roomHeight / bounds.height);
+    return Math.max(ABS_MIN_SCALE, Math.min(MIN_SCALE, fitScale));
+  });
+  const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(minScale(), scale));
 
   let stage: HTMLDivElement | undefined;
   let viewport: HTMLDivElement | undefined;
@@ -283,7 +300,7 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
     const { width, height } = view();
     const bounds = layout().bounds;
     if (!width || !height || bounds.width === 0) return undefined;
-    const room = { width: width - FIT_MARGIN * 2, height: height - FIT_MARGIN - FIT_TOP };
+    const room = { width: Math.max(1, width - FIT_MARGIN * 2), height: Math.max(1, height - FIT_MARGIN - FIT_TOP) };
     const scale = clampScale(Math.min(room.width / bounds.width, room.height / bounds.height, 1));
     // A phone does not shrink the whole team into cards too small to read. It shows the first card
     // at the top at a size that reads, and a drag or a pinch shows the rest.
@@ -576,8 +593,17 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
     }
     const top = overTopZone(event);
     const over = top ? null : dropTarget(toWorld(at), current.blocked);
+    const nextDx = dx / camera.scale;
+    const nextDy = dy / camera.scale;
     setUi((draft) => {
-      draft.drag = { id: current.id, dx: dx / camera.scale, dy: dy / camera.scale, over, top };
+      if (draft.drag && draft.drag.id === current.id) {
+        draft.drag.dx = nextDx;
+        draft.drag.dy = nextDy;
+        if (draft.drag.over !== over) draft.drag.over = over;
+        if (draft.drag.top !== top) draft.drag.top = top;
+      } else {
+        draft.drag = { id: current.id, dx: nextDx, dy: nextDy, over, top };
+      }
     });
   };
 
@@ -723,7 +749,69 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
   const worldStyle = () => ({
     transform: `translate(${devicePixel(camera.x)}px, ${devicePixel(camera.y)}px) scale(${camera.scale})`,
   });
-  const dragging = () => ui.drag;
+  const isDragging = () => ui.drag !== null;
+  const isOverTop = () => ui.drag?.top === true;
+
+  /** Visible world bounds with overscan, or null before the viewport has been measured. */
+  const visibleBounds = createMemo(() => {
+    const { width, height } = view();
+    if (width <= 0 || height <= 0 || camera.scale <= 0) return null;
+    const padX = Math.max(ORG_CHART_SIZE.card.width, CULL_OVERSCAN_PX / camera.scale);
+    const padY = Math.max(ORG_CHART_SIZE.card.height, CULL_OVERSCAN_PX / camera.scale);
+    return {
+      left: -camera.x / camera.scale - padX,
+      top: -camera.y / camera.scale - padY,
+      right: (width - camera.x) / camera.scale + padX,
+      bottom: (height - camera.y) / camera.scale + padY,
+    };
+  });
+
+  const visibleNodes = createMemo<readonly OrgChartPlacedNode[]>(
+    () => {
+      const all = placed();
+      const bounds = visibleBounds();
+      if (!bounds) return all;
+      const pinnedTab = tabStop();
+      const pinnedSelected = ui.selectedId;
+      const pinnedFlash = ui.flashId;
+      const pinnedDrag = ui.drag?.id ?? null;
+      return all.filter(
+        (node) =>
+          node.id === pinnedTab ||
+          node.id === pinnedSelected ||
+          node.id === pinnedFlash ||
+          node.id === pinnedDrag ||
+          (node.x + node.width >= bounds.left &&
+            node.x <= bounds.right &&
+            node.y + node.height >= bounds.top &&
+            node.y <= bounds.bottom),
+      );
+    },
+    { equals: (prev, next) => prev.length === next.length && prev.every((node, i) => node === next[i]) },
+  );
+
+  const visibleEdges = createMemo(
+    () => {
+      const current = layout();
+      const bounds = visibleBounds();
+      if (!bounds) return current.edges;
+      return current.edges.filter((edge) => {
+        const from = current.nodes.get(edge.from);
+        const to = current.nodes.get(edge.to);
+        if (!from || !to) return false;
+        const minX = Math.min(from.x, to.x - ORG_CHART_SIZE.stackIndent);
+        const maxX = Math.max(from.x + from.width, to.x + to.width);
+        const minY = Math.min(from.y, to.y);
+        const maxY = Math.max(from.y + from.height, to.y + to.height);
+        return maxX >= bounds.left && minX <= bounds.right && maxY >= bounds.top && minY <= bounds.bottom;
+      });
+    },
+    { equals: (prev, next) => prev.length === next.length && prev.every((edge, i) => edge === next[i]) },
+  );
+
+  const animateCards = createMemo(
+    () => camera.scale >= ANIMATE_MIN_SCALE && visibleNodes().length <= ANIMATE_MAX_VISIBLE,
+  );
 
   return (
     <section class={cx("ws-view ws-org", props.class)} aria-label={t("workspace.view.org")}>
@@ -755,21 +843,21 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
               }}
               class="wfn-viewport ws-org-viewport"
               data-panning={ui.panning ? "" : undefined}
-              data-dragging={dragging() ? "" : undefined}
+              data-dragging={isDragging() ? "" : undefined}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
             >
               <DotGrid camera={camera} />
-              <div class="wfn-world ws-org-world" style={worldStyle()}>
+              <div class="wfn-world ws-org-world" data-still={animateCards() ? undefined : ""} style={worldStyle()}>
                 <svg
                   class="ws-org-lines"
                   width={layout().bounds.width}
                   height={layout().bounds.height}
                   aria-hidden="true"
                 >
-                  <For each={layout().edges} keyed={(edge) => edge.id}>
+                  <For each={visibleEdges()} keyed={(edge) => edge.id}>
                     {(edge) => (
                       <g
                         class="ws-org-line"
@@ -789,9 +877,11 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
                   {(pulse) => <span class="ws-org-pulse" style={{ "offset-path": `path("${pulse().path}")` }} />}
                 </For>
                 <div class="ws-org-cards">
-                  <For each={placed()} keyed={(node) => node.id}>
+                  <For each={visibleNodes()} keyed={(node) => node.id}>
                     {(node) => {
                       const agent = () => agents().get(node().id);
+                      const isDragged = createMemo(() => ui.drag?.id === node().id);
+                      const isDropTarget = createMemo(() => ui.drag?.over === node().id);
                       return (
                         <Show when={agent()}>
                           {(current) => (
@@ -802,10 +892,12 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
                               focusable={tabStop() === node().id}
                               selected={ui.selectedId === node().id}
                               flash={ui.flashId === node().id}
-                              dimmed={
-                                ui.query.trim() !== "" && !matches().some((match) => match.member.id === node().id)
-                              }
-                              drag={dragging()}
+                              dimmed={hasQuery() && !matchingIds().has(node().id)}
+                              animate={animateCards()}
+                              dragged={isDragged()}
+                              dropTarget={isDropTarget()}
+                              dragDx={isDragged() ? (ui.drag?.dx ?? 0) : 0}
+                              dragDy={isDragged() ? (ui.drag?.dy ?? 0) : 0}
                               onToggle={() => toggleCollapsed(node().id)}
                               onSelect={() => select(node().id)}
                               onFocus={() =>
@@ -883,8 +975,8 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
                   topZone = element;
                 }}
                 class="ws-org-top-zone"
-                data-shown={dragging() ? "" : undefined}
-                data-over={dragging()?.top ? "" : undefined}
+                data-shown={isDragging() ? "" : undefined}
+                data-over={isOverTop() ? "" : undefined}
                 aria-hidden="true"
               >
                 {t("workspace.org.dropTop")}
@@ -894,7 +986,7 @@ export function OrgChartView(props: OrgChartViewProps): JSX.Element {
 
             <WorkflowZoomMenu
               scale={camera.scale}
-              minScale={MIN_SCALE}
+              minScale={minScale()}
               maxScale={MAX_SCALE}
               onZoom={zoom}
               onZoomTo={zoomTo}
@@ -959,7 +1051,11 @@ function OrgCard(props: {
   selected: boolean;
   flash: boolean;
   dimmed: boolean;
-  drag: OrgChartDrag | null;
+  animate: boolean;
+  dragged: boolean;
+  dropTarget: boolean;
+  dragDx: number;
+  dragDy: number;
   onToggle: () => void;
   /** A click from the keyboard: Enter or Space on the card. A pointer selects through the canvas. */
   onSelect: () => void;
@@ -968,7 +1064,6 @@ function OrgCard(props: {
 }): JSX.Element {
   const { t } = useText();
   const reports = () => props.node.childIds.length;
-  const dragged = () => props.drag?.id === props.node.id;
   const stateText = () => t(STATE_LABEL[props.agent.state]);
   /** The line under the name: what it does now, else its last message. */
   const line = () =>
@@ -981,15 +1076,15 @@ function OrgCard(props: {
       data-selected={props.selected ? "" : undefined}
       data-flash={props.flash ? "" : undefined}
       data-dimmed={props.dimmed ? "" : undefined}
-      data-dragged={dragged() ? "" : undefined}
-      data-drop-target={props.drag?.over === props.node.id ? "" : undefined}
+      data-dragged={props.dragged ? "" : undefined}
+      data-drop-target={props.dropTarget ? "" : undefined}
       data-background={props.agent.background ? "" : undefined}
       style={{
         left: `${props.node.x}px`,
         top: `${props.node.y}px`,
         width: `${ORG_CHART_SIZE.card.width}px`,
         height: `${ORG_CHART_SIZE.card.height}px`,
-        translate: dragged() ? `${props.drag?.dx ?? 0}px ${props.drag?.dy ?? 0}px` : undefined,
+        translate: props.dragged ? `${props.dragDx}px ${props.dragDy}px` : undefined,
       }}
     >
       {/* The card's one keyboard stop, as a row of the trace waterfall has. */}
@@ -1011,7 +1106,7 @@ function OrgCard(props: {
           <MemberAvatar
             member={{ ...props.agent.member, working: props.agent.state === "working" }}
             size="md"
-            animate
+            animate={props.animate}
             class="ws-org-card-avatar"
           />
           <span class="ws-org-card-copy">

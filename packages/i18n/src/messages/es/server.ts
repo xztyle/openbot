@@ -720,4 +720,37 @@ export const messages = {
   "server.settings.shortcut.notifications": "Notificaciones",
   "server.settings.shortcut.appearance": "Claro, oscuro e idioma",
   "server.settings.elsewhere": "Otros ajustes",
+  "server.settings.notificationModesTitle": "Modos de notificación",
+  "server.settings.notificationModesDescription":
+    "Elige cómo envía este servidor alertas, recordatorios y actividades en vivo a las aplicaciones móviles y web.",
+  "server.settings.notificationModesWeb": "Aplicaciones web",
+  "server.settings.notificationModesWebHint": "Las notificaciones del navegador se envían de forma nativa.",
+  "server.settings.notificationModesMobile": "Aplicaciones móviles",
+  "server.settings.notificationModesMobileHint":
+    "Usa Nativo para recibir notificaciones directas de la aplicación, o PushWard para enviar alertas móviles, recordatorios y actividades en vivo a través de PushWard.",
+  "server.settings.notificationModeNative": "Nativo",
+  "server.settings.notificationModePushward": "PushWard",
+  "server.settings.pushwardKeyLabel": "Clave de PushWard",
+  "server.settings.pushwardKeyHint":
+    "Pega la clave de integración de la aplicación PushWard en tu iPhone. Se guarda de forma privada en este servidor.",
+  "server.settings.pushwardKeyPlaceholder": "hlk_…",
+  "server.settings.pushwardKeySaved": "Guardada ({hint})",
+  "server.settings.pushwardKeyNotSet": "Sin configurar",
+  "server.settings.pushwardKeySave": "Guardar clave",
+  "server.settings.pushwardKeyClear": "Quitar clave",
+  "server.settings.pushwardPushToggle": "Notificaciones",
+  "server.settings.pushwardPushHint": "Envía mensajes, aprobaciones, preguntas y alertas a través de PushWard.",
+  "server.settings.pushwardLiveActivitiesToggle": "Actividades en vivo",
+  "server.settings.pushwardLiveActivitiesHint":
+    "Muestra en PushWard los agentes activos en tu último espacio y los agentes que esperan un permiso.",
+  "server.settings.pushwardRemindersToggle": "Recordatorios de seguimiento",
+  "server.settings.pushwardRemindersHint":
+    "Envía recordatorios programados a través de PushWard mientras haya aprobaciones o preguntas esperando tu respuesta.",
+  "server.settings.pushwardTest": "Enviar prueba",
+  "server.settings.pushwardTesting": "Enviando…",
+  "server.settings.pushwardTestSent": "Alerta de prueba enviada a través de PushWard.",
+  "server.settings.pushwardTestFailed": "No se pudo conectar con PushWard. Comprueba la clave e inténtalo de nuevo.",
+  "server.settings.notificationModesLoadFailed": "No se pudieron cargar los modos de notificación de este servidor.",
+  "server.settings.notificationModesSaveFailed":
+    "No se pudieron guardar los modos de notificación. Inténtalo de nuevo.",
 } as const satisfies PartialTranslation<typeof source>;

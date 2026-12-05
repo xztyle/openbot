@@ -143,6 +143,8 @@ export const messages = {
     "Los eventos de este servidor que notifican a este teléfono. La app de escritorio tiene sus propios ajustes.",
   "mobile.settings.notifications.serverUnsupported":
     "Este servidor no puede enviar notificaciones. Actualiza Atelier en el equipo que lo ejecuta.",
+  "mobile.settings.notifications.pushwardActive":
+    "Este servidor envía notificaciones móviles, recordatorios de seguimiento y actividades en vivo a través de PushWard. Puedes cambiarlo en Ajustes del servidor.",
   "mobile.settings.notifications.channel": "Notificaciones de agentes ({sound})",
   "mobile.settings.notifications.channelSilent": "Notificaciones de agentes (sin sonido)",
   "mobile.settings.privacy.title": "Privacidad",

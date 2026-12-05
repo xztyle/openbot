@@ -296,7 +296,13 @@ import { workspaceAttention } from "../workspace/workspace-attention";
 import { WorkspaceProvider } from "../workspace/workspace-context";
 import { createWorkspaceController, type WorkspaceController } from "../workspace/workspace-controller";
 import { debugMode, toggleDebugMode } from "../workspace/workspace-debug";
-import { AGENT_DM_PREFIX, conversationName, memberById, workspacePersonName } from "../workspace/workspace-model";
+import {
+  AGENT_DM_PREFIX,
+  conversationName,
+  memberById,
+  sameAgentStates,
+  workspacePersonName,
+} from "../workspace/workspace-model";
 import { createWorkspaceSupport } from "../workspace/workspace-support";
 import { workspaceViewLabel } from "../workspace/workspace-view-labels";
 import { WebAgentSettings } from "./WebAgentSettings";
@@ -1859,57 +1865,86 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       takeovers: workspace.state.takeovers,
     }),
   );
-  const sidebarActivity = createMemo(() => {
+  const sameStringList = (left: readonly string[], right: readonly string[]) =>
+    left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
+  const sameShallowRecord = <T,>(left: Readonly<Record<string, T>>, right: Readonly<Record<string, T>>) => {
+    if (left === right) return true;
+    const keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length) return false;
+    for (const key of keys) if (!Object.hasOwn(right, key) || !Object.is(left[key], right[key])) return false;
+    return true;
+  };
+  const sidebarAgentIds = createMemo(() => workspace.state.agents.map((agent) => agent.id), { equals: sameStringList });
+  const sidebarActiveTurns = createMemo(
+    () => {
+      const online = workspace.state.status === "online";
+      const turns: Record<string, string | null> = {};
+      for (const [id, conversation] of Object.entries(workspace.state.conversations)) {
+        turns[id] = online ? (conversation.page?.activeTurnId ?? null) : null;
+      }
+      return turns;
+    },
+    { equals: sameShallowRecord },
+  );
+  // A reply that streams in: the agent's face talks. Narrowly tracked with equality checks so
+  // token deltas within an ongoing stream do not invalidate moods or sidebar state maps.
+  const sidebarStreaming = createMemo(
+    () => {
+      const streaming: Record<string, boolean> = {};
+      for (const [id, conversation] of Object.entries(workspace.state.conversations)) {
+        const messages = conversation.page?.messages;
+        const last = messages && messages.length > 0 ? messages[messages.length - 1] : undefined;
+        if (last?.status === "streaming") streaming[id] = true;
+      }
+      return streaming;
+    },
+    { equals: sameShallowRecord },
+  );
+  // Keep attention derivation separate from conversations/queues/unreads so streaming token deltas
+  // never rescan all agents' prompts, approvals, and teammate waits.
+  const sidebarAttention = createMemo(() => {
     // The agent conversation shows only the waits of the agent's own thread. A wait in a channel
     // thread stays out of "Needs you", because selecting the row cannot answer it.
     const agentThreads = new Map(workspace.state.agents.map((agent) => [agent.id, agent.threadId]));
     const inAgentThread = (item: { agentId: string; threadId?: string }) =>
       item.threadId !== undefined && agentThreads.get(item.agentId) === item.threadId;
-    return {
-      agentIds: workspace.state.agents.map((agent) => agent.id),
-      activeTurns: Object.fromEntries(
-        Object.entries(workspace.state.conversations).map(([id, conversation]) => [
-          id,
-          workspace.state.status === "online" ? (conversation.page?.activeTurnId ?? null) : null,
-        ]),
+    // A teammate's request waits in the chat of the agent that gave it the work too, so that agent
+    // goes to "Needs you": the user seldom opens the teammate's chat. A request that only the host's
+    // list names (the snapshot holds four) marks its agent too.
+    return withTeammateAttention(
+      withAttentionItems(
+        {
+          // One wait per agent: a question replaces a browser takeover for the same agent.
+          pendingPrompts: Object.fromEntries([
+            ...workspace.state.takeovers
+              .filter(inAgentThread)
+              .map((request) => [request.agentId, { type: "browser-takeover-requested", request } as const] as const),
+            ...workspace.state.prompts.filter(inAgentThread).map((prompt) => [prompt.agentId, prompt] as const),
+          ]),
+          pendingApprovals: Object.fromEntries(
+            workspace.state.approvals.filter(inAgentThread).map((approval) => [approval.agentId, approval]),
+          ),
+        },
+        needsYouList(),
+        workspace.state.agents,
+        t,
       ),
-      queues: workspace.state.queues,
-      unreadReplies: { ...workspace.state.unreadCounts },
-      recentReplies: { ...workspace.state.recentReplies },
-      // A reply that streams in: the agent's face talks.
-      streaming: Object.fromEntries(
-        Object.entries(workspace.state.conversations).map(([id, conversation]) => [
-          id,
-          conversation.page?.messages.at(-1)?.status === "streaming",
-        ]),
-      ),
-      failedTurns: { ...workspace.state.failedTurns },
-      // A teammate's request waits in the chat of the agent that gave it the work too, so that agent
-      // goes to "Needs you": the user seldom opens the teammate's chat. A request that only the host's
-      // list names (the snapshot holds four) marks its agent too.
-      ...withTeammateAttention(
-        withAttentionItems(
-          {
-            // One wait per agent: a question replaces a browser takeover for the same agent.
-            pendingPrompts: Object.fromEntries([
-              ...workspace.state.takeovers
-                .filter(inAgentThread)
-                .map((request) => [request.agentId, { type: "browser-takeover-requested", request } as const] as const),
-              ...workspace.state.prompts.filter(inAgentThread).map((prompt) => [prompt.agentId, prompt] as const),
-            ]),
-            pendingApprovals: Object.fromEntries(
-              workspace.state.approvals.filter(inAgentThread).map((approval) => [approval.agentId, approval]),
-            ),
-          },
-          needsYouList(),
-          workspace.state.agents,
-          t,
-        ),
-        teammateRequestInput(),
-      ),
-    };
+      teammateRequestInput(),
+    );
   });
-  const sidebarAgentStates = createMemo(() => computeSidebarAgentStates(sidebarActivity()));
+  const sidebarAgentStates = createMemo(
+    () =>
+      computeSidebarAgentStates({
+        agentIds: sidebarAgentIds(),
+        activeTurns: sidebarActiveTurns(),
+        queues: workspace.state.queues,
+        unreadReplies: workspace.state.unreadCounts,
+        recentReplies: workspace.state.recentReplies,
+        failedTurns: workspace.state.failedTurns,
+        ...sidebarAttention(),
+      }),
+    { equals: sameAgentStates },
+  );
   // A wait in a channel thread goes to the channel instead. Selecting the channel opens the view that answers it.
   const sidebarChannelWaitStates = createMemo(() =>
     sidebarChannelWaits({
@@ -1919,7 +1954,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       approvals: workspace.state.approvals,
     }),
   );
-  const agentWaits = createMemo(() => sidebarAgentWaits(sidebarActivity()));
+  const agentWaits = createMemo(
+    () =>
+      sidebarAgentWaits({
+        agentIds: sidebarAgentIds(),
+        ...sidebarAttention(),
+      }),
+    { equals: sameAgentStates },
+  );
   /**
    * The agents that wait for the user or have a new reply. The tab title and the Agents tab show it.
    * A new reply of a background teammate does not count: the user does not talk to it.
@@ -1935,7 +1977,19 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       ([agentId, state]) => state.kind === "waiting" || (state.kind === "unread" && !background.has(agentId)),
     ).length;
   });
-  const sidebarAgentMoods = createMemo(() => computeAgentAvatarMoods(sidebarActivity()));
+  const sidebarAgentMoods = createMemo(
+    () =>
+      computeAgentAvatarMoods({
+        agentIds: sidebarAgentIds(),
+        activeTurns: sidebarActiveTurns(),
+        queues: workspace.state.queues,
+        failedTurns: workspace.state.failedTurns,
+        recentReplies: workspace.state.recentReplies,
+        streaming: sidebarStreaming(),
+        ...sidebarAttention(),
+      }),
+    { equals: sameShallowRecord },
+  );
   const browserEnabled = createMemo(
     () =>
       workspace.state.status === "online" &&
@@ -2001,12 +2055,18 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
         });
     },
   );
+  const [quietHoursOpen, setQuietHoursOpen] = createSignal(false);
   createEffect(
     () => workspace.state.host?.hostId,
     () => {
       usageReading.reset();
       view.reset();
       setCreating(false);
+      serverSettings.setOpen(false);
+      chatApps.close();
+      setQuietHoursOpen(false);
+      setSettingsRequest(null);
+      setMessageFocusRequest(null);
       modelsShown = ++modelsRequest;
       setModels([]);
       setStatus(CONNECTING_STATUS);
@@ -2111,12 +2171,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     }
     setCreating(true);
   }
-  /** The rail button of the page. The server settings open from the server menu, so no button is current. */
-  const railPage = (): PageRailPage | null => {
-    const current = page();
-    if (current === "agents") return layout.sidebarView();
-    return current === "server-settings" ? "settings" : current;
-  };
   /**
    * The Slack-style workspace: the main view on a host with channels and the workspace routes,
    * unless the reader chose the classic sidebar or opened the Routines view.
@@ -2154,6 +2208,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       workspace.state.status === "online" &&
       workspace.state.capabilities.includes(FORK_HOST_CAPABILITY) &&
       canAdministerServer(workspace.state.host?.role),
+    hostId: () => workspace.state.host?.hostId ?? "",
   });
   const agentMailboxes = createAgentMailboxesStore({
     request: () => workspace.runtime.admin?.request,
@@ -2161,6 +2216,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       workspace.state.status === "online" &&
       workspace.state.capabilities.includes(FORK_HOST_CAPABILITY) &&
       canAdministerServer(workspace.state.host?.role),
+    hostId: () => workspace.state.host?.hostId ?? "",
   });
   const workspaceController = createWorkspaceController({
     modelName: (provider, model) => modelNameOf(models(), provider, model),
@@ -2168,6 +2224,12 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     artifactThumbnailUrl: artifactThumbnails.url,
     agents: workspace.profiles,
     hiddenAgentIds: () => new Set(workspace.state.userHiddenAgents.map((agent) => agent.agentId)),
+    get hideAgent() {
+      return hideSupported() ? (agentId: string) => setAgentHidden(agentId, true) : undefined;
+    },
+    get restoreAgent() {
+      return hideSupported() ? (agentId: string) => setAgentHidden(agentId, false) : undefined;
+    },
     agentStates: sidebarAgentStates,
     people: () =>
       (workspace.state.presence?.members ?? [])
@@ -2376,7 +2438,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   /** Whether the open server has the Trust view, where the budgets and spending rules are. */
   const trustSupported = () =>
     workspace.state.capabilities.includes(TRUST_CONTROL_CAPABILITY) && canAdministerServer(workspace.state.host?.role);
-  const [quietHoursOpen, setQuietHoursOpen] = createSignal(false);
   /**
    * The workspace actions that the reader takes. Each gives the place it opens its own history
    * entry, so Back goes to the place before it. An action that waits for the host waits for its place.
@@ -2384,19 +2445,23 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const ws: WorkspaceController = {
     ...workspaceController,
     openChannel: (channelId) => {
+      showAgents();
       locationHistory.userMoves();
       workspaceController.openChannel(channelId);
     },
     openAgent: (agentId) => {
+      showAgents();
       userOpensAgent(agentId);
       workspaceController.openAgent(agentId);
     },
     openConversation: (id) => {
+      showAgents();
       if (id.startsWith(AGENT_DM_PREFIX)) userOpensAgent(id.slice(AGENT_DM_PREFIX.length));
       else locationHistory.userMoves();
       workspaceController.openConversation(id);
     },
     openView: (view, pane) => {
+      showAgents();
       // A phone has Today, Inbox (Activity) and Agents (Fleet) as tabs of its bottom bar: Jump to
       // opens the tab, not a second screen of the same view over the tab that shows.
       const tab = phoneShell() ? phoneTabOfView(view) : undefined;
@@ -2410,48 +2475,74 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       workspaceController.openView(view, pane);
     },
     openAgentTalk: (agentId) => {
+      showAgents();
       locationHistory.userMoves();
       workspaceController.openAgentTalk(agentId);
     },
     // Open on a card of Today: the place of the request is a step that Back undoes, as a link is.
     openNeedsYou: (item) => {
+      showAgents();
       const place = workspaceController.needsYouPlace(item);
       if ("agentId" in place) userOpensAgent(place.agentId);
       else locationHistory.userMoves();
       workspaceController.openNeedsYou(item);
     },
     openThread: (channelId, rootId) => {
+      showAgents();
       locationHistory.userMoves();
       workspaceController.openThread(channelId, rootId);
+    },
+    openSearch: (query) => {
+      showAgents();
+      locationHistory.userMoves();
+      workspaceController.openSearch(query);
     },
     closePanel: () => {
       locationHistory.userMoves();
       workspaceController.closePanel();
     },
     selectSpace: (spaceId) => {
+      showAgents();
       locationHistory.userMoves();
       workspaceController.selectSpace(spaceId);
     },
     moveConversation: (delta) => {
+      showAgents();
       locationHistory.userMoves(true);
       workspaceController.moveConversation(delta);
     },
     openLink: (url) => {
+      showAgents();
       locationHistory.userMoves();
       return workspaceController.openLink(url);
     },
     messageMember: (memberId) => {
+      showAgents();
       locationHistory.userMoves(true);
       workspaceController.messageMember(memberId);
     },
     startDm: (memberIds) => {
+      showAgents();
       locationHistory.userMoves(true);
       return workspaceController.startDm(memberIds);
     },
     createChannel: (input) => {
+      showAgents();
       locationHistory.userMoves(true);
       return workspaceController.createChannel(input);
     },
+  };
+  /** The rail button of the page. The server settings open from the server menu, so no button is current. */
+  const railPage = (): PageRailPage | null => {
+    const current = page();
+    if (current === "agents") {
+      if (workspaceOn()) {
+        const route = ws.route();
+        return route.kind === "view" && route.view === "routines" ? "routines" : "agents";
+      }
+      return layout.sidebarView();
+    }
+    return current === "server-settings" ? "settings" : current;
   };
   /** Closes the settings pages and shows a view of the workspace, such as Trust from Settings. */
   function openWorkspaceView(view: "trust" | "secrets") {
@@ -3031,6 +3122,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     marketplaceOpen() ||
     searchOpen() ||
     leaveRequest() !== null ||
+    restartRequest() !== null ||
     serverSettings.state.open ||
     chatApps.state.open ||
     Boolean(props.agentTemplateId);
@@ -3040,20 +3132,52 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
    */
   function closeOverlays(): void {
     if (closeTopModal()) return;
-    if (hostPage() !== null) closeHostPage();
-    setAccountSettingsOpen(false);
+    if (searchOpen()) {
+      setSearchOpen(false);
+      return;
+    }
+    if (chatApps.state.open) {
+      chatApps.close();
+      return;
+    }
+    if (restartRequest() !== null) {
+      setRestartRequest(null);
+      return;
+    }
+    if (leaveRequest() !== null) {
+      setLeaveRequest(null);
+      return;
+    }
+    if (billingOpen()) {
+      setBillingOpen(false);
+      return;
+    }
+    if (hostedServers.addServer() !== null) {
+      hostedServers.closeAddServer();
+      return;
+    }
     if (joinOpen()) {
       setJoinOpen(false);
       props.onInviteClose?.();
+      return;
     }
-    if (hostedServers.addServer() !== null) hostedServers.closeAddServer();
-    setBillingOpen(false);
-    setMarketplaceOpen(false);
-    setSearchOpen(false);
-    setLeaveRequest(null);
-    if (serverSettings.state.open) serverSettings.setOpen(false);
-    if (chatApps.state.open) chatApps.close();
-    if (props.agentTemplateId) props.onAgentTemplateClose?.();
+    if (marketplaceOpen()) {
+      setMarketplaceOpen(false);
+      return;
+    }
+    if (props.agentTemplateId) {
+      props.onAgentTemplateClose?.();
+      return;
+    }
+    if (serverSettings.state.open) {
+      serverSettings.setOpen(false);
+      return;
+    }
+    if (accountSettingsOpen()) {
+      setAccountSettingsOpen(false);
+      return;
+    }
+    if (hostPage() !== null) closeHostPage();
   }
   createEffect(overlayOpen, (open) => paneHistory.syncOverlay(open));
   const unavailable = async (): Promise<never> => {
@@ -3247,12 +3371,19 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
             pinned={layout.railPinned()}
             onPinChange={layout.setRailPinned}
             usageRows={usageRows()}
-            onAgents={() => showSidebarView("agents")}
+            onAgents={() => {
+              showSidebarView("agents");
+              if (workspaceOn()) ws.openView("agents");
+            }}
             onRoutines={
               routinesSupported()
                 ? () => {
-                    showSidebarView("agents");
-                    ws.openView("routines");
+                    if (workspaceOn()) {
+                      showSidebarView("agents");
+                      ws.openView("routines");
+                    } else {
+                      showSidebarView("routines");
+                    }
                   }
                 : undefined
             }

@@ -260,6 +260,11 @@ export function WorkspaceDetailsPanel(props: { channelId: string }) {
                 ? () => ws.openDialog({ kind: "archive", channelId: props.channelId })
                 : undefined
             }
+            onRestore={
+              manage() && kind === "channel" && live().archived && ws.channels.deletionSupported()
+                ? () => void ws.restoreChannel(props.channelId)
+                : undefined
+            }
             onLeave={
               joined() && kind !== "dm" && humanIds(live()).length > 0
                 ? () => ws.requestLeave(props.channelId)

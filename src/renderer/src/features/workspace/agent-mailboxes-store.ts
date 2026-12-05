@@ -12,7 +12,7 @@ import {
 } from "@openbot/contracts/team-protocol/agent-mailboxes-v1";
 import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
 import { currentText } from "@openbot/ui/text";
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 
 export interface AgentMailboxesStore {
   /** The state, or null before the first read and on a host without it. */
@@ -29,6 +29,8 @@ export interface AgentMailboxesStoreInput {
   request: () => TeamApiRequest | undefined;
   /** The host is online, has `fork-host-v1`, and the reader is its owner or an admin. */
   enabled: () => boolean;
+  /** The host the state belongs to: another host starts again. */
+  hostId?: () => string;
 }
 
 export function createAgentMailboxesStore(input: AgentMailboxesStoreInput): AgentMailboxesStore {
@@ -46,8 +48,18 @@ export function createAgentMailboxesStore(input: AgentMailboxesStoreInput): Agen
    */
   let calls = 0;
   let shown = 0;
-  const show = (mine: number, next: AgentMailboxesState) => {
-    if (mine <= shown) return;
+  let host = input.hostId ? untrack(input.hostId) : "";
+  if (input.hostId) {
+    createEffect(input.hostId, (next) => {
+      if (next === host) return;
+      host = next;
+      shown = ++calls;
+      setState(null);
+      setUnsupported(false);
+    });
+  }
+  const show = (mine: number, next: AgentMailboxesState, asked: string | undefined) => {
+    if (asked !== input.hostId?.() || mine <= shown) return;
     shown = mine;
     setState(next);
   };
@@ -56,12 +68,19 @@ export function createAgentMailboxesStore(input: AgentMailboxesStoreInput): Agen
   async function call(path: string, body: Record<string, string> = {}): Promise<void> {
     const request = available();
     if (!request) throw new Error(currentText().t("webClient.error.connectionUnavailable"));
+    const asked = input.hostId?.();
     const mine = ++calls;
     try {
-      show(mine, await request("POST", path, decodeAgentMailboxesState, body));
+      show(mine, await request("POST", path, decodeAgentMailboxesState, body), asked);
     } catch (error) {
       // A host without the routes answers 404: it has none of this, and the client asks no more.
-      if (error instanceof Error && "reference" in error && error.reference === "http/404") setUnsupported(true);
+      if (
+        asked === input.hostId?.() &&
+        error instanceof Error &&
+        "reference" in error &&
+        error.reference === "http/404"
+      )
+        setUnsupported(true);
       throw error;
     }
   }
@@ -82,9 +101,10 @@ export function createAgentMailboxesStore(input: AgentMailboxesStoreInput): Agen
     newSecret: async () => {
       const request = available();
       if (!request) throw new Error(currentText().t("webClient.error.connectionUnavailable"));
+      const asked = input.hostId?.();
       const mine = ++calls;
       const created = await request("POST", AGENT_MAILBOXES_ROUTES.secret, decodeAgentMailSecret, {});
-      show(mine, created.state);
+      show(mine, created.state, asked);
       return created.secret;
     },
   };

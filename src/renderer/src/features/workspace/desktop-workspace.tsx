@@ -1,4 +1,5 @@
 import { type BrowserTakeoverRequest, CHANNEL_CHATS_CAPABILITY } from "@openbot/contracts/ipc";
+import { AGENT_HIDDEN_CAPABILITY } from "@openbot/contracts/team-protocol/current";
 import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
 import { createWorkspaceLinkUrl } from "@openbot/contracts/workspace-links";
 import { Bot, CheckCheck, Search, Settings, Store, toast } from "@openbot/ui";
@@ -95,7 +96,9 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
   const scope = useServerScope();
   const { activeServer, activeServerId, activeServerSupportsCapability } = useServers();
   const { agentList, activeAgent, userHiddenAgentIds, openAgentSetup, updateAgent, modelOptions } = useAgents();
-  const { editAgent, deleteAgent } = useAgentActions();
+  const { editAgent, deleteAgent, setAgentHiddenByUser } = useAgentActions();
+  const hideAllowed = () =>
+    activeServerSupportsCapability(AGENT_HIDDEN_CAPABILITY) && serverRoleCanAdminister(activeServer());
   const { selectAgent, setGlobalSearchVisibility } = useNavigation();
   const { openServerSettings } = useServerSettings();
   const { setSkillsMarketplaceOpen } = useSettings();
@@ -247,16 +250,24 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
   const connectorAccess = createConnectorAccessStore({
     request: ownerRoutes,
     enabled: () => ownerRoutes() !== undefined,
+    hostId: () => activeServerId(),
   });
   const agentMailboxes = createAgentMailboxesStore({
     request: ownerRoutes,
     enabled: () => ownerRoutes() !== undefined,
+    hostId: () => activeServerId(),
   });
   const controller = createWorkspaceController({
     channels,
     agents: agentList,
     modelName: (provider, model) => modelNameOf(modelOptions(), provider, model),
     hiddenAgentIds: userHiddenAgentIds,
+    get hideAgent() {
+      return hideAllowed() ? (agentId: string) => void setAgentHiddenByUser(agentId, true) : undefined;
+    },
+    get restoreAgent() {
+      return hideAllowed() ? (agentId: string) => void setAgentHiddenByUser(agentId, false) : undefined;
+    },
     agentStates,
     markAgentsRead: markAllAgentMessagesRead,
     people,

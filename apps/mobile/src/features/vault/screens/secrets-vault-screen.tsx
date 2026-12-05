@@ -26,7 +26,6 @@ import {
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext } from "expo-router/react-navigation";
 import { Button, Chip, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
@@ -43,13 +42,14 @@ import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Search from "lucide-react-native/icons/search";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   AppState,
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -86,10 +86,13 @@ let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
 let clipboardAppStateSub: ReturnType<typeof AppState.addEventListener> | null = null;
 let pendingClipboardSecret: { value: string; expiresAt: number } | null = null;
 
-function clearScheduledClipboardSecret(): void {
+function clearScheduledClipboardSecret(assumeActive = false): void {
   if (clipboardClearTimer) {
     clearTimeout(clipboardClearTimer);
     clipboardClearTimer = null;
+  }
+  if (Platform.OS === "android" && !assumeActive && AppState.currentState !== "active") {
+    return;
   }
   if (clipboardAppStateSub) {
     clipboardAppStateSub.remove();
@@ -120,10 +123,10 @@ async function copySecretToClipboard(value: string): Promise<void> {
   if (clipboardClearTimer) clearTimeout(clipboardClearTimer);
   if (clipboardAppStateSub) clipboardAppStateSub.remove();
   pendingClipboardSecret = { value, expiresAt };
-  clipboardClearTimer = setTimeout(clearScheduledClipboardSecret, CLIPBOARD_CLEAR_MS);
+  clipboardClearTimer = setTimeout(() => clearScheduledClipboardSecret(), CLIPBOARD_CLEAR_MS);
   clipboardAppStateSub = AppState.addEventListener("change", (nextState) => {
     if (nextState === "active" && pendingClipboardSecret && Date.now() >= pendingClipboardSecret.expiresAt) {
-      clearScheduledClipboardSecret();
+      clearScheduledClipboardSecret(true);
     }
   });
 }
@@ -253,7 +256,6 @@ export function SecretsVaultScreen() {
   const { t, format, errorMessage } = useText();
   const { theme } = useUniwind();
   const insets = useSafeAreaInsets();
-  const headerHeight = useContext(HeaderHeightContext) ?? 0;
   const params = useLocalSearchParams<{ serverId?: string }>();
   const actions = useMobileWorkspaceActions();
   const activeServer = useMobileWorkspaceSelector((state) => state.activeServer);
@@ -287,7 +289,7 @@ export function SecretsVaultScreen() {
   const colorScheme = isDarkTheme(theme) ? "dark" : "light";
 
   const [tab, setTab] = useState<VaultTab>("secrets");
-  const [overview, setOverview] = useState<SecretOverview | null>(null);
+  const [overviewState, setOverviewState] = useState<{ serverId: string; data: SecretOverview } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -301,6 +303,26 @@ export function SecretsVaultScreen() {
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedRef, setSelectedRef] = useState<{ scope: string; name: string } | null>(null);
 
+  const prevServerIdRef = useRef(serverId);
+  const overviewRequestRef = useRef(0);
+  const overview = overviewState?.serverId === serverId ? overviewState.data : null;
+
+  useEffect(() => {
+    if (prevServerIdRef.current === serverId) return;
+    prevServerIdRef.current = serverId;
+    overviewRequestRef.current += 1;
+    setOverviewState(null);
+    setLoadError(null);
+    setSelectedRef(null);
+    setCreateOpen(false);
+  }, [serverId]);
+
+  useEffect(() => {
+    return () => {
+      overviewRequestRef.current += 1;
+    };
+  }, []);
+
   const callVault = useCallback(
     (input: SecretVaultCall): Promise<SecretVaultResult> => actions.channelsApi(serverId).workspaceVault(input),
     [actions, serverId],
@@ -312,18 +334,22 @@ export function SecretsVaultScreen() {
         setLoading(false);
         return;
       }
+      const requestId = overviewRequestRef.current + 1;
+      overviewRequestRef.current = requestId;
       if (!silent) setLoading(true);
       setLoadError(null);
       try {
         const result = await callVault({ kind: "overview" });
-        if (result.kind === "overview") setOverview(result);
+        if (overviewRequestRef.current !== requestId) return;
+        if (result.kind === "overview") setOverviewState({ serverId, data: result });
       } catch (caught: unknown) {
+        if (overviewRequestRef.current !== requestId) return;
         setLoadError(errorMessage(caught, t("secrets.loadFailed")));
       } finally {
-        setLoading(false);
+        if (overviewRequestRef.current === requestId) setLoading(false);
       }
     },
-    [available, callVault, errorMessage, t],
+    [available, callVault, errorMessage, serverId, t],
   );
 
   useEffect(() => {
@@ -333,11 +359,17 @@ export function SecretsVaultScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await loadOverview(true);
+      if (!available) {
+        await actions.refreshServer(serverId);
+      } else {
+        await loadOverview(true);
+      }
+    } catch {
+      // Server status surfaces any reconnection failure.
     } finally {
       setRefreshing(false);
     }
-  }, [loadOverview]);
+  }, [actions, available, loadOverview, serverId]);
 
   const scopeLabel = useCallback(
     (scope: string, access?: SecretAccess): string => {
@@ -426,16 +458,31 @@ export function SecretsVaultScreen() {
 
   const filtersActive = search.trim() !== "" || scopeFilter !== "all" || folderFilter !== "";
 
-  if (!available) {
+  const keepMountedOffline = !online && isAdmin && overview !== null;
+
+  if (!available && !keepMountedOffline) {
     const unavailableText = !online
       ? t("mobile.server.unavailable")
       : !forkHost
         ? t("error.team.workspaceUnsupported")
         : t("secrets.value.ownerOnly");
     return (
-      <View className="flex-1 bg-background px-4" style={{ paddingTop: isIOS ? headerHeight + 16 : 24 }}>
+      <ScrollView
+        className="flex-1 bg-background"
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerClassName="gap-3 px-4 pt-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+      >
         <Typography.Paragraph className="text-muted">{unavailableText}</Typography.Paragraph>
-      </View>
+        {!online ? (
+          <View className="self-start">
+            <Button size="sm" variant="secondary" isDisabled={refreshing} onPress={() => void onRefresh()}>
+              <Button.Label>{refreshing ? t("mobile.server.settings.refreshing") : t("common.tryAgain")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+      </ScrollView>
     );
   }
 
@@ -457,6 +504,26 @@ export function SecretsVaultScreen() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
       >
+        {!online ? (
+          <View
+            accessibilityRole="alert"
+            className="flex-row items-center justify-between gap-3 rounded-grouped bg-grouped px-4 py-3"
+            style={{ borderCurve: "continuous" }}
+          >
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                {t("mobile.workspace.status.offline")}
+              </Typography.Paragraph>
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("mobile.server.unavailable")}
+              </Typography.Paragraph>
+            </View>
+            <Button size="sm" variant="secondary" isDisabled={refreshing} onPress={() => void onRefresh()}>
+              <Button.Label>{t("common.tryAgain")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+
         <Typography.Paragraph className="text-text-secondary" style={typeScale.small}>
           {t("secrets.description")}
         </Typography.Paragraph>
@@ -1448,6 +1515,8 @@ function SecretDetailModal({
   const [copiedBanner, setCopiedBanner] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const revealRequestIdRef = useRef(0);
 
   // Change value inline state
   const [changingValue, setChangingValue] = useState(false);
@@ -1461,6 +1530,7 @@ function SecretDetailModal({
   const [editNote, setEditNote] = useState("");
 
   const clearRevealed = useCallback(() => {
+    revealRequestIdRef.current += 1;
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -1469,10 +1539,16 @@ function SecretDetailModal({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     const subscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState !== "active") clearRevealed();
+      if (nextState !== "active") {
+        clearRevealed();
+        setNewValue("");
+        setChangingValue(false);
+      }
     });
     return () => {
+      mountedRef.current = false;
       subscription.remove();
       clearRevealed();
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
@@ -1541,7 +1617,9 @@ function SecretDetailModal({
       if (!isOwner || busy) return;
       const display = detail ? secretDisplayName(detail.secret) : name;
       const verified = await requireDeviceAuth(t("secrets.reveal.title", { name: display }));
-      if (!verified) return;
+      if (!verified || !mountedRef.current) return;
+      const requestId = revealRequestIdRef.current + 1;
+      revealRequestIdRef.current = requestId;
       setBusy(true);
       setActionError(null);
       try {
@@ -1553,6 +1631,9 @@ function SecretDetailModal({
           ...(version !== undefined ? { version } : {}),
         });
         if (result.kind !== "value") return;
+        if (!mountedRef.current || revealRequestIdRef.current !== requestId || AppState.currentState !== "active") {
+          return;
+        }
         clearRevealed();
         setRevealed({ value: result.value, left: REVEAL_SECONDS, ...(version !== undefined ? { version } : {}) });
         timerRef.current = setInterval(() => {
@@ -1570,10 +1651,11 @@ function SecretDetailModal({
         void haptics.notification("success");
         void loadDetail({ preserveEdits: true });
       } catch (caught: unknown) {
+        if (!mountedRef.current) return;
         void haptics.notification("error");
         setActionError(errorMessage(caught, t("secrets.failed")));
       } finally {
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     },
     [busy, callVault, clearRevealed, detail, errorMessage, isOwner, loadDetail, name, requireDeviceAuth, scope, t],
@@ -1882,7 +1964,9 @@ function SecretDetailModal({
 
                 <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                   {revealed
-                    ? t("secrets.value.hidesIn", { count: revealed.left })
+                    ? revealed.version !== undefined
+                      ? `${t("secrets.versions.item", { version: revealed.version })} · ${t("secrets.value.hidesIn", { count: revealed.left })}`
+                      : t("secrets.value.hidesIn", { count: revealed.left })
                     : copiedBanner
                       ? t("secrets.value.copied", { name: secretDisplayName(secret) })
                       : isOwner

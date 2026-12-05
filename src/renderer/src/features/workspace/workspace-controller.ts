@@ -50,9 +50,13 @@ import type { AgentProfile } from "@openbot/ui/data";
 import type { SidebarAgentState } from "@openbot/ui/features/sidebar/sidebar-types";
 import type { ChannelDetailsTab } from "@openbot/ui/features/workspace/ChannelDetails";
 import { QUICK_REACTIONS, type ReactionEmojiPicker } from "@openbot/ui/features/workspace/MessageRow";
-import type { WorkspaceView } from "@openbot/ui/features/workspace/WorkspaceSidebar";
+import type { SidebarChannel, WorkspaceView } from "@openbot/ui/features/workspace/WorkspaceSidebar";
 import { slugChannelName } from "@openbot/ui/features/workspace/workspace-format";
-import type { AgentAnswerMode, WorkspaceMenuItem } from "@openbot/ui/features/workspace/workspace-types";
+import type {
+  AgentAnswerMode,
+  WorkspaceMember,
+  WorkspaceMenuItem,
+} from "@openbot/ui/features/workspace/workspace-types";
 import { currentText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
 import {
@@ -81,6 +85,7 @@ import { createWorkspaceMarks } from "./workspace-marks";
 import {
   AGENT_DM_PREFIX,
   activityGroupKey,
+  agentMember,
   humanIds,
   indexAgents,
   indexPeople,
@@ -224,6 +229,10 @@ export interface WorkspaceEnvironment {
   agents: () => AgentProfile[];
   /** Agents the reader hid: they get no DM row. */
   hiddenAgentIds: () => ReadonlySet<string>;
+  /** Hides an agent from the sidebar (`agent-hidden-v1`). Absent when not supported or not permitted. */
+  hideAgent?: ((agentId: string) => void) | undefined;
+  /** Restores a hidden agent to the sidebar (`agent-hidden-v1`). Absent when not supported or not permitted. */
+  restoreAgent?: ((agentId: string) => void) | undefined;
   agentStates: () => Readonly<Record<string, SidebarAgentState>>;
   people: () => readonly WorkspacePerson[];
   reader: () => { id: string | null; name: string; avatarUrl: string | null; role: "owner" | "admin" | "member" };
@@ -1020,6 +1029,38 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     return filter
       ? allDirectRows().filter((row) => row.members.some((member) => member.name.toLocaleLowerCase().includes(filter)))
       : allDirectRows();
+  });
+  const archivedChannelRows = createMemo((): SidebarChannel[] => {
+    const filter = filterText();
+    return summaries()
+      .filter(
+        (channel) =>
+          channel.archived &&
+          channelKind(channel) === "channel" &&
+          rowSpace(channel.id) === spaces.current() &&
+          (!filter || channel.name.toLocaleLowerCase().includes(filter)),
+      )
+      .map((channel) => ({
+        id: channel.id,
+        name: channel.name,
+        visibility: channelVisibility(channel),
+        activityAt: channel.lastMessage ? Date.parse(channel.lastMessage.at) : Date.parse(channel.createdAt),
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  });
+  const hiddenAgents = createMemo((): WorkspaceMember[] => {
+    const hidden = env.hiddenAgentIds();
+    if (hidden.size === 0) return [];
+    const filter = filterText();
+    return env
+      .agents()
+      .filter(
+        (agent) =>
+          hidden.has(agent.id) &&
+          spaces.agentInCurrent(agent.id) &&
+          (!filter || agent.name.toLocaleLowerCase().includes(filter)),
+      )
+      .map((agent) => agentMember(agent, false));
   });
 
   // ---------------------------------------------------------------- sidebar on the host
@@ -2567,6 +2608,11 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     return true;
   }
 
+  /** Restores a deleted channel from Deleted channels. */
+  async function restoreChannel(channelId: string): Promise<void> {
+    await channels.restore(channelId);
+  }
+
   /** Adds people and agents. The dialog shows a failure in place: it gets the message instead of `false`. */
   async function invite(channelId: string, memberIds: readonly string[]): Promise<true | string> {
     try {
@@ -2840,6 +2886,10 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     sidebarChannels: sidebarChannelRows,
     sidebarDirectMessages: sidebarDirectRows,
     sidebarSections: sidebarSectionList,
+    archivedChannels: archivedChannelRows,
+    showingArchivedChannels: () => channels.state.archived,
+    toggleArchivedChannels: () => channels.toggleArchived(),
+    hiddenAgents,
     /** The drafts of the space that shows that are not sent, for the Drafts & sent row. */
     draftCount: () => draftEntries().length,
     updateSidebarPrefs,
@@ -2928,6 +2978,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     leave,
     requestLeave,
     archive,
+    restoreChannel,
     invite,
     removeMember,
     setMember,

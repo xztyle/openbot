@@ -32,4 +32,10 @@ export const messages = {
   "mobile.app.route.marketplace": "Marketplace",
   "mobile.app.quickAction.routines": "Rutinas",
   "mobile.app.quickAction.search": "Buscar",
+  "mobile.app.loadingLine.wake": "Despertando a los agentes…",
+  "mobile.app.loadingLine.coffee": "Sirviendo café a los agentes…",
+  "mobile.app.loadingLine.tokens": "Haciendo cuentas con los dedos…",
+  "mobile.app.loadingLine.prompts": "Desenredando las instrucciones…",
+  "mobile.app.loadingLine.sleepy": "Pidiéndoselo con amabilidad al dormilón…",
+  "mobile.app.loadingLine.almost": "Ya casi. Probablemente.",
 } as const satisfies PartialTranslation<typeof source>;

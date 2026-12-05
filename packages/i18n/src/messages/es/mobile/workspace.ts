@@ -70,6 +70,7 @@ export const messages = {
   "mobile.workspace.needsYou.pinned.noteRequired": "¿Qué debe cambiar?",
   "mobile.workspace.needsYou.pinned.sent": "Enviado. El agente ya tiene tu respuesta.",
   "mobile.workspace.needsYou.reminder.title": "{name} te necesita",
+  "mobile.workspace.needsYou.reminder.body": "{what} · {waited}",
   "mobile.workspace.needsYou.action.open": "Abrir",
   "mobile.workspace.needsYou.action.answered": "Ya está respondida",
   "mobile.workspace.needsYou.ongoing.working": "Agentes trabajando: {count}",

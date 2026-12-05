@@ -98,7 +98,37 @@ export function createWebServerSettings(options: {
   let request = 0;
   /** The same guard for the MCP list. It loads from a different event, so it has its own counter. */
   let mcpRequest = 0;
+  /** The same guard for MCP sign-in badges, cleared on host switch. */
+  let mcpSignInsRequest = 0;
   let restoreTarget: HTMLElement | null = null;
+  let previousPresence = "";
+  let previousState: ServerSummary["state"] | undefined;
+
+  // Switching hosts drops any sign-in badges and active sign-in flows from the previous host.
+  let previousServerId = untrack(() => options.server()?.id);
+  createEffect(
+    () => options.server()?.id,
+    (serverId) => {
+      if (serverId === previousServerId) return;
+      previousServerId = serverId;
+      request += 1;
+      mcpRequest += 1;
+      mcpSignInsRequest += 1;
+      previousPresence = "";
+      previousState = undefined;
+      for (const url of Object.keys(untrack(() => state.mcpSignInRelays))) relay.cancel(url);
+      setState((draft) => {
+        draft.members = [];
+        draft.invites = [];
+        draft.mcp = [];
+        draft.mcpError = null;
+        draft.error = null;
+        draft.mcpSignIns = {};
+        draft.mcpSignInPages = {};
+        draft.mcpSignInRelays = {};
+      });
+    },
+  );
 
   function requireAdmin(): { server: ServerSummary; admin: WebAdminRuntime } {
     const server = options.server();
@@ -110,7 +140,6 @@ export function createWebServerSettings(options: {
 
   // Typing updates do not read the account service again. Membership and online changes are enough
   // to show an accepted invitation.
-  let previousPresence = "";
   createEffect(
     () => (state.open ? options.presence() : null),
     (presence) => {
@@ -125,7 +154,6 @@ export function createWebServerSettings(options: {
   );
 
   // A member change revokes every session on the host, this one too. Load again after it reconnects.
-  let previousState: ServerSummary["state"] | undefined;
   createEffect(
     () => (state.open ? options.server()?.state : undefined),
     (serverState) => {
@@ -232,9 +260,11 @@ export function createWebServerSettings(options: {
   /** A badge beside the list, not the list: a failed read shows no badge. Only for a host with `mcp-sign-in-v1`. */
   async function refreshMcpSignIns(): Promise<void> {
     const { admin } = requireAdmin();
+    const current = ++mcpSignInsRequest;
     const states = await runTeamEffect(
       listMcpSignInsRequest(admin.request).pipe(Effect.mapError((error) => error.cause)),
     ).catch(() => []);
+    if (current !== mcpSignInsRequest) return;
     setState((draft) => {
       draft.mcpSignIns = mcpSignInRecord(states);
     });
@@ -252,17 +282,22 @@ export function createWebServerSettings(options: {
    * person to sign in, so the status is read until the sign-in ends; the page shows meanwhile.
    */
   async function signInMcpServer(config: McpServerConfig): Promise<McpTestResult> {
-    const { admin } = requireAdmin();
+    const { server, admin } = requireAdmin();
+    const hostId = server.id;
     const url = config.url;
     const run = <T>(effect: Effect.Effect<T, { cause: unknown }>) =>
       runTeamEffect(effect.pipe(Effect.mapError((error) => error.cause)));
-    if (options.relaySupported()) return signInRelayed(admin, config);
+    if (options.relaySupported()) return signInRelayed(admin, config, hostId);
     await run(startMcpSignIn(admin.request, { config }));
     try {
       while (true) {
+        if (options.server()?.id !== hostId) {
+          void run(cancelMcpSignInRequest(admin.request, { url })).catch(() => undefined);
+          throw new Error(currentText().t("webClient.error.connectServerFirst"));
+        }
         const status = await run(mcpSignInStatus(admin.request, { url }));
         if (status.result) return status.result;
-        setMcpSignInPage(url, status.tabId);
+        if (options.server()?.id === hostId) setMcpSignInPage(url, status.tabId);
         await new Promise((resolve) => setTimeout(resolve, MCP_SIGN_IN_POLL_MS));
       }
     } catch (error) {
@@ -270,17 +305,23 @@ export function createWebServerSettings(options: {
       void run(cancelMcpSignInRequest(admin.request, { url })).catch(() => undefined);
       throw error;
     } finally {
-      setMcpSignInPage(url, null);
-      void refreshMcpSignIns().catch(() => undefined);
+      if (options.server()?.id === hostId) {
+        setMcpSignInPage(url, null);
+        void refreshMcpSignIns().catch(() => undefined);
+      }
     }
   }
 
   /** A relayed sign-in waits in this browser: see `webMcpRelay`. */
-  async function signInRelayed(admin: WebAdminRuntime, config: McpServerConfig): Promise<McpTestResult> {
+  async function signInRelayed(
+    admin: WebAdminRuntime,
+    config: McpServerConfig,
+    hostId: string,
+  ): Promise<McpTestResult> {
     try {
       return await relay.signIn(admin.request, config);
     } finally {
-      void refreshMcpSignIns().catch(() => undefined);
+      if (options.server()?.id === hostId) void refreshMcpSignIns().catch(() => undefined);
     }
   }
 
@@ -364,11 +405,13 @@ export function createWebServerSettings(options: {
       );
     },
     signOutMcpServer: async (mcpServerId: string): Promise<void> => {
+      const { server, admin } = requireAdmin();
+      const hostId = server.id;
+      const current = ++mcpSignInsRequest;
       const states = await runTeamEffect(
-        signOutMcpServerRequest(requireAdmin().admin.request, { mcpServerId }).pipe(
-          Effect.mapError((error) => error.cause),
-        ),
+        signOutMcpServerRequest(admin.request, { mcpServerId }).pipe(Effect.mapError((error) => error.cause)),
       );
+      if (options.server()?.id !== hostId || current !== mcpSignInsRequest) return;
       setState((draft) => {
         draft.mcpSignIns = mcpSignInRecord(states);
       });

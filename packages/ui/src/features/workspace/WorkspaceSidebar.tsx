@@ -6,6 +6,7 @@ import { Button, buttonVariants, IconButton } from "../../button";
 import { DropdownMenu } from "../../complex";
 import {
   Activity,
+  Archive,
   ArrowLeftRight,
   AtSign,
   Blocks,
@@ -33,6 +34,7 @@ import {
   Network,
   Pencil,
   Plus,
+  RotateCcw,
   ShieldCheck,
   SquarePen,
   Sunrise,
@@ -233,6 +235,15 @@ export interface WorkspaceSidebarProps {
   /** The sections the reader collapsed. Absent: the sidebar keeps the state itself for the session. */
   collapsedGroups?: readonly string[] | undefined;
   onCollapsedChange?: ((section: string, collapsed: boolean) => void) | undefined;
+  /** Deleted (archived) channels shown when the reader toggles Deleted channels on. */
+  archivedChannels?: readonly SidebarChannel[] | undefined;
+  showingArchivedChannels?: boolean | undefined;
+  onToggleArchivedChannels?: (() => void) | undefined;
+  onRestoreChannel?: ((id: string) => void) | undefined;
+  /** Agents hidden by a user, shown in a collapsible section at the foot of the sidebar. */
+  hiddenAgents?: readonly WorkspaceMember[] | undefined;
+  onSelectHiddenAgent?: ((agentId: string) => void) | undefined;
+  onRestoreAgent?: ((agentId: string) => void) | undefined;
   class?: string;
 }
 
@@ -290,9 +301,14 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): JSX.Element {
   let nav: HTMLElement | undefined;
   onSettled(() => (nav ? keepRowFocus(nav) : undefined));
   const [localCollapsed, setLocalCollapsed] = createSignal<ReadonlySet<string>>(new Set());
+  const [hiddenOpen, setHiddenOpen] = createSignal(false);
   const collapsed = (section: string) =>
     props.collapsedGroups ? props.collapsedGroups.includes(section) : localCollapsed().has(section);
   const toggleSection = (section: string, next = !collapsed(section)) => {
+    if (section === "hidden-agents") {
+      setHiddenOpen(!next);
+      return;
+    }
     if (next === collapsed(section)) return;
     if (props.onCollapsedChange) props.onCollapsedChange(section, next);
     else
@@ -380,6 +396,16 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): JSX.Element {
             label: t("workspace.view.apps"),
             icon: <Blocks aria-hidden="true" />,
             onSelect: props.onOpenApps,
+          },
+        ]
+      : []),
+    ...(props.onToggleArchivedChannels
+      ? [
+          {
+            id: "archived-channels",
+            label: t(props.showingArchivedChannels ? "sidebar.deletedChannels.hide" : "sidebar.deletedChannels.title"),
+            icon: <Archive aria-hidden="true" />,
+            onSelect: props.onToggleArchivedChannels,
           },
         ]
       : []),
@@ -658,6 +684,186 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): JSX.Element {
               );
             }}
           </For>
+
+          <Show when={(props.hiddenAgents?.length ?? 0) > 0}>
+            {(() => {
+              const hidden = () => props.hiddenAgents ?? [];
+              const open = () => hiddenOpen() || Boolean(props.filtering);
+              return (
+                <section
+                  class="ws-sidebar-group"
+                  aria-label={t("sidebar.hidden.label", { count: hidden().length })}
+                  data-ws-section="hidden-agents"
+                >
+                  <div class="ws-sidebar-group-header">
+                    <Button
+                      variant="ghost"
+                      class="ws-sidebar-group-toggle"
+                      data-ws-row=""
+                      data-ws-section-toggle="hidden-agents"
+                      aria-expanded={open() ? "true" : "false"}
+                      aria-label={t("sidebar.hidden.label", { count: hidden().length })}
+                      onClick={() => setHiddenOpen((value) => !value)}
+                    >
+                      <Show when={open()} fallback={<ChevronRight aria-hidden="true" />}>
+                        <ChevronDown aria-hidden="true" />
+                      </Show>
+                      <span class="ws-truncate">{t("sidebar.hidden.title")}</span>
+                      <span class="ws-sidebar-draft-count">
+                        {t("sidebar.hidden.count", { count: hidden().length })}
+                      </span>
+                    </Button>
+                  </div>
+                  <Show when={open()}>
+                    <div class="ws-sidebar-group-rows">
+                      <For each={hidden()} keyed={(agent) => agent.id}>
+                        {(agent) => (
+                          <div class="ws-sidebar-item">
+                            <WorkspaceContextMenu
+                              items={() =>
+                                props.onRestoreAgent
+                                  ? [
+                                      {
+                                        id: "restore-agent",
+                                        label: t("sidebar.agentMenu.restore"),
+                                        icon: <RotateCcw aria-hidden="true" />,
+                                        onSelect: () => props.onRestoreAgent?.(agent().id),
+                                      },
+                                    ]
+                                  : []
+                              }
+                              label={t("workspace.sidebar.rowMenu", { name: agent().name })}
+                            >
+                              <Button
+                                variant="ghost"
+                                class="ws-sidebar-row"
+                                data-ws-row=""
+                                data-muted=""
+                                aria-label={agent().name}
+                                onClick={() => props.onSelectHiddenAgent?.(agent().id)}
+                              >
+                                <span class="ws-sidebar-row-icon">
+                                  <MemberAvatar member={agent()} size="xs" />
+                                </span>
+                                <span class="ws-sidebar-row-label">{agent().name}</span>
+                                <AiBadge />
+                              </Button>
+                            </WorkspaceContextMenu>
+                            <Show when={props.onRestoreAgent}>
+                              {(restore) => (
+                                <IconButton
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  class="ws-sidebar-row-more ws-sidebar-row-action"
+                                  label={t("sidebar.agentMenu.restore")}
+                                  onClick={() => restore()(agent().id)}
+                                >
+                                  <RotateCcw />
+                                </IconButton>
+                              )}
+                            </Show>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </section>
+              );
+            })()}
+          </Show>
+
+          <Show when={props.showingArchivedChannels}>
+            {(() => {
+              const archived = () => props.archivedChannels ?? [];
+              return (
+                <section
+                  class="ws-sidebar-group"
+                  aria-label={t("sidebar.deletedChannels.title")}
+                  data-ws-section="archived-channels"
+                >
+                  <div class="ws-sidebar-group-header">
+                    <Button
+                      variant="ghost"
+                      class="ws-sidebar-group-toggle"
+                      data-ws-row=""
+                      aria-expanded="true"
+                      onClick={() => props.onToggleArchivedChannels?.()}
+                    >
+                      <ChevronDown aria-hidden="true" />
+                      <span class="ws-truncate">{t("sidebar.deletedChannels.title")}</span>
+                      <Show when={archived().length > 0}>
+                        <span class="ws-sidebar-draft-count">{archived().length}</span>
+                      </Show>
+                    </Button>
+                  </div>
+                  <div class="ws-sidebar-group-rows">
+                    <For
+                      each={archived()}
+                      keyed={(channel) => channel.id}
+                      fallback={<p class="ws-sidebar-empty">{t("sidebar.deletedChannels.empty")}</p>}
+                    >
+                      {(channel) => (
+                        <div class="ws-sidebar-item">
+                          <WorkspaceContextMenu
+                            items={() =>
+                              props.onRestoreChannel
+                                ? [
+                                    {
+                                      id: "restore-channel",
+                                      label: t("sidebar.channelMenu.restore"),
+                                      icon: <RotateCcw aria-hidden="true" />,
+                                      onSelect: () => props.onRestoreChannel?.(channel().id),
+                                    },
+                                  ]
+                                : []
+                            }
+                            label={t("workspace.sidebar.rowMenu", { name: channel().name })}
+                          >
+                            <Button
+                              variant="ghost"
+                              class="ws-sidebar-row"
+                              data-ws-row=""
+                              data-ws-conversation={channel().id}
+                              data-active={props.activeConversationId === channel().id ? "" : undefined}
+                              data-muted=""
+                              aria-current={props.activeConversationId === channel().id ? "page" : undefined}
+                              aria-label={t(
+                                channel().visibility === "private"
+                                  ? "workspace.sidebar.privateChannel"
+                                  : "workspace.sidebar.publicChannel",
+                                { name: channel().name },
+                              )}
+                              onClick={() => props.onSelectConversation(channel().id)}
+                            >
+                              <span class="ws-sidebar-row-icon">
+                                <Show when={channel().visibility === "private"} fallback={<Hash aria-hidden="true" />}>
+                                  <Lock aria-hidden="true" />
+                                </Show>
+                              </span>
+                              <span class="ws-sidebar-row-label">{channel().name}</span>
+                            </Button>
+                          </WorkspaceContextMenu>
+                          <Show when={props.onRestoreChannel}>
+                            {(restore) => (
+                              <IconButton
+                                variant="ghost"
+                                size="icon-xs"
+                                class="ws-sidebar-row-more ws-sidebar-row-action"
+                                label={t("sidebar.channelMenu.restore")}
+                                onClick={() => restore()(channel().id)}
+                              >
+                                <RotateCcw />
+                              </IconButton>
+                            )}
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </section>
+              );
+            })()}
+          </Show>
         </div>
       </nav>
     </WorkspaceContextMenu>

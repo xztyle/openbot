@@ -3,7 +3,7 @@ import { createEffect, createSignal, createStore, createUniqueId, For, Show, unt
 import { Button, IconButton } from "../../button";
 import { Tabs } from "../../complex";
 import { Input, Textarea } from "../../form";
-import { Archive, Hash, Lock, LogOut, Pin, ShieldCheck, Trash2, UserRoundPlus } from "../../icons";
+import { Archive, Hash, Lock, LogOut, Pin, RotateCcw, ShieldCheck, Trash2, UserRoundPlus } from "../../icons";
 import {
   createSettingsDrafts,
   SettingsDraftsContext,
@@ -141,6 +141,7 @@ export interface ChannelDetailsProps {
       }
     | undefined;
   onArchive?: (() => void) | undefined;
+  onRestore?: (() => void) | undefined;
   onLeave?: (() => void) | undefined;
   /**
    * The decisions that agents made without a person here, newest first; null while they load.
@@ -411,7 +412,7 @@ export function ChannelDetails(props: ChannelDetailsProps): JSX.Element {
                   </Show>
                 </SettingsGroup>
               </SettingsSection>
-              <Show when={props.onLeave || props.onArchive}>
+              <Show when={props.onLeave || (props.channel.archived ? props.onRestore : props.onArchive)}>
                 <SettingsSection
                   title={t("workspace.details.dangerSection")}
                   description={t("workspace.details.dangerDescription")}
@@ -430,7 +431,7 @@ export function ChannelDetails(props: ChannelDetailsProps): JSX.Element {
                         </SettingsRow>
                       )}
                     </Show>
-                    <Show when={props.onArchive}>
+                    <Show when={!props.channel.archived && props.onArchive}>
                       {(archive) => (
                         <SettingsRow
                           label={t("workspace.details.archive")}
@@ -445,6 +446,19 @@ export function ChannelDetails(props: ChannelDetailsProps): JSX.Element {
                           >
                             <Archive aria-hidden="true" />
                             {t("workspace.details.archiveButton")}
+                          </Button>
+                        </SettingsRow>
+                      )}
+                    </Show>
+                    <Show when={props.channel.archived && props.onRestore}>
+                      {(restore) => (
+                        <SettingsRow
+                          label={t("sidebar.channelMenu.restore")}
+                          description={t("workspace.app.channel.archived")}
+                        >
+                          <Button variant="outline" size="sm" onClick={() => restore()()}>
+                            <RotateCcw aria-hidden="true" />
+                            {t("sidebar.agentMenu.restore")}
                           </Button>
                         </SettingsRow>
                       )}

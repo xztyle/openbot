@@ -342,7 +342,7 @@ function RoutineDayChips({
           </Typography.Paragraph>
         ) : null}
       </View>
-      <View className="flex-row justify-between">
+      <View className="flex-row flex-wrap justify-between gap-y-2">
         {WEEK_ORDER.map((day) => {
           const selected = days.includes(day);
           const date = Date.UTC(2023, 0, 1 + day);
@@ -353,7 +353,7 @@ function RoutineDayChips({
               accessibilityState={{ checked: selected, disabled }}
               accessibilityLabel={format.date(date, { weekday: "long", timeZone: "UTC" })}
               disabled={disabled}
-              className={`size-10 items-center justify-center rounded-full ${selected ? "bg-action" : "bg-control"}`}
+              className={`min-h-11 min-w-11 items-center justify-center rounded-full px-1.5 py-1 ${selected ? "bg-action" : "bg-control"}`}
               style={{ opacity: disabled ? 0.45 : 1 }}
               onPress={() => {
                 void haptics.selection();

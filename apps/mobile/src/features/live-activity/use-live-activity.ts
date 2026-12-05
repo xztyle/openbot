@@ -80,6 +80,8 @@ const PUSH_REGISTER_DEBOUNCE_MS = 500;
 const REGISTER_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000] as const;
 /** Spacing between background Skia face rasterizations so warming moods does not stall frames. */
 const FACE_WARM_INTERVAL_MS = 180;
+/** Maximum synchronous Skia face rasterizations allowed in a single publish pass. */
+const MAX_SYNC_FACE_RENDERS_PER_PUBLISH = 1;
 /** The longest delay that `setTimeout` keeps. A longer one runs at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -176,12 +178,14 @@ export function useLiveActivity({
   const photosRef = useRef<Record<string, string>>({});
   const photoQueueRef = useRef<{ serverId: string; agentId: string; avatarUrl: string; name: string }[]>([]);
   const photoInFlightRef = useRef(0);
-  const faceWarmQueueRef = useRef<{ serverId: string; agent: DynamicIslandAgentIdentity; mood: LiveActivityMood }[]>(
-    [],
-  );
+  const faceWarmQueueRef = useRef<
+    { serverId: string; agent: DynamicIslandAgentIdentity; mood: LiveActivityMood; republish?: boolean }[]
+  >([]);
+  const faceWarmQueuedKeysRef = useRef(new Set<string>());
   const warmedFacesRef = useRef(new Set<string>());
   const faceWarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const faceWarmFrame = useRef<number | null>(null);
+  const scheduleRef = useRef<() => void>(() => undefined);
   const pushRegisterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registerRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registerRetryAttempt = useRef(0);
@@ -281,9 +285,14 @@ export function useLiveActivity({
   }, [live, canPruneAvatars]);
 
   /** The file of a rasterized Atelier face. Renders lazily when an agent enters the Live Activity. */
-  const faceFile = useCallback(
-    (serverId: string, agent: DynamicIslandAgentIdentity, mood: LiveActivityMood): string => {
-      if (!live) return "";
+  const resolveFaceFile = useCallback(
+    (
+      serverId: string,
+      agent: DynamicIslandAgentIdentity,
+      mood: LiveActivityMood,
+      allowRender: boolean,
+    ): { file: string; rendered: boolean; deferred: boolean; key: string } => {
+      if (!live) return { file: "", rendered: false, deferred: false, key: "" };
       const record = agentsRef.current.find(
         (candidate) => candidate.serverId === serverId && candidate.id === agent.id,
       );
@@ -294,39 +303,111 @@ export function useLiveActivity({
       );
       const file = liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin);
       const saved = avatars.current.get(file);
-      if (saved !== undefined) return saved ?? "";
+      if (saved !== undefined) return { file: saved ?? "", rendered: false, deferred: false, key: file };
+      try {
+        if (live.native.hasAvatar(file)) {
+          avatars.current.set(file, file);
+          return { file, rendered: false, deferred: false, key: file };
+        }
+      } catch (error: unknown) {
+        supportLog.add("warn", "app", `Live Activity face lookup failed: ${supportLogValue(error)}`);
+      }
+      if (!allowRender) return { file: "", rendered: false, deferred: true, key: file };
       let written: string | null = null;
       try {
-        if (live.native.hasAvatar(file)) written = file;
-        else {
-          const dataUrl = live.native.renderFace({
-            seed: agent.avatarSeed,
-            hue: agent.avatarHue,
-            mood,
-            name: record?.name ?? agent.name,
-            faceStyle: record?.faceStyle,
-            faceSeed: record?.faceSeed,
-            faceSkin: record?.faceSkin,
-            appearance,
-          });
-          const base = liveActivityFileName([
-            "atelier",
-            agent.avatarSeed,
-            String(agent.avatarHue ?? ""),
-            mood,
-            profile.family,
-            profile.skin,
-          ]);
-          written = dataUrl ? live.native.saveAvatar(base, dataUrl) : null;
-        }
+        const dataUrl = live.native.renderFace({
+          seed: agent.avatarSeed,
+          hue: agent.avatarHue,
+          mood,
+          name: record?.name ?? agent.name,
+          faceStyle: record?.faceStyle,
+          faceSeed: record?.faceSeed,
+          faceSkin: record?.faceSkin,
+          appearance,
+        });
+        const base = liveActivityFileName([
+          "atelier",
+          agent.avatarSeed,
+          String(agent.avatarHue ?? ""),
+          mood,
+          profile.family,
+          profile.skin,
+        ]);
+        written = dataUrl ? live.native.saveAvatar(base, dataUrl) : null;
       } catch (error: unknown) {
         // Without the picture the activity shows the mode symbol.
         supportLog.add("warn", "app", `Live Activity face render failed: ${supportLogValue(error)}`);
       }
       avatars.current.set(file, written);
-      return written ?? "";
+      return { file: written ?? "", rendered: true, deferred: false, key: file };
     },
     [live],
+  );
+
+  const drainFaceWarmQueue = useCallback(() => {
+    if (
+      !live ||
+      disposed.current ||
+      !foregroundRef.current ||
+      faceWarmTimer.current !== null ||
+      faceWarmFrame.current !== null ||
+      faceWarmQueueRef.current.length === 0
+    ) {
+      return;
+    }
+    const scheduleNext = () => {
+      if (disposed.current) {
+        faceWarmQueueRef.current = [];
+        faceWarmQueuedKeysRef.current.clear();
+        return;
+      }
+      // Never schedule requestAnimationFrame while backgrounded: iOS stalls rAF in background.
+      if (!foregroundRef.current) return;
+      faceWarmFrame.current = requestAnimationFrame(() => {
+        faceWarmFrame.current = null;
+        if (disposed.current) {
+          faceWarmQueueRef.current = [];
+          faceWarmQueuedKeysRef.current.clear();
+          return;
+        }
+        if (!foregroundRef.current) return;
+        const next = faceWarmQueueRef.current.shift();
+        if (!next) {
+          if (avatars.current.size !== keptAvatars.current) keepAvatars();
+          return;
+        }
+        const result = resolveFaceFile(next.serverId, next.agent, next.mood, true);
+        faceWarmQueuedKeysRef.current.delete(result.key);
+        if (next.republish && result.file) scheduleRef.current();
+        if (faceWarmQueueRef.current.length > 0 && foregroundRef.current) {
+          faceWarmTimer.current = setTimeout(() => {
+            faceWarmTimer.current = null;
+            scheduleNext();
+          }, FACE_WARM_INTERVAL_MS);
+        } else if (faceWarmQueueRef.current.length === 0 && avatars.current.size !== keptAvatars.current) {
+          keepAvatars();
+        }
+      });
+    };
+    scheduleNext();
+  }, [live, resolveFaceFile, keepAvatars]);
+
+  const enqueueFaceWarm = useCallback(
+    (
+      serverId: string,
+      agent: DynamicIslandAgentIdentity,
+      mood: LiveActivityMood,
+      key: string,
+      options?: { priority?: boolean; republish?: boolean },
+    ) => {
+      if (!key || faceWarmQueuedKeysRef.current.has(key)) return;
+      faceWarmQueuedKeysRef.current.add(key);
+      const item = { serverId, agent, mood, republish: options?.republish };
+      if (options?.priority) faceWarmQueueRef.current.unshift(item);
+      else faceWarmQueueRef.current.push(item);
+      drainFaceWarmQueue();
+    },
+    [drainFaceWarmQueue],
   );
 
   /** Lazily prepares the remaining moods for an agent that already entered Live Activity, one per tick. */
@@ -347,7 +428,7 @@ export function useLiveActivity({
       for (const mood of LIVE_ACTIVITY_MOODS) {
         if (mood === renderedMood) continue;
         const file = liveActivityFaceFile(agent.avatarSeed, agent.avatarHue, mood, profile.family, profile.skin);
-        if (avatars.current.has(file)) continue;
+        if (avatars.current.has(file) || faceWarmQueuedKeysRef.current.has(file)) continue;
         try {
           if (live.native.hasAvatar(file)) {
             avatars.current.set(file, file);
@@ -356,41 +437,12 @@ export function useLiveActivity({
         } catch {
           // Fall through to lazy warming if the App Group check fails.
         }
+        faceWarmQueuedKeysRef.current.add(file);
         faceWarmQueueRef.current.push({ serverId, agent, mood });
       }
-      if (faceWarmTimer.current !== null || faceWarmFrame.current !== null || faceWarmQueueRef.current.length === 0) {
-        return;
-      }
-      const scheduleNext = () => {
-        if (disposed.current) {
-          faceWarmQueueRef.current = [];
-          return;
-        }
-        faceWarmFrame.current = requestAnimationFrame(() => {
-          faceWarmFrame.current = null;
-          if (disposed.current) {
-            faceWarmQueueRef.current = [];
-            return;
-          }
-          const next = faceWarmQueueRef.current.shift();
-          if (!next) {
-            if (avatars.current.size !== keptAvatars.current) keepAvatars();
-            return;
-          }
-          faceFile(next.serverId, next.agent, next.mood);
-          if (faceWarmQueueRef.current.length > 0) {
-            faceWarmTimer.current = setTimeout(() => {
-              faceWarmTimer.current = null;
-              scheduleNext();
-            }, FACE_WARM_INTERVAL_MS);
-          } else if (avatars.current.size !== keptAvatars.current) {
-            keepAvatars();
-          }
-        });
-      };
-      scheduleNext();
+      drainFaceWarmQueue();
     },
-    [live, faceFile, keepAvatars],
+    [live, drainFaceWarmQueue],
   );
 
   /** The `force` skips the background interval, for the stale date that the app must send before iOS suspends it. */
@@ -442,6 +494,7 @@ export function useLiveActivity({
       const runningNow = spaceSummary ? spaceSummary.totalRunningCount > 0 : presentation.mode === "working";
       if (!runningNow) workingSinceRef.current = null;
       else workingSinceRef.current ??= Date.now();
+      let syncFaceRenders = 0;
       const props = liveActivityView(presentation, {
         t,
         agentColor: (seed, hue) => getAtelierLiveActivityColor(seed, hue, targetBrand),
@@ -508,11 +561,18 @@ export function useLiveActivity({
 
       function avatar(serverId: string, agent: DynamicIslandAgentIdentity, mood: LiveActivityMood): string {
         if (!live) return "";
-        // Render the Atelier face for this mood now and warm the remaining moods lazily.
+        // Render at most MAX_SYNC_FACE_RENDERS_PER_PUBLISH uncached Atelier faces synchronously per
+        // publish pass so multi-agent updates do not stall the JS thread; defer the rest to the warm queue.
         if (!agent.avatarUrl) {
-          const rendered = faceFile(serverId, agent, mood);
-          warmFaceMoods(serverId, agent, mood);
-          return rendered;
+          const canRenderNow = syncFaceRenders < MAX_SYNC_FACE_RENDERS_PER_PUBLISH;
+          const result = resolveFaceFile(serverId, agent, mood, canRenderNow);
+          if (result.rendered) syncFaceRenders += 1;
+          if (result.deferred) {
+            enqueueFaceWarm(serverId, agent, mood, result.key, { priority: true, republish: true });
+          } else {
+            warmFaceMoods(serverId, agent, mood);
+          }
+          return result.file;
         }
         const name = photoName(serverId, agent.id, agent.avatarUrl);
         const saved = avatars.current.get(name);
@@ -521,7 +581,7 @@ export function useLiveActivity({
         return "";
       }
     },
-    [live, liveState, syncFor, faceFile, warmFaceMoods, keepAvatars],
+    [live, liveState, syncFor, resolveFaceFile, enqueueFaceWarm, warmFaceMoods, keepAvatars],
   );
 
   /** Loads agent photos into the App Group with bounded concurrency, then triggers one debounced push update. */
@@ -585,6 +645,7 @@ export function useLiveActivity({
     if (!foregroundRef.current) publish();
     else timer.current ??= setTimeout(publish, PUBLISH_DELAY_MS);
   }, [publish]);
+  scheduleRef.current = schedule;
 
   const applyTeamEvent = useCallback(
     (serverId: string, event: AgentEvent | TeamRealtimeEvent) => {
@@ -825,11 +886,21 @@ export function useLiveActivity({
   useEffect(() => {
     if (!foreground) {
       wasBackgroundedRef.current = true;
+      // Pause rAF-based face warming so iOS background suspension never leaves a stalled frame handle.
+      if (faceWarmTimer.current !== null) {
+        clearTimeout(faceWarmTimer.current);
+        faceWarmTimer.current = null;
+      }
+      if (faceWarmFrame.current !== null) {
+        cancelAnimationFrame(faceWarmFrame.current);
+        faceWarmFrame.current = null;
+      }
       staleDate.current = new Date(Date.now() + STALE_AFTER_BACKGROUND_MS);
       publish(true);
       return;
     }
     staleDate.current = undefined;
+    drainFaceWarmQueue();
     if (!wasBackgroundedRef.current) return;
     wasBackgroundedRef.current = false;
     if (timer.current) {
@@ -841,7 +912,7 @@ export function useLiveActivity({
     sync.current?.forget();
     snapshotServersRef.current.clear();
     awaitingResumeSyncRef.current = true;
-  }, [foreground, publish]);
+  }, [foreground, publish, drainFaceWarmQueue]);
 
   // The active host gets the push token while the app runs, and a flag when the app goes away.
   // A server that goes offline keeps the token: in the background the app stops its connections,
@@ -1044,6 +1115,7 @@ export function useLiveActivity({
       registerRetryAttempt.current = 0;
       photoQueueRef.current = [];
       faceWarmQueueRef.current = [];
+      faceWarmQueuedKeysRef.current.clear();
       warmedFacesRef.current.clear();
       // Sign-out removes the workspace. The activity must not keep its agents, messages, and actions,
       // and the host of that workspace must not update the next one.

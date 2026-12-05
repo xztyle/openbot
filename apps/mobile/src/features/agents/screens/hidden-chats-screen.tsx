@@ -88,47 +88,53 @@ export function HiddenChatsScreen() {
         </Typography.Paragraph>
       </View>
 
-      <View className="overflow-hidden rounded-3xl bg-control">
-        {items.map((item) => (
-          <View key={item.id} className="min-h-18 flex-row items-center gap-2 px-3 py-2">
-            <Link
-              href={item.href}
-              asChild
-              dismissTo
-              onPress={() => {
-                void haptics.impact("soft");
-              }}
-            >
-              <Link.Trigger>
+      {items.length === 0 ? (
+        <Typography.Paragraph align="center" className="px-4 text-text-secondary">
+          {t("secrets.history.empty")}
+        </Typography.Paragraph>
+      ) : (
+        <View className="overflow-hidden rounded-3xl bg-control">
+          {items.map((item) => (
+            <View key={item.id} className="min-h-18 flex-row items-center gap-2 px-3 py-2">
+              <Link
+                href={item.href}
+                asChild
+                dismissTo
+                onPress={() => {
+                  void haptics.impact("soft");
+                }}
+              >
+                <Link.Trigger>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("mobile.agent.list.open", { name: item.name })}
+                    className="min-w-0 flex-1 flex-row items-center gap-3 rounded-2xl px-1 py-1"
+                    style={({ pressed }) => ({ opacity: pressed ? 0.58 : 1 })}
+                  >
+                    {item.avatar}
+                    <Typography.Paragraph className="min-w-0 flex-1" weight="semibold" numberOfLines={1}>
+                      {item.name}
+                    </Typography.Paragraph>
+                  </Pressable>
+                </Link.Trigger>
+              </Link>
+              {item.show ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={t("mobile.agent.list.open", { name: item.name })}
-                  className="min-w-0 flex-1 flex-row items-center gap-3 rounded-2xl px-1 py-1"
-                  style={({ pressed }) => ({ opacity: pressed ? 0.58 : 1 })}
+                  accessibilityLabel={t("mobile.agent.hidden.showNamed", { name: item.name })}
+                  className="min-h-10 flex-row items-center gap-1.5 rounded-full bg-control-active px-3"
+                  onPress={item.show}
                 >
-                  {item.avatar}
-                  <Typography.Paragraph className="min-w-0 flex-1" weight="semibold" numberOfLines={1}>
-                    {item.name}
+                  <Eye color={String(foreground)} size={16} strokeWidth={1.9} />
+                  <Typography.Paragraph type="body-xs" weight="semibold">
+                    {t("mobile.agent.hidden.show")}
                   </Typography.Paragraph>
                 </Pressable>
-              </Link.Trigger>
-            </Link>
-            {item.show ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("mobile.agent.hidden.showNamed", { name: item.name })}
-                className="min-h-10 flex-row items-center gap-1.5 rounded-full bg-control-active px-3"
-                onPress={item.show}
-              >
-                <Eye color={String(foreground)} size={16} strokeWidth={1.9} />
-                <Typography.Paragraph type="body-xs" weight="semibold">
-                  {t("mobile.agent.hidden.show")}
-                </Typography.Paragraph>
-              </Pressable>
-            ) : null}
-          </View>
-        ))}
-      </View>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      )}
     </SheetScrollView>
   );
 }

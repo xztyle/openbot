@@ -12,7 +12,7 @@ import {
 } from "@openbot/team-client/routine-calendar-dates";
 import { useQueries } from "@tanstack/react-query";
 import { router, Stack, useLocalSearchParams } from "expo-router";
-import { Button, Typography } from "heroui-native";
+import { Typography } from "heroui-native";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
@@ -21,11 +21,11 @@ import CirclePause from "lucide-react-native/icons/circle-pause";
 import Plus from "lucide-react-native/icons/plus";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Pressable, View } from "react-native";
 import { useCSSVariable, useUniwind } from "uniwind";
 import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
+import { AgentPickerModal } from "@/features/business/components/agent-picker-modal";
 import { useChannels } from "@/features/channels/components/use-channels";
 import { DAY_STRIP_LENGTH, DayStrip } from "@/features/servers/components/day-strip";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
@@ -36,9 +36,8 @@ import type { MobileAgent } from "@/features/workspace/model/workspace-types";
 import { LargeTitleScrollView } from "@/shared/components/large-title";
 import { MenuView } from "@/shared/components/menu-view";
 import { haptics } from "@/shared/lib/haptics";
-import { isAndroid, isIOS } from "@/shared/lib/platform";
+import { isAndroid } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
-import { typeScale } from "@/shared/lib/type-scale";
 
 const DAY = 86_400_000;
 /** As on desktop: a week day shows this many runs. The rest are one step away, in the day view. */
@@ -120,7 +119,6 @@ function monthWeekStarts(monthStart: CalendarDay): CalendarDay[] {
 export function ServerRoutinesScreen() {
   const { t, format } = useText();
   const { theme } = useUniwind();
-  const insets = useSafeAreaInsets();
   const foreground = String(useCSSVariable("--openbot-text-primary"));
   const accent = String(useCSSVariable("--openbot-accent"));
   const { serverId } = useLocalSearchParams<{ serverId: string }>();
@@ -647,56 +645,17 @@ export function ServerRoutinesScreen() {
         </Typography.Paragraph>
       </LargeTitleScrollView>
 
-      <Modal
+      <AgentPickerModal
         visible={addAgentPickerOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setAddAgentPickerOpen(false)}
-      >
-        <KeyboardAvoidingView
-          className="flex-1 bg-sheet"
-          behavior={isIOS ? "padding" : "height"}
-          style={{ paddingTop: isIOS ? 0 : insets.top }}
-        >
-          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
-            <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
-              {t("mobile.agent.info.addRoutine")}
-            </Typography.Paragraph>
-            <Button
-              isIconOnly
-              variant="ghost"
-              size="sm"
-              accessibilityLabel={t("common.close")}
-              onPress={() => setAddAgentPickerOpen(false)}
-            >
-              <X size={18} color={foreground} />
-            </Button>
-          </View>
-          <ScrollView contentContainerClassName="gap-4 px-4 py-4 pb-safe-offset-5">
-            <SettingsSection title={t("workspace.routines.agent")}>
-              {serverAgentsList.map((agent) => (
-                <SettingsRow
-                  key={agent.id}
-                  leading={
-                    <BloubAvatar
-                      agentId={agent.id}
-                      serverId={serverId}
-                      hue={agent.avatarHue}
-                      seed={agent.avatarSeed}
-                      size={32}
-                      animateIdle={false}
-                    />
-                  }
-                  supportingText={agent.title || undefined}
-                  onPress={() => openNewRoutineForAgent(agent.id)}
-                >
-                  <Typography.Paragraph numberOfLines={1}>{agent.name}</Typography.Paragraph>
-                </SettingsRow>
-              ))}
-            </SettingsSection>
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </Modal>
+        agents={serverAgentsList}
+        serverId={serverId}
+        selectedId={null}
+        title={t("mobile.agent.info.addRoutine")}
+        onSelect={(agentId) => {
+          if (agentId) openNewRoutineForAgent(agentId);
+        }}
+        onClose={() => setAddAgentPickerOpen(false)}
+      />
     </>
   );
 }

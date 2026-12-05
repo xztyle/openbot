@@ -24,7 +24,16 @@ export const CHAT_CARD_KIND: Record<AgentAttentionItem["kind"], MobileTextKey> =
   secret: "mobile.workspace.needsYou.kind.secret",
 };
 
+function parseTimestamp(value: string): number {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /** The items, the newest first, so the latest request is on top. */
 export function sortNeedsYou(items: readonly AgentAttentionItem[]): AgentAttentionItem[] {
-  return [...items].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+  return [...items].sort((left, right) => {
+    const diff = parseTimestamp(right.createdAt) - parseTimestamp(left.createdAt);
+    if (diff !== 0) return diff;
+    return String(left.requestId).localeCompare(String(right.requestId));
+  });
 }

@@ -1,6 +1,6 @@
 import { isString } from "@openbot/contracts/runtime-values";
 import * as Notifications from "expo-notifications";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { type NotificationTarget, SOUND_PREVIEW_KEY } from "./push-notifications-native.types";
 
 /**
@@ -12,8 +12,21 @@ export function installNotificationHandler(): void {
   Notifications.setNotificationHandler(null);
 }
 
-/** The response that opened a chat last. A remount must not open it again. */
-let handled: string | null = null;
+/** Cold-start response already opened, so a remount does not reopen it if native clear is unavailable. */
+let handledColdStartKey: string | null = null;
+
+function isOpenAction(actionIdentifier: string): boolean {
+  return actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER || actionIdentifier === "open";
+}
+
+function clearLastResponseSafely(): boolean {
+  try {
+    Notifications.clearLastNotificationResponse();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Opens the chat of a notification that the user taps, also when the tap starts the app. The
@@ -22,11 +35,12 @@ let handled: string | null = null;
  * While the app is on screen, a notification of the chat that shows is not shown again.
  */
 export function useNotificationTaps(open: (target: NotificationTarget) => void, openChat: () => string | null): void {
-  const response = Notifications.useLastNotificationResponse();
   const openRef = useRef(open);
-  openRef.current = open;
   const openChatRef = useRef(openChat);
-  openChatRef.current = openChat;
+  useLayoutEffect(() => {
+    openRef.current = open;
+    openChatRef.current = openChat;
+  }, [open, openChat]);
 
   useEffect(() => {
     Notifications.setNotificationHandler({
@@ -48,19 +62,44 @@ export function useNotificationTaps(open: (target: NotificationTarget) => void, 
   }, []);
 
   useEffect(() => {
+    let active = true;
+    let deliveredLiveKey: string | null = null;
+    let clearedLastResponse = false;
+
     // A tap, or the Open button of a Needs you reminder, opens the chat. Answer buttons are handled by
-    // `NeedsYouNotifications`.
-    if (
-      !response ||
-      (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER && response.actionIdentifier !== "open")
-    )
-      return;
-    const identifier = response.notification.request.identifier;
-    if (handled === identifier) return;
-    handled = identifier;
-    const target = notificationTarget(response.notification);
-    if (target) openRef.current(target);
-  }, [response]);
+    // `NeedsYouNotifications` and must not clear the last notification response here.
+    const handleResponse = (response: Notifications.NotificationResponse | null, fromColdStart: boolean) => {
+      if (!active || !response || !isOpenAction(response.actionIdentifier)) return;
+      const key = `${response.notification.request.identifier}:${response.actionIdentifier}`;
+      if (fromColdStart) {
+        if (deliveredLiveKey === key || handledColdStartKey === key) return;
+        handledColdStartKey = key;
+      } else {
+        deliveredLiveKey = key;
+        handledColdStartKey = key;
+      }
+      clearedLastResponse = clearLastResponseSafely();
+      const target = notificationTarget(response.notification);
+      if (target) openRef.current(target);
+    };
+
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      handleResponse(response, false);
+    });
+
+    void Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        handleResponse(response, true);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+      subscription.remove();
+      // Reset the cold-start guard on unmount (such as sign-out) once native storage has been cleared.
+      if (clearedLastResponse) handledColdStartKey = null;
+    };
+  }, []);
 }
 
 interface ExtendedNotificationTarget extends NotificationTarget {

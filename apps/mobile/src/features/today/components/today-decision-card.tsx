@@ -1,5 +1,5 @@
 import type { DecisionItem, DecisionKind } from "@openbot/team-client/decision-queue";
-import { Button, Input, Typography } from "heroui-native";
+import { Button, Input, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -13,9 +13,9 @@ import ShieldCheck from "lucide-react-native/icons/shield-check";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Ticket from "lucide-react-native/icons/ticket";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import type { DecisionQueueHandle } from "@/features/needs-you/model/use-decision-queue";
 import type { MobileAgent } from "@/features/workspace/context/mobile-workspace-context";
 import { formatUpdatedAt } from "@/shared/lib/format-updated-at";
@@ -76,8 +76,13 @@ interface TodayDecisionCardProps {
  * Unified decision card for Today: displays the actor, plain-language summary/detail, optional
  * collapsed technical details, and one-tap or inline answer actions with rollback on failure.
  */
-export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionCardProps) {
-  const { t, format, errorMessage } = useText();
+export const TodayDecisionCard = memo(function TodayDecisionCard({
+  item,
+  agent,
+  online,
+  queue,
+}: TodayDecisionCardProps) {
+  const { t, format } = useText();
   const [muted, warning, accentForeground] = useThemeColor(["muted", "warning", "accent-foreground"]);
   const mutedColor = String(muted);
   const warningColor = String(warning);
@@ -85,7 +90,7 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
 
   const busyRef = useRef(false);
   const [localBusy, setLocalBusy] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [showTechnical, setShowTechnical] = useState(false);
   const [notingReject, setNotingReject] = useState(false);
@@ -93,53 +98,53 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
   const [answerText, setAnswerText] = useState("");
 
   const queueBusy = queue.busyKeys.has(item.key);
-  const queueError = queue.errorByKey[item.key] ?? null;
+  const error = queue.errorByKey[item.key] ?? null;
   const busy = localBusy || queueBusy;
-  const error = queueError ?? localError;
 
   const canOpen = item.source.kind !== "attention" || Boolean(item.channelId || item.agentId);
+  const headerInteractive = canOpen && !busy;
   const hasLongDetails =
     (item.summary?.length ?? 0) > 140 ||
     (item.summary?.split("\n").length ?? 0) > 3 ||
     (item.detail?.length ?? 0) > 160 ||
     (item.detail?.split("\n").length ?? 0) > 3;
 
-  const runAction = async (action: () => Promise<void>): Promise<boolean> => {
+  const runAction = async (actionId: string, action: () => Promise<void>): Promise<boolean> => {
     if (busyRef.current || busy || !online) return false;
     busyRef.current = true;
     setLocalBusy(true);
-    setLocalError(null);
+    setBusyAction(actionId);
     void haptics.impact("light");
     try {
       await action();
       void haptics.notification("success");
       return true;
-    } catch (caught: unknown) {
+    } catch {
       void haptics.notification("error");
-      setLocalError(errorMessage(caught, t("workspace.today.answerFailed")));
       return false;
     } finally {
       busyRef.current = false;
       setLocalBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handlePrimaryApprove = () => {
     switch (item.source.kind) {
       case "attention":
-        void runAction(() => queue.approveOrDeny(item, true));
+        void runAction("approve", () => queue.approveOrDeny(item, true));
         break;
       case "loop-decision":
-        void runAction(() => queue.answerLoop(item, "approve"));
+        void runAction("approve", () => queue.answerLoop(item, "approve"));
         break;
       case "learning-proposal":
-        void runAction(() => queue.decideProposal(item, "approve"));
+        void runAction("approve", () => queue.decideProposal(item, "approve"));
         break;
       case "guardrail-pause":
-        void runAction(() => queue.resumePause(item));
+        void runAction("approve", () => queue.resumePause(item));
         break;
       case "injection-blocked":
-        void runAction(() => queue.allowInjectionOnce(item));
+        void runAction("approve", () => queue.allowInjectionOnce(item));
         break;
       case "insight-alert":
         break;
@@ -155,21 +160,23 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
     }
     switch (item.source.kind) {
       case "attention":
-        void runAction(() => queue.approveOrDeny(item, false, rejectNote.trim() || undefined)).then((succeeded) => {
-          if (succeeded) {
-            setRejectNote("");
-            setNotingReject(false);
-          }
-        });
+        void runAction("reject", () => queue.approveOrDeny(item, false, rejectNote.trim() || undefined)).then(
+          (succeeded) => {
+            if (succeeded) {
+              setRejectNote("");
+              setNotingReject(false);
+            }
+          },
+        );
         break;
       case "loop-decision":
-        void runAction(() => queue.answerLoop(item, "reject"));
+        void runAction("reject", () => queue.answerLoop(item, "reject"));
         break;
       case "learning-proposal":
-        void runAction(() => queue.decideProposal(item, "dismiss"));
+        void runAction("reject", () => queue.decideProposal(item, "dismiss"));
         break;
       case "insight-alert":
-        void runAction(() => queue.dismissAlert(item));
+        void runAction("reject", () => queue.dismissAlert(item));
         break;
       case "injection-blocked":
         void haptics.impact("light");
@@ -183,7 +190,7 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
   const handleWrittenAnswerSubmit = () => {
     const trimmed = answerText.trim();
     if (!trimmed || busyRef.current || busy || !online) return;
-    void runAction(() => queue.answerText(item, trimmed)).then((succeeded) => {
+    void runAction("answer", () => queue.answerText(item, trimmed)).then((succeeded) => {
       if (succeeded) setAnswerText("");
     });
   };
@@ -201,19 +208,19 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
     >
       <Pressable
         accessibilityRole={canOpen ? "button" : undefined}
-        disabled={!canOpen}
-        onPress={canOpen ? () => queue.openItem(item) : undefined}
+        accessibilityState={canOpen ? { disabled: busy, busy } : undefined}
+        disabled={!headerInteractive}
+        onPress={headerInteractive ? () => queue.openItem(item) : undefined}
         className="flex-row items-start gap-3"
-        style={({ pressed }) => ({ opacity: canOpen && pressed ? 0.7 : 1 })}
+        style={({ pressed }) => ({ opacity: headerInteractive && pressed ? 0.7 : 1 })}
       >
         {agent ? (
-          <BloubAvatar
+          <BloubAvatarThumbnail
             agentId={agent.id}
             serverId={agent.serverId}
             hue={agent.avatarHue}
             seed={agent.avatarSeed}
             size={38}
-            animateIdle={false}
           />
         ) : (
           <View className="size-10 items-center justify-center rounded-xl bg-control">
@@ -320,24 +327,37 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
 
       {item.options?.length ? (
         <View className="flex-row flex-wrap items-center gap-2">
-          {item.options.map((option) => (
-            <Button
-              key={option.label}
-              size="sm"
-              variant={option.recommended ? "primary" : option.decline ? "ghost" : "secondary"}
-              isDisabled={busy || !online}
-              onPress={() => void runAction(() => queue.chooseOption(item, option.label))}
-            >
-              <Button.Label>{option.label}</Button.Label>
-              {option.recommended ? (
-                <View className="rounded-full px-1.5 py-0.5" style={{ backgroundColor: `${accentForegroundColor}24` }}>
-                  <Typography.Paragraph weight="semibold" style={[typeScale.caption, { color: accentForegroundColor }]}>
-                    {t("uiBlock.decision.recommended")}
-                  </Typography.Paragraph>
-                </View>
-              ) : null}
-            </Button>
-          ))}
+          {item.options.map((option) => {
+            const optionActionId = `option:${option.label}`;
+            const optionBusy = busy && busyAction === optionActionId;
+            return (
+              <Button
+                key={option.label}
+                size="sm"
+                variant={option.recommended ? "primary" : option.decline ? "ghost" : "secondary"}
+                isDisabled={busy || !online}
+                onPress={() => void runAction(optionActionId, () => queue.chooseOption(item, option.label))}
+              >
+                {optionBusy ? (
+                  <Spinner size="sm" color={option.recommended ? accentForegroundColor : mutedColor} />
+                ) : null}
+                <Button.Label>{option.label}</Button.Label>
+                {option.recommended ? (
+                  <View
+                    className="rounded-full px-1.5 py-0.5"
+                    style={{ backgroundColor: `${accentForegroundColor}24` }}
+                  >
+                    <Typography.Paragraph
+                      weight="semibold"
+                      style={[typeScale.caption, { color: accentForegroundColor }]}
+                    >
+                      {t("uiBlock.decision.recommended")}
+                    </Typography.Paragraph>
+                  </View>
+                ) : null}
+              </Button>
+            );
+          })}
         </View>
       ) : null}
 
@@ -368,7 +388,11 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
             accessibilityLabel={t("workspace.today.send")}
             onPress={handleWrittenAnswerSubmit}
           >
-            <Send size={15} color={accentForegroundColor} strokeWidth={2} />
+            {busy && busyAction === "answer" ? (
+              <Spinner size="sm" color={accentForegroundColor} />
+            ) : (
+              <Send size={15} color={accentForegroundColor} strokeWidth={2} />
+            )}
           </Button>
         </View>
       ) : null}
@@ -377,12 +401,14 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
         <View className="flex-row flex-wrap items-center gap-2">
           {showApprove ? (
             <Button variant="primary" size="sm" isDisabled={busy || !online} onPress={handlePrimaryApprove}>
+              {busy && busyAction === "approve" ? <Spinner size="sm" color={accentForegroundColor} /> : null}
               <Button.Label>{item.approveLabel ?? t("workspace.today.approve")}</Button.Label>
             </Button>
           ) : null}
 
           {showReject ? (
             <Button variant="secondary" size="sm" isDisabled={busy || !online} onPress={handleReject}>
+              {busy && busyAction === "reject" ? <Spinner size="sm" color={mutedColor} /> : null}
               <Button.Label>{item.rejectLabel ?? t("workspace.today.decline")}</Button.Label>
             </Button>
           ) : null}
@@ -419,6 +445,7 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
               isDisabled={busy || !online || (item.rejectNoteRequired && !rejectNote.trim())}
               onPress={handleReject}
             >
+              {busy && busyAction === "reject" ? <Spinner size="sm" color={accentForegroundColor} /> : null}
               <Button.Label>{item.rejectLabel ?? t("workspace.today.send")}</Button.Label>
             </Button>
             <Button
@@ -449,4 +476,4 @@ export function TodayDecisionCard({ item, agent, online, queue }: TodayDecisionC
       ) : null}
     </View>
   );
-}
+});

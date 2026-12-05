@@ -232,7 +232,20 @@ const SlowTimelineSection = memo(function SlowTimelineSection({
 });
 
 const FleetAgentCard = memo(function FleetAgentCard({
-  row,
+  agentId,
+  agent,
+  category,
+  name,
+  title,
+  todayDurationMs,
+  queueDepth,
+  activeModel,
+  channelId,
+  taskId,
+  currentStep,
+  ticketKey,
+  ticketTitle,
+  ticketUrl,
   serverId,
   online,
   stopping,
@@ -248,7 +261,20 @@ const FleetAgentCard = memo(function FleetAgentCard({
   onOpenWhySlow,
   onStopWorker,
 }: {
-  row: FleetRowModel;
+  agentId: string;
+  agent: MobileAgent | undefined;
+  category: FleetCategory;
+  name: string;
+  title: string;
+  todayDurationMs: number;
+  queueDepth: number;
+  activeModel: string | undefined;
+  channelId: string | undefined;
+  taskId: string | undefined;
+  currentStep: string | undefined;
+  ticketKey: string | undefined;
+  ticketTitle: string | undefined;
+  ticketUrl: string | undefined;
   serverId: string;
   online: boolean;
   stopping: boolean;
@@ -258,29 +284,38 @@ const FleetAgentCard = memo(function FleetAgentCard({
   muted: string;
   warning: string;
   successTextColor: string;
-  onOpenAgent: (row: Pick<FleetRowModel, "agentId" | "channelId">) => void;
+  onOpenAgent: (agentId: string, channelId: string | undefined) => void;
   onOpenDirectChat: (agentId: string) => void;
   onOpenSettings: (agentId: string) => void;
   onOpenWhySlow: (agentId: string) => void;
-  onStopWorker: (row: FleetRowModel, liveTurnId: string | null) => void;
+  onStopWorker: (
+    agentId: string,
+    channelId: string | undefined,
+    taskId: string | undefined,
+    liveTurnId: string | null,
+  ) => void;
 }) {
   const { t } = useText();
   const liveState = useMobileWorkspaceSelector(selectLiveState);
   const selectTurnId = useCallback(
-    () => (online ? (liveState.get().activityByServer[serverId]?.[row.agentId]?.turnId ?? null) : null),
-    [liveState, online, row.agentId, serverId],
+    () => (online ? (liveState.get().activityByServer[serverId]?.[agentId]?.turnId ?? null) : null),
+    [agentId, liveState, online, serverId],
   );
   const liveTurnId = useSyncExternalStore(liveState.subscribe, selectTurnId);
+  const currentTicket = useMemo(
+    () => (ticketKey && ticketUrl ? { key: ticketKey, title: ticketTitle ?? "", url: ticketUrl } : null),
+    [ticketKey, ticketTitle, ticketUrl],
+  );
 
-  const isWorking = row.category === "working";
-  const canStop = online && isWorking && Boolean((row.channelId && row.taskId) || liveTurnId);
-  const badgeColor = row.category === "working" ? successTextColor : row.category === "waiting" ? warning : muted;
+  const isWorking = category === "working";
+  const canStop = online && isWorking && Boolean((channelId && taskId) || liveTurnId);
+  const badgeColor = category === "working" ? successTextColor : category === "waiting" ? warning : muted;
   const badgeLabel =
-    row.category === "working"
+    category === "working"
       ? t("workspace.org.state.working")
-      : row.category === "waiting"
+      : category === "waiting"
         ? t("workspace.org.state.waiting")
-        : row.category === "sleeping"
+        : category === "sleeping"
           ? t("efficiency.sleep.label")
           : t("workspace.org.state.idle");
 
@@ -290,18 +325,18 @@ const FleetAgentCard = memo(function FleetAgentCard({
       <View className="flex-row items-center gap-3">
         <Pressable
           accessibilityRole="button"
-          onPress={() => onOpenAgent(row)}
+          onPress={() => onOpenAgent(agentId, channelId)}
           className="min-w-0 flex-1 flex-row items-center gap-3"
           style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
         >
-          {row.agent ? (
+          {agent ? (
             <BloubAvatarThumbnail
-              agentId={row.agent.id}
-              serverId={row.agent.serverId}
-              hue={row.agent.avatarHue}
-              seed={row.agent.avatarSeed}
+              agentId={agent.id}
+              serverId={agent.serverId}
+              hue={agent.avatarHue}
+              seed={agent.avatarSeed}
               size={40}
-              disconnected={row.category === "sleeping" || !online}
+              disconnected={category === "sleeping" || !online}
             />
           ) : (
             <View className="size-10 items-center justify-center rounded-full bg-control">
@@ -316,10 +351,10 @@ const FleetAgentCard = memo(function FleetAgentCard({
                 className="min-w-0 shrink"
                 style={typeScale.body}
               >
-                {row.name}
+                {name}
               </Typography.Paragraph>
               <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-control px-2 py-0.5">
-                {row.category === "sleeping" ? (
+                {category === "sleeping" ? (
                   <Moon size={10} color={badgeColor} strokeWidth={2} />
                 ) : (
                   <View className="size-1.5 rounded-full" style={{ backgroundColor: badgeColor }} />
@@ -329,9 +364,9 @@ const FleetAgentCard = memo(function FleetAgentCard({
                 </Typography.Paragraph>
               </View>
             </View>
-            {row.title ? (
+            {title ? (
               <Typography.Paragraph numberOfLines={1} className="text-muted" style={typeScale.small}>
-                {row.title}
+                {title}
               </Typography.Paragraph>
             ) : null}
           </View>
@@ -342,8 +377,8 @@ const FleetAgentCard = memo(function FleetAgentCard({
             size="sm"
             variant="secondary"
             isDisabled={stopping}
-            accessibilityLabel={t("workspace.typing.stopLabel", { name: row.name })}
-            onPress={() => onStopWorker(row, liveTurnId)}
+            accessibilityLabel={t("workspace.typing.stopLabel", { name })}
+            onPress={() => onStopWorker(agentId, channelId, taskId, liveTurnId)}
           >
             <Square size={11} color={fgColor} fill={fgColor} />
             <Button.Label>{stopping ? t("workspace.typing.stopping") : t("workspace.typing.stop")}</Button.Label>
@@ -356,54 +391,54 @@ const FleetAgentCard = memo(function FleetAgentCard({
         {statusLine}
       </Typography.Paragraph>
 
-      {row.entry?.currentStep ? (
+      {currentStep ? (
         <Typography.Paragraph numberOfLines={2} className="text-muted" style={typeScale.small}>
-          {row.entry.currentStep}
+          {currentStep}
         </Typography.Paragraph>
       ) : null}
 
       {/* Motion TicketChip */}
-      {row.entry?.currentTicket ? <TicketChip ticket={row.entry.currentTicket} /> : null}
+      {currentTicket ? <TicketChip ticket={currentTicket} /> : null}
 
       {/* Metrics row: cost today, time today, queue depth, active model */}
       <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
         <Typography.Paragraph className="text-muted" style={typeScale.small}>
           {`${t("workspace.fleet.costToday")}: ${costLabel}`}
         </Typography.Paragraph>
-        {row.todayDurationMs > 0 ? (
+        {todayDurationMs > 0 ? (
           <Typography.Paragraph className="text-muted" style={typeScale.small}>
-            {`${t("workspace.fleet.timeToday")}: ${formatDurationMs(row.todayDurationMs, t)}`}
+            {`${t("workspace.fleet.timeToday")}: ${formatDurationMs(todayDurationMs, t)}`}
           </Typography.Paragraph>
         ) : null}
-        {row.queueDepth > 0 ? (
+        {queueDepth > 0 ? (
           <Typography.Paragraph weight="medium" className="text-warning-text" style={typeScale.small}>
-            {t("workspace.org.queued", { count: row.queueDepth })}
+            {t("workspace.org.queued", { count: queueDepth })}
           </Typography.Paragraph>
         ) : null}
-        {row.activeModel ? (
+        {activeModel ? (
           <Typography.Paragraph className="text-muted" style={typeScale.small}>
-            {t("efficiency.model.working", { model: shortModelName(row.activeModel) })}
+            {t("efficiency.model.working", { model: shortModelName(activeModel) })}
           </Typography.Paragraph>
         ) : null}
       </View>
 
       {/* Card actions */}
       <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
-        <Button size="sm" variant="secondary" onPress={() => onOpenDirectChat(row.agentId)}>
+        <Button size="sm" variant="secondary" onPress={() => onOpenDirectChat(agentId)}>
           <MessageSquare size={13} color={fgColor} strokeWidth={2} />
           <Button.Label>{t("workspace.fleet.message")}</Button.Label>
         </Button>
         <Button
           size="sm"
           variant="ghost"
-          accessibilityLabel={t("workspace.fleet.settings", { name: row.name })}
-          onPress={() => onOpenSettings(row.agentId)}
+          accessibilityLabel={t("workspace.fleet.settings", { name })}
+          onPress={() => onOpenSettings(agentId)}
         >
           <Settings size={13} color={muted} strokeWidth={2} />
           <Button.Label>{t("workspace.fleet.settingsShort")}</Button.Label>
         </Button>
-        {row.category === "working" || row.category === "waiting" || row.queueDepth > 0 ? (
-          <Button size="sm" variant="ghost" onPress={() => onOpenWhySlow(row.agentId)}>
+        {category === "working" || category === "waiting" || queueDepth > 0 ? (
+          <Button size="sm" variant="ghost" onPress={() => onOpenWhySlow(agentId)}>
             <Clock size={13} color={muted} strokeWidth={2} />
             <Button.Label>{t("insight.slow.button")}</Button.Label>
           </Button>
@@ -465,9 +500,20 @@ export function FleetScreen() {
   const [slowLoading, setSlowLoading] = useState(false);
   const [slowError, setSlowError] = useState<string | null>(null);
   const pendingNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fleetReqSeqRef = useRef(0);
+  const slowReqSeqRef = useRef(0);
+  const rowsRef = useRef<readonly FleetRowModel[]>(EMPTY_ROWS);
+
+  useEffect(() => {
+    void serverId;
+    fleetReqSeqRef.current += 1;
+    slowReqSeqRef.current += 1;
+  }, [serverId]);
 
   useEffect(() => {
     return () => {
+      fleetReqSeqRef.current += 1;
+      slowReqSeqRef.current += 1;
       if (pendingNavTimerRef.current !== null) {
         clearTimeout(pendingNavTimerRef.current);
         pendingNavTimerRef.current = null;
@@ -496,6 +542,7 @@ export function FleetScreen() {
   );
 
   const pollFleet = useCallback(async () => {
+    const reqSeq = ++fleetReqSeqRef.current;
     if (!available) {
       setFleetState((current) =>
         current.serverId === serverId
@@ -506,8 +553,10 @@ export function FleetScreen() {
     }
     try {
       const next = await actions.channelsApi(serverId).workspaceFleet({ timeZone: deviceTimeZone() });
+      if (fleetReqSeqRef.current !== reqSeq) return;
       setFleetState({ serverId, data: next, loading: false, loadError: null, unsupported: false });
     } catch (caught: unknown) {
+      if (fleetReqSeqRef.current !== reqSeq) return;
       if (isExpectedUnsupportedError(caught)) {
         setFleetState({ serverId, data: null, loading: false, loadError: null, unsupported: true });
         return;
@@ -584,6 +633,10 @@ export function FleetScreen() {
     });
   }, [agentsById, fleet?.agents, membership, serverAgents, t]);
 
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+
   const counts = useMemo(() => {
     const result: Record<FleetFilter, number> = {
       all: rows.length,
@@ -612,15 +665,15 @@ export function FleetScreen() {
   }, [rows]);
 
   const openAgent = useCallback(
-    (row: Pick<FleetRowModel, "agentId" | "channelId">) => {
+    (agentId: string, channelId: string | undefined) => {
       void haptics.impact("soft");
-      if (row.channelId) {
-        actions.spacesStore.followConversation(serverId, { channelId: row.channelId });
-        openChannelChat(row.channelId, serverId);
+      if (channelId) {
+        actions.spacesStore.followConversation(serverId, { channelId });
+        openChannelChat(channelId, serverId);
         return;
       }
-      actions.spacesStore.followConversation(serverId, { agentId: row.agentId });
-      openAgentChat(row.agentId);
+      actions.spacesStore.followConversation(serverId, { agentId });
+      openAgentChat(agentId);
     },
     [actions.spacesStore, serverId],
   );
@@ -648,23 +701,23 @@ export function FleetScreen() {
   }, []);
 
   const stopWorker = useCallback(
-    async (row: FleetRowModel, liveTurnId: string | null) => {
-      const canChannelStop = Boolean(row.channelId && row.taskId);
+    async (agentId: string, channelId: string | undefined, taskId: string | undefined, liveTurnId: string | null) => {
+      const canChannelStop = Boolean(channelId && taskId);
       if (!canChannelStop && !liveTurnId) return;
 
       void haptics.impact("medium");
-      setStoppingIds((current) => new Set([...current, row.agentId]));
+      setStoppingIds((current) => new Set([...current, agentId]));
       try {
-        if (row.channelId && row.taskId) {
+        if (channelId && taskId) {
           await actions.channelStore.command(serverId, {
             type: "stop",
             operationId: Crypto.randomUUID(),
-            channelId: row.channelId,
-            taskId: row.taskId,
-            recipientAgentId: row.agentId,
+            channelId,
+            taskId,
+            recipientAgentId: agentId,
           });
         } else if (liveTurnId) {
-          await actions.interruptTurn(row.agentId, liveTurnId, serverId);
+          await actions.interruptTurn(agentId, liveTurnId, serverId);
         }
         void haptics.notification("success");
         void poller.trigger();
@@ -675,7 +728,7 @@ export function FleetScreen() {
       } finally {
         setStoppingIds((current) => {
           const next = new Set(current);
-          next.delete(row.agentId);
+          next.delete(agentId);
           return next;
         });
       }
@@ -685,7 +738,8 @@ export function FleetScreen() {
 
   const loadWhySlow = useCallback(
     async (agentId: string) => {
-      const targetRow = rows.find((candidate) => candidate.agentId === agentId);
+      const reqSeq = ++slowReqSeqRef.current;
+      const targetRow = rowsRef.current.find((candidate) => candidate.agentId === agentId);
       setSlowLoading(true);
       setSlowError(null);
       setSlowTimeline(null);
@@ -700,30 +754,42 @@ export function FleetScreen() {
               .catch(() => null)
           : Promise.resolve(null);
         const [timeline, guardrails] = await Promise.all([timelinePromise, guardrailsPromise]);
+        if (slowReqSeqRef.current !== reqSeq) return;
         setSlowTimeline(timeline);
         setSlowGuardrails(guardrails);
       } catch {
+        if (slowReqSeqRef.current !== reqSeq) return;
         setSlowError(t("insight.slow.failed"));
       } finally {
-        setSlowLoading(false);
+        if (slowReqSeqRef.current === reqSeq) {
+          setSlowLoading(false);
+        }
       }
     },
-    [actions, isAdmin, rows, serverId, t],
+    [actions, isAdmin, serverId, t],
   );
 
   const openWhySlow = useCallback(
     (preferredAgentId?: string) => {
       void haptics.impact("soft");
+      const currentRows = rowsRef.current;
       const candidate =
         preferredAgentId ??
-        rows.find((row) => row.category === "working" || row.category === "waiting")?.agentId ??
-        rows[0]?.agentId ??
+        currentRows.find((row) => row.category === "working" || row.category === "waiting")?.agentId ??
+        currentRows[0]?.agentId ??
         null;
       setSlowAgentId(candidate);
       setSlowModalOpen(true);
-      if (candidate) void loadWhySlow(candidate);
+      if (candidate) {
+        void loadWhySlow(candidate);
+      } else {
+        slowReqSeqRef.current += 1;
+        setSlowLoading(false);
+        setSlowTimeline(null);
+        setSlowError(null);
+      }
     },
-    [loadWhySlow, rows],
+    [loadWhySlow],
   );
 
   const statusLineForRow = useCallback(
@@ -825,8 +891,8 @@ export function FleetScreen() {
   const listData = canRenderRows ? visibleRows : EMPTY_ROWS;
 
   const handleStopWorker = useCallback(
-    (row: FleetRowModel, liveTurnId: string | null) => {
-      void stopWorker(row, liveTurnId);
+    (agentId: string, channelId: string | undefined, taskId: string | undefined, liveTurnId: string | null) => {
+      void stopWorker(agentId, channelId, taskId, liveTurnId);
     },
     [stopWorker],
   );
@@ -836,7 +902,20 @@ export function FleetScreen() {
   const renderFleetRow = useCallback(
     ({ item }: { item: FleetRowModel }) => (
       <FleetAgentCard
-        row={item}
+        agentId={item.agentId}
+        agent={item.agent}
+        category={item.category}
+        name={item.name}
+        title={item.title}
+        todayDurationMs={item.todayDurationMs}
+        queueDepth={item.queueDepth}
+        activeModel={item.activeModel}
+        channelId={item.channelId}
+        taskId={item.taskId}
+        currentStep={item.entry?.currentStep}
+        ticketKey={item.entry?.currentTicket?.key}
+        ticketTitle={item.entry?.currentTicket?.title}
+        ticketUrl={item.entry?.currentTicket?.url}
         serverId={serverId}
         online={online}
         stopping={stoppingIds.has(item.agentId)}
@@ -1154,6 +1233,7 @@ export function FleetScreen() {
             setSlowPickerOpen(false);
             return;
           }
+          slowReqSeqRef.current += 1;
           setSlowPickerOpen(false);
           setSlowModalOpen(false);
         }}
@@ -1180,6 +1260,7 @@ export function FleetScreen() {
                   variant="ghost"
                   size="sm"
                   onPress={() => {
+                    slowReqSeqRef.current += 1;
                     setSlowPickerOpen(false);
                     setSlowModalOpen(false);
                   }}
@@ -1331,7 +1412,7 @@ export function FleetScreen() {
                     if (pendingNavTimerRef.current !== null) clearTimeout(pendingNavTimerRef.current);
                     pendingNavTimerRef.current = setTimeout(() => {
                       pendingNavTimerRef.current = null;
-                      openAgent(target);
+                      openAgent(target.agentId, target.channelId);
                     }, MODAL_DISMISS_DELAY_MS);
                   }}
                 >

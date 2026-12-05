@@ -8,7 +8,9 @@ import { useCallback, useSyncExternalStore } from "react";
 import { readHostNotificationModes } from "@/features/workspace/context/host-request-actions";
 
 const STORAGE_FILE = "atelier-notification-modes-v1.json";
-const PASSIVE_REFRESH_MS = 15 * 60_000;
+const PASSIVE_REFRESH_MS = 60_000;
+
+export type PushwardFeature = "pushNotifications" | "liveActivities" | "reminders";
 
 const cachedModesByServer = new Map<string, NotificationModesSettings | null>();
 let cachedModesSnapshot: ReadonlyMap<string, NotificationModesSettings | null> = new Map();
@@ -16,6 +18,7 @@ const fetchedAtByServer = new Map<string, number>();
 const inFlightByServer = new Map<string, Promise<NotificationModesSettings | null>>();
 const listeners = new Set<() => void>();
 let hydrated = false;
+let cacheGeneration = 0;
 
 function sameModes(
   left: NotificationModesSettings | null | undefined,
@@ -124,9 +127,35 @@ export function retainNotificationModeServers(serverIds: readonly string[]): voi
   }
 }
 
-/** True when a server is configured to route mobile delivery through PushWard. */
-export function isPushwardDeliveryActive(modes: NotificationModesSettings | null | undefined): boolean {
-  return Boolean(modes && modes.mobileMode === "pushward" && modes.pushward.configured);
+/** Clears all cached and persisted notification delivery modes (for sign-out/teardown). */
+export function clearNotificationModesCache(): void {
+  cacheGeneration += 1;
+  cachedModesByServer.clear();
+  fetchedAtByServer.clear();
+  inFlightByServer.clear();
+  hydrated = true;
+  try {
+    const file = new File(Paths.document, STORAGE_FILE);
+    if (file.exists) file.delete();
+  } catch {
+    // Non-fatal: in-memory cache is cleared.
+  }
+  emit();
+}
+
+/** Forces the next passive sync for `serverId` to re-read from the host (e.g. after reconnect). */
+export function invalidateServerNotificationModesFetch(serverId: string): void {
+  fetchedAtByServer.delete(serverId);
+}
+
+/** True when a server is configured to route mobile delivery (or a specific feature) through PushWard. */
+export function isPushwardDeliveryActive(
+  modes: NotificationModesSettings | null | undefined,
+  feature?: PushwardFeature,
+): boolean {
+  if (modes?.mobileMode !== "pushward" || !modes.pushward.configured) return false;
+  if (feature) return modes.pushward[feature];
+  return modes.pushward.pushNotifications || modes.pushward.liveActivities || modes.pushward.reminders;
 }
 
 /** True when a server has `mobileMode === "pushward"` selected (whether or not a key is saved yet). */
@@ -134,9 +163,9 @@ export function isPushwardModeSelected(modes: NotificationModesSettings | null |
   return modes?.mobileMode === "pushward";
 }
 
-/** True when PushWard replaces native mobile push registration for `serverId`. */
-export function isServerPushwardActive(serverId: string): boolean {
-  return isPushwardDeliveryActive(getServerNotificationModes(serverId));
+/** True when PushWard replaces native mobile delivery (or a specific feature) for `serverId`. */
+export function isServerPushwardActive(serverId: string, feature?: PushwardFeature): boolean {
+  return isPushwardDeliveryActive(getServerNotificationModes(serverId), feature);
 }
 
 /** Subscribes to cached notification delivery modes for one server. */
@@ -168,13 +197,15 @@ export function syncServerNotificationModes(
   if (!options?.force && lastFetched !== undefined && Date.now() - lastFetched < PASSIVE_REFRESH_MS) {
     return Promise.resolve(getServerNotificationModes(serverId));
   }
+  const generation = cacheGeneration;
   const task = readHostNotificationModes(teamApi(serverId))
     .then((modes) => {
+      if (generation !== cacheGeneration) return null;
       fetchedAtByServer.set(serverId, Date.now());
       setServerNotificationModes(serverId, modes);
       return modes;
     })
-    .catch(() => getServerNotificationModes(serverId))
+    .catch(() => (generation !== cacheGeneration ? null : getServerNotificationModes(serverId)))
     .finally(() => {
       if (inFlightByServer.get(serverId) === task) inFlightByServer.delete(serverId);
     });

@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { AppState } from "react-native";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { loadAnalyticsPreference } from "@/features/analytics/preference";
 import { forgetAppLockAndSignOut } from "@/features/app-lock/model/app-lock";
@@ -69,7 +70,7 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     }
   }, [initialRead]);
 
-  const setCurrentSession = useCallback((session: MobileSession | null) => {
+  const applySession = useCallback((session: MobileSession | null, localCleanupDone: boolean) => {
     if (sessionRef.current?.sessionToken !== session?.sessionToken || sessionRef.current?.apiUrl !== session?.apiUrl) {
       sessionScope.current += 1;
       queryClient.removeQueries({ queryKey: queryKeys.accountSessions() });
@@ -82,10 +83,21 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
       clearMobileWorkspaceCopy(null);
       clearCachedSignalUrls();
       clearCachedDirectUrls();
+      if (!localCleanupDone) {
+        // Clear App Lock PIN/config, cached avatars, and reminders on remote 401 expiration too.
+        void forgetAppLockAndSignOut(async () => undefined).catch(() => undefined);
+        deleteAgentAvatars();
+        void cancelNeedsYouReminders().catch(() => undefined);
+      }
     }
     sessionRef.current = session;
     setSessionState(session);
   }, []);
+
+  const setCurrentSession = useCallback(
+    (session: MobileSession | null) => applySession(session, false),
+    [applySession],
+  );
 
   const handleSessionError = useCallback(
     (error: unknown, initiatingSession: MobileSession) => {
@@ -117,19 +129,40 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     const scope = sessionScope.current;
     void untilForeground().then(loadAnalyticsPreference);
     if (initialRead.resolved) return () => undefined;
-    const read = () =>
-      readMobileSession().then((stored) => {
-        if (active && scope === sessionScope.current) setCurrentSession(stored);
-      });
-    // A start in the background can find the keychain closed. The app reads again when the user
-    // opens it, so it does not show sign-in for a session that it still has.
-    void read()
-      .catch(() => untilForeground().then(read))
-      .catch(() => {
-        if (active && scope === sessionScope.current) setCurrentSession(null);
-      });
+    let resolved = false;
+    let inFlight = false;
+    let retryQueued = false;
+    // A start in the background or before Keychain unlock can fail to read the stored session.
+    // Keep sessionState undefined (loading) and retry on each transition to "active" until a read succeeds.
+    const attemptRead = () => {
+      if (!active || resolved || scope !== sessionScope.current) return;
+      if (inFlight) {
+        retryQueued = true;
+        return;
+      }
+      inFlight = true;
+      void readMobileSession()
+        .then((stored) => {
+          resolved = true;
+          subscription.remove();
+          if (active && scope === sessionScope.current) setCurrentSession(stored);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+          if (retryQueued && active && !resolved && scope === sessionScope.current) {
+            retryQueued = false;
+            attemptRead();
+          }
+        });
+    };
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") attemptRead();
+    });
+    attemptRead();
     return () => {
       active = false;
+      subscription.remove();
     };
   }, [initialRead.resolved, setCurrentSession]);
 
@@ -178,9 +211,9 @@ export function MobileSessionProvider({ children }: PropsWithChildren) {
     // A signed-out phone has no Needs you items: their reminders go with the session.
     void cancelNeedsYouReminders().catch(() => undefined);
     if (sessionRef.current?.sessionToken === current.sessionToken && sessionRef.current?.apiUrl === current.apiUrl) {
-      setCurrentSession(null);
+      applySession(null, true);
     }
-  }, [setCurrentSession]);
+  }, [applySession]);
 
   const updateProfile = useCallback(
     async (change: MobileProfileChange) => {

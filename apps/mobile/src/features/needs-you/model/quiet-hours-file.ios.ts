@@ -20,9 +20,11 @@ export function writeQuietHoursFile(quietHours: ReminderQuietHours | null): void
   if (!directory) return;
   pendingText = text;
   const file = new File(directory, QUIET_FILE);
+  const tmp = new File(directory, `${QUIET_FILE}.tmp`);
   writeChain = writeChain.then(async () => {
     try {
-      await file.write(text);
+      await tmp.write(text);
+      await tmp.move(file, { overwrite: true });
       lastWrittenText = text;
     } catch {
       // Leave `lastWrittenText` unchanged so the next call retries.

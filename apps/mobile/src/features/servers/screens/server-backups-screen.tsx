@@ -28,19 +28,11 @@ import Cloud from "lucide-react-native/icons/cloud";
 import HardDrive from "lucide-react-native/icons/hard-drive";
 import ShieldCheck from "lucide-react-native/icons/shield-check";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Pressable,
-  ScrollView,
-  TextInput,
-  View,
-} from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
+import { KeyboardAwareScrollView, KeyboardProvider } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useUniwind } from "uniwind";
+import { useUniwind, withUniwind } from "uniwind";
 import { RoutineTimePicker } from "@/features/agents/components/routine-schedule-time";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import {
@@ -65,6 +57,8 @@ import { selectionColorProps } from "@/shared/lib/selection-color";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 import { useForegroundPoll } from "@/shared/lib/use-foreground-poll";
+
+const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
 
 const BACKUP_POLL_MS = 3_000;
 
@@ -193,6 +187,7 @@ export function ServerBackupsScreen() {
   const [cloudAction, setCloudAction] = useState<"backup" | "test" | "plan" | "passwordSaved" | null>(null);
   const [planDraft, setPlanDraft] = useState<CloudPlan | null>(null);
   const [planDirty, setPlanDirty] = useState(false);
+  const planDirtyRef = useRef(false);
   const [planSavedNote, setPlanSavedNote] = useState(false);
 
   // Cloud snapshots & restore state
@@ -222,17 +217,18 @@ export function ServerBackupsScreen() {
   const [checkError, setCheckError] = useState<string | null>(null);
   const [confirmInput, setConfirmInput] = useState("");
   const [restoring, setRestoring] = useState(false);
+  const checkSeqRef = useRef(0);
 
-  const acceptCloudOverview = useCallback(
-    (next: HostCloudBackupsOverview, forceResetPlan = false) => {
-      setCloudOverview(next);
-      if (next.available && (forceResetPlan || !planDirty)) {
-        setPlanDraft(copyCloudPlan(next.plan));
-        if (forceResetPlan) setPlanDirty(false);
+  const acceptCloudOverview = useCallback((next: HostCloudBackupsOverview, forceResetPlan = false) => {
+    setCloudOverview(next);
+    if (next.available && (forceResetPlan || !planDirtyRef.current)) {
+      setPlanDraft(copyCloudPlan(next.plan));
+      if (forceResetPlan) {
+        planDirtyRef.current = false;
+        setPlanDirty(false);
       }
-    },
-    [planDirty],
-  );
+    }
+  }, []);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -280,17 +276,20 @@ export function ServerBackupsScreen() {
 
   const runCheck = useCallback(
     async (backup: HostBackup, spaces: boolean) => {
+      const seq = ++checkSeqRef.current;
       setCheckLoading(true);
       setCheckError(null);
       setCheckResult(null);
       setConfirmInput("");
       try {
         const result = await localCalls.check(backup.id, spaces);
+        if (checkSeqRef.current !== seq) return;
         setCheckResult(result);
       } catch (caught: unknown) {
+        if (checkSeqRef.current !== seq) return;
         setCheckError(errorMessage(caught, t("backups.checkFailed")));
       } finally {
-        setCheckLoading(false);
+        if (checkSeqRef.current === seq) setCheckLoading(false);
       }
     },
     [errorMessage, localCalls, t],
@@ -387,6 +386,7 @@ export function ServerBackupsScreen() {
       mutate(next);
       return next;
     });
+    planDirtyRef.current = true;
     setPlanDirty(true);
   }, []);
 
@@ -1022,6 +1022,7 @@ export function ServerBackupsScreen() {
                         onPress={() => {
                           void haptics.selection();
                           setPlanDraft(copyCloudPlan(cloudOverview.plan));
+                          planDirtyRef.current = false;
                           setPlanDirty(false);
                           setPlanSavedNote(false);
                         }}
@@ -1137,168 +1138,180 @@ export function ServerBackupsScreen() {
         presentationStyle="pageSheet"
         onRequestClose={() => {
           if (restoring) return;
+          checkSeqRef.current += 1;
           setSelectedBackup(null);
         }}
       >
-        <KeyboardAvoidingView
-          className="flex-1 bg-background"
-          behavior={isIOS ? "padding" : "height"}
-          style={{ paddingTop: isIOS ? 0 : insets.top }}
-        >
-          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
-              <ShieldCheck size={18} color={accentColor} />
-              <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
-                {t("backups.restoreTitle", { name: server.name })}
-              </Typography.Paragraph>
+        <KeyboardProvider>
+          <View className="flex-1 bg-background" style={{ paddingTop: isIOS ? 0 : insets.top }}>
+            <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+              <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
+                <ShieldCheck size={18} color={accentColor} />
+                <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
+                  {t("backups.restoreTitle", { name: server.name })}
+                </Typography.Paragraph>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("common.close")}
+                disabled={restoring}
+                hitSlop={10}
+                onPress={() => {
+                  checkSeqRef.current += 1;
+                  setSelectedBackup(null);
+                }}
+              >
+                <X size={22} color={mutedColor} />
+              </Pressable>
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("common.close")}
-              disabled={restoring}
-              hitSlop={10}
-              onPress={() => setSelectedBackup(null)}
+
+            <StyledKeyboardAwareScrollView
+              className="flex-1"
+              bottomOffset={24}
+              disableScrollOnKeyboardHide
+              contentContainerClassName="gap-4 px-4 py-4"
+              contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
             >
-              <X size={22} color={mutedColor} />
-            </Pressable>
-          </View>
-
-          <ScrollView
-            className="flex-1"
-            contentContainerClassName="gap-4 px-4 py-4"
-            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-            keyboardShouldPersistTaps="handled"
-          >
-            {selectedBackup ? (
-              <>
-                <View className="gap-1 rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
-                  <Typography.Paragraph weight="semibold">
-                    {formatUpdatedAt(selectedBackup.createdAt, format)}
-                  </Typography.Paragraph>
-                  <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
-                    {t("backups.row", {
-                      reason: t(REASON_LABELS[selectedBackup.reason]),
-                      size: format.fileSize(selectedBackup.bytes),
-                      added: format.fileSize(selectedBackup.newBytes),
-                    })}
-                  </Typography.Paragraph>
-                </View>
-
-                <View className="rounded-grouped bg-grouped px-4 py-3" style={{ borderCurve: "continuous" }}>
-                  <SettingsSwitch
-                    value={includeSpaces}
-                    disabled={checkLoading || restoring}
-                    label={t("backups.includeSpaces")}
-                    dark={dark}
-                    onValueChange={(next) => {
-                      void haptics.selection();
-                      setIncludeSpaces(next);
-                      void runCheck(selectedBackup, next);
-                    }}
-                  />
-                </View>
-
-                {checkLoading ? (
-                  <View className="flex-row items-center gap-3 rounded-grouped bg-grouped px-4 py-4">
-                    <ActivityIndicator size="small" />
-                    <Typography.Paragraph className="text-grouped-secondary">
-                      {t("backups.checking")}
+              {selectedBackup ? (
+                <>
+                  <View className="gap-1 rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
+                    <Typography.Paragraph weight="semibold">
+                      {formatUpdatedAt(selectedBackup.createdAt, format)}
+                    </Typography.Paragraph>
+                    <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
+                      {t("backups.row", {
+                        reason: t(REASON_LABELS[selectedBackup.reason]),
+                        size: format.fileSize(selectedBackup.bytes),
+                        added: format.fileSize(selectedBackup.newBytes),
+                      })}
                     </Typography.Paragraph>
                   </View>
-                ) : checkError ? (
-                  <View className="gap-2 rounded-grouped bg-grouped px-4 py-3.5" style={{ borderCurve: "continuous" }}>
-                    <Typography.Paragraph className="text-danger-text" style={typeScale.small}>
-                      {checkError}
-                    </Typography.Paragraph>
-                    <Button size="sm" variant="secondary" onPress={() => void runCheck(selectedBackup, includeSpaces)}>
-                      <Button.Label>{t("common.tryAgain")}</Button.Label>
-                    </Button>
+
+                  <View className="rounded-grouped bg-grouped px-4 py-3" style={{ borderCurve: "continuous" }}>
+                    <SettingsSwitch
+                      value={includeSpaces}
+                      disabled={checkLoading || restoring}
+                      label={t("backups.includeSpaces")}
+                      dark={dark}
+                      onValueChange={(next) => {
+                        void haptics.selection();
+                        setIncludeSpaces(next);
+                        void runCheck(selectedBackup, next);
+                      }}
+                    />
                   </View>
-                ) : checkResult ? (
-                  <>
-                    {checkResult.problems.length > 0 ? (
-                      <View className="gap-1.5 rounded-grouped bg-danger/10 px-4 py-3.5">
-                        {checkResult.problems.map((problem) => (
-                          <Typography.Paragraph key={problem} className="text-danger-text" style={typeScale.small}>
-                            {problem}
-                          </Typography.Paragraph>
-                        ))}
-                      </View>
-                    ) : null}
 
-                    {checkResult.warnings.length > 0 ? (
-                      <View className="gap-1.5 rounded-grouped bg-warning/10 px-4 py-3.5">
-                        {checkResult.warnings.map((warning) => (
-                          <Typography.Paragraph key={warning} className="text-warning-text" style={typeScale.small}>
-                            {warning}
-                          </Typography.Paragraph>
-                        ))}
-                      </View>
-                    ) : null}
-
-                    {checkResult.counts.length > 0 ? (
-                      <View
-                        className="gap-1.5 rounded-grouped bg-grouped px-4 py-3.5"
-                        style={{ borderCurve: "continuous" }}
-                      >
-                        {checkResult.counts.map((row) => (
-                          <Typography.Paragraph
-                            key={row.table}
-                            className="text-grouped-secondary"
-                            style={typeScale.small}
-                          >
-                            {t("backups.countRow", { table: row.table, now: row.now, backup: row.backup })}
-                          </Typography.Paragraph>
-                        ))}
-                      </View>
-                    ) : null}
-
-                    {isOwner && checkResult.ok && checkResult.problems.length === 0 ? (
-                      <View
-                        className="gap-3 rounded-grouped bg-grouped px-4 py-4"
-                        style={{ borderCurve: "continuous" }}
-                      >
-                        <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
-                          {t("backups.restoreDescription", {
-                            when: formatUpdatedAt(checkResult.backup.createdAt, format),
-                          })}
-                        </Typography.Paragraph>
-                        <Typography.Paragraph weight="semibold" style={typeScale.small}>
-                          {t("backups.typeToConfirm", { id: checkResult.confirm })}
-                        </Typography.Paragraph>
-                        <TextInput
-                          value={confirmInput}
-                          onChangeText={setConfirmInput}
-                          placeholder={checkResult.confirm}
-                          placeholderTextColor={mutedColor}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          editable={!restoring}
-                          {...selectionColorProps(fgColor)}
-                          className="rounded-xl border border-grouped-border bg-background px-3 py-2.5"
-                          style={{ color: fgColor }}
-                        />
-                        <Button
-                          variant="danger"
-                          isDisabled={!confirmMatches || restoring}
-                          onPress={() => void executeRestore()}
-                        >
-                          <Button.Label>
-                            {t(restoring ? "backups.restoreStarting" : "backups.restoreConfirm")}
-                          </Button.Label>
-                        </Button>
-                      </View>
-                    ) : !isOwner ? (
-                      <Typography.Paragraph className="px-1 text-grouped-secondary" style={typeScale.small}>
-                        {t("backups.cloud.ownerOnly")}
+                  {checkLoading ? (
+                    <View className="flex-row items-center gap-3 rounded-grouped bg-grouped px-4 py-4">
+                      <ActivityIndicator size="small" />
+                      <Typography.Paragraph className="text-grouped-secondary">
+                        {t("backups.checking")}
                       </Typography.Paragraph>
-                    ) : null}
-                  </>
-                ) : null}
-              </>
-            ) : null}
-          </ScrollView>
-        </KeyboardAvoidingView>
+                    </View>
+                  ) : checkError ? (
+                    <View
+                      className="gap-2 rounded-grouped bg-grouped px-4 py-3.5"
+                      style={{ borderCurve: "continuous" }}
+                    >
+                      <Typography.Paragraph className="text-danger-text" style={typeScale.small}>
+                        {checkError}
+                      </Typography.Paragraph>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => void runCheck(selectedBackup, includeSpaces)}
+                      >
+                        <Button.Label>{t("common.tryAgain")}</Button.Label>
+                      </Button>
+                    </View>
+                  ) : checkResult ? (
+                    <>
+                      {checkResult.problems.length > 0 ? (
+                        <View className="gap-1.5 rounded-grouped bg-danger/10 px-4 py-3.5">
+                          {checkResult.problems.map((problem) => (
+                            <Typography.Paragraph key={problem} className="text-danger-text" style={typeScale.small}>
+                              {problem}
+                            </Typography.Paragraph>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {checkResult.warnings.length > 0 ? (
+                        <View className="gap-1.5 rounded-grouped bg-warning/10 px-4 py-3.5">
+                          {checkResult.warnings.map((warning) => (
+                            <Typography.Paragraph key={warning} className="text-warning-text" style={typeScale.small}>
+                              {warning}
+                            </Typography.Paragraph>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {checkResult.counts.length > 0 ? (
+                        <View
+                          className="gap-1.5 rounded-grouped bg-grouped px-4 py-3.5"
+                          style={{ borderCurve: "continuous" }}
+                        >
+                          {checkResult.counts.map((row) => (
+                            <Typography.Paragraph
+                              key={row.table}
+                              className="text-grouped-secondary"
+                              style={typeScale.small}
+                            >
+                              {t("backups.countRow", { table: row.table, now: row.now, backup: row.backup })}
+                            </Typography.Paragraph>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {isOwner && checkResult.ok && checkResult.problems.length === 0 ? (
+                        <View
+                          className="gap-3 rounded-grouped bg-grouped px-4 py-4"
+                          style={{ borderCurve: "continuous" }}
+                        >
+                          <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+                            {t("backups.restoreDescription", {
+                              when: formatUpdatedAt(checkResult.backup.createdAt, format),
+                            })}
+                          </Typography.Paragraph>
+                          <Typography.Paragraph weight="semibold" style={typeScale.small}>
+                            {t("backups.typeToConfirm", { id: checkResult.confirm })}
+                          </Typography.Paragraph>
+                          <TextInput
+                            value={confirmInput}
+                            onChangeText={setConfirmInput}
+                            placeholder={checkResult.confirm}
+                            placeholderTextColor={mutedColor}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            editable={!restoring}
+                            {...selectionColorProps(fgColor)}
+                            className="rounded-xl border border-grouped-border bg-background px-3 py-2.5"
+                            style={{ color: fgColor }}
+                          />
+                          <Button
+                            variant="danger"
+                            isDisabled={!confirmMatches || restoring}
+                            onPress={() => void executeRestore()}
+                          >
+                            <Button.Label>
+                              {t(restoring ? "backups.restoreStarting" : "backups.restoreConfirm")}
+                            </Button.Label>
+                          </Button>
+                        </View>
+                      ) : !isOwner ? (
+                        <Typography.Paragraph className="px-1 text-grouped-secondary" style={typeScale.small}>
+                          {t("backups.cloud.ownerOnly")}
+                        </Typography.Paragraph>
+                      ) : null}
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+            </StyledKeyboardAwareScrollView>
+          </View>
+        </KeyboardProvider>
       </Modal>
 
       {/* Cloud Snapshot Download / Restore Modal */}
@@ -1311,11 +1324,7 @@ export function ServerBackupsScreen() {
           setRestoringSnapshot(null);
         }}
       >
-        <KeyboardAvoidingView
-          className="flex-1 bg-background"
-          behavior={isIOS ? "padding" : "height"}
-          style={{ paddingTop: isIOS ? 0 : insets.top }}
-        >
+        <View className="flex-1 bg-background" style={{ paddingTop: isIOS ? 0 : insets.top }}>
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
               <Cloud size={18} color={accentColor} />
@@ -1391,7 +1400,7 @@ export function ServerBackupsScreen() {
               </>
             ) : null}
           </ScrollView>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
 
       {/* Cloud Apply Downloaded Restore Modal */}
@@ -1404,11 +1413,7 @@ export function ServerBackupsScreen() {
           setApplyingRestore(null);
         }}
       >
-        <KeyboardAvoidingView
-          className="flex-1 bg-background"
-          behavior={isIOS ? "padding" : "height"}
-          style={{ paddingTop: isIOS ? 0 : insets.top }}
-        >
+        <View className="flex-1 bg-background" style={{ paddingTop: isIOS ? 0 : insets.top }}>
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
             <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-3">
               <ShieldCheck size={18} color={accentColor} />
@@ -1466,7 +1471,7 @@ export function ServerBackupsScreen() {
               </>
             ) : null}
           </ScrollView>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </SettingsContent>
   );

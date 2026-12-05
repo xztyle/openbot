@@ -86,8 +86,11 @@ export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecis
   const agentsById = useMemo(() => new Map(serverAgents.map((agent) => [agent.id, agent])), [serverAgents]);
 
   const rows = useMemo(() => {
-    // Depend on seenKeys so marking an item OK updates the filtered list immediately.
+    // Depend on seenKeys and space assignments so OK marks and space moves update the list immediately.
     void seenKeys;
+    void spaces.data.agents;
+    void spaces.data.spaces;
+    void spaces.placed;
     if (!view) return [];
     const controller = actions.spacesStore.controller(serverId);
     return filterAgentDecisions(
@@ -97,7 +100,17 @@ export function AgentDecisionsSection({ serverId, refreshToken = 0 }: AgentDecis
       serverId,
       (agentId) => controller.agentSpace(agentId),
     );
-  }, [actions.spacesStore, seenKeys, serverId, spaces.available, spaces.currentSpaceId, view]);
+  }, [
+    actions.spacesStore,
+    seenKeys,
+    serverId,
+    spaces.available,
+    spaces.currentSpaceId,
+    spaces.data.agents,
+    spaces.data.spaces,
+    spaces.placed,
+    view,
+  ]);
 
   const keepItem = useCallback(
     (item: AgentApproval) => {

@@ -15,7 +15,7 @@ import {
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import { hostUntrustedCalls } from "@openbot/team-client/untrusted-port";
 import { useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext } from "expo-router/react-navigation";
+import { HeaderHeightContext, usePreventRemove } from "expo-router/react-navigation";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import FileText from "lucide-react-native/icons/file-text";
@@ -210,6 +210,8 @@ export function UntrustedAgentsScreen() {
   const [resetVersion, setResetVersion] = useState(0);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingMode, setPendingMode] = useState<"trusted" | "untrusted" | null>(null);
+  const [discarding, setDiscarding] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -229,6 +231,20 @@ export function UntrustedAgentsScreen() {
   const dirty = useMemo(() => !sameSettings(view?.settings ?? null, draft), [draft, view]);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+
+  usePreventRemove(!discarding && dirty, ({ repeat }) => {
+    Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
+      { text: t("common.unsaved.keepEditing"), style: "cancel" },
+      {
+        text: t("common.unsaved.discard"),
+        style: "destructive",
+        onPress: () => {
+          setDiscarding(true);
+          repeat();
+        },
+      },
+    ]);
+  });
 
   const agentName = useCallback(
     (id: string) => serverAgents.find((agent) => agent.id === id)?.name ?? id,
@@ -272,6 +288,7 @@ export function UntrustedAgentsScreen() {
 
   useEffect(() => {
     saveLockRef.current = false;
+    setPendingMode(null);
     setSaveError(null);
     if (!effectiveAgentId) {
       setView(null);
@@ -310,14 +327,15 @@ export function UntrustedAgentsScreen() {
     [changeDraft],
   );
 
-  const toggleRestricted = useCallback(
-    async (restricted: boolean) => {
+  const commitToggleRestricted = useCallback(
+    async (restricted: boolean, discardDraft = false) => {
       if (!view || !isOwner || !online || saveLockRef.current) return;
       saveLockRef.current = true;
       void haptics.impact("medium");
+      const nextMode = restricted ? "untrusted" : "trusted";
+      setPendingMode(nextMode);
       setSaving(true);
       setSaveError(null);
-      const nextMode = restricted ? "untrusted" : "trusted";
       try {
         const saved = await calls.save({
           ...view.settings,
@@ -325,7 +343,7 @@ export function UntrustedAgentsScreen() {
         });
         setView(saved);
         setDraft((current) => {
-          if (!current || sameSettings(view.settings, current)) {
+          if (discardDraft || !current || sameSettings(view.settings, current)) {
             setResetVersion((version) => version + 1);
             return cloneSettings(saved.settings);
           }
@@ -338,10 +356,32 @@ export function UntrustedAgentsScreen() {
         setSaveError(errorMessage(failure, t("agentSettings.trust.saveFailed")));
       } finally {
         saveLockRef.current = false;
+        setPendingMode(null);
         setSaving(false);
       }
     },
     [calls, errorMessage, isOwner, online, serverId, t, view],
+  );
+
+  const toggleRestricted = useCallback(
+    (restricted: boolean) => {
+      if (!view || !isOwner || !online || saveLockRef.current) return;
+      if (!restricted && dirtyRef.current) {
+        Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
+          { text: t("common.unsaved.keepEditing"), style: "cancel" },
+          {
+            text: t("common.unsaved.discard"),
+            style: "destructive",
+            onPress: () => {
+              void commitToggleRestricted(false, true);
+            },
+          },
+        ]);
+        return;
+      }
+      void commitToggleRestricted(restricted, false);
+    },
+    [commitToggleRestricted, isOwner, online, t, view],
   );
 
   const saveDraft = useCallback(async () => {
@@ -498,13 +538,18 @@ export function UntrustedAgentsScreen() {
 
                 {/* Mode switch */}
                 <View className="gap-2 rounded-grouped bg-grouped p-4" style={{ borderCurve: "continuous" }}>
-                  <SettingsSwitch
-                    label={t("agentSettings.trust.restricted")}
-                    value={view.settings.mode === "untrusted"}
-                    disabled={!isOwner || !view.available || saving || !online}
-                    dark={dark}
-                    onValueChange={(next) => void toggleRestricted(next)}
-                  />
+                  <View className="flex-row items-center gap-2">
+                    <View className="min-w-0 flex-1">
+                      <SettingsSwitch
+                        label={t("agentSettings.trust.restricted")}
+                        value={(pendingMode ?? view.settings.mode) === "untrusted"}
+                        disabled={!isOwner || !view.available || saving || !online}
+                        dark={dark}
+                        onValueChange={(next) => toggleRestricted(next)}
+                      />
+                    </View>
+                    {pendingMode !== null ? <ActivityIndicator size="small" /> : null}
+                  </View>
                   <Typography.Paragraph className="text-muted" style={typeScale.caption}>
                     {t("agentSettings.trust.restrictedHint")}
                   </Typography.Paragraph>

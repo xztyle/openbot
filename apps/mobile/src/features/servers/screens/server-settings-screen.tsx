@@ -31,7 +31,11 @@ import {
 } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
-import { useMobileWorkspace, useMobileWorkspaceActions } from "@/features/workspace/context/mobile-workspace-context";
+import {
+  useIsForkHost,
+  useMobileWorkspaceActions,
+  useMobileWorkspaceSelector,
+} from "@/features/workspace/context/mobile-workspace-context";
 import { useLiveServerRecovery } from "@/features/workspace/context/server-recovery-countdown";
 import { queryKeys } from "@/features/workspace/model/query-keys";
 import type { MobileServer } from "@/features/workspace/model/workspace-types";
@@ -44,23 +48,19 @@ import { currentText, useText } from "@/shared/lib/text";
 export function ServerSettingsScreen() {
   const { t, sourceText, errorMessage } = useText();
   const { serverId } = useLocalSearchParams<{ serverId: string }>();
-  const {
-    servers,
-    memberCountByServer,
-    leaveServer,
-    removeServer,
-    refreshServer,
-    hostedServerStarting,
-    canManageConnectors,
-    canManageOnePasswordConnector,
-    canReadServerStorage,
-    canManageProviders,
-    canManageMcpServers,
-    canViewHostedSites,
-    canManageServerRoles,
-    isForkHost,
-  } = useMobileWorkspace();
-  const server = useLiveServerRecovery(servers.find((item) => item.id === serverId));
+  const rawServer = useMobileWorkspaceSelector((current) => current.servers.find((item) => item.id === serverId));
+  const memberCount = useMobileWorkspaceSelector((current) => current.memberCountByServer[serverId]);
+  const connectorsAllowed = useMobileWorkspaceSelector(
+    (current) => current.canManageConnectors(serverId) || current.canManageOnePasswordConnector(serverId),
+  );
+  const canReadStorage = useMobileWorkspaceSelector((current) => current.canReadServerStorage(serverId));
+  const canManageProviders = useMobileWorkspaceSelector((current) => current.canManageProviders(serverId));
+  const canManageMcp = useMobileWorkspaceSelector((current) => current.canManageMcpServers(serverId));
+  const canViewSites = useMobileWorkspaceSelector((current) => current.canViewHostedSites(serverId));
+  const canManageRoles = useMobileWorkspaceSelector((current) => current.canManageServerRoles(serverId));
+  const forkHost = useIsForkHost(serverId);
+  const { leaveServer, removeServer, refreshServer, hostedServerStarting } = useMobileWorkspaceActions();
+  const server = useLiveServerRecovery(rawServer);
   const update = useServerUpdate(serverId, { poll: false });
   const locked = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -114,9 +114,7 @@ export function ServerSettingsScreen() {
         <SettingsNote>{t("mobile.server.unavailable")}</SettingsNote>
       </SettingsContent>
     );
-  const memberCount = memberCountByServer[serverId];
   const memberLimit = server.memberLimit ?? DEFAULT_TEAM_MEMBER_LIMIT;
-  const connectors = canManageConnectors(serverId) || canManageOnePasswordConnector(serverId);
   return (
     <SettingsContent>
       {canAdministerServer(server.role) ? <ServerIdentityForm server={server} /> : <ServerHeader server={server} />}
@@ -146,14 +144,14 @@ export function ServerSettingsScreen() {
         >
           <Typography.Paragraph>{t("mobile.server.settings.members")}</Typography.Paragraph>
         </SettingsRow>
-        {canManageServerRoles(serverId) ? (
+        {canManageRoles ? (
           <SettingsRow onPress={() => router.push({ pathname: "/server-settings/roles", params: { serverId } })}>
             <Typography.Paragraph>{t("mobile.server.route.roles")}</Typography.Paragraph>
           </SettingsRow>
         ) : null}
       </SettingsSection>
       <ServerGeneralSettings serverId={serverId} />
-      {isForkHost(serverId) && canAdministerServer(server.role) ? (
+      {forkHost && canAdministerServer(server.role) ? (
         <SettingsSection title={t("workspace.sidebar.label")}>
           <SettingsRow
             onPress={() => router.push({ pathname: "/server-settings/workspace-settings", params: { serverId } })}
@@ -174,16 +172,16 @@ export function ServerSettingsScreen() {
         </SettingsSection>
       ) : null}
       {/* A section shows only when the host serves one of its pages to this role. */}
-      {canManageProviders(serverId) || canManageMcpServers(serverId) || connectors ? (
+      {canManageProviders || canManageMcp || connectorsAllowed ? (
         <SettingsSection title={t("mobile.server.settings.aiSection")}>
-          {canManageProviders(serverId) ? <ServerProvidersRow serverId={serverId} /> : null}
-          {canManageMcpServers(serverId) ? <ServerMcpRow serverId={serverId} /> : null}
-          {connectors ? (
+          {canManageProviders ? <ServerProvidersRow serverId={serverId} /> : null}
+          {canManageMcp ? <ServerMcpRow serverId={serverId} /> : null}
+          {connectorsAllowed ? (
             <SettingsRow onPress={() => router.push({ pathname: "/server-settings/connectors", params: { serverId } })}>
               <Typography.Paragraph>{t("mobile.server.settings.connectors")}</Typography.Paragraph>
             </SettingsRow>
           ) : null}
-          {isForkHost(serverId) && canAdministerServer(server.role) ? (
+          {forkHost && canAdministerServer(server.role) ? (
             <>
               <SettingsRow
                 onPress={() => router.push({ pathname: "/server-settings/connector-access", params: { serverId } })}
@@ -199,15 +197,15 @@ export function ServerSettingsScreen() {
           ) : null}
         </SettingsSection>
       ) : null}
-      {canViewHostedSites(serverId) || canReadServerStorage(serverId) || isForkHost(serverId) ? (
+      {canViewSites || canReadStorage || forkHost ? (
         <SettingsSection title={t("mobile.server.settings.dataSection")}>
-          {canViewHostedSites(serverId) ? <ServerSitesRow serverId={serverId} /> : null}
-          {canReadServerStorage(serverId) ? (
+          {canViewSites ? <ServerSitesRow serverId={serverId} /> : null}
+          {canReadStorage ? (
             <SettingsRow onPress={() => router.push({ pathname: "/server-settings/storage", params: { serverId } })}>
               <Typography.Paragraph>{t("mobile.server.settings.storage")}</Typography.Paragraph>
             </SettingsRow>
           ) : null}
-          {isForkHost(serverId) && canAdministerServer(server.role) ? (
+          {forkHost && canAdministerServer(server.role) ? (
             <SettingsRow onPress={() => router.push({ pathname: "/server-settings/backups", params: { serverId } })}>
               <Typography.Paragraph>{t("backups.sectionTitle")}</Typography.Paragraph>
             </SettingsRow>
@@ -359,11 +357,10 @@ function ServerGeneralSettings({ serverId }: { serverId: string }) {
   const { theme } = useUniwind();
   const queryScope = useQueryScope();
   const queryClient = useQueryClient();
-  const { canManageAgentMemoryLimit } = useMobileWorkspace();
+  const memoryLimitAvailable = useMobileWorkspaceSelector((current) => current.canManageAgentMemoryLimit(serverId));
   const { loadAgentMemoryLimit, setAgentMemoryLimit } = useMobileWorkspaceActions();
   const timezone = useServerTimezone(serverId);
   const memoryLimitKey = queryKeys.agentMemoryLimit(queryScope, serverId);
-  const memoryLimitAvailable = canManageAgentMemoryLimit(serverId);
   const memoryLimit = useQuery({
     queryKey: memoryLimitKey,
     enabled: memoryLimitAvailable,
@@ -537,9 +534,9 @@ function ServerSitesRow({ serverId }: { serverId: string }) {
 /** The server name and logo. The host saves both and tells every connected client. */
 function ServerIdentityForm({ server }: { server: MobileServer }) {
   const { t, errorMessage } = useText();
-  const { canEditServerIdentity, updateServerIdentity } = useMobileWorkspace();
+  const available = useMobileWorkspaceSelector((current) => current.canEditServerIdentity(server.id));
+  const { updateServerIdentity } = useMobileWorkspaceActions();
   const foreground = useThemeColor("foreground");
-  const available = canEditServerIdentity(server.id);
   const [draftName, setDraftName] = useState<string | undefined>();
   // Undefined keeps the saved logo; null removes it.
   const [logo, setLogo] = useState<AvatarPhoto | null | undefined>();

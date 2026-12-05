@@ -136,6 +136,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
   } = useMobileWorkspace();
   const server = servers.find((item) => item.id === serverId);
   const online = showsOnline(server);
+  const connecting = Boolean(server?.initialConnectionPending || server?.resuming);
   const enabled = server?.state === "online" && canUseTasks(serverId);
   const serverAgents = useMemo(() => agents.filter((item) => item.serverId === serverId), [agents, serverId]);
   const list = useQuery({
@@ -244,7 +245,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
     questionForm.question ? (questionForm.messageId ?? null) : null,
   );
   const closed = task?.state === "closed";
-  const canSend = online && !closed;
+  const canSend = Boolean(task) && online && !closed;
   const voice = useVoiceMode({
     enabled: isFocused && canSend,
     focused: isFocused,
@@ -293,13 +294,16 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
   async function send(value: string) {
     const text = value.trim();
     if (!text || !canSend) return;
+    if (answersQuestion && questionForm.disabled) return;
     setDraft("");
     setSendError(null);
     Keyboard.dismiss();
     void haptics.impact();
     // While the agent asks a question and the person chose to reply here, the text is the answer.
     if (answersQuestion) {
-      if (!questionForm.disabled) questionForm.answer([mentionDraft(text).text]);
+      const answerText = mentionDraft(text).text;
+      if (questionForm.question?.multiSelect) questionForm.sendPicks(answerText);
+      else questionForm.answer([answerText]);
       return;
     }
     // As in the agent's chat: a message to an idle task moves to the top of the chat when its row
@@ -323,7 +327,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
 
   if (!task) {
     if (list.isError) return <TaskNote note={t("mobile.server.tasks.loadFailed")} retry={() => void list.refetch()} />;
-    if (!enabled || list.data)
+    if ((!enabled && !connecting) || list.data)
       return <TaskNote note={t(enabled ? "mobile.server.tasks.notFound" : "mobile.server.tasks.offline")} />;
   }
 
@@ -414,8 +418,8 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
       >
         <ChatHeader
           target={target}
-          kicker={t("mobile.app.route.task")}
-          title={task?.title ?? ""}
+          kicker={task?.title ? t("mobile.app.route.task") : undefined}
+          title={task?.title || target.name}
           trailing={actions}
           ticket={null}
           fallbackBackground={fieldBackground}
@@ -440,7 +444,7 @@ function AgentTaskChat({ target, taskId }: { target: AgentChatTarget; taskId: st
           historyState={
             ready
               ? "ready"
-              : server?.initialConnectionPending
+              : connecting
                 ? "connecting"
                 : !enabled
                   ? "waiting"

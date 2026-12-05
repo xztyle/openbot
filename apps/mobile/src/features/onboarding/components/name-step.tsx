@@ -1,7 +1,7 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { useThemeColor } from "heroui-native/hooks";
 import { useEffect, useRef } from "react";
-import { TextInput, type TextInputInstance, useWindowDimensions, View } from "react-native";
+import { ScrollView, TextInput, type TextInputInstance, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -64,7 +64,15 @@ export function NameStep({
   }, []);
 
   return (
-    <View className="flex-1 items-center px-6" style={{ paddingTop: insets.top + STEP_TOP_GAP }}>
+    <ScrollView
+      className="flex-1"
+      contentContainerClassName="grow items-center px-6 pb-4"
+      contentContainerStyle={{ paddingTop: insets.top + STEP_TOP_GAP }}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="interactive"
+      alwaysBounceVertical={false}
+      showsVerticalScrollIndicator={false}
+    >
       <View className="min-h-24 w-full items-center justify-end">
         <SpeechBubble
           motion={motion}
@@ -121,6 +129,6 @@ export function NameStep({
           );
         })}
       </View>
-    </View>
+    </ScrollView>
   );
 }

@@ -44,7 +44,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } f
 import {
   Alert,
   FlatList,
-  KeyboardAvoidingView,
+  Keyboard,
   Modal,
   Pressable,
   RefreshControl,
@@ -71,7 +71,7 @@ import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { openAgentChat as navigateToAgentChat } from "@/shared/lib/app-navigation";
 import { mobileDeviceSeenStore, useDeviceSeenIds } from "@/shared/lib/device-seen-storage";
 import { haptics } from "@/shared/lib/haptics";
-import { isIOS } from "@/shared/lib/platform";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { type MobileText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -81,7 +81,7 @@ function renderKeyboardAwareScroll(props: ScrollViewProps) {
   return (
     <KeyboardAwareScrollView
       {...props}
-      bottomOffset={24}
+      bottomOffset={96}
       disableScrollOnKeyboardHide
       mode="insets"
       automaticallyAdjustKeyboardInsets={false}
@@ -254,17 +254,21 @@ const MobileReviewCard = memo(function MobileReviewCard({
   review,
   agentName,
   busy,
+  draftText,
+  onDraftChange,
   onOpenAgent,
   onDecide,
 }: {
   review: PerformanceReview;
   agentName: string;
   busy: boolean;
+  draftText: string | undefined;
+  onDraftChange: (reviewId: string, text: string) => void;
   onOpenAgent: (agentId: string) => void;
   onDecide: (reviewId: string, decision: "approve" | "dismiss", editedText?: string) => Promise<void>;
 }) {
   const { t, format } = useText();
-  const [draftText, setDraftText] = useState<string | null>(null);
+  const [editingFocused, setEditingFocused] = useState(false);
   const proposal = review.proposal;
   const proposalText = draftText ?? proposal?.text ?? "";
   const badge = gradeBadgeClasses(review.grade);
@@ -339,7 +343,9 @@ const MobileReviewCard = memo(function MobileReviewCard({
                 value={proposalText}
                 editable={!busy}
                 accessibilityLabel={t("efficiency.review.proposal")}
-                onChangeText={setDraftText}
+                onFocus={() => setEditingFocused(true)}
+                onBlur={() => setEditingFocused(false)}
+                onChangeText={(text) => onDraftChange(review.id, text)}
                 className="min-h-20 rounded-xl bg-grouped px-3 py-2 font-sans text-body"
               />
               <View className="flex-row flex-wrap items-center gap-2">
@@ -348,6 +354,7 @@ const MobileReviewCard = memo(function MobileReviewCard({
                   size="sm"
                   isDisabled={busy || !proposalText.trim()}
                   onPress={() => {
+                    Keyboard.dismiss();
                     const trimmed = proposalText.trim();
                     const edited = trimmed && trimmed !== proposal.text ? trimmed : undefined;
                     void onDecide(review.id, "approve", edited);
@@ -355,9 +362,22 @@ const MobileReviewCard = memo(function MobileReviewCard({
                 >
                   <Button.Label>{t("efficiency.review.approve")}</Button.Label>
                 </Button>
-                <Button variant="ghost" size="sm" isDisabled={busy} onPress={() => void onDecide(review.id, "dismiss")}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  isDisabled={busy}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    void onDecide(review.id, "dismiss");
+                  }}
+                >
                   <Button.Label>{t("efficiency.review.dismiss")}</Button.Label>
                 </Button>
+                {editingFocused ? (
+                  <Button variant="ghost" size="sm" onPress={() => Keyboard.dismiss()}>
+                    <Button.Label>{t("common.done")}</Button.Label>
+                  </Button>
+                ) : null}
               </View>
             </>
           ) : (
@@ -375,6 +395,12 @@ const MobileReviewCard = memo(function MobileReviewCard({
 });
 
 const EMPTY_REVIEWS: readonly PerformanceReview[] = [];
+
+type KnowledgeListItem =
+  | { kind: "decision"; key: string; decision: SpaceDecision }
+  | { kind: "entity"; key: string; entity: SpaceEntity };
+
+const EMPTY_KNOWLEDGE_ITEMS: readonly KnowledgeListItem[] = [];
 
 /**
  * Combined mobile Reviews, Playbooks, What agents learned, Learning, and Knowledge screen.
@@ -440,6 +466,15 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const busyIdRef = useRef<string | null>(null);
+  const updateBusyId = useCallback((next: string | null) => {
+    busyIdRef.current = next;
+    setBusyId(next);
+  }, []);
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({});
+  const handleReviewDraftChange = useCallback((reviewId: string, text: string) => {
+    setReviewDrafts((current) => ({ ...current, [reviewId]: text }));
+  }, []);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -482,6 +517,9 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     setLearningSettings(null);
     setLearningError(null);
     setEfficiencyError(null);
+    setReviewDrafts({});
+    setKnowledgeQuery("");
+    setEntityFilter("all");
     setKnowledge(null);
     setKnowledgeError(null);
     setStatusMessage(null);
@@ -570,7 +608,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   }, [canAccess, loadEfficiency]);
 
   useEffect(() => {
-    if (!canAccess) return;
+    if (!canAccess || tab !== "knowledge") return;
     const timer = setTimeout(
       () => {
         void loadKnowledge(spaces.currentSpaceId, knowledgeQuery);
@@ -578,7 +616,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
       knowledgeQuery.trim() ? KNOWLEDGE_SEARCH_DELAY_MS : 0,
     );
     return () => clearTimeout(timer);
-  }, [canAccess, knowledgeQuery, loadKnowledge, spaces.currentSpaceId]);
+  }, [canAccess, knowledgeQuery, loadKnowledge, spaces.currentSpaceId, tab]);
 
   const handleRefresh = useCallback(async () => {
     if (!canAccess) return;
@@ -664,8 +702,8 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
 
   const handleDecideReview = useCallback(
     async (reviewId: string, decision: "approve" | "dismiss", editedText?: string) => {
-      if (busyId) return;
-      setBusyId(reviewId);
+      if (busyIdRef.current) return;
+      updateBusyId(reviewId);
       try {
         const updated = await calls().decideReview({
           reviewId,
@@ -673,22 +711,28 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           ...(editedText ? { text: editedText } : {}),
         });
         setReviews((current) => (current ?? []).map((item) => (item.id === updated.id ? updated : item)));
+        setReviewDrafts((current) => {
+          if (!(reviewId in current)) return current;
+          const next = { ...current };
+          delete next[reviewId];
+          return next;
+        });
         void refreshDecisionQueue(serverId);
         void haptics.notification("success");
       } catch (cause) {
         void haptics.notification("error");
         Alert.alert(t("efficiency.review.decideFailed"), errorMessage(cause, t("efficiency.review.decideFailed")));
       } finally {
-        setBusyId(null);
+        updateBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, serverId, t],
+    [calls, errorMessage, serverId, t, updateBusyId],
   );
 
   const handleDecidePlaybook = useCallback(
     async (proposalId: string, decision: "approve" | "dismiss") => {
-      if (busyId) return;
-      setBusyId(proposalId);
+      if (busyIdRef.current) return;
+      updateBusyId(proposalId);
       try {
         const nextSnapshot = await calls().decidePlaybook(proposalId, decision);
         setPlaybooks(nextSnapshot);
@@ -698,10 +742,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         void haptics.notification("error");
         Alert.alert(t("efficiency.playbooks.saveFailed"), errorMessage(cause, t("efficiency.playbooks.saveFailed")));
       } finally {
-        setBusyId(null);
+        updateBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, serverId, t],
+    [calls, errorMessage, serverId, t, updateBusyId],
   );
 
   const openNewPlaybook = useCallback(() => {
@@ -735,7 +779,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   }, [busyId]);
 
   const handleSavePlaybook = useCallback(async () => {
-    if (playbookModal.mode !== "edit" || busyId) return;
+    if (playbookModal.mode !== "edit" || busyIdRef.current) return;
     const normalizedSlug = playbookModal.slug.trim().toLowerCase();
     const roles = playbookModal.roles
       .split(",")
@@ -745,7 +789,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
       setPlaybookModalError(t("efficiency.playbooks.saveFailed"));
       return;
     }
-    setBusyId("playbook-save");
+    updateBusyId("playbook-save");
     setPlaybookModalError(null);
     try {
       const nextSnapshot = await calls().savePlaybook({
@@ -762,14 +806,14 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
       void haptics.notification("error");
       setPlaybookModalError(errorMessage(cause, t("efficiency.playbooks.saveFailed")));
     } finally {
-      setBusyId(null);
+      updateBusyId(null);
     }
-  }, [busyId, calls, errorMessage, playbookModal, serverId, t]);
+  }, [calls, errorMessage, playbookModal, serverId, t, updateBusyId]);
 
   const executeRemovePlaybook = useCallback(
     async (playbookId: string) => {
-      if (busyId) return;
-      setBusyId(`playbook-remove:${playbookId}`);
+      if (busyIdRef.current) return;
+      updateBusyId(`playbook-remove:${playbookId}`);
       setPlaybookModalError(null);
       try {
         const nextSnapshot = await calls().removePlaybook(playbookId);
@@ -790,10 +834,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           Alert.alert(t("efficiency.playbooks.saveFailed"), message);
         }
       } finally {
-        setBusyId(null);
+        updateBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, playbookModal.mode, serverId, t],
+    [calls, errorMessage, playbookModal.mode, serverId, t, updateBusyId],
   );
 
   const confirmRemovePlaybook = useCallback(
@@ -814,8 +858,8 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
   const handleImportCandidate = useCallback(
     async (candidate: PlaybookCandidate) => {
       const agentId = candidate.agentIds[0];
-      if (!agentId || busyId) return;
-      setBusyId(`import:${candidate.slug}`);
+      if (!agentId || busyIdRef.current) return;
+      updateBusyId(`import:${candidate.slug}`);
       try {
         const nextSnapshot = await calls().importPlaybook({
           agentId,
@@ -829,10 +873,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         void haptics.notification("error");
         Alert.alert(t("efficiency.playbooks.saveFailed"), errorMessage(cause, t("efficiency.playbooks.saveFailed")));
       } finally {
-        setBusyId(null);
+        updateBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, serverId, t],
+    [calls, errorMessage, serverId, t, updateBusyId],
   );
 
   const handleUpdateLearningSettings = useCallback(
@@ -856,8 +900,8 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
 
   const executeLearningDecision = useCallback(
     async (item: LearningReviewItem, decision: LearningDecision) => {
-      if (busyId) return;
-      setBusyId(item.id);
+      if (busyIdRef.current) return;
+      updateBusyId(item.id);
       try {
         const updated = await calls().decideLearning(item.id, decision);
         setLearningItems((current) => (current ?? []).map((entry) => (entry.id === updated.id ? updated : entry)));
@@ -868,10 +912,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         void haptics.notification("error");
         Alert.alert(t("efficiency.learning.decideFailed"), errorMessage(cause, t("efficiency.learning.decideFailed")));
       } finally {
-        setBusyId(null);
+        updateBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, serverId, t],
+    [calls, errorMessage, serverId, t, updateBusyId],
   );
 
   const confirmRevertLearning = useCallback(
@@ -891,8 +935,8 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
 
   const executeRemoveKnowledge = useCallback(
     async (input: Omit<RemoveSpaceKnowledgeInput, "spaceId">) => {
-      if (busyId) return;
-      setBusyId(input.id);
+      if (busyIdRef.current) return;
+      updateBusyId(input.id);
       const spaceId = spaces.currentSpaceId;
       const seq = ++knowledgeSeq.current;
       try {
@@ -908,10 +952,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         void haptics.notification("error");
         Alert.alert(t("workspace.knowledge.removeFailed"), errorMessage(cause, t("workspace.knowledge.removeFailed")));
       } finally {
-        setBusyId(null);
+        updateBusyId(null);
       }
     },
-    [busyId, calls, errorMessage, knowledgeQuery, loadKnowledge, spaces.currentSpaceId, t],
+    [calls, errorMessage, knowledgeQuery, loadKnowledge, spaces.currentSpaceId, t, updateBusyId],
   );
 
   const confirmRemoveKnowledge = useCallback(
@@ -928,79 +972,95 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     [executeRemoveKnowledge, t],
   );
 
-  const renderReviewsHeader = () => (
-    <View className="gap-5 pb-4">
-      {statusMessage ? (
-        <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
-          <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
-            {statusMessage}
-          </Typography.Paragraph>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("common.close")}
-            hitSlop={8}
-            onPress={() => setStatusMessage(null)}
-          >
-            <X size={14} color={muted} />
-          </Pressable>
-        </View>
-      ) : null}
-
-      {efficiencyError ? (
-        <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
-          <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
-            {efficiencyError}
-          </Typography.Paragraph>
-          <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
-            <Button.Label>{t("common.retry")}</Button.Label>
-          </Button>
-        </View>
-      ) : null}
-
-      {savings ? (
-        <View className="gap-1.5 rounded-2xl bg-grouped p-4">
-          <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
-            {t("efficiency.savings.title", { days: format.number(savings.days) })}
-          </Typography.Paragraph>
-          {savings.autoTurns > 0 ? (
-            <Typography.Paragraph style={typeScale.preview}>
-              {t("efficiency.savings.line", {
-                auto: format.number(savings.autoTurns),
-                turns: format.number(savings.turns),
-                small: format.number(savings.smallTurns),
-                cost: format.number(savings.costUsd, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                fixed: format.number(savings.fixedCostUsd, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-              })}
+  const reviewsHeader = useMemo(
+    () => (
+      <View className="gap-5 pb-4">
+        {statusMessage ? (
+          <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
+            <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
+              {statusMessage}
             </Typography.Paragraph>
-          ) : (
-            <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
-              {t("efficiency.savings.none")}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              hitSlop={8}
+              onPress={() => setStatusMessage(null)}
+            >
+              <X size={14} color={muted} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {efficiencyError ? (
+          <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+            <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+              {efficiencyError}
             </Typography.Paragraph>
-          )}
-          <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-            {t("efficiency.savings.switches", { count: format.number(savings.warmSwitches) })}
+            <Button variant="ghost" size="sm" onPress={() => void loadEfficiency()}>
+              <Button.Label>{t("common.retry")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+
+        {savings ? (
+          <View className="gap-1.5 rounded-2xl bg-grouped p-4">
+            <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
+              {t("efficiency.savings.title", { days: format.number(savings.days) })}
+            </Typography.Paragraph>
+            {savings.autoTurns > 0 ? (
+              <Typography.Paragraph style={typeScale.preview}>
+                {t("efficiency.savings.line", {
+                  auto: format.number(savings.autoTurns),
+                  turns: format.number(savings.turns),
+                  small: format.number(savings.smallTurns),
+                  cost: format.number(savings.costUsd, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                  fixed: format.number(savings.fixedCostUsd, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                })}
+              </Typography.Paragraph>
+            ) : (
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.preview}>
+                {t("efficiency.savings.none")}
+              </Typography.Paragraph>
+            )}
+            <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+              {t("efficiency.savings.switches", { count: format.number(savings.warmSwitches) })}
+            </Typography.Paragraph>
+          </View>
+        ) : null}
+
+        <SettingsSection footer={t("efficiency.view.weeklyHint")}>
+          <SettingsRow>
+            <SettingsSwitch
+              value={weeklyEnabled}
+              disabled={!canAccess}
+              label={t("efficiency.view.weekly")}
+              dark={isDarkTheme(theme)}
+              onValueChange={handleToggleWeekly}
+            />
+          </SettingsRow>
+        </SettingsSection>
+
+        {pendingReviewCount > 0 ? (
+          <Typography.Paragraph weight="medium" className="px-1 text-accent-text" style={typeScale.caption}>
+            {t("efficiency.view.pending", { count: pendingReviewCount })}
           </Typography.Paragraph>
-        </View>
-      ) : null}
-
-      <SettingsSection footer={t("efficiency.view.weeklyHint")}>
-        <SettingsRow>
-          <SettingsSwitch
-            value={weeklyEnabled}
-            disabled={!canAccess}
-            label={t("efficiency.view.weekly")}
-            dark={isDarkTheme(theme)}
-            onValueChange={handleToggleWeekly}
-          />
-        </SettingsRow>
-      </SettingsSection>
-
-      {pendingReviewCount > 0 ? (
-        <Typography.Paragraph weight="medium" className="px-1 text-accent-text" style={typeScale.caption}>
-          {t("efficiency.view.pending", { count: pendingReviewCount })}
-        </Typography.Paragraph>
-      ) : null}
-    </View>
+        ) : null}
+      </View>
+    ),
+    [
+      canAccess,
+      efficiencyError,
+      format,
+      handleToggleWeekly,
+      loadEfficiency,
+      muted,
+      pendingReviewCount,
+      savings,
+      statusMessage,
+      t,
+      theme,
+      weeklyEnabled,
+    ],
   );
 
   const reviewKeyExtractor = useCallback((review: PerformanceReview) => review.id, []);
@@ -1011,11 +1071,13 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         review={item}
         agentName={agentName(item.agentId)}
         busy={busyId === item.id}
+        draftText={reviewDrafts[item.id]}
+        onDraftChange={handleReviewDraftChange}
         onOpenAgent={openAgentChat}
         onDecide={handleDecideReview}
       />
     ),
-    [agentName, busyId, handleDecideReview, openAgentChat],
+    [agentName, busyId, handleDecideReview, handleReviewDraftChange, openAgentChat, reviewDrafts],
   );
 
   const renderPlaybooksTab = () => {
@@ -1610,170 +1672,285 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
     </View>
   );
 
-  const renderKnowledgeTab = () => (
-    <View className="gap-4">
-      <Typography.Paragraph className="px-1 text-text-secondary" style={typeScale.preview}>
-        {t("workspace.knowledge.subtitle")}
-      </Typography.Paragraph>
+  const knowledgeListData = useMemo<readonly KnowledgeListItem[]>(() => {
+    if (knowledge === null) return EMPTY_KNOWLEDGE_ITEMS;
+    if (knowledgeSubTab === "decisions") {
+      return sortedDecisions.map((decision) => ({ kind: "decision" as const, key: `d:${decision.id}`, decision }));
+    }
+    return filteredEntities.map((entity) => ({ kind: "entity" as const, key: `e:${entity.id}`, entity }));
+  }, [filteredEntities, knowledge, knowledgeSubTab, sortedDecisions]);
 
-      <View className="flex-row items-center gap-2">
-        <View className="min-w-0 flex-1">
-          <Input
-            value={knowledgeQuery}
-            onChangeText={setKnowledgeQuery}
-            placeholder={t("workspace.knowledge.search")}
-            accessibilityLabel={t("workspace.knowledge.search")}
-            returnKeyType="search"
-            className="min-h-10 rounded-xl bg-grouped px-3 font-sans text-body"
-          />
-        </View>
-        {knowledgeQuery.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("workspace.view.clearFilters")}
-            onPress={() => setKnowledgeQuery("")}
-            className="size-9 items-center justify-center rounded-full bg-control"
-          >
-            <X size={16} color={muted} />
-          </Pressable>
-        ) : null}
-      </View>
+  const knowledgeKeyExtractor = useCallback((item: KnowledgeListItem) => item.key, []);
 
-      <View className="flex-row items-center gap-2">
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: knowledgeSubTab === "decisions" }}
-          onPress={() => {
-            void haptics.selection();
-            setKnowledgeSubTab("decisions");
-          }}
-          className={
-            knowledgeSubTab === "decisions"
-              ? "rounded-full bg-foreground/15 px-3 py-1.5"
-              : "rounded-full bg-control/70 px-3 py-1.5"
-          }
-        >
-          <Typography.Paragraph
-            weight={knowledgeSubTab === "decisions" ? "semibold" : "medium"}
-            style={typeScale.caption}
-          >
-            {t("workspace.knowledge.tab.decisions", { count: knowledge?.decisions.length ?? 0 })}
-          </Typography.Paragraph>
-        </Pressable>
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: knowledgeSubTab === "memory" }}
-          onPress={() => {
-            void haptics.selection();
-            setKnowledgeSubTab("memory");
-          }}
-          className={
-            knowledgeSubTab === "memory"
-              ? "rounded-full bg-foreground/15 px-3 py-1.5"
-              : "rounded-full bg-control/70 px-3 py-1.5"
-          }
-        >
-          <Typography.Paragraph weight={knowledgeSubTab === "memory" ? "semibold" : "medium"} style={typeScale.caption}>
-            {t("workspace.knowledge.tab.memory", { count: knowledge?.entities.length ?? 0 })}
-          </Typography.Paragraph>
-        </Pressable>
-      </View>
+  const renderKnowledgeItem = useCallback(
+    ({ item }: { item: KnowledgeListItem }) => {
+      if (item.kind === "decision") {
+        const { decision } = item;
+        return (
+          <View className="gap-2 rounded-2xl bg-grouped p-4">
+            <View className="flex-row items-start justify-between gap-2">
+              <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.rowTitle}>
+                {decision.decision}
+              </Typography.Paragraph>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.knowledge.removeDecision")}
+                disabled={busyId === decision.id}
+                hitSlop={8}
+                onPress={() =>
+                  confirmRemoveKnowledge(t("workspace.knowledge.removeDecision"), decision.decision, {
+                    kind: "decision",
+                    id: decision.id,
+                  })
+                }
+                className="size-8 items-center justify-center rounded-full"
+                style={({ pressed }) => ({ opacity: pressed || busyId === decision.id ? 0.5 : 1 })}
+              >
+                <Trash2 size={16} color={muted} />
+              </Pressable>
+            </View>
 
-      {knowledgeError ? (
-        <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
-          <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
-            {knowledgeError}
-          </Typography.Paragraph>
-          <Button variant="ghost" size="sm" onPress={() => void loadKnowledge(spaces.currentSpaceId, knowledgeQuery)}>
-            <Button.Label>{t("common.retry")}</Button.Label>
-          </Button>
-        </View>
-      ) : null}
+            <Typography.Paragraph style={typeScale.preview}>{decision.why}</Typography.Paragraph>
 
-      {loadingKnowledge && knowledge === null ? (
-        <View className="items-center py-10">
-          <Spinner />
-        </View>
-      ) : knowledge === null ? null : knowledgeSubTab === "decisions" ? (
-        sortedDecisions.length === 0 ? (
-          <View className="items-center gap-2 rounded-2xl bg-grouped px-6 py-10">
-            <Typography.Paragraph align="center" className="text-text-secondary">
-              {t(knowledgeQuery.trim() ? "workspace.knowledge.noMatch" : "workspace.knowledge.noDecisions")}
-            </Typography.Paragraph>
+            {decision.alternatives ? (
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                {`${t("workspace.knowledge.alternatives")} ${decision.alternatives}`}
+              </Typography.Paragraph>
+            ) : null}
+
+            {decision.outcome ? (
+              <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
+                {decision.outcomeAt
+                  ? `${t("workspace.knowledge.outcome")} ${decision.outcome} · ${format.date(new Date(decision.outcomeAt), { dateStyle: "medium" })}`
+                  : `${t("workspace.knowledge.outcome")} ${decision.outcome}`}
+              </Typography.Paragraph>
+            ) : null}
+
+            {decision.agentId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(decision.agentId) })}
+                onPress={() => {
+                  if (decision.agentId) openAgentChat(decision.agentId);
+                }}
+                className="self-start"
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
+                  {t("workspace.knowledge.decidedBy", {
+                    name: agentName(decision.agentId),
+                    date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
+                  })}
+                </Typography.Paragraph>
+              </Pressable>
+            ) : (
+              <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                {t("workspace.knowledge.decidedBy", {
+                  name: agentName(decision.agentId),
+                  date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
+                })}
+              </Typography.Paragraph>
+            )}
           </View>
-        ) : (
-          <View className="gap-3">
-            {sortedDecisions.map((decision) => (
-              <View key={decision.id} className="gap-2 rounded-2xl bg-grouped p-4">
-                <View className="flex-row items-start justify-between gap-2">
-                  <Typography.Paragraph weight="semibold" className="min-w-0 flex-1" style={typeScale.rowTitle}>
-                    {decision.decision}
-                  </Typography.Paragraph>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("workspace.knowledge.removeDecision")}
-                    disabled={busyId === decision.id}
-                    hitSlop={8}
-                    onPress={() =>
-                      confirmRemoveKnowledge(t("workspace.knowledge.removeDecision"), decision.decision, {
-                        kind: "decision",
-                        id: decision.id,
-                      })
-                    }
-                    className="size-8 items-center justify-center rounded-full"
-                    style={({ pressed }) => ({ opacity: pressed || busyId === decision.id ? 0.5 : 1 })}
-                  >
-                    <Trash2 size={16} color={muted} />
-                  </Pressable>
-                </View>
+        );
+      }
 
-                <Typography.Paragraph style={typeScale.preview}>{decision.why}</Typography.Paragraph>
+      const { entity } = item;
+      return (
+        <View className="gap-2.5 rounded-2xl bg-grouped p-4">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+              <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
+                {entity.name}
+              </Typography.Paragraph>
+              <View className="rounded-full bg-control px-2 py-0.5">
+                <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                  {t(ENTITY_TYPE_LABEL[entity.type])}
+                </Typography.Paragraph>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.knowledge.removeEntity", { name: entity.name })}
+              disabled={busyId === entity.id}
+              hitSlop={8}
+              onPress={() =>
+                confirmRemoveKnowledge(t("workspace.knowledge.removeEntity", { name: entity.name }), entity.name, {
+                  kind: "entity",
+                  id: entity.id,
+                })
+              }
+              className="size-8 items-center justify-center rounded-full"
+              style={({ pressed }) => ({ opacity: pressed || busyId === entity.id ? 0.5 : 1 })}
+            >
+              <Trash2 size={16} color={muted} />
+            </Pressable>
+          </View>
 
-                {decision.alternatives ? (
-                  <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
-                    {`${t("workspace.knowledge.alternatives")} ${decision.alternatives}`}
-                  </Typography.Paragraph>
-                ) : null}
-
-                {decision.outcome ? (
-                  <Typography.Paragraph className="text-text-secondary" style={typeScale.caption}>
-                    {decision.outcomeAt
-                      ? `${t("workspace.knowledge.outcome")} ${decision.outcome} · ${format.date(new Date(decision.outcomeAt), { dateStyle: "medium" })}`
-                      : `${t("workspace.knowledge.outcome")} ${decision.outcome}`}
-                  </Typography.Paragraph>
-                ) : null}
-
-                {decision.agentId ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("mobile.workspace.needsYou.openChat", { name: agentName(decision.agentId) })}
-                    onPress={() => {
-                      if (decision.agentId) openAgentChat(decision.agentId);
-                    }}
-                    className="self-start"
-                    style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                  >
-                    <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
-                      {t("workspace.knowledge.decidedBy", {
-                        name: agentName(decision.agentId),
-                        date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
+          <View className="gap-1.5">
+            {entity.facts.map((fact) => (
+              <View
+                key={fact.id}
+                className="flex-row items-start justify-between gap-2 rounded-xl bg-background/60 px-3 py-2"
+              >
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Typography.Paragraph style={typeScale.preview}>{fact.text}</Typography.Paragraph>
+                  {fact.agentId ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("mobile.workspace.needsYou.openChat", {
+                        name: agentName(fact.agentId),
                       })}
-                    </Typography.Paragraph>
-                  </Pressable>
-                ) : (
-                  <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                    {t("workspace.knowledge.decidedBy", {
-                      name: agentName(decision.agentId),
-                      date: format.date(new Date(decision.createdAt), { dateStyle: "medium" }),
-                    })}
-                  </Typography.Paragraph>
-                )}
+                      onPress={() => {
+                        if (fact.agentId) openAgentChat(fact.agentId);
+                      }}
+                      className="self-start"
+                      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                    >
+                      <Typography.Paragraph weight="medium" className="text-accent-text" style={typeScale.small}>
+                        {agentName(fact.agentId)}
+                      </Typography.Paragraph>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("workspace.knowledge.removeFact")}
+                  disabled={busyId === fact.id}
+                  hitSlop={8}
+                  onPress={() =>
+                    confirmRemoveKnowledge(t("workspace.knowledge.removeFact"), fact.text, {
+                      kind: "fact",
+                      id: fact.id,
+                      entityId: entity.id,
+                    })
+                  }
+                  className="size-7 items-center justify-center rounded-full"
+                  style={({ pressed }) => ({ opacity: pressed || busyId === fact.id ? 0.5 : 1 })}
+                >
+                  <Trash2 size={14} color={muted} />
+                </Pressable>
               </View>
             ))}
           </View>
-        )
-      ) : (
-        <View className="gap-3">
+
+          <Typography.Paragraph className="text-muted" style={typeScale.small}>
+            {t("workspace.knowledge.updated", {
+              date: format.date(new Date(entity.updatedAt), { dateStyle: "medium" }),
+            })}
+          </Typography.Paragraph>
+        </View>
+      );
+    },
+    [agentName, busyId, confirmRemoveKnowledge, format, muted, openAgentChat, t],
+  );
+
+  const knowledgeHeader = useMemo(
+    () => (
+      <View className="gap-4 pb-3">
+        {statusMessage ? (
+          <View className="flex-row items-center justify-between rounded-xl bg-grouped px-3 py-2">
+            <Typography.Paragraph className="min-w-0 flex-1 text-text-secondary" style={typeScale.caption}>
+              {statusMessage}
+            </Typography.Paragraph>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              hitSlop={8}
+              onPress={() => setStatusMessage(null)}
+            >
+              <X size={14} color={muted} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        <Typography.Paragraph className="px-1 text-text-secondary" style={typeScale.preview}>
+          {t("workspace.knowledge.subtitle")}
+        </Typography.Paragraph>
+
+        <View className="flex-row items-center gap-2">
+          <View className="min-w-0 flex-1">
+            <Input
+              value={knowledgeQuery}
+              onChangeText={setKnowledgeQuery}
+              onSubmitEditing={() => {
+                Keyboard.dismiss();
+                void loadKnowledge(spaces.currentSpaceId, knowledgeQuery);
+              }}
+              placeholder={t("workspace.knowledge.search")}
+              accessibilityLabel={t("workspace.knowledge.search")}
+              returnKeyType="search"
+              className="min-h-10 rounded-xl bg-grouped px-3 font-sans text-body"
+            />
+          </View>
+          {loadingKnowledge && knowledge !== null ? <Spinner size="sm" /> : null}
+          {knowledgeQuery.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("workspace.view.clearFilters")}
+              onPress={() => setKnowledgeQuery("")}
+              className="size-9 items-center justify-center rounded-full bg-control"
+            >
+              <X size={16} color={muted} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <View className="flex-row items-center gap-2">
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: knowledgeSubTab === "decisions" }}
+            onPress={() => {
+              void haptics.selection();
+              setKnowledgeSubTab("decisions");
+            }}
+            className={
+              knowledgeSubTab === "decisions"
+                ? "rounded-full bg-foreground/15 px-3 py-1.5"
+                : "rounded-full bg-control/70 px-3 py-1.5"
+            }
+          >
+            <Typography.Paragraph
+              weight={knowledgeSubTab === "decisions" ? "semibold" : "medium"}
+              style={typeScale.caption}
+            >
+              {t("workspace.knowledge.tab.decisions", { count: knowledge?.decisions.length ?? 0 })}
+            </Typography.Paragraph>
+          </Pressable>
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: knowledgeSubTab === "memory" }}
+            onPress={() => {
+              void haptics.selection();
+              setKnowledgeSubTab("memory");
+            }}
+            className={
+              knowledgeSubTab === "memory"
+                ? "rounded-full bg-foreground/15 px-3 py-1.5"
+                : "rounded-full bg-control/70 px-3 py-1.5"
+            }
+          >
+            <Typography.Paragraph
+              weight={knowledgeSubTab === "memory" ? "semibold" : "medium"}
+              style={typeScale.caption}
+            >
+              {t("workspace.knowledge.tab.memory", { count: knowledge?.entities.length ?? 0 })}
+            </Typography.Paragraph>
+          </Pressable>
+        </View>
+
+        {knowledgeError ? (
+          <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
+            <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
+              {knowledgeError}
+            </Typography.Paragraph>
+            <Button variant="ghost" size="sm" onPress={() => void loadKnowledge(spaces.currentSpaceId, knowledgeQuery)}>
+              <Button.Label>{t("common.retry")}</Button.Label>
+            </Button>
+          </View>
+        ) : null}
+
+        {knowledge !== null && knowledgeSubTab === "memory" ? (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -1803,111 +1980,63 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               );
             })}
           </ScrollView>
-
-          {filteredEntities.length === 0 ? (
-            <View className="items-center gap-2 rounded-2xl bg-grouped px-6 py-10">
-              <Typography.Paragraph align="center" className="text-text-secondary">
-                {t(knowledgeQuery.trim() ? "workspace.knowledge.noMatch" : "workspace.knowledge.noMemory")}
-              </Typography.Paragraph>
-            </View>
-          ) : (
-            <View className="gap-3">
-              {filteredEntities.map((entity) => (
-                <View key={entity.id} className="gap-2.5 rounded-2xl bg-grouped p-4">
-                  <View className="flex-row items-center justify-between gap-2">
-                    <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
-                      <Typography.Paragraph weight="semibold" style={typeScale.rowTitle}>
-                        {entity.name}
-                      </Typography.Paragraph>
-                      <View className="rounded-full bg-control px-2 py-0.5">
-                        <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                          {t(ENTITY_TYPE_LABEL[entity.type])}
-                        </Typography.Paragraph>
-                      </View>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t("workspace.knowledge.removeEntity", { name: entity.name })}
-                      disabled={busyId === entity.id}
-                      hitSlop={8}
-                      onPress={() =>
-                        confirmRemoveKnowledge(
-                          t("workspace.knowledge.removeEntity", { name: entity.name }),
-                          entity.name,
-                          { kind: "entity", id: entity.id },
-                        )
-                      }
-                      className="size-8 items-center justify-center rounded-full"
-                      style={({ pressed }) => ({ opacity: pressed || busyId === entity.id ? 0.5 : 1 })}
-                    >
-                      <Trash2 size={16} color={muted} />
-                    </Pressable>
-                  </View>
-
-                  <View className="gap-1.5">
-                    {entity.facts.map((fact) => (
-                      <View
-                        key={fact.id}
-                        className="flex-row items-start justify-between gap-2 rounded-xl bg-background/60 px-3 py-2"
-                      >
-                        <View className="min-w-0 flex-1 gap-0.5">
-                          <Typography.Paragraph style={typeScale.preview}>{fact.text}</Typography.Paragraph>
-                          {fact.agentId ? (
-                            <Pressable
-                              accessibilityRole="button"
-                              accessibilityLabel={t("mobile.workspace.needsYou.openChat", {
-                                name: agentName(fact.agentId),
-                              })}
-                              onPress={() => {
-                                if (fact.agentId) openAgentChat(fact.agentId);
-                              }}
-                              className="self-start"
-                              style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
-                            >
-                              <Typography.Paragraph
-                                weight="medium"
-                                className="text-accent-text"
-                                style={typeScale.small}
-                              >
-                                {agentName(fact.agentId)}
-                              </Typography.Paragraph>
-                            </Pressable>
-                          ) : null}
-                        </View>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t("workspace.knowledge.removeFact")}
-                          disabled={busyId === fact.id}
-                          hitSlop={8}
-                          onPress={() =>
-                            confirmRemoveKnowledge(t("workspace.knowledge.removeFact"), fact.text, {
-                              kind: "fact",
-                              id: fact.id,
-                              entityId: entity.id,
-                            })
-                          }
-                          className="size-7 items-center justify-center rounded-full"
-                          style={({ pressed }) => ({ opacity: pressed || busyId === fact.id ? 0.5 : 1 })}
-                        >
-                          <Trash2 size={14} color={muted} />
-                        </Pressable>
-                      </View>
-                    ))}
-                  </View>
-
-                  <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                    {t("workspace.knowledge.updated", {
-                      date: format.date(new Date(entity.updatedAt), { dateStyle: "medium" }),
-                    })}
-                  </Typography.Paragraph>
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
-      )}
-    </View>
+        ) : null}
+      </View>
+    ),
+    [
+      entityFilter,
+      knowledge,
+      knowledgeError,
+      knowledgeQuery,
+      knowledgeSubTab,
+      loadKnowledge,
+      loadingKnowledge,
+      muted,
+      spaces.currentSpaceId,
+      statusMessage,
+      t,
+    ],
   );
+
+  const knowledgeEmpty = useMemo(() => {
+    if (loadingKnowledge && knowledge === null) {
+      return (
+        <View className="items-center py-10">
+          <Spinner />
+        </View>
+      );
+    }
+    if (knowledge === null) return null;
+    if (knowledgeSubTab === "decisions") {
+      return (
+        <View className="items-center gap-2 rounded-2xl bg-grouped px-6 py-10">
+          <Typography.Paragraph align="center" className="text-text-secondary">
+            {t(knowledgeQuery.trim() ? "workspace.knowledge.noMatch" : "workspace.knowledge.noDecisions")}
+          </Typography.Paragraph>
+        </View>
+      );
+    }
+    const hasFilter = entityFilter !== "all";
+    return (
+      <View className="items-center gap-3 rounded-2xl bg-grouped px-6 py-10">
+        <Typography.Paragraph align="center" className="text-text-secondary">
+          {t(knowledgeQuery.trim() || hasFilter ? "workspace.knowledge.noMatch" : "workspace.knowledge.noMemory")}
+        </Typography.Paragraph>
+        {hasFilter ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onPress={() => {
+              void haptics.selection();
+              setEntityFilter("all");
+            }}
+          >
+            <Button.Label>{t("workspace.view.clearFilters")}</Button.Label>
+          </Button>
+        ) : null}
+      </View>
+    );
+  }, [entityFilter, knowledge, knowledgeQuery, knowledgeSubTab, loadingKnowledge, t]);
 
   const unavailableMessage = !server
     ? t("mobile.server.unavailable")
@@ -1962,10 +2091,11 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
         <FlatList
           className="flex-1"
           data={reviews === null ? EMPTY_REVIEWS : scopedReviews}
+          extraData={busyId}
           keyExtractor={reviewKeyExtractor}
           renderItem={renderReviewItem}
           ItemSeparatorComponent={ReviewRowSeparator}
-          ListHeaderComponent={renderReviewsHeader()}
+          ListHeaderComponent={reviewsHeader}
           ListEmptyComponent={
             loadingEfficiency && reviews === null ? (
               <View className="items-center py-10">
@@ -1990,6 +2120,27 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
           initialNumToRender={8}
           maxToRenderPerBatch={8}
           windowSize={5}
+        />
+      ) : !unavailableMessage && tab === "knowledge" ? (
+        <FlatList
+          className="flex-1"
+          data={knowledgeListData}
+          extraData={busyId}
+          keyExtractor={knowledgeKeyExtractor}
+          renderItem={renderKnowledgeItem}
+          ItemSeparatorComponent={ReviewRowSeparator}
+          ListHeaderComponent={knowledgeHeader}
+          ListEmptyComponent={knowledgeEmpty ?? undefined}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            canAccess ? <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} /> : undefined
+          }
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: insets.bottom + 32 }}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews={isAndroid}
         />
       ) : (
         <StyledKeyboardAwareScrollView
@@ -2027,7 +2178,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                 </View>
               ) : null}
 
-              {efficiencyError && tab !== "knowledge" ? (
+              {efficiencyError ? (
                 <View className="flex-row items-center justify-between gap-2 rounded-2xl bg-grouped p-4">
                   <Typography.Paragraph className="min-w-0 flex-1 text-danger-text" style={typeScale.caption}>
                     {efficiencyError}
@@ -2041,7 +2192,6 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
               {tab === "playbooks" ? renderPlaybooksTab() : null}
               {tab === "learned" ? renderLearnedTab() : null}
               {tab === "learning" ? renderLearningTab() : null}
-              {tab === "knowledge" ? renderKnowledgeTab() : null}
             </>
           )}
         </StyledKeyboardAwareScrollView>
@@ -2078,11 +2228,7 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
             presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
             onRequestClose={closePlaybookModal}
           >
-            <KeyboardAvoidingView
-              behavior={isIOS ? "padding" : "height"}
-              className="flex-1 bg-sheet"
-              style={{ paddingTop: isIOS ? 0 : insets.top }}
-            >
+            <View className="flex-1 bg-sheet" style={{ paddingTop: isIOS ? 0 : insets.top }}>
               {playbookModal.mode === "view" && viewedPlaybook ? (
                 <>
                   <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
@@ -2221,8 +2367,9 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                     </Button>
                   </View>
 
-                  <ScrollView
+                  <StyledKeyboardAwareScrollView
                     className="flex-1"
+                    bottomOffset={24}
                     contentContainerClassName="gap-4 px-4 py-4"
                     contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
                     keyboardDismissMode="interactive"
@@ -2294,10 +2441,10 @@ export function ReviewsKnowledgeScreen({ initialTab = "reviews" }: { initialTab?
                         </SettingsRow>
                       </SettingsSection>
                     ) : null}
-                  </ScrollView>
+                  </StyledKeyboardAwareScrollView>
                 </>
               ) : null}
-            </KeyboardAvoidingView>
+            </View>
           </Modal>
         );
       })()}

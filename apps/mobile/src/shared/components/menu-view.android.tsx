@@ -50,6 +50,8 @@ import Users from "lucide-react-native/icons/users";
 import X from "lucide-react-native/icons/x";
 import {
   Fragment,
+  isValidElement,
+  type ReactNode,
   type Ref,
   type RefObject,
   useCallback,
@@ -58,7 +60,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackHandler, Pressable, StyleSheet, useWindowDimensions, View, type ViewInstance } from "react-native";
+import {
+  type AccessibilityRole,
+  type AccessibilityState,
+  BackHandler,
+  type Insets,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCSSVariable } from "uniwind";
@@ -196,6 +208,61 @@ function MenuItem({ action, colors, onPressAction }: ItemProps) {
   );
 }
 
+type TriggerAccessibilityProps = {
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityState?: AccessibilityState;
+  hitSlop?: number | Insets | null;
+};
+
+const MAX_A11Y_WALK_DEPTH = 4;
+
+/** Reads accessibility metadata and hitSlop from a trigger child tree so Pressable owns Android TalkBack activation. */
+function extractTriggerAccessibility(node: ReactNode, depth = 0): TriggerAccessibilityProps {
+  if (depth > MAX_A11Y_WALK_DEPTH || node === null || node === undefined || typeof node !== "object") {
+    return {};
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = extractTriggerAccessibility(child, depth + 1);
+      if (
+        found.accessibilityLabel !== undefined ||
+        found.accessibilityHint !== undefined ||
+        found.accessibilityRole !== undefined ||
+        found.accessibilityState !== undefined ||
+        found.hitSlop !== undefined
+      ) {
+        return found;
+      }
+    }
+    return {};
+  }
+  if (!isValidElement<{ children?: ReactNode } & TriggerAccessibilityProps>(node)) {
+    return {};
+  }
+  const { accessibilityLabel, accessibilityHint, accessibilityRole, accessibilityState, hitSlop, children } =
+    node.props;
+  const own: TriggerAccessibilityProps = {
+    ...(accessibilityLabel !== undefined ? { accessibilityLabel } : {}),
+    ...(accessibilityHint !== undefined ? { accessibilityHint } : {}),
+    ...(accessibilityRole !== undefined ? { accessibilityRole } : {}),
+    ...(accessibilityState !== undefined ? { accessibilityState } : {}),
+    ...(hitSlop !== undefined ? { hitSlop } : {}),
+  };
+  if (own.accessibilityLabel !== undefined) {
+    return own;
+  }
+  const nested = extractTriggerAccessibility(children, depth + 1);
+  return {
+    accessibilityLabel: own.accessibilityLabel ?? nested.accessibilityLabel,
+    accessibilityHint: own.accessibilityHint ?? nested.accessibilityHint,
+    accessibilityRole: own.accessibilityRole ?? nested.accessibilityRole,
+    accessibilityState: own.accessibilityState ?? nested.accessibilityState,
+    hitSlop: own.hitSlop ?? nested.hitSlop,
+  };
+}
+
 /**
  * The Android `MenuView`, with the props of `@expo/ui/community/menu`. It draws the HeroUI menu of the
  * app, because the Material menu takes the palette and shape of the device and does not match the app.
@@ -215,7 +282,12 @@ export function MenuView({
   style,
   children,
   testID,
-}: MenuComponentProps & { ref?: Ref<MenuComponentRef> }) {
+  accessibilityLabel,
+  accessibilityHint,
+  accessibilityRole,
+  accessibilityState,
+  hitSlop,
+}: MenuComponentProps & TriggerAccessibilityProps & { ref?: Ref<MenuComponentRef> }) {
   const anchor = useRef<ViewInstance>(null);
   const menu = useRef<MenuComponentRef>(null);
   const [mounted, setMounted] = useState(false);
@@ -236,18 +308,38 @@ export function MenuView({
     return pending;
   }, []);
 
+  const isTapTrigger = !shouldOpenOnLongPress;
+  const childA11y = isTapTrigger ? extractTriggerAccessibility(children) : {};
+  const resolvedLabel = accessibilityLabel ?? childA11y.accessibilityLabel;
+  const resolvedHint = accessibilityHint ?? childA11y.accessibilityHint;
+  const resolvedRole = accessibilityRole ?? childA11y.accessibilityRole ?? "button";
+  const resolvedState = accessibilityState ?? childA11y.accessibilityState;
+  const resolvedHitSlop = hitSlop ?? childA11y.hitSlop;
+
   // The children keep the same place in the tree, so the menu mounts without a new row under it.
+  // Tap triggers keep Pressable accessible and focusable so TalkBack and Switch Access activate open().
   return (
     <View style={style} testID={testID}>
       <Pressable
         ref={anchor}
-        onPress={shouldOpenOnLongPress ? undefined : open}
+        onPress={isTapTrigger ? open : undefined}
         onLongPress={shouldOpenOnLongPress ? open : undefined}
         android_disableSound
-        focusable={false}
-        accessible={false}
+        focusable={isTapTrigger}
+        accessible={isTapTrigger}
+        accessibilityRole={isTapTrigger ? resolvedRole : undefined}
+        accessibilityLabel={isTapTrigger ? resolvedLabel : undefined}
+        accessibilityHint={isTapTrigger ? resolvedHint : undefined}
+        accessibilityState={isTapTrigger ? resolvedState : undefined}
+        hitSlop={isTapTrigger ? (resolvedHitSlop ?? undefined) : undefined}
       >
-        {children}
+        {isTapTrigger && resolvedLabel ? (
+          <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+            {children}
+          </View>
+        ) : (
+          children
+        )}
         {mounted ? (
           <OpenedMenu
             ref={menu}

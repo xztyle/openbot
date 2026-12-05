@@ -99,15 +99,16 @@ export const PinnedCard = memo(function PinnedCard({
     void haptics.selection();
     try {
       const { commented } = await answerTicket(port, item, ticketMessage(item, trimmed, t), trimmed, verdict, decision);
-      sentRef.current = true;
-      setSent(true);
       setNoting(false);
       setNote("");
       setReplying(false);
       setReply("");
       if (!commented) {
+        void haptics.notification("error");
         setFailure(t("mobile.workspace.needsYou.answerFailed"));
       } else {
+        sentRef.current = true;
+        setSent(true);
         void haptics.notification("success");
       }
     } catch (error) {
@@ -262,7 +263,7 @@ export const PinnedCard = memo(function PinnedCard({
             <Button
               variant="danger-soft"
               size="sm"
-              isDisabled={busy || (secondary.noteRequired && !note.trim())}
+              isDisabled={busy || !canAnswer || (secondary.noteRequired && !note.trim())}
               onPress={() => void send(secondary.answer(note), secondary.verdict, secondary.decision)}
             >
               <Button.Label>{secondary.label}</Button.Label>

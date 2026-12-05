@@ -67,43 +67,35 @@ export function useBrowserLiveView(
   );
 
   const disposeRetiredImages = useCallback(() => {
-    while (retired.current.length > 0) retired.current.shift()?.dispose();
-  }, []);
-
-  const disposePendingImages = useCallback(() => {
-    if (disposeFrame.current !== null) {
-      cancelAnimationFrame(disposeFrame.current);
-      disposeFrame.current = null;
+    while (retired.current.length > 0) {
+      const item = retired.current.shift();
+      if (item) pendingDispose.current.push(item);
     }
-    while (pendingDispose.current.length > 0) pendingDispose.current.shift()?.dispose();
-  }, []);
-
-  /** Detaches the active Skia texture from the shared value and disposes all GPU textures safely. */
-  const clearShownImage = useCallback(() => {
-    const shown = currentImage.current;
-    currentImage.current = null;
-    image.value = null;
-    disposeRetiredImages();
-    if (!shown) return;
-    pendingDispose.current.push(shown);
+    if (pendingDispose.current.length === 0) return;
     if (disposeFrame.current === null) {
       disposeFrame.current = requestAnimationFrame(() => {
         disposeFrame.current = null;
         while (pendingDispose.current.length > 0) pendingDispose.current.shift()?.dispose();
       });
     }
+  }, []);
+
+  /** Detaches the active Skia texture from the shared value and disposes all GPU textures on the next frame. */
+  const clearShownImage = useCallback(() => {
+    const shown = currentImage.current;
+    currentImage.current = null;
+    image.value = null;
+    if (shown) pendingDispose.current.push(shown);
+    disposeRetiredImages();
   }, [disposeRetiredImages, image]);
 
   useEffect(
     () => () => {
-      const shown = currentImage.current;
-      currentImage.current = null;
-      image.value = null;
-      shown?.dispose();
-      disposeRetiredImages();
-      disposePendingImages();
+      // Defer GPU texture disposal by one frame after clearing `image.value` so the UI thread
+      // never draws a freed texture during a navigation pop transition.
+      clearShownImage();
     },
-    [disposePendingImages, disposeRetiredImages, image],
+    [clearShownImage],
   );
 
   const reconnect = useCallback(() => {
@@ -227,10 +219,14 @@ export function useBrowserLiveView(
     firstFrameTimer = setTimeout(() => {
       firstFrameTimer = null;
       if (cancelled || live) return;
+      // Surface the manual Reconnect action immediately after a stalled first-frame wait
+      // instead of stacking multiple 12 s auto-retry timeouts before showing it.
+      cancelled = true;
+      clearTimers();
       queue.clear();
       view.close();
       if (session.current === view) session.current = null;
-      handleDisconnect(null);
+      setStatus({ kind: "ended", reason: null });
     }, FIRST_FRAME_TIMEOUT_MS);
     return () => {
       cancelled = true;

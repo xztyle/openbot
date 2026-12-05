@@ -20,7 +20,8 @@ export interface AppNavigationBridge {
 }
 
 let bridge: AppNavigationBridge | null = null;
-let lastTarget: { key: string; at: number } | null = null;
+let lastTarget: { key: string; at: number; pendingDeferred?: boolean } | null = null;
+let deferredNavigationSeq = 0;
 let lastBackAt = 0;
 
 /** Registers the `(app)` stack bridge so navigation helpers know stack depth and active route. */
@@ -31,8 +32,29 @@ export function registerAppNavigationBridge(next: AppNavigationBridge): () => vo
   };
 }
 
-/** Clears the duplicate-tap lock after a stack transition finishes or cancels. */
-export function clearAppNavigationLock(): void {
+/** Releases the duplicate-tap lock unconditionally for an internal no-op return on the same target. */
+function releaseNavigationLock(key: string): void {
+  if (lastTarget?.key === key) {
+    lastTarget = null;
+  }
+}
+
+/**
+ * Clears the duplicate-tap lock after a stack transition finishes or cancels.
+ * Keeps a pending `dismissAll()` + `afterReturnToTabs()` lock intact until the deferred push runs,
+ * and avoids wiping a newly claimed target when an outgoing screen's `transitionEnd` fires first.
+ */
+export function clearAppNavigationLock(key?: string): void {
+  if (!lastTarget) return;
+  if (key !== undefined) {
+    if (lastTarget.key === key) lastTarget = null;
+    return;
+  }
+  if (lastTarget.pendingDeferred) return;
+  const activeKey = bridge?.activeTargetKey() ?? null;
+  if (activeKey !== null && activeKey !== lastTarget.key && Date.now() - lastTarget.at < DUPLICATE_TAP_WINDOW_MS) {
+    return;
+  }
   lastTarget = null;
 }
 
@@ -41,8 +63,76 @@ function claimNavigation(key: string): boolean {
   if (lastTarget && lastTarget.key === key && now - lastTarget.at < DUPLICATE_TAP_WINDOW_MS) {
     return false;
   }
+  deferredNavigationSeq += 1;
   lastTarget = { key, at: now };
   return true;
+}
+
+function stripAppGroup(pathname: string): string {
+  return pathname.startsWith("/(app)/") ? pathname.slice("/(app)".length) : pathname;
+}
+
+function readHrefParam(href: Href, key: string): string | null {
+  if (typeof href === "string") {
+    const queryIndex = href.indexOf("?");
+    if (queryIndex === -1) return null;
+    for (const part of href.slice(queryIndex + 1).split("&")) {
+      const eq = part.indexOf("=");
+      if (eq === -1) continue;
+      if (part.slice(0, eq) !== key) continue;
+      const raw = part.slice(eq + 1);
+      if (!raw) return null;
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return raw;
+      }
+    }
+    return null;
+  }
+  if (!href.params) return null;
+  for (const [paramKey, value] of Object.entries(href.params)) {
+    if (paramKey === key) return typeof value === "string" && value ? value : null;
+  }
+  return null;
+}
+
+/** Maps a route `Href` to the canonical `activeTargetKey()` format returned by `(app)/_layout.tsx`. */
+function canonicalTargetKey(href: Href): string | null {
+  const rawPath = typeof href === "string" ? (href.split("?")[0] ?? href) : href.pathname;
+  const pathname = stripAppGroup(rawPath);
+  if (pathname === "/needs-you") return "sheet:needs-you";
+  if (pathname === "/share" || pathname.startsWith("/share/")) return "sheet:share";
+  if (pathname === "/server-routines") {
+    const serverId = readHrefParam(href, "serverId");
+    return serverId ? `routines:${serverId}` : null;
+  }
+  if (pathname.startsWith("/business/")) {
+    const leaf = pathname.slice("/business/".length).split("/")[0];
+    return leaf ? `business:/business/${leaf}` : null;
+  }
+  if (pathname === "/chat/[agentId]") {
+    const agentId = readHrefParam(href, "agentId");
+    return agentId ? `chat:${agentId}` : null;
+  }
+  if (pathname.startsWith("/chat/")) {
+    const agentId = pathname.slice("/chat/".length).split("/")[0];
+    return agentId ? `chat:${agentId}` : null;
+  }
+  if (pathname === "/channel/[channelId]") {
+    const channelId = readHrefParam(href, "channelId");
+    return channelId ? `channel:${channelId}` : null;
+  }
+  if (pathname.startsWith("/channel/")) {
+    const channelId = pathname.slice("/channel/".length).split("/")[0];
+    return channelId ? `channel:${channelId}` : null;
+  }
+  if (pathname === "/channel-thread/[channelId]") {
+    const channelId = readHrefParam(href, "channelId");
+    const rootId = readHrefParam(href, "rootId");
+    return channelId && rootId ? `thread:${channelId}:${rootId}` : null;
+  }
+  return null;
 }
 
 function hrefKey(href: Href): string {
@@ -76,7 +166,7 @@ export function openTopLevel(
     if (options?.messageId) {
       router.setParams({ messageId: options.messageId });
     }
-    clearAppNavigationLock();
+    releaseNavigationLock(targetKey);
     return;
   }
 
@@ -93,16 +183,23 @@ export function openTopLevel(
     return;
   }
 
-  if (router.canDismiss()) {
-    router.dismissAll();
-  }
   if (bridge) {
+    const token = deferredNavigationSeq;
+    lastTarget = { key: targetKey, at: Date.now(), pendingDeferred: true };
+    if (router.canDismiss()) {
+      router.dismissAll();
+    }
     bridge.afterReturnToTabs(() => {
+      if (deferredNavigationSeq !== token) return;
+      lastTarget = { key: targetKey, at: Date.now() };
       if (!options?.forcePushFromHome?.()) {
         router.push(href);
       }
     });
     return;
+  }
+  if (router.canDismiss()) {
+    router.dismissAll();
   }
   router.replace(href);
 }
@@ -142,7 +239,7 @@ export function openChannelThread(
   if (!claimNavigation(targetKey)) return;
   if (bridge && bridge.activeTargetKey() === targetKey) {
     if (options?.messageId) router.setParams({ messageId: options.messageId });
-    clearAppNavigationLock();
+    releaseNavigationLock(targetKey);
     return;
   }
   const href: Href = {
@@ -163,8 +260,9 @@ export function openChannelThread(
 
 /** Opens a Business screen as a Tier-1 destination above `(tabs)`. */
 export function openBusinessScreen(href: Href, key?: string): void {
-  const pathname = typeof href === "string" ? (href.split("?")[0] ?? href) : href.pathname;
-  const targetKey = key ?? `business:${pathname}`;
+  const rawPath = typeof href === "string" ? (href.split("?")[0] ?? href) : href.pathname;
+  const pathname = stripAppGroup(rawPath);
+  const targetKey = key ?? canonicalTargetKey(href) ?? `business:${pathname}`;
   openTopLevel(href, targetKey);
 }
 
@@ -173,10 +271,10 @@ export function openBusinessScreen(href: Href, key?: string): void {
  * Prevents duplicate pushes from rapid double/triple taps.
  */
 export function pushGuarded(href: Href, key?: string): void {
-  const targetKey = key ?? `push:${hrefKey(href)}`;
+  const targetKey = key ?? canonicalTargetKey(href) ?? `push:${hrefKey(href)}`;
   if (!claimNavigation(targetKey)) return;
   if (bridge && bridge.activeTargetKey() === targetKey) {
-    clearAppNavigationLock();
+    releaseNavigationLock(targetKey);
     return;
   }
   router.push(href);

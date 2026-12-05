@@ -93,6 +93,7 @@ interface TwoFingers {
   startZoom: Zoom;
   lastMid: Point;
   phase: "pending" | "scroll" | "zoom";
+  pinched: boolean;
   /** Where the wheel events land, as a fraction of the page. */
   scrollAt: Point;
   samples: { time: number; x: number; y: number }[];
@@ -276,6 +277,7 @@ export function createLiveViewGestures(host: LiveViewGestureHost, scheduler: Liv
       startZoom: layout.zoom,
       lastMid: startMid,
       phase: "pending",
+      pinched: false,
       scrollAt: host.mode() === "trackpad" || !at ? host.pointer() : clampFraction(at),
       samples: [],
     };
@@ -289,10 +291,25 @@ export function createLiveViewGestures(host: LiveViewGestureHost, scheduler: Liv
     const mid = middle(first, second);
     const spread = distance(first, second);
     if (fingers.phase === "pending") {
-      if (Math.abs(spread - fingers.startDistance) > PINCH_SLOP) fingers.phase = "zoom";
-      else if (distance(mid, fingers.startMid) > SCROLL_SLOP)
-        fingers.phase = fingers.startZoom.scale > 1.01 ? "zoom" : "scroll";
-      else return;
+      if (Math.abs(spread - fingers.startDistance) > PINCH_SLOP) {
+        fingers.pinched = true;
+        fingers.phase = "zoom";
+      } else if (distance(mid, fingers.startMid) > SCROLL_SLOP) {
+        if (fingers.startZoom.scale > 1.01) {
+          const probed = clampZoom(
+            layout.stage,
+            layout.frame,
+            pinchZoom(fingers.startZoom, fingers.startMid, mid, fingers.startZoom.scale),
+          );
+          const panned = Math.hypot(probed.x - fingers.startZoom.x, probed.y - fingers.startZoom.y);
+          const dragged = distance(mid, fingers.startMid);
+          fingers.phase = panned < dragged * 0.25 ? "scroll" : "zoom";
+        } else {
+          fingers.phase = "scroll";
+        }
+      } else {
+        return;
+      }
       // The scroll starts here, so the distance under the slop does not jump the page.
       if (fingers.phase === "scroll") {
         fingers.lastMid = mid;
@@ -311,8 +328,23 @@ export function createLiveViewGestures(host: LiveViewGestureHost, scheduler: Liv
       host.wheel(fingers.scrollAt, x, y);
       return;
     }
+    if (Math.abs(spread - fingers.startDistance) > PINCH_SLOP) {
+      fingers.pinched = true;
+    }
     const scale = clamp((fingers.startZoom.scale * spread) / Math.max(1, fingers.startDistance), 1, MAX_ZOOM);
-    host.setZoom(clampZoom(layout.stage, layout.frame, pinchZoom(fingers.startZoom, fingers.startMid, mid, scale)));
+    const nextZoom = clampZoom(layout.stage, layout.frame, pinchZoom(fingers.startZoom, fingers.startMid, mid, scale));
+    if (
+      !fingers.pinched &&
+      Math.hypot(nextZoom.x - layout.zoom.x, nextZoom.y - layout.zoom.y) < 0.25 &&
+      distance(mid, fingers.lastMid) > 0
+    ) {
+      // Once a non-pinching two-finger pan reaches the viewport edge, hand off to page scrolling.
+      fingers.phase = "scroll";
+      fingers.lastMid = mid;
+      return;
+    }
+    fingers.lastMid = mid;
+    host.setZoom(nextZoom);
   };
 
   const fling = (at: Point, samples: TwoFingers["samples"], time: number) => {
@@ -363,8 +395,8 @@ export function createLiveViewGestures(host: LiveViewGestureHost, scheduler: Liv
         if (entry) startOne(entry[0], entry[1], time);
         return;
       }
-      // Two fingers can land in one event.
-      if (state.kind === "idle" && touches.size === 2) {
+      // Two fingers can land in one event, or re-touch while one finger stayed down after a two-finger gesture.
+      if ((state.kind === "idle" || state.kind === "lifting") && touches.size === 2) {
         const [first, second] = touches.keys();
         if (first !== undefined && second !== undefined) startTwo([first, second], time);
         return;

@@ -630,22 +630,27 @@ export function AgentFiles({
                     key={space.id}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
+                    hitSlop={8}
                     onPress={() => {
                       if (selected) return;
                       void haptics.selection();
                       setSelectedSpaceId(space.id);
                     }}
-                    className={
-                      selected ? "rounded-full bg-accent/15 px-3 py-1.5" : "rounded-full bg-grouped px-3 py-1.5"
-                    }
+                    className="min-h-11 justify-center"
                   >
-                    <Typography.Paragraph
-                      weight={selected ? "semibold" : undefined}
-                      className={selected ? "text-accent" : "text-foreground"}
-                      style={typeScale.small}
+                    <View
+                      className={
+                        selected ? "rounded-full bg-accent/15 px-3 py-1.5" : "rounded-full bg-grouped px-3 py-1.5"
+                      }
                     >
-                      {space.icon ? `${space.icon} ${space.name}` : space.name}
-                    </Typography.Paragraph>
+                      <Typography.Paragraph
+                        weight={selected ? "semibold" : undefined}
+                        className={selected ? "text-accent" : "text-foreground"}
+                        style={typeScale.small}
+                      >
+                        {space.icon ? `${space.icon} ${space.name}` : space.name}
+                      </Typography.Paragraph>
+                    </View>
                   </Pressable>
                 );
               })}
@@ -889,7 +894,8 @@ export function StoredFile({
               })}
               accessibilityState={{ disabled: deleting }}
               disabled={deleting}
-              hitSlop={8}
+              hitSlop={13}
+              className="min-h-11 min-w-11 items-center justify-center -mr-2.5"
               onPress={confirmDelete}
             >
               <Trash2 size={18} color={String(danger)} />
@@ -983,7 +989,13 @@ function ArchiveListingModal({
               <Share2 size={14} color={mutedColor} />
               <Button.Label>{t("mobile.chat.preview.share")}</Button.Label>
             </Button>
-            <Pressable accessibilityRole="button" accessibilityLabel={t("common.close")} hitSlop={10} onPress={onClose}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("common.close")}
+              hitSlop={11}
+              className="size-11 items-center justify-center -mr-2"
+              onPress={onClose}
+            >
               <X size={22} color={mutedColor} />
             </Pressable>
           </View>

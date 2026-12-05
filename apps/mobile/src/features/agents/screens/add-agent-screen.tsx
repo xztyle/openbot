@@ -74,6 +74,7 @@ export function AddAgentScreen() {
   const [serverId] = useState(() => workspace().activeServer.id);
   const [forkHost] = useState(() => workspace().isForkHost(serverId));
   const [name, setName] = useState("");
+  const [previewName, setPreviewName] = useState("");
   const [description, setDescription] = useState("");
   const [selectedSuggestionId, setSelectedSuggestionId] = useState<string | null>(null);
   const [playbookRoles, setPlaybookRoles] = useState<string[]>([]);
@@ -86,6 +87,7 @@ export function AddAgentScreen() {
   const [initialAvatarSeed] = useState(avatarSeed);
   const [initialFaceStyle] = useState(faceStyle);
   const pending = useRef(false);
+  const createdAgentIdRef = useRef<string | null>(null);
   const [finished, setFinished] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +139,18 @@ export function AddAgentScreen() {
     if (finished) router.back();
   }, [finished]);
 
+  // Debounce the name passed to AgentAppearancePicker so typing does not rasterize thumbnails on every keystroke.
+  useEffect(() => {
+    if (!name.trim()) {
+      setPreviewName("");
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPreviewName(name);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [name]);
+
   // Load host playbook roles as extra suggestions on fork hosts when available.
   useEffect(() => {
     const current = workspace();
@@ -183,14 +197,18 @@ export function AddAgentScreen() {
     setSaving(true);
     setError(null);
     try {
-      const createdId = await workspace().createAgent({
-        name: name.trim(),
-        description: description.trim(),
-        initialMessage: agentInitialMessage(description),
-        avatarSeed,
-        avatarHue,
-        ...(workspace().activeServer.id === serverId ? runtime : {}),
-      });
+      let createdId = createdAgentIdRef.current;
+      if (!createdId) {
+        createdId = await workspace().createAgent({
+          name: name.trim(),
+          description: description.trim(),
+          initialMessage: agentInitialMessage(description),
+          avatarSeed,
+          avatarHue,
+          ...(workspace().activeServer.id === serverId ? runtime : {}),
+        });
+        createdAgentIdRef.current = createdId;
+      }
       if (forkHost && (faceStyle !== null || faceSeed !== null || faceSkin !== null)) {
         const facePayload = updateAgentPayload({
           agentId: createdId,
@@ -198,9 +216,35 @@ export function AddAgentScreen() {
           ...(faceSeed === null ? {} : { faceSeed }),
           ...(faceSkin === null ? {} : { faceSkin }),
         });
-        await workspace()
-          .teamApi(serverId)("PATCH", TEAM_API_ROUTES.agent.one(createdId), ignoreResponse, facePayload)
-          .catch(() => undefined);
+        try {
+          await workspace().teamApi(serverId)(
+            "PATCH",
+            TEAM_API_ROUTES.agent.one(createdId),
+            ignoreResponse,
+            facePayload,
+          );
+        } catch (faceCause) {
+          void workspace().refreshServer(serverId);
+          void haptics.notification("error");
+          const message = errorMessage(faceCause, t("mobile.agent.edit.failed"));
+          setError(message);
+          pending.current = false;
+          setSaving(false);
+          Alert.alert(t("mobile.agent.edit.failed"), message, [
+            {
+              text: t("common.close"),
+              style: "cancel",
+              onPress: () => setFinished(true),
+            },
+            {
+              text: t("common.retry"),
+              onPress: () => {
+                void submit();
+              },
+            },
+          ]);
+          return;
+        }
         void workspace().refreshServer(serverId);
       }
       void haptics.notification("success");
@@ -344,7 +388,7 @@ export function AddAgentScreen() {
         serverId={serverId}
         seed={avatarSeed}
         hue={avatarHue}
-        name={name}
+        name={previewName}
         colorGlow
         faceStyle={forkHost ? faceStyle : undefined}
         faceSeed={forkHost ? faceSeed : undefined}

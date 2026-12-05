@@ -122,13 +122,18 @@ export async function loadAppearance(): Promise<void> {
 }
 
 export async function saveAppearance(value: Appearance): Promise<void> {
-  if (!useAppearance.getState().ready || useAppearance.getState().saving) return;
+  const previous = useAppearance.getState();
+  if (!previous.ready || previous.saving) return;
   ensureSystemSchemeListener();
-  useAppearance.setState({ saving: true });
+  // Apply immediately so the native picker and theme switch without snapping back during persistence.
+  useAppearance.setState({ value, saving: true });
+  applyResolvedTheme(value, previous.workspaceTheme);
   try {
     await SecureStore.setItemAsync(key, value);
-    useAppearance.setState({ value });
-    applyResolvedTheme(value, useAppearance.getState().workspaceTheme);
+  } catch (error) {
+    useAppearance.setState({ value: previous.value });
+    applyResolvedTheme(previous.value, useAppearance.getState().workspaceTheme);
+    throw error;
   } finally {
     useAppearance.setState({ saving: false });
   }

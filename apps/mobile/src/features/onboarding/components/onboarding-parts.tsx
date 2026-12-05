@@ -137,7 +137,7 @@ export function OnboardingFooter({
           <OnboardingPrimaryButton
             label={primary.label}
             color={primary.color}
-            disabled={primary.disabled === true}
+            disabled={busy || primary.disabled === true}
             onPress={() => primary.onPress()}
           />
         ) : null}

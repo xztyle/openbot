@@ -1,6 +1,11 @@
+import {
+  BROWSER_PAGE_STATE_CAPABILITY,
+  type BrowserPageState,
+} from "@openbot/contracts/team-protocol/browser-page-state-v1";
+import { hostBrowserControlCalls } from "@openbot/team-client/host-feature-clients";
 import * as Clipboard from "expo-clipboard";
 import { router, useLocalSearchParams } from "expo-router";
-import { Button, Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import type { LucideIcon } from "lucide-react-native";
 import Check from "lucide-react-native/icons/check";
@@ -13,7 +18,7 @@ import Plus from "lucide-react-native/icons/plus";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Share2 from "lucide-react-native/icons/share-2";
 import X from "lucide-react-native/icons/x";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Share, TextInput, type TextInputInstance, View } from "react-native";
 import { useAgentBrowserTabs } from "@/features/workspace/components/use-live-workspace";
 import { useMobileWorkspace } from "@/features/workspace/context/mobile-workspace-context";
@@ -36,16 +41,71 @@ export function BrowserTabsSheet() {
   const { t } = useText();
   const [foreground, muted, accent] = useThemeColor(["foreground", "muted", "accent"]);
   const iconColor = String(foreground);
-  const { conversationStore } = useMobileWorkspace();
+  const { conversationStore, controlBrowserTab, hasServerCapability, teamApi } = useMobileWorkspace();
   const threadId = conversationStore.get(agentId)?.threadId ?? null;
   const tabs = useAgentBrowserTabs(serverId, agentId, threadId);
   const controls = useBrowserSheetControls(serverId, agentId);
   const tab = tabs.find((candidate) => candidate.id === controls?.tabId) ?? null;
   const canUseTab = controls?.canUseTab === true && tab !== null;
+  const supportsPageState = hasServerCapability(serverId, BROWSER_PAGE_STATE_CAPABILITY);
+  const browserControlCalls = useMemo(() => hostBrowserControlCalls(() => teamApi(serverId)), [serverId, teamApi]);
+  const [pageState, setPageState] = useState<BrowserPageState | null>(null);
+  const [closingTabIds, setClosingTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [closeError, setCloseError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const addressField = useRef<TextInputInstance>(null);
+
+  const activeTabId = tab?.id ?? null;
+  const activeTabUrl = tab?.url ?? null;
+  useEffect(() => {
+    void activeTabUrl;
+    if (!supportsPageState || !canUseTab || !activeTabId) {
+      setPageState(null);
+      return;
+    }
+    let cancelled = false;
+    void browserControlCalls
+      .pageState()
+      .then((snapshot) => {
+        if (cancelled) return;
+        setPageState(snapshot.tabs.find((candidate) => candidate.tabId === activeTabId) ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setPageState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTabId, activeTabUrl, browserControlCalls, canUseTab, supportsPageState]);
+
+  const canGoBack = canUseTab && (!supportsPageState || pageState === null || pageState.canGoBack);
+  const canGoForward = canUseTab && (!supportsPageState || pageState === null || pageState.canGoForward);
+
+  const closeTab = async (closedId: string) => {
+    if (closingTabIds.has(closedId)) return;
+    const index = tabs.findIndex((candidate) => candidate.id === closedId);
+    const next = tabs[index + 1] ?? tabs[index - 1];
+    setClosingTabIds((current) => new Set(current).add(closedId));
+    setCloseError(null);
+    try {
+      await controlBrowserTab(serverId, { type: "close", tabId: closedId });
+      if (closedId === tab?.id && next) {
+        latestBrowserSheetControls(serverId, agentId)?.chooseTab(next.id);
+      }
+    } catch {
+      void haptics.notification("error");
+      setCloseError(t("mobile.browser.notice.closeTabFailed"));
+    } finally {
+      setClosingTabIds((current) => {
+        if (!current.has(closedId)) return current;
+        const nextSet = new Set(current);
+        nextSet.delete(closedId);
+        return nextSet;
+      });
+    }
+  };
 
   useEffect(() => {
     if (!copied) return;
@@ -89,7 +149,11 @@ export function BrowserTabsSheet() {
   const shownAddress = tab ? browserTabHost(tab) || tab.url : "";
 
   return (
-    <SheetScrollView contentContainerClassName="gap-4 px-4 pb-safe-offset-5 pt-6" keyboardShouldPersistTaps="handled">
+    <SheetScrollView
+      scrollEdgeEffect={false}
+      contentContainerClassName="gap-4 px-4 pb-safe-offset-5 pt-6"
+      keyboardShouldPersistTaps="handled"
+    >
       <View className="h-11 flex-row items-center rounded-full bg-control px-1">
         {editing ? null : (
           <>
@@ -98,7 +162,7 @@ export function BrowserTabsSheet() {
               size="sm"
               variant="ghost"
               accessibilityLabel={t("mobile.browser.previousPage")}
-              isDisabled={!canUseTab}
+              isDisabled={!canGoBack}
               onPress={() => run((screen) => screen.navigate("back"))}
             >
               <ChevronLeft color={iconColor} size={20} strokeWidth={2} />
@@ -108,7 +172,7 @@ export function BrowserTabsSheet() {
               size="sm"
               variant="ghost"
               accessibilityLabel={t("mobile.browser.nextPage")}
-              isDisabled={!canUseTab}
+              isDisabled={!canGoForward}
               onPress={() => run((screen) => screen.navigate("forward"))}
             >
               <ChevronRight color={iconColor} size={20} strokeWidth={2} />
@@ -205,10 +269,21 @@ export function BrowserTabsSheet() {
           icon={X}
           iconColor={iconColor}
           label={t("mobile.browser.tabs.close")}
-          disabled={!tab}
-          onPress={() => run((screen) => tab && screen.closeTab(tab.id), false)}
+          disabled={!tab || closingTabIds.has(tab.id)}
+          onPress={() => {
+            if (tab) {
+              void haptics.impact("soft");
+              void closeTab(tab.id);
+            }
+          }}
         />
       </View>
+
+      {closeError ? (
+        <Typography.Paragraph accessibilityRole="alert" type="body-xs" className="px-2 text-danger-text">
+          {closeError}
+        </Typography.Paragraph>
+      ) : null}
 
       {tabs.length > 0 ? (
         <View className="gap-2">
@@ -258,15 +333,18 @@ export function BrowserTabsSheet() {
                       isIconOnly
                       size="sm"
                       variant="ghost"
+                      isDisabled={closingTabIds.has(candidate.id)}
                       accessibilityLabel={t("mobile.browser.tabs.closeNamed", { title })}
-                      onPress={() =>
-                        run((screen) => {
-                          void haptics.impact("soft");
-                          screen.closeTab(candidate.id);
-                        }, false)
-                      }
+                      onPress={() => {
+                        void haptics.impact("soft");
+                        void closeTab(candidate.id);
+                      }}
                     >
-                      <X color={String(muted)} size={18} strokeWidth={2} />
+                      {closingTabIds.has(candidate.id) ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <X color={String(muted)} size={18} strokeWidth={2} />
+                      )}
                     </Button>
                   </View>
                 </View>

@@ -13,6 +13,7 @@ import {
 } from "@openbot/team-client/owner-away";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { writeQuietHoursFile } from "@/features/needs-you/model/quiet-hours-file";
 import { supportLog } from "@/features/support/model/support-log";
 import {
@@ -28,6 +29,9 @@ import { useAppForeground } from "@/shared/lib/use-app-foreground";
 type OwnerAwayCalls = ReturnType<typeof hostOwnerAwayCalls>;
 
 interface SharedOwnerAwayEntry {
+  key: string;
+  sessionScope: number;
+  capabilitiesKey: string | null;
   controller: OwnerAwayController;
   providers: Map<symbol, OwnerAwayCalls>;
   pollers: Set<symbol>;
@@ -40,6 +44,52 @@ interface SharedOwnerAwayEntry {
 
 const entriesByServer = new Map<string, SharedOwnerAwayEntry>();
 
+function entryKey(sessionScope: number, serverId: string): string {
+  return `${sessionScope}\0${serverId}`;
+}
+
+function resetEntry(entry: SharedOwnerAwayEntry): void {
+  if (entry.timer !== null) {
+    clearInterval(entry.timer);
+    entry.timer = null;
+  }
+  entry.capabilitiesKey = null;
+  entry.controller.reset();
+  const nextSnapshot = entry.controller.snapshot();
+  if (entry.snapshot !== nextSnapshot) {
+    entry.snapshot = nextSnapshot;
+    for (const listener of entry.snapshotListeners) listener();
+  }
+  if (entry.welcome !== null) {
+    entry.welcome = null;
+    for (const listener of entry.welcomeListeners) listener();
+  }
+}
+
+function pruneEntryIfUnused(entry: SharedOwnerAwayEntry): void {
+  if (
+    entry.providers.size === 0 &&
+    entry.pollers.size === 0 &&
+    entry.snapshotListeners.size === 0 &&
+    entry.welcomeListeners.size === 0
+  ) {
+    resetEntry(entry);
+    if (entriesByServer.get(entry.key) === entry) {
+      entriesByServer.delete(entry.key);
+    }
+  }
+}
+
+/** Clears all cached owner-away controllers, timers, and welcome summaries (for sign-out/teardown). */
+export function resetOwnerAwayCache(): void {
+  for (const entry of entriesByServer.values()) {
+    entry.providers.clear();
+    entry.pollers.clear();
+    resetEntry(entry);
+  }
+  entriesByServer.clear();
+}
+
 function syncQuietHoursFile(state: OwnerAwayState | null): void {
   try {
     const quiet = state?.settings.quietHours;
@@ -49,8 +99,9 @@ function syncQuietHoursFile(state: OwnerAwayState | null): void {
   }
 }
 
-function getEntry(serverId: string): SharedOwnerAwayEntry {
-  const existing = entriesByServer.get(serverId);
+function getEntry(sessionScope: number, serverId: string): SharedOwnerAwayEntry {
+  const key = entryKey(sessionScope, serverId);
+  const existing = entriesByServer.get(key);
   if (existing) return existing;
 
   const welcomeListeners = new Set<() => void>();
@@ -65,6 +116,9 @@ function getEntry(serverId: string): SharedOwnerAwayEntry {
     },
   });
   const entry: SharedOwnerAwayEntry = {
+    key,
+    sessionScope,
+    capabilitiesKey: null,
     providers,
     pollers: new Set<symbol>(),
     timer: null,
@@ -82,7 +136,7 @@ function getEntry(serverId: string): SharedOwnerAwayEntry {
     entry.snapshot = next;
     for (const listener of entry.snapshotListeners) listener();
   });
-  entriesByServer.set(serverId, entry);
+  entriesByServer.set(key, entry);
   return entry;
 }
 
@@ -168,11 +222,15 @@ export interface OwnerAwayHandle {
 export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}): OwnerAwayHandle {
   const { poll = true } = options;
   const { t } = useText();
+  const { sessionScope } = useMobileSession();
   const actions = useMobileWorkspaceActions();
   const foreground = useAppForeground();
   const activeServerId = useMobileWorkspaceSelector((workspace) => workspace.activeServer.id);
   const server = useMobileWorkspaceSelector((workspace) =>
     workspace.servers.find((candidate) => candidate.id === serverId),
+  );
+  const capabilitiesKey = useMobileWorkspaceSelector(
+    (workspace) => workspace.capabilitiesByServer.get(serverId)?.join("\n") ?? "",
   );
   const forkHost = useIsForkHost(serverId);
   const live = useIsServerLive(serverId);
@@ -181,27 +239,60 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
   const isAdmin = Boolean(server && canAdministerServer(server.role));
   const enabled = online && forkHost && isAdmin;
 
-  const entry = getEntry(serverId);
+  const entry = getEntry(sessionScope, serverId);
   const token = useMemo(() => Symbol("owner-away-consumer"), []);
   const calls = useMemo(
     () => (enabled ? hostOwnerAwayCalls(() => actions.teamApi(serverId)) : undefined),
     [actions, enabled, serverId],
   );
 
+  // Drop entries from previous account sessions whenever the session scope advances.
+  useEffect(() => {
+    for (const [key, candidate] of entriesByServer) {
+      if (candidate.sessionScope === sessionScope) continue;
+      candidate.providers.clear();
+      candidate.pollers.clear();
+      resetEntry(candidate);
+      entriesByServer.delete(key);
+    }
+  }, [sessionScope]);
+
   // Register calls only for enabled consumers so disabled consumers never clear an active server's calls.
+  // When the last enabled consumer leaves (offline, role/capability loss, or sign-out), reset the controller
+  // so stale state, latched 404 unsupported flags, and active-ping throttles do not survive reconnects.
   useEffect(() => {
     if (!calls) return;
     entry.providers.set(token, calls);
     return () => {
       entry.providers.delete(token);
+      if (entry.providers.size === 0) {
+        resetEntry(entry);
+        pruneEntryIfUnused(entry);
+      }
     };
   }, [calls, entry, token]);
+
+  // Reset cached state and any latched 404 unsupported flag when an online server upgrades its capabilities.
+  useEffect(() => {
+    if (!enabled) return;
+    if (entry.capabilitiesKey !== null && entry.capabilitiesKey !== capabilitiesKey) {
+      resetEntry(entry);
+      if (entry.pollers.size > 0 && entry.timer === null && !entry.controller.unsupported && entry.providers.size > 0) {
+        tickOwnerAway(entry);
+        entry.timer = setInterval(() => {
+          tickOwnerAway(entry);
+        }, OWNER_AWAY_READ_INTERVAL_MS);
+      }
+    }
+    entry.capabilitiesKey = capabilitiesKey;
+  }, [capabilitiesKey, enabled, entry]);
 
   const subscribeSnapshot = useCallback(
     (listener: () => void) => {
       entry.snapshotListeners.add(listener);
       return () => {
         entry.snapshotListeners.delete(listener);
+        pruneEntryIfUnused(entry);
       };
     },
     [entry],
@@ -219,6 +310,7 @@ export function useOwnerAway(serverId: string, options: UseOwnerAwayOptions = {}
       entry.welcomeListeners.add(listener);
       return () => {
         entry.welcomeListeners.delete(listener);
+        pruneEntryIfUnused(entry);
       };
     },
     [entry],

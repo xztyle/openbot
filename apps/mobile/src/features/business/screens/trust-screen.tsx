@@ -49,7 +49,7 @@ import { hostTrustCalls } from "@openbot/team-client/trust-port";
 import * as Crypto from "expo-crypto";
 import { File, Paths } from "expo-file-system";
 import { useLocalSearchParams } from "expo-router";
-import { HeaderHeightContext } from "expo-router/react-navigation";
+import { HeaderHeightContext, usePreventRemove } from "expo-router/react-navigation";
 import * as Sharing from "expo-sharing";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
@@ -62,6 +62,7 @@ import Play from "lucide-react-native/icons/play";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
 import Trash2 from "lucide-react-native/icons/trash";
+import X from "lucide-react-native/icons/x";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -82,6 +83,7 @@ import { refreshDecisionQueue } from "@/features/needs-you/model/use-decision-qu
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import { agentSpaceFromSnapshot } from "@/features/spaces/model/space-filter";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -302,10 +304,16 @@ export function TrustScreen() {
   const spaces = useServerSpaces(serverId);
   const calls = useMemo(() => hostTrustCalls(() => actions.teamApi(serverId)), [actions, serverId]);
 
-  const [foreground, muted, accentForeground] = useThemeColor(["foreground", "muted", "accent-foreground"]);
+  const [foreground, muted, accentForeground, warning] = useThemeColor([
+    "foreground",
+    "muted",
+    "accent-foreground",
+    "warning",
+  ]);
   const fgColor = String(foreground);
   const mutedColor = String(muted);
   const accentFgColor = String(accentForeground);
+  const warningColor = String(warning);
   const dangerTextColor = String(useCSSVariable("--openbot-danger-text"));
   const dark = isDarkTheme(theme);
   const colorScheme = dark ? "dark" : "light";
@@ -326,10 +334,7 @@ export function TrustScreen() {
     (id: string) => spaces.data.spaces.find((space) => space.id === id)?.name ?? id,
     [spaces.data.spaces],
   );
-  const spaceOf = useCallback(
-    (agentId: string) => actions.spacesStore.controller(serverId).agentSpace(agentId),
-    [actions.spacesStore, serverId],
-  );
+  const spaceOf = useCallback((agentId: string) => agentSpaceFromSnapshot(spaces, agentId), [spaces]);
 
   const [tab, setTab] = useState<TrustTab>(() => (isTrustTab(paramTab) ? paramTab : "permissions"));
   useEffect(() => {
@@ -428,8 +433,13 @@ export function TrustScreen() {
   const [auditCategory, setAuditCategory] = useState<TrustAuditCategory | "">("");
   const [auditOutcome, setAuditOutcome] = useState<TrustAuditOutcome | "">("");
   const [auditSearch, setAuditSearch] = useState<string>("");
-  const auditSearchRef = useRef("");
-  auditSearchRef.current = auditSearch;
+  const [debouncedAuditSearch, setDebouncedAuditSearch] = useState<string>("");
+  useEffect(() => {
+    const trimmed = auditSearch.trim();
+    if (trimmed === debouncedAuditSearch) return;
+    const timer = setTimeout(() => setDebouncedAuditSearch(trimmed), 250);
+    return () => clearTimeout(timer);
+  }, [auditSearch, debouncedAuditSearch]);
   const [auditEntries, setAuditEntries] = useState<TrustAuditEntry[] | null>(null);
   const auditEntriesRef = useRef<TrustAuditEntry[] | null>(null);
   auditEntriesRef.current = auditEntries;
@@ -440,18 +450,15 @@ export function TrustScreen() {
   const auditRunRef = useRef(0);
 
   const buildAuditQuery = useCallback(
-    (before?: string) => {
-      const searchText = auditSearchRef.current.trim();
-      return {
-        limit: AUDIT_PAGE_SIZE,
-        ...(before ? { before } : {}),
-        ...(auditCategory ? { category: auditCategory } : {}),
-        ...(auditOutcome ? { outcome: auditOutcome } : {}),
-        ...(auditAgentId ? { agentId: auditAgentId } : {}),
-        ...(searchText ? { text: searchText } : {}),
-      };
-    },
-    [auditAgentId, auditCategory, auditOutcome],
+    (before?: string) => ({
+      limit: AUDIT_PAGE_SIZE,
+      ...(before ? { before } : {}),
+      ...(auditCategory ? { category: auditCategory } : {}),
+      ...(auditOutcome ? { outcome: auditOutcome } : {}),
+      ...(auditAgentId ? { agentId: auditAgentId } : {}),
+      ...(debouncedAuditSearch ? { text: debouncedAuditSearch } : {}),
+    }),
+    [auditAgentId, auditCategory, auditOutcome, debouncedAuditSearch],
   );
 
   const loadAudit = useCallback(
@@ -818,6 +825,20 @@ export function TrustScreen() {
   const showPolicySaveBar = !unavailableMessage && tab === "permissions" && policyDirty;
   const showGuardrailsSaveBar = !unavailableMessage && (tab === "guardrails" || tab === "failover") && guardrailsDirty;
   const hasStickyBar = showPolicySaveBar || showGuardrailsSaveBar;
+  const [discarding, setDiscarding] = useState(false);
+  usePreventRemove(!discarding && (policyDirty || guardrailsDirty), ({ repeat }) => {
+    Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
+      { text: t("common.unsaved.keepEditing"), style: "cancel" },
+      {
+        text: t("common.unsaved.discard"),
+        style: "destructive",
+        onPress: () => {
+          setDiscarding(true);
+          repeat();
+        },
+      },
+    ]);
+  });
 
   return (
     <KeyboardAvoidingView
@@ -852,6 +873,9 @@ export function TrustScreen() {
             >
               {tabItems.map((item) => {
                 const active = tab === item.id;
+                const hasUnsaved =
+                  (item.id === "permissions" && policyDirty) ||
+                  ((item.id === "guardrails" || item.id === "failover") && guardrailsDirty);
                 return (
                   <Pressable
                     key={item.id}
@@ -862,7 +886,11 @@ export function TrustScreen() {
                       void haptics.selection();
                       setTab(item.id);
                     }}
-                    className={active ? "rounded-full bg-accent px-3.5 py-2" : "rounded-full bg-grouped px-3.5 py-2"}
+                    className={
+                      active
+                        ? "flex-row items-center gap-1.5 rounded-full bg-accent px-3.5 py-2"
+                        : "flex-row items-center gap-1.5 rounded-full bg-grouped px-3.5 py-2"
+                    }
                     style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
                   >
                     <Typography.Paragraph
@@ -872,6 +900,12 @@ export function TrustScreen() {
                     >
                       {item.label}
                     </Typography.Paragraph>
+                    {hasUnsaved ? (
+                      <View
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: active ? accentFgColor : warningColor }}
+                      />
+                    ) : null}
                   </Pressable>
                 );
               })}
@@ -919,12 +953,36 @@ export function TrustScreen() {
                     <TextInput
                       value={auditSearch}
                       onChangeText={setAuditSearch}
-                      onSubmitEditing={() => void loadAudit(false)}
+                      onSubmitEditing={() => {
+                        const trimmed = auditSearch.trim();
+                        if (trimmed !== debouncedAuditSearch) {
+                          setDebouncedAuditSearch(trimmed);
+                        } else {
+                          void loadAudit(false);
+                        }
+                      }}
+                      autoCapitalize="none"
+                      autoCorrect={false}
                       returnKeyType="search"
                       placeholder={t("trust.audit.search")}
                       placeholderTextColor={mutedColor}
                       className="min-w-0 flex-1 text-foreground"
                     />
+                    {auditLoading ? <ActivityIndicator size="small" /> : null}
+                    {auditSearch.length > 0 ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("workspace.artifacts.clear")}
+                        hitSlop={10}
+                        onPress={() => {
+                          void haptics.selection();
+                          setAuditSearch("");
+                          setDebouncedAuditSearch("");
+                        }}
+                      >
+                        <X size={15} color={mutedColor} strokeWidth={2} />
+                      </Pressable>
+                    ) : null}
                   </View>
                   <Button
                     variant="secondary"
@@ -1339,14 +1397,18 @@ function PermissionsSection({
     [t],
   );
 
+  const selectedAgent = useMemo(() => agents.find((agent) => agent.id === selectedAgentId), [agents, selectedAgentId]);
+  const placement = useMemo(
+    () => (selectedAgent ? computePlacement(agents, spaceOf, selectedAgent.id) : null),
+    [agents, selectedAgent, spaceOf],
+  );
+
   if (error) return <ErrorCard message={error} onRetry={onRetry} />;
   if (loading && !policyView) return <LoadingBlock />;
   if (!policyView || !draft) return null;
 
   const locked = saving || !online;
   const { spend } = policyView;
-  const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
-  const placement = selectedAgent ? computePlacement(agents, spaceOf, selectedAgent.id) : null;
   const totalDecisions = approvalsView ? approvalsView.week.owner + approvalsView.week.agents : 0;
 
   const passOptions = (
@@ -1361,7 +1423,9 @@ function PermissionsSection({
   const overrideRows = (["agents", "teams", "spaces"] as const).flatMap((kind) =>
     Object.keys(draft[kind]).map((id) => ({ kind, id })),
   );
-  const overrideTargets = overrideLevel === "agents" ? agents : overrideLevel === "teams" ? managers : spaces;
+  const existingOverrides = draft[overrideLevel];
+  const allOverrideTargets = overrideLevel === "agents" ? agents : overrideLevel === "teams" ? managers : spaces;
+  const overrideTargets = allOverrideTargets.filter((entry) => !(entry.id in existingOverrides));
   const effectiveOverrideTarget = overrideTargets.some((entry) => entry.id === overrideTargetId)
     ? overrideTargetId
     : NONE_VALUE;
@@ -1396,6 +1460,18 @@ function PermissionsSection({
           />
         </SettingsRow>
       </SettingsSection>
+
+      {!draft.enabled ? (
+        <View
+          accessibilityRole="alert"
+          className="rounded-grouped border border-warning bg-grouped px-4 py-3"
+          style={{ borderCurve: "continuous" }}
+        >
+          <Typography.Paragraph weight="medium" className="text-warning-text" style={typeScale.small}>
+            {t("trust.enabledDescription")}
+          </Typography.Paragraph>
+        </View>
+      ) : null}
 
       {/* Interventions summary */}
       {approvalsView ? (
@@ -1463,7 +1539,7 @@ function PermissionsSection({
                 </Typography.Paragraph>
               </View>
 
-              <View className="gap-1.5 pt-1">
+              <View className={draft.enabled ? "gap-1.5 pt-1" : "gap-1.5 pt-1 opacity-55"}>
                 {TRUST_ACTIONS.map((action) => {
                   const resolved = resolveTrustRule(draft, placement, action);
                   const inherited = resolveTrustRule(
@@ -1799,11 +1875,11 @@ function PermissionsSection({
               <Button
                 variant="secondary"
                 size="sm"
-                isDisabled={locked || !overrideTargetId}
+                isDisabled={locked || effectiveOverrideTarget === NONE_VALUE}
                 onPress={() => {
-                  if (!overrideTargetId) return;
+                  if (effectiveOverrideTarget === NONE_VALUE) return;
                   void haptics.impact("soft");
-                  onChange((current) => withOverride(current, overrideLevel, overrideTargetId, "pay", "ask"));
+                  onChange((current) => withOverride(current, overrideLevel, effectiveOverrideTarget, "pay", "ask"));
                   setOverrideTargetId("");
                 }}
               >

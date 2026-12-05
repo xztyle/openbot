@@ -30,7 +30,18 @@ import LayoutDashboard from "lucide-react-native/icons/layout-dashboard";
 import Presentation from "lucide-react-native/icons/presentation";
 import Share2 from "lucide-react-native/icons/share-2";
 import X from "lucide-react-native/icons/x";
-import { type ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentRef,
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -170,6 +181,27 @@ function ArtifactKindIcon({ kind, size, color }: { kind: WorkspaceArtifactKind; 
   }
 }
 
+interface OpeningArtifactStore {
+  getId: () => string | null;
+  subscribe: (listener: () => void) => () => void;
+}
+
+const OpeningArtifactContext = createContext<OpeningArtifactStore | null>(null);
+
+function useIsArtifactOpening(artifactId: string): boolean {
+  const store = useContext(OpeningArtifactContext);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => (store ? store.subscribe(onStoreChange) : () => undefined),
+    [store],
+  );
+  const getSnapshot = useCallback(() => (store ? store.getId() === artifactId : false), [artifactId, store]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function artifactThumbnailRecyclingKey(artifact: WorkspaceArtifactRecord): string {
+  return `${artifact.id}:${artifact.thumbnailVersion ?? artifact.file?.id ?? ""}`;
+}
+
 function useArtifactThumbnailUri(serverId: string, artifact: WorkspaceArtifactRecord, enabled: boolean) {
   const actions = useMobileWorkspaceActions();
   const hasHostThumbnail = Boolean(artifact.thumbnailVersion);
@@ -203,10 +235,7 @@ function useArtifactThumbnailUri(serverId: string, artifact: WorkspaceArtifactRe
           const thumb = await fileCalls.attachmentRendition(artifact.file.id, "thumbnail");
           return `data:${thumb.mimeType};base64,${thumb.base64}`;
         } catch {
-          if (artifact.file.mimeType.startsWith("image/") && artifact.file.size <= MOBILE_ATTACHMENT_BYTES) {
-            const downloaded = await actions.downloadAttachment(serverId, artifact.file.id);
-            return `data:${downloaded.mimeType};base64,${downloaded.base64}`;
-          }
+          // Do not download full-resolution image attachments into React Query base64 cache for grid thumbnails.
           return null;
         }
       }
@@ -258,6 +287,28 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
   const [selectedArtifact, setSelectedArtifact] = useState<WorkspaceArtifactRecord | null>(null);
   const [viewingImages, setViewingImages] = useState<{ pages: ImageViewerPage[]; index: number } | null>(null);
   const [openingArtifactId, setOpeningArtifactId] = useState<string | null>(null);
+  const openingArtifactIdRef = useRef<string | null>(null);
+  const openingListenersRef = useRef(new Set<() => void>());
+  const setOpeningArtifact = useCallback((next: string | null | ((current: string | null) => string | null)) => {
+    const resolved = typeof next === "function" ? next(openingArtifactIdRef.current) : next;
+    if (resolved !== openingArtifactIdRef.current) {
+      openingArtifactIdRef.current = resolved;
+      for (const listener of [...openingListenersRef.current]) listener();
+    }
+    setOpeningArtifactId(resolved);
+  }, []);
+  const openingArtifactStore = useMemo<OpeningArtifactStore>(
+    () => ({
+      getId: () => openingArtifactIdRef.current,
+      subscribe: (listener) => {
+        openingListenersRef.current.add(listener);
+        return () => {
+          openingListenersRef.current.delete(listener);
+        };
+      },
+    }),
+    [],
+  );
   const [sharingArtifact, setSharingArtifact] = useState(false);
   const [selectedPair, setSelectedPair] = useState<WorkspaceAgentPair | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -559,9 +610,7 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
       const kind = attachment.size > MOBILE_ATTACHMENT_BYTES ? null : attachmentPreviewKind(attachment);
       if (!kind) return;
       openingRef.current = true;
-      setOpeningArtifactId(artifact.id);
-      if (options?.fromModal) setSelectedArtifact(null);
-      const dismissDelay = options?.fromModal ? waitForIosModalDismiss() : Promise.resolve();
+      setOpeningArtifact(artifact.id);
       try {
         const uri = await resolveLocalArtifactFile(attachment);
         const entry: CodePreviewEntry = {
@@ -578,12 +627,15 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
           entry.truncated = text.length > PREVIEW_TEXT_LIMIT;
           entry.language = kind === "markdown" ? "markdown" : attachmentCodeLanguage(attachment.name);
         }
-        await dismissDelay;
         if (!mountedRef.current) return;
+        if (options?.fromModal) {
+          setSelectedArtifact(null);
+          await waitForIosModalDismiss();
+          if (!mountedRef.current) return;
+        }
         const previewId = storeCodePreview(entry);
         pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
       } catch (error) {
-        await dismissDelay;
         if (!mountedRef.current) return;
         void haptics.notification("error");
         showFailureAlert(
@@ -595,11 +647,11 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
       } finally {
         openingRef.current = false;
         if (mountedRef.current) {
-          setOpeningArtifactId((current) => (current === artifact.id ? null : current));
+          setOpeningArtifact((current) => (current === artifact.id ? null : current));
         }
       }
     },
-    [resolveLocalArtifactFile, sourceText, t],
+    [resolveLocalArtifactFile, setOpeningArtifact, sourceText, t],
   );
 
   const openFilePreview = useCallback(
@@ -631,10 +683,9 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
     async (artifact: WorkspaceArtifactRecord) => {
       if (sharingRef.current) return;
       void haptics.impact("soft");
-      setSelectedArtifact(null);
-      const dismissDelay = waitForIosModalDismiss();
       if (artifact.url && !artifact.file) {
-        await dismissDelay;
+        setSelectedArtifact(null);
+        await waitForIosModalDismiss();
         if (!mountedRef.current) return;
         try {
           await Share.share({ message: artifact.url, url: artifact.url, title: artifact.title });
@@ -648,11 +699,13 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
       setSharingArtifact(true);
       try {
         const attachment = artifactFileAttachment(artifact.file);
-        const [uri] = await Promise.all([resolveLocalArtifactFile(attachment), dismissDelay]);
+        const uri = await resolveLocalArtifactFile(attachment);
+        if (!mountedRef.current) return;
+        setSelectedArtifact(null);
+        await waitForIosModalDismiss();
         if (!mountedRef.current) return;
         await shareLocalAttachment({ uri, name: attachment.name, mimeType: attachment.mimeType });
       } catch (error) {
-        await dismissDelay;
         if (!mountedRef.current) return;
         void haptics.notification("error");
         showFailureAlert(
@@ -721,7 +774,6 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
           agent={left.agentId ? agentsById.get(left.agentId) : undefined}
           channelName={left.channelId ? channelsById.get(left.channelId)?.name : undefined}
           online={online}
-          opening={openingArtifactId === left.id}
           onPress={handlePressArtifact}
           onLongPress={handleLongPressArtifact}
         />
@@ -732,7 +784,6 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
             agent={right.agentId ? agentsById.get(right.agentId) : undefined}
             channelName={right.channelId ? channelsById.get(right.channelId)?.name : undefined}
             online={online}
-            opening={openingArtifactId === right.id}
             onPress={handlePressArtifact}
             onLongPress={handleLongPressArtifact}
           />
@@ -741,7 +792,7 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
         )}
       </View>
     ),
-    [agentsById, channelsById, handleLongPressArtifact, handlePressArtifact, online, openingArtifactId, serverId],
+    [agentsById, channelsById, handleLongPressArtifact, handlePressArtifact, online, serverId],
   );
 
   const pairKeyExtractor = useCallback((pair: WorkspaceAgentPair) => pairKey(pair), []);
@@ -867,159 +918,163 @@ export function ArtifactsScreen({ initialTab = "artifacts" }: { initialTab?: Art
   );
 
   return (
-    <View className="flex-1 bg-background">
-      <Stack.Screen options={{ title: screenTitle }} />
-      {canRenderArtifactList ? (
-        <FlatList
-          className="flex-1"
-          data={artifactRows}
-          keyExtractor={artifactRowKeyExtractor}
-          renderItem={renderArtifactRow}
-          ItemSeparatorComponent={ArtifactGridSeparator}
-          ListHeaderComponent={artifactsHeader}
-          ListEmptyComponent={
-            <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
-              <LayoutDashboard size={28} color={mutedColor} strokeWidth={1.6} />
-              <Typography.Paragraph weight="semibold" align="center">
-                {hasActiveFilters ? t("workspace.artifacts.noMatch") : t("workspace.artifacts.emptyTitle")}
-              </Typography.Paragraph>
-              {hasActiveFilters ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => {
-                    void haptics.selection();
-                    clearArtifactFilters();
-                  }}
-                >
-                  <Button.Label>{t("workspace.artifacts.clear")}</Button.Label>
-                </Button>
-              ) : (
-                <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
-                  {t("workspace.artifacts.emptyText")}
+    <OpeningArtifactContext value={openingArtifactStore}>
+      <View className="flex-1 bg-background">
+        <Stack.Screen options={{ title: screenTitle }} />
+        {canRenderArtifactList ? (
+          <FlatList
+            className="flex-1"
+            data={artifactRows}
+            keyExtractor={artifactRowKeyExtractor}
+            renderItem={renderArtifactRow}
+            ItemSeparatorComponent={ArtifactGridSeparator}
+            ListHeaderComponent={artifactsHeader}
+            ListEmptyComponent={
+              <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
+                <LayoutDashboard size={28} color={mutedColor} strokeWidth={1.6} />
+                <Typography.Paragraph weight="semibold" align="center">
+                  {hasActiveFilters ? t("workspace.artifacts.noMatch") : t("workspace.artifacts.emptyTitle")}
                 </Typography.Paragraph>
-              )}
-            </View>
-          }
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
-          refreshControl={
-            available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
-          }
-          initialNumToRender={6}
-          maxToRenderPerBatch={6}
-          windowSize={5}
-        />
-      ) : canRenderPairsList ? (
-        <FlatList
-          className="flex-1"
-          data={filteredPairs}
-          keyExtractor={pairKeyExtractor}
-          renderItem={renderPairRow}
-          ItemSeparatorComponent={PairRowSeparator}
-          ListHeaderComponent={pairsHeader}
-          ListEmptyComponent={
-            <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
-              <ArrowLeftRight size={28} color={mutedColor} strokeWidth={1.6} />
-              <Typography.Paragraph weight="semibold" align="center">
-                {t("workspace.agentTalk.empty")}
-              </Typography.Paragraph>
-              {filterAgentId ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => {
-                    void haptics.selection();
-                    setFilterAgentId(null);
-                  }}
-                >
-                  <Button.Label>{t("workspace.agentTalk.clear")}</Button.Label>
-                </Button>
-              ) : (
-                <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
-                  {t("workspace.agentTalk.emptyHint")}
+                {hasActiveFilters ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => {
+                      void haptics.selection();
+                      clearArtifactFilters();
+                    }}
+                  >
+                    <Button.Label>{t("workspace.artifacts.clear")}</Button.Label>
+                  </Button>
+                ) : (
+                  <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
+                    {t("workspace.artifacts.emptyText")}
+                  </Typography.Paragraph>
+                )}
+              </View>
+            }
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+            refreshControl={
+              available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+            }
+            initialNumToRender={6}
+            maxToRenderPerBatch={6}
+            windowSize={5}
+          />
+        ) : canRenderPairsList ? (
+          <FlatList
+            className="flex-1"
+            data={filteredPairs}
+            keyExtractor={pairKeyExtractor}
+            renderItem={renderPairRow}
+            ItemSeparatorComponent={PairRowSeparator}
+            ListHeaderComponent={pairsHeader}
+            ListEmptyComponent={
+              <View className="items-center gap-2.5 rounded-grouped bg-grouped px-6 py-8">
+                <ArrowLeftRight size={28} color={mutedColor} strokeWidth={1.6} />
+                <Typography.Paragraph weight="semibold" align="center">
+                  {t("workspace.agentTalk.empty")}
                 </Typography.Paragraph>
-              )}
-            </View>
-          }
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
-          refreshControl={
-            available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
-          }
-          initialNumToRender={14}
-          maxToRenderPerBatch={14}
-          windowSize={7}
-        />
-      ) : (
-        <ScrollView
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerClassName="gap-4 px-4 pt-3"
-          contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-          refreshControl={
-            available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
-          }
-        >
-          <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
+                {filterAgentId ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => {
+                      void haptics.selection();
+                      setFilterAgentId(null);
+                    }}
+                  >
+                    <Button.Label>{t("workspace.agentTalk.clear")}</Button.Label>
+                  </Button>
+                ) : (
+                  <Typography.Paragraph align="center" className="text-muted" style={typeScale.small}>
+                    {t("workspace.agentTalk.emptyHint")}
+                  </Typography.Paragraph>
+                )}
+              </View>
+            }
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 32 }}
+            refreshControl={
+              available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+            }
+            initialNumToRender={14}
+            maxToRenderPerBatch={14}
+            windowSize={7}
+          />
+        ) : (
+          <ScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerClassName="gap-4 px-4 pt-3"
+            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+            refreshControl={
+              available ? <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} /> : undefined
+            }
+          >
+            <UsageSegments options={segmentOptions} value={tab} onChange={setTab} />
 
-          {unavailableMessage ? (
-            <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
-              <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
-                {unavailableMessage}
-              </Typography.Paragraph>
-            </View>
-          ) : tab === "artifacts" ? (
-            artifactsError ? (
-              <ErrorBanner message={artifactsError} onRetry={() => void loadArtifacts()} />
+            {unavailableMessage ? (
+              <View className="rounded-grouped bg-grouped px-5 py-8" style={{ borderCurve: "continuous" }}>
+                <Typography.Paragraph align="center" className="text-text-secondary" style={typeScale.preview}>
+                  {unavailableMessage}
+                </Typography.Paragraph>
+              </View>
+            ) : tab === "artifacts" ? (
+              artifactsError ? (
+                <ErrorBanner message={artifactsError} onRetry={() => void loadArtifacts()} />
+              ) : (
+                <LoadingBlock />
+              )
+            ) : pairsError ? (
+              <ErrorBanner message={pairsError} onRetry={() => void loadPairs()} />
             ) : (
               <LoadingBlock />
-            )
-          ) : pairsError ? (
-            <ErrorBanner message={pairsError} onRetry={() => void loadPairs()} />
-          ) : (
-            <LoadingBlock />
-          )}
-        </ScrollView>
-      )}
+            )}
+          </ScrollView>
+        )}
 
-      {selectedArtifact ? (
-        <ArtifactPreviewModal
-          serverId={serverId}
-          artifact={selectedArtifact}
-          agent={selectedArtifact.agentId ? agentsById.get(selectedArtifact.agentId) : undefined}
-          channelName={selectedArtifact.channelId ? channelsById.get(selectedArtifact.channelId)?.name : undefined}
-          online={online}
-          previewMode={artifactFilePreviewMode(selectedArtifact.file)}
-          opening={openingArtifactId === selectedArtifact.id}
-          sharing={sharingArtifact}
-          onOpenPreview={() => {
-            void haptics.impact("soft");
-            openFilePreview(selectedArtifact, { fromModal: true });
-          }}
-          onShare={() => void shareArtifactFromModal(selectedArtifact)}
-          onClose={() => setSelectedArtifact(null)}
-        />
-      ) : null}
+        {selectedArtifact ? (
+          <ArtifactPreviewModal
+            serverId={serverId}
+            artifact={selectedArtifact}
+            agent={selectedArtifact.agentId ? agentsById.get(selectedArtifact.agentId) : undefined}
+            channelName={selectedArtifact.channelId ? channelsById.get(selectedArtifact.channelId)?.name : undefined}
+            online={online}
+            previewMode={artifactFilePreviewMode(selectedArtifact.file)}
+            opening={openingArtifactId === selectedArtifact.id}
+            sharing={sharingArtifact}
+            onOpenPreview={() => {
+              void haptics.impact("soft");
+              openFilePreview(selectedArtifact, { fromModal: true });
+            }}
+            onShare={() => void shareArtifactFromModal(selectedArtifact)}
+            onClose={() => {
+              if (!openingRef.current && !sharingRef.current) setSelectedArtifact(null);
+            }}
+          />
+        ) : null}
 
-      {viewingImages ? (
-        <ArtifactImageViewer
-          serverId={serverId}
-          pages={viewingImages.pages}
-          initialIndex={viewingImages.index}
-          onDismissed={() => setViewingImages(null)}
-        />
-      ) : null}
+        {viewingImages ? (
+          <ArtifactImageViewer
+            serverId={serverId}
+            pages={viewingImages.pages}
+            initialIndex={viewingImages.index}
+            onDismissed={() => setViewingImages(null)}
+          />
+        ) : null}
 
-      {selectedPair ? (
-        <AgentExchangeModal
-          serverId={serverId}
-          pair={selectedPair}
-          agentsById={agentsById}
-          onClose={() => setSelectedPair(null)}
-        />
-      ) : null}
-    </View>
+        {selectedPair ? (
+          <AgentExchangeModal
+            serverId={serverId}
+            pair={selectedPair}
+            agentsById={agentsById}
+            onClose={() => setSelectedPair(null)}
+          />
+        ) : null}
+      </View>
+    </OpeningArtifactContext>
   );
 }
 
@@ -1170,7 +1225,6 @@ const ArtifactGridCard = memo(function ArtifactGridCard({
   agent,
   channelName,
   online,
-  opening,
   onPress,
   onLongPress,
 }: {
@@ -1179,13 +1233,14 @@ const ArtifactGridCard = memo(function ArtifactGridCard({
   agent: MobileAgent | undefined;
   channelName: string | undefined;
   online: boolean;
-  opening: boolean;
   onPress: (artifact: WorkspaceArtifactRecord) => void;
   onLongPress: (artifact: WorkspaceArtifactRecord) => void;
 }) {
   const { t, format } = useText();
   const mutedColor = String(useThemeColor("muted"));
+  const opening = useIsArtifactOpening(artifact.id);
   const thumbUri = useArtifactThumbnailUri(serverId, artifact, online);
+  const thumbRecyclingKey = artifactThumbnailRecyclingKey(artifact);
 
   return (
     <Pressable
@@ -1204,7 +1259,7 @@ const ArtifactGridCard = memo(function ArtifactGridCard({
         {thumbUri ? (
           <Image
             source={thumbUri}
-            recyclingKey={thumbUri}
+            recyclingKey={thumbRecyclingKey}
             contentFit="cover"
             transition={0}
             accessibilityLabel={artifact.title}
@@ -1308,6 +1363,7 @@ function ArtifactPreviewModal({
   const mutedColor = String(muted);
   const accentFgColor = String(accentForeground);
   const thumbUri = useArtifactThumbnailUri(serverId, artifact, online);
+  const thumbRecyclingKey = artifactThumbnailRecyclingKey(artifact);
 
   const openUrl = useCallback(() => {
     if (!artifact.url) return;
@@ -1342,7 +1398,7 @@ function ArtifactPreviewModal({
       {thumbUri ? (
         <Image
           source={thumbUri}
-          recyclingKey={thumbUri}
+          recyclingKey={thumbRecyclingKey}
           contentFit="contain"
           transition={0}
           accessibilityLabel={artifact.title}
@@ -1369,7 +1425,14 @@ function ArtifactPreviewModal({
           <Typography.Heading type="h4" numberOfLines={1} className="min-w-0 flex-1">
             {t(ARTIFACT_KIND_LABEL[artifact.kind])}
           </Typography.Heading>
-          <Button variant="ghost" size="sm" isIconOnly accessibilityLabel={t("common.close")} onPress={onClose}>
+          <Button
+            variant="ghost"
+            size="sm"
+            isIconOnly
+            isDisabled={opening || sharing}
+            accessibilityLabel={t("common.close")}
+            onPress={onClose}
+          >
             <X size={18} color={fgColor} strokeWidth={2} />
           </Button>
         </View>

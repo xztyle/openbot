@@ -102,7 +102,7 @@ export function AgentWaitingGroupHeader({ count }: { count: number }) {
         {t("mobile.agent.list.waiting.title")}
       </Typography.Paragraph>
       <View
-        className="h-5 min-w-5 items-center justify-center rounded-full px-1.5"
+        className="min-h-5 min-w-5 items-center justify-center rounded-full px-1.5 py-0.5"
         style={{ backgroundColor: String(warning) }}
       >
         <Typography.Paragraph className="font-semibold" style={[typeScale.small, { color: String(background) }]}>

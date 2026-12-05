@@ -28,7 +28,7 @@ import {
   type WorkspaceLoops,
 } from "@openbot/contracts/ipc";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
@@ -74,6 +74,7 @@ import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+import { useAppForeground } from "@/shared/lib/use-app-foreground";
 import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foreground-poll";
 
 const NONE_OWNER = "-";
@@ -471,6 +472,7 @@ export function LoopsScreen() {
     setBoard(null);
     setSelectedItemId(null);
     setSelectedStageId(null);
+    setFieldDrafts({});
     setLoopEditorMode("closed");
     setLoopEditorError(null);
     setLoadError(null);
@@ -590,12 +592,36 @@ export function LoopsScreen() {
     setSelectedItemId(itemId);
   }, []);
 
-  const closeItemDetail = useCallback(() => {
-    setSelectedItemId(null);
-    setBlockedReasons([]);
-    setBlockedTargetStageId(null);
-    setItemError(null);
-  }, []);
+  const closeItemDetail = useCallback(
+    (force = false) => {
+      const activeItemId = selectedItemId;
+      const hasDraft = Boolean(activeItemId && Object.keys(fieldDrafts[activeItemId] ?? {}).length > 0);
+      if (!force && hasDraft) {
+        Alert.alert(t("common.unsaved.title"), t("common.unsaved.description"), [
+          { text: t("common.unsaved.keepEditing"), style: "cancel" },
+          {
+            text: t("common.unsaved.discard"),
+            style: "destructive",
+            onPress: () => closeItemDetail(true),
+          },
+        ]);
+        return;
+      }
+      if (activeItemId) {
+        setFieldDrafts((current) => {
+          if (!(activeItemId in current)) return current;
+          const next = { ...current };
+          delete next[activeItemId];
+          return next;
+        });
+      }
+      setSelectedItemId(null);
+      setBlockedReasons([]);
+      setBlockedTargetStageId(null);
+      setItemError(null);
+    },
+    [fieldDrafts, selectedItemId, t],
+  );
 
   const openAgentChat = useCallback(
     (agentId: string) => {
@@ -705,7 +731,7 @@ export function LoopsScreen() {
       void haptics.notification("success");
       setLoopEditorMode("closed");
       setLoopEditorError(null);
-      closeItemDetail();
+      closeItemDetail(true);
       setSelectedStageId(null);
       setSelectedLoopId(result.loops[0]?.id ?? null);
     },
@@ -732,7 +758,15 @@ export function LoopsScreen() {
     if (result.createdId) openItemDetail(result.createdId);
   }, [activeLoop, activeStage, busy, newItemTitle, openItemDetail, runAction]);
 
-  const now = Date.now();
+  const screenFocused = useIsFocused();
+  const appForeground = useAppForeground();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!screenFocused || !appForeground) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [appForeground, screenFocused]);
   const cardFields = useMemo(() => activeLoop?.fields.filter((field) => field.card) ?? [], [activeLoop]);
 
   return (
@@ -1230,12 +1264,19 @@ export function LoopsScreen() {
         visible={openedItem !== null && activeLoop !== null}
         animationType="slide"
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
-        onRequestClose={closeItemDetail}
+        onRequestClose={() => closeItemDetail()}
       >
         {openedItem && activeLoop ? (
           <LoopItemDetailModal
             loop={activeLoop}
             item={openedItem}
+            pendingDecision={
+              (board?.decisions ?? []).find(
+                (decision) =>
+                  decision.status === "pending" &&
+                  (decision.id === openedItem.pendingDecisionId || decision.itemId === openedItem.id),
+              ) ?? null
+            }
             serverId={serverId}
             spaceAgents={spaceAgents}
             agentsById={agentsById}
@@ -1256,10 +1297,10 @@ export function LoopsScreen() {
             onDraft={(nextDraft) => setFieldDrafts((current) => ({ ...current, [openedItem.id]: nextDraft }))}
             onAction={runAction}
             onOpenAgent={(agentId) => {
-              closeItemDetail();
+              closeItemDetail(true);
               openAgentChatAfterModal(agentId);
             }}
-            onClose={closeItemDetail}
+            onClose={(force) => closeItemDetail(force)}
           />
         ) : null}
       </Modal>
@@ -1605,6 +1646,7 @@ function LoopDecisionCard({
 function LoopItemDetailModal({
   loop,
   item,
+  pendingDecision,
   serverId,
   spaceAgents,
   agentsById,
@@ -1629,6 +1671,7 @@ function LoopItemDetailModal({
 }: {
   loop: Loop;
   item: LoopItem;
+  pendingDecision: LoopDecision | null;
   serverId: string;
   spaceAgents: readonly MobileAgent[];
   agentsById: ReadonlyMap<string, MobileAgent>;
@@ -1649,7 +1692,7 @@ function LoopItemDetailModal({
   onDraft: (next: Record<string, string>) => void;
   onAction: (action: WorkspaceLoopAction) => Promise<WorkspaceLoopActionResult | null>;
   onOpenAgent: (agentId: string) => void;
-  onClose: () => void;
+  onClose: (force?: boolean) => void;
 }) {
   const { t, format } = useText();
   const insets = useSafeAreaInsets();
@@ -1658,8 +1701,11 @@ function LoopItemDetailModal({
 
   const stage = loop.stages.find((candidate) => candidate.id === item.stageId);
   const nextStages = stage ? loopNextStages(loop, stage) : [];
+  const nextStageIds = new Set(nextStages.map((candidate) => candidate.id));
   const currentIndex = loop.stages.findIndex((candidate) => candidate.id === item.stageId);
-  const earlierStages = loop.stages.slice(0, Math.max(currentIndex, 0)).filter((candidate) => !candidate.outcome);
+  const earlierStages = loop.stages
+    .slice(0, Math.max(currentIndex, 0))
+    .filter((candidate) => !candidate.outcome && !nextStageIds.has(candidate.id));
   const stageName = (id: string | undefined) => loop.stages.find((candidate) => candidate.id === id)?.name ?? id ?? "";
   const forceTarget =
     (blockedTargetStageId ? loop.stages.find((candidate) => candidate.id === blockedTargetStageId) : undefined) ??
@@ -1714,7 +1760,7 @@ function LoopItemDetailModal({
         style: "destructive",
         onPress: () => {
           void onAction({ kind: "remove-item", itemId: item.id }).then((result) => {
-            if (result) onClose();
+            if (result) onClose(true);
           });
         },
       },
@@ -1738,7 +1784,7 @@ function LoopItemDetailModal({
             </Typography.Paragraph>
           ) : null}
         </View>
-        <Button variant="ghost" size="sm" onPress={onClose}>
+        <Button variant="ghost" size="sm" onPress={() => onClose()}>
           <Button.Label>{t("common.close")}</Button.Label>
         </Button>
       </View>
@@ -1754,6 +1800,49 @@ function LoopItemDetailModal({
           <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
             {error}
           </Typography.Paragraph>
+        ) : null}
+
+        {pendingDecision ? (
+          <View className="gap-2">
+            <Typography.Heading type="h4" className="px-1">
+              {t("workspace.loops.decisions")}
+            </Typography.Heading>
+            <LoopDecisionCard
+              decision={pendingDecision}
+              requester={pendingDecision.requestedBy ? agentsById.get(pendingDecision.requestedBy) : undefined}
+              canEdit={canEdit}
+              busy={busy}
+              highlighted
+              warningColor={warningColor}
+              onOpenItem={() => undefined}
+              onOpenRequester={
+                pendingDecision.requestedBy && agentsById.has(pendingDecision.requestedBy)
+                  ? () => {
+                      const requesterId = pendingDecision.requestedBy;
+                      if (requesterId) onOpenAgent(requesterId);
+                    }
+                  : undefined
+              }
+              onDecide={(approve, note) => {
+                void haptics.impact("medium");
+                void onAction({
+                  kind: "decide",
+                  decisionId: pendingDecision.id,
+                  approve,
+                  ...(note ? { note } : {}),
+                });
+              }}
+            />
+          </View>
+        ) : item.pendingDecisionId ? (
+          <View
+            className="gap-1 rounded-grouped border border-warning bg-grouped p-3.5"
+            style={{ borderCurve: "continuous" }}
+          >
+            <Typography.Paragraph weight="semibold" className="text-warning-text" style={typeScale.small}>
+              {t("workspace.loops.decisions")}
+            </Typography.Paragraph>
+          </View>
         ) : null}
 
         {/* Owner picker */}
@@ -1939,6 +2028,11 @@ function LoopItemDetailModal({
 
             {canEdit && (nextStages.length > 0 || earlierStages.length > 0) ? (
               <View className="gap-2.5">
+                {item.pendingDecisionId ? (
+                  <Typography.Paragraph className="px-1 text-warning-text" style={typeScale.caption}>
+                    {t("workspace.loops.decisions")}
+                  </Typography.Paragraph>
+                ) : null}
                 <SheetFormField
                   label={t("workspace.loops.moveNote")}
                   hideLabel

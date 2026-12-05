@@ -580,7 +580,23 @@ export function WorkflowsScreen() {
     }
   }, [canvasQuery, effectiveAgentId, online, tab, workflowsQuery]);
 
+  const modalSaving = renameBusy || editStepBusy;
+
+  const goBackInWorkflowModal = useCallback(() => {
+    if (renameBusy || editStepBusy) return;
+    void haptics.selection();
+    setSelectedRunId(null);
+    setPreviewVersionId(null);
+    setPreviewGraph(null);
+    setPreviewError(null);
+    setEditingNodeId(null);
+    setEditStepError(null);
+    setRenameError(null);
+    setWorkflowModalView("overview");
+  }, [editStepBusy, renameBusy]);
+
   const closeWorkflowModal = useCallback(() => {
+    if (renameBusy || editStepBusy) return;
     olderRequestRef.current += 1;
     versionPreviewRequestRef.current += 1;
     setSelectedWorkflowId(null);
@@ -595,7 +611,7 @@ export function WorkflowsScreen() {
     setEditingNodeId(null);
     setEditStepError(null);
     setRenameError(null);
-  }, []);
+  }, [editStepBusy, renameBusy]);
 
   const openWorkflow = useCallback((summary: WorkflowSummary) => {
     void haptics.selection();
@@ -972,6 +988,7 @@ export function WorkflowsScreen() {
 
   const confirmDeleteWorkflow = useCallback(
     (summary: WorkflowSummary) => {
+      if (!online || runActionBusy) return;
       const text = currentText();
       Alert.alert(text.t("workflow.canvas.switcher.delete"), summary.title || text.t("workflow.canvas.untitled"), [
         { text: text.t("common.cancel"), style: "cancel" },
@@ -1001,7 +1018,7 @@ export function WorkflowsScreen() {
         },
       ]);
     },
-    [closeWorkflowModal, invalidateWorkflows, workflowCalls],
+    [closeWorkflowModal, invalidateWorkflows, online, runActionBusy, workflowCalls],
   );
 
   const toggleVersionPreview = useCallback(
@@ -1016,6 +1033,7 @@ export function WorkflowsScreen() {
         setPreviewLoading(false);
         return;
       }
+      if (!online) return;
       const workflowId = selectedWorkflowId;
       const ticket = ++versionPreviewRequestRef.current;
       setPreviewVersionId(version.id);
@@ -1034,12 +1052,12 @@ export function WorkflowsScreen() {
         if (ticket === versionPreviewRequestRef.current) setPreviewLoading(false);
       }
     },
-    [errorMessage, previewVersionId, selectedWorkflowId, t, workflowCalls],
+    [errorMessage, online, previewVersionId, selectedWorkflowId, t, workflowCalls],
   );
 
   const confirmRestoreVersion = useCallback(
     (version: WorkflowVersion) => {
-      if (!selectedWorkflowId || restoringVersionId) return;
+      if (!online || !selectedWorkflowId || restoringVersionId) return;
       const workflowId = selectedWorkflowId;
       const text = currentText();
       Alert.alert(
@@ -1080,7 +1098,7 @@ export function WorkflowsScreen() {
         ],
       );
     },
-    [invalidateWorkflows, queryClient, restoringVersionId, selectedWorkflowId, serverId, workflowCalls],
+    [invalidateWorkflows, online, queryClient, restoringVersionId, selectedWorkflowId, serverId, workflowCalls],
   );
 
   // --- Routine flow actions (run, jump to chat/routine editor, handoff link CRUD) ---
@@ -1206,7 +1224,7 @@ export function WorkflowsScreen() {
 
   const confirmDisconnectLink = useCallback(
     (link: RoutineFlowLink) => {
-      if (linkBusyId) return;
+      if (!online || linkBusyId) return;
       const text = currentText();
       Alert.alert(
         text.t("workflow.board.removeConnection"),
@@ -1239,7 +1257,7 @@ export function WorkflowsScreen() {
         ],
       );
     },
-    [agentName, invalidateRoutineFlows, linkBusyId, routineFlowsApi],
+    [agentName, invalidateRoutineFlows, linkBusyId, online, routineFlowsApi],
   );
 
   const nodesById = useMemo(
@@ -1263,20 +1281,34 @@ export function WorkflowsScreen() {
 
   const workflowsError = workflowsQuery.error ? errorMessage(workflowsQuery.error, t("workflow.page.failed")) : null;
   const detailError = detailQuery.error ? errorMessage(detailQuery.error, t("workflow.page.failed")) : null;
+  const selectedRunError = selectedRunQuery.error
+    ? errorMessage(selectedRunQuery.error, t("workflow.page.failed"))
+    : null;
   const versionsError = versionsQuery.error ? errorMessage(versionsQuery.error, t("workflow.page.failed")) : null;
   const canvasError = canvasQuery.error
     ? errorMessage(canvasQuery.error, t("mobile.server.routines.loadFailed"))
     : null;
 
+  const editingNode = editingNodeId ? (nodesById.get(editingNodeId) ?? null) : null;
+  const editingNodeTitle = editingNode
+    ? `${t(NODE_KIND_LABEL[editingNode.kind])}${
+        editingNode.kind === "agent" && stringField(editingNode, "agentId")
+          ? ` · ${agentName(stringField(editingNode, "agentId"))}`
+          : ""
+      }`
+    : t("common.edit");
+
   const modalTitle =
-    workflowModalView === "run" && selectedRun
-      ? t("workflow.canvas.run.number", { number: selectedRun.run.number })
+    workflowModalView === "run"
+      ? selectedRun
+        ? t("workflow.canvas.run.number", { number: selectedRun.run.number })
+        : t("workflow.canvas.run.list")
       : workflowModalView === "versions"
         ? t("workflow.canvas.switcher.versions")
         : workflowModalView === "rename"
           ? t("workflow.canvas.switcher.rename")
           : workflowModalView === "edit-step"
-            ? t("common.edit")
+            ? editingNodeTitle
             : selectedWorkflow?.title || t("workflow.canvas.untitled");
 
   const canGoBackInModal = workflowModalView !== "overview";
@@ -1539,7 +1571,7 @@ export function WorkflowsScreen() {
             <Button
               variant="primary"
               size="sm"
-              isDisabled={createBusy || createTitle.trim() === ""}
+              isDisabled={!online || createBusy || createTitle.trim() === ""}
               onPress={() => void submitCreateWorkflow()}
             >
               <Button.Label>{createBusy ? t("common.saving") : t("workspace.connections.create")}</Button.Label>
@@ -1552,6 +1584,13 @@ export function WorkflowsScreen() {
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
           >
+            {!online ? (
+              <View className="rounded-grouped bg-grouped px-4 py-3" style={{ borderCurve: "continuous" }}>
+                <Typography.Paragraph className="text-muted" style={typeScale.small}>
+                  {t("mobile.server.routines.offline")}
+                </Typography.Paragraph>
+              </View>
+            ) : null}
             <SheetFormField
               label={t("workflow.canvas.switcher.name")}
               isRequired
@@ -1579,58 +1618,106 @@ export function WorkflowsScreen() {
         visible={selectedWorkflowId !== null}
         animationType="slide"
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
-        onRequestClose={closeWorkflowModal}
+        onRequestClose={() => {
+          if (modalSaving) return;
+          if (!isIOS && canGoBackInModal) {
+            goBackInWorkflowModal();
+            return;
+          }
+          closeWorkflowModal();
+        }}
       >
         <KeyboardAvoidingView
           behavior={isIOS ? "padding" : "height"}
           className="flex-1 bg-sheet"
           style={{ paddingTop: isIOS ? 0 : insets.top }}
         >
-          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <View className="min-w-0 flex-1 pr-3">
-              <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
+          {workflowModalView === "rename" ? (
+            <View className="flex-row items-center justify-between gap-2 border-b border-grouped-border px-4 py-3.5">
+              <Button variant="ghost" size="sm" isDisabled={renameBusy} onPress={goBackInWorkflowModal}>
+                <Button.Label>{t("common.cancel")}</Button.Label>
+              </Button>
+              <Typography.Paragraph
+                weight="semibold"
+                numberOfLines={1}
+                className="min-w-0 flex-1 text-center"
+                style={typeScale.barTitle}
+              >
                 {modalTitle}
               </Typography.Paragraph>
-              {workflowModalView === "run" && selectedRun ? (
-                <Typography.Paragraph
-                  className={statusToneClass(selectedRun.run.status)}
-                  style={typeScale.caption}
-                  weight="medium"
-                >
-                  {t(RUN_STATUS_LABEL[selectedRun.run.status])} · {formatUpdatedAt(selectedRun.run.startedAt, format)}
-                </Typography.Paragraph>
-              ) : null}
-            </View>
-            <View className="flex-row items-center gap-2">
-              {canGoBackInModal ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => {
-                    void haptics.selection();
-                    setSelectedRunId(null);
-                    setPreviewVersionId(null);
-                    setPreviewGraph(null);
-                    setPreviewError(null);
-                    setEditingNodeId(null);
-                    setEditStepError(null);
-                    setRenameError(null);
-                    setWorkflowModalView("overview");
-                  }}
-                >
-                  <Button.Label>{t("common.back")}</Button.Label>
-                </Button>
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("common.close")}
-                hitSlop={10}
-                onPress={closeWorkflowModal}
+              <Button
+                variant="primary"
+                size="sm"
+                isDisabled={!online || renameBusy || renameDraft.trim() === ""}
+                onPress={() => void submitRenameWorkflow()}
               >
-                <X size={22} color={mutedColor} />
-              </Pressable>
+                <Button.Label>{renameBusy ? t("common.saving") : t("common.save")}</Button.Label>
+              </Button>
             </View>
-          </View>
+          ) : workflowModalView === "edit-step" ? (
+            <View className="flex-row items-center justify-between gap-2 border-b border-grouped-border px-4 py-3.5">
+              <Button variant="ghost" size="sm" isDisabled={editStepBusy} onPress={goBackInWorkflowModal}>
+                <Button.Label>{t("common.cancel")}</Button.Label>
+              </Button>
+              <Typography.Paragraph
+                weight="semibold"
+                numberOfLines={1}
+                className="min-w-0 flex-1 text-center"
+                style={typeScale.barTitle}
+              >
+                {modalTitle}
+              </Typography.Paragraph>
+              <Button
+                variant="primary"
+                size="sm"
+                isDisabled={!online || editStepBusy}
+                onPress={() => void submitEditStep()}
+              >
+                <Button.Label>{editStepBusy ? t("common.saving") : t("common.save")}</Button.Label>
+              </Button>
+            </View>
+          ) : (
+            <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+              <View className="min-w-0 flex-1 pr-3">
+                <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.body}>
+                  {modalTitle}
+                </Typography.Paragraph>
+                {workflowModalView === "run" && selectedRun ? (
+                  <Typography.Paragraph
+                    className={statusToneClass(selectedRun.run.status)}
+                    style={typeScale.caption}
+                    weight="medium"
+                  >
+                    {t(RUN_STATUS_LABEL[selectedRun.run.status])} · {formatUpdatedAt(selectedRun.run.startedAt, format)}
+                  </Typography.Paragraph>
+                ) : null}
+              </View>
+              <View className="flex-row items-center gap-2">
+                {canGoBackInModal ? (
+                  <Button size="sm" variant="ghost" isDisabled={modalSaving} onPress={goBackInWorkflowModal}>
+                    <Button.Label>{t("common.back")}</Button.Label>
+                  </Button>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("common.close")}
+                  disabled={modalSaving}
+                  hitSlop={11}
+                  onPress={closeWorkflowModal}
+                >
+                  <X size={22} color={mutedColor} />
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          {!online ? (
+            <View className="border-b border-grouped-border bg-grouped px-4 py-2.5">
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("mobile.server.routines.offline")}
+              </Typography.Paragraph>
+            </View>
+          ) : null}
 
           {workflowModalView === "rename" ? (
             <ScrollView
@@ -1662,24 +1749,6 @@ export function WorkflowsScreen() {
                   {renameError}
                 </Typography.Paragraph>
               ) : null}
-              <View className="flex-row justify-end gap-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  isDisabled={renameBusy}
-                  onPress={() => setWorkflowModalView("overview")}
-                >
-                  <Button.Label>{t("common.cancel")}</Button.Label>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  isDisabled={renameBusy || renameDraft.trim() === ""}
-                  onPress={() => void submitRenameWorkflow()}
-                >
-                  <Button.Label>{renameBusy ? t("common.saving") : t("common.save")}</Button.Label>
-                </Button>
-              </View>
             </ScrollView>
           ) : workflowModalView === "edit-step" ? (
             <ScrollView
@@ -1690,7 +1759,7 @@ export function WorkflowsScreen() {
               keyboardShouldPersistTaps="handled"
             >
               <SheetFormField
-                label={t(editingFieldLabel)}
+                label={`${editingNodeTitle} · ${t(editingFieldLabel)}`}
                 multiline
                 value={editingFieldValue}
                 editable={!editStepBusy}
@@ -1709,22 +1778,6 @@ export function WorkflowsScreen() {
                   {editStepError}
                 </Typography.Paragraph>
               ) : null}
-              <View className="flex-row justify-end gap-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  isDisabled={editStepBusy}
-                  onPress={() => {
-                    setEditingNodeId(null);
-                    setWorkflowModalView("overview");
-                  }}
-                >
-                  <Button.Label>{t("common.cancel")}</Button.Label>
-                </Button>
-                <Button size="sm" variant="primary" isDisabled={editStepBusy} onPress={() => void submitEditStep()}>
-                  <Button.Label>{editStepBusy ? t("common.saving") : t("common.save")}</Button.Label>
-                </Button>
-              </View>
             </ScrollView>
           ) : workflowModalView === "versions" ? (
             <ScrollView
@@ -1743,7 +1796,12 @@ export function WorkflowsScreen() {
                   <Typography.Paragraph className="text-danger-text" style={typeScale.small}>
                     {versionsError}
                   </Typography.Paragraph>
-                  <Button size="sm" variant="secondary" onPress={() => void versionsQuery.refetch()}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={!online}
+                    onPress={() => void versionsQuery.refetch()}
+                  >
                     <Button.Label>{t("common.tryAgain")}</Button.Label>
                   </Button>
                 </View>
@@ -1768,6 +1826,7 @@ export function WorkflowsScreen() {
                     >
                       <Pressable
                         accessibilityRole="button"
+                        disabled={!online && !isPreview}
                         onPress={() => void toggleVersionPreview(version)}
                         className="flex-row items-center justify-between gap-2"
                       >
@@ -1817,7 +1876,7 @@ export function WorkflowsScreen() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          isDisabled={restoringVersionId !== null}
+                          isDisabled={!online || restoringVersionId !== null}
                           onPress={() => confirmRestoreVersion(version)}
                         >
                           {restoring ? (
@@ -1833,180 +1892,222 @@ export function WorkflowsScreen() {
                 })
               )}
             </ScrollView>
-          ) : workflowModalView === "run" && selectedRun ? (
-            <ScrollView
-              className="flex-1"
-              contentContainerClassName="gap-4 px-4 py-4"
-              contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-              keyboardDismissMode="interactive"
-              keyboardShouldPersistTaps="handled"
-            >
-              {selectedRun.run.error ? (
-                <TechnicalErrorBanner rawError={selectedRun.run.error} fallback={t("workflow.page.failed")} />
-              ) : null}
-
-              <View className="flex-row flex-wrap items-center gap-2">
-                {selectedRun.run.status === "running" || selectedRun.run.status === "approval" ? (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    isDisabled={runActionBusy !== null}
-                    onPress={() => void stopRun(selectedRun.run.id)}
-                  >
-                    <Square size={14} color={dangerFgColor} />
-                    <Button.Label>{t("workflow.node.stop")}</Button.Label>
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  isDisabled={runActionBusy !== null}
-                  onPress={() => void selectedRunQuery.refetch()}
-                >
-                  <RotateCw size={14} color={mutedColor} />
-                  <Button.Label>{t("common.retry")}</Button.Label>
-                </Button>
-              </View>
-
-              <View className="gap-3">
-                {selectedRun.steps.length === 0 ? (
-                  <View className="rounded-grouped bg-grouped px-4 py-5" style={{ borderCurve: "continuous" }}>
-                    <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
-                      {t("workflow.canvas.run.progress")}
+          ) : workflowModalView === "run" ? (
+            !selectedRun ? (
+              <ScrollView
+                className="flex-1"
+                contentContainerClassName="gap-4 px-4 py-4"
+                contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+              >
+                {selectedRunQuery.isLoading ? (
+                  <View className="items-center py-8">
+                    <ActivityIndicator />
+                  </View>
+                ) : selectedRunError ? (
+                  <View className="gap-2 rounded-grouped bg-grouped px-4 py-3" style={{ borderCurve: "continuous" }}>
+                    <Typography.Paragraph className="text-danger-text" style={typeScale.small}>
+                      {selectedRunError}
                     </Typography.Paragraph>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={!online}
+                      onPress={() => void selectedRunQuery.refetch()}
+                    >
+                      <Button.Label>{t("common.tryAgain")}</Button.Label>
+                    </Button>
                   </View>
                 ) : (
-                  selectedRun.steps.map((step) => {
-                    const node = nodesById.get(step.nodeId);
-                    const title = node ? t(NODE_KIND_LABEL[node.kind]) : t("workflow.canvas.step");
-                    const question = stringField(node, "question");
-                    const task =
-                      stringField(node, "task") ??
-                      stringField(node, "prompt") ??
-                      stringField(node, "rule") ??
-                      stringField(node, "text");
-                    const canStopStep = step.status === "running";
-                    const canRetryStep = step.status === "failed" || step.status === "stopped";
-                    const awaitingApproval = step.status === "approval";
-                    const canRunFromHere =
-                      !canStopStep &&
-                      !awaitingApproval &&
-                      selectedWorkflow !== null &&
-                      node !== undefined &&
-                      isRunnableNode(node);
+                  <View className="gap-2 rounded-grouped bg-grouped px-4 py-5" style={{ borderCurve: "continuous" }}>
+                    <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+                      {t("workflow.picker.noMatches")}
+                    </Typography.Paragraph>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={!online}
+                      onPress={() => void selectedRunQuery.refetch()}
+                    >
+                      <Button.Label>{t("common.tryAgain")}</Button.Label>
+                    </Button>
+                  </View>
+                )}
+              </ScrollView>
+            ) : (
+              <ScrollView
+                className="flex-1"
+                contentContainerClassName="gap-4 px-4 py-4"
+                contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+                keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
+              >
+                {selectedRun.run.error ? (
+                  <TechnicalErrorBanner rawError={selectedRun.run.error} fallback={t("workflow.page.failed")} />
+                ) : null}
 
-                    return (
-                      <View
-                        key={step.id}
-                        className="gap-2.5 rounded-grouped bg-grouped px-4 py-3.5"
-                        style={{ borderCurve: "continuous" }}
-                      >
-                        <View className="flex-row items-center justify-between gap-2">
-                          <View className="min-w-0 flex-1">
-                            <Typography.Paragraph weight="semibold" numberOfLines={1}>
-                              {title}
-                              {step.agentId ? ` · ${agentName(step.agentId)}` : ""}
-                            </Typography.Paragraph>
-                            {step.startedAt ? (
-                              <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
-                                {formatUpdatedAt(step.startedAt, format)}
+                <View className="flex-row flex-wrap items-center gap-2">
+                  {selectedRun.run.status === "running" || selectedRun.run.status === "approval" ? (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      isDisabled={!online || runActionBusy !== null}
+                      onPress={() => void stopRun(selectedRun.run.id)}
+                    >
+                      <Square size={14} color={dangerFgColor} />
+                      <Button.Label>{t("workflow.node.stop")}</Button.Label>
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={!online || runActionBusy !== null}
+                    onPress={() => void selectedRunQuery.refetch()}
+                  >
+                    <RotateCw size={14} color={mutedColor} />
+                    <Button.Label>{t("common.retry")}</Button.Label>
+                  </Button>
+                </View>
+
+                <View className="gap-3">
+                  {selectedRun.steps.length === 0 ? (
+                    <View className="rounded-grouped bg-grouped px-4 py-5" style={{ borderCurve: "continuous" }}>
+                      <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+                        {t("workflow.canvas.run.progress")}
+                      </Typography.Paragraph>
+                    </View>
+                  ) : (
+                    selectedRun.steps.map((step) => {
+                      const node = nodesById.get(step.nodeId);
+                      const title = node ? t(NODE_KIND_LABEL[node.kind]) : t("workflow.canvas.step");
+                      const question = stringField(node, "question");
+                      const task =
+                        stringField(node, "task") ??
+                        stringField(node, "prompt") ??
+                        stringField(node, "rule") ??
+                        stringField(node, "text");
+                      const canStopStep = step.status === "running";
+                      const canRetryStep = step.status === "failed" || step.status === "stopped";
+                      const awaitingApproval = step.status === "approval";
+                      const canRunFromHere =
+                        !canStopStep &&
+                        !awaitingApproval &&
+                        selectedWorkflow !== null &&
+                        node !== undefined &&
+                        isRunnableNode(node);
+
+                      return (
+                        <View
+                          key={step.id}
+                          className="gap-2.5 rounded-grouped bg-grouped px-4 py-3.5"
+                          style={{ borderCurve: "continuous" }}
+                        >
+                          <View className="flex-row items-center justify-between gap-2">
+                            <View className="min-w-0 flex-1">
+                              <Typography.Paragraph weight="semibold" numberOfLines={1}>
+                                {title}
+                                {step.agentId ? ` · ${agentName(step.agentId)}` : ""}
                               </Typography.Paragraph>
-                            ) : null}
-                          </View>
-                          <Typography.Paragraph
-                            weight="semibold"
-                            className={statusToneClass(step.status)}
-                            style={typeScale.caption}
-                          >
-                            {t(STEP_STATUS_LABEL[step.status])}
-                          </Typography.Paragraph>
-                        </View>
-
-                        {question ? (
-                          <Typography.Paragraph style={typeScale.small}>{question}</Typography.Paragraph>
-                        ) : task ? (
-                          <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
-                            {task}
-                          </Typography.Paragraph>
-                        ) : null}
-
-                        {step.branch ? (
-                          <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
-                            {t("workflow.condition.taken")}:{" "}
-                            {t(step.branch === "yes" ? "workflow.board.branch.yes" : "workflow.board.branch.no")}
-                          </Typography.Paragraph>
-                        ) : null}
-
-                        {step.output ? <ExpandableOutput output={step.output} collapsedLines={12} /> : null}
-
-                        {step.error ? (
-                          <TechnicalErrorBanner rawError={step.error} fallback={t("workflow.node.failed")} compact />
-                        ) : null}
-
-                        {awaitingApproval ? (
-                          <View className="flex-row items-center gap-2 pt-1">
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              isDisabled={runActionBusy !== null}
-                              onPress={() => void decideStep(step, true)}
+                              {step.startedAt ? (
+                                <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
+                                  {formatUpdatedAt(step.startedAt, format)}
+                                </Typography.Paragraph>
+                              ) : null}
+                            </View>
+                            <Typography.Paragraph
+                              weight="semibold"
+                              className={statusToneClass(step.status)}
+                              style={typeScale.caption}
                             >
-                              <Check size={14} color={accentFgColor} />
-                              <Button.Label>{t("workflow.approval.approve")}</Button.Label>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              isDisabled={runActionBusy !== null}
-                              onPress={() => void decideStep(step, false)}
-                            >
-                              <X size={14} color={dangerFgColor} />
-                              <Button.Label>{t("workflow.approval.reject")}</Button.Label>
-                            </Button>
+                              {t(STEP_STATUS_LABEL[step.status])}
+                            </Typography.Paragraph>
                           </View>
-                        ) : null}
 
-                        {canStopStep || canRetryStep || canRunFromHere ? (
-                          <View className="flex-row flex-wrap items-center gap-2 pt-1">
-                            {canStopStep ? (
+                          {question ? (
+                            <Typography.Paragraph style={typeScale.small}>{question}</Typography.Paragraph>
+                          ) : task ? (
+                            <Typography.Paragraph className="text-grouped-secondary" style={typeScale.small}>
+                              {task}
+                            </Typography.Paragraph>
+                          ) : null}
+
+                          {step.branch ? (
+                            <Typography.Paragraph className="text-grouped-secondary" style={typeScale.caption}>
+                              {t("workflow.condition.taken")}:{" "}
+                              {t(step.branch === "yes" ? "workflow.board.branch.yes" : "workflow.board.branch.no")}
+                            </Typography.Paragraph>
+                          ) : null}
+
+                          {step.output ? <ExpandableOutput output={step.output} collapsedLines={12} /> : null}
+
+                          {step.error ? (
+                            <TechnicalErrorBanner rawError={step.error} fallback={t("workflow.node.failed")} compact />
+                          ) : null}
+
+                          {awaitingApproval ? (
+                            <View className="flex-row items-center gap-2 pt-1">
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                isDisabled={!online || runActionBusy !== null}
+                                onPress={() => void decideStep(step, true)}
+                              >
+                                <Check size={14} color={accentFgColor} />
+                                <Button.Label>{t("workflow.approval.approve")}</Button.Label>
+                              </Button>
                               <Button
                                 size="sm"
                                 variant="danger"
-                                isDisabled={runActionBusy !== null}
-                                onPress={() => void stopStep(step)}
+                                isDisabled={!online || runActionBusy !== null}
+                                onPress={() => void decideStep(step, false)}
                               >
-                                <Button.Label>{t("workflow.node.stop")}</Button.Label>
+                                <X size={14} color={dangerFgColor} />
+                                <Button.Label>{t("workflow.approval.reject")}</Button.Label>
                               </Button>
-                            ) : null}
-                            {canRetryStep ? (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                isDisabled={runActionBusy !== null}
-                                onPress={() => void retryStep(step)}
-                              >
-                                <Button.Label>{t("workflow.node.retry")}</Button.Label>
-                              </Button>
-                            ) : null}
-                            {canRunFromHere && selectedWorkflow ? (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                isDisabled={startingWorkflowId !== null || runActionBusy !== null}
-                                onPress={() => void startWorkflowRun(selectedWorkflow, step.nodeId)}
-                              >
-                                <Play size={13} color={accentColor} strokeWidth={2} />
-                                <Button.Label>{t("workflow.trigger.runWorkflow")}</Button.Label>
-                              </Button>
-                            ) : null}
-                          </View>
-                        ) : null}
-                      </View>
-                    );
-                  })
-                )}
-              </View>
-            </ScrollView>
+                            </View>
+                          ) : null}
+
+                          {canStopStep || canRetryStep || canRunFromHere ? (
+                            <View className="flex-row flex-wrap items-center gap-2 pt-1">
+                              {canStopStep ? (
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  isDisabled={!online || runActionBusy !== null}
+                                  onPress={() => void stopStep(step)}
+                                >
+                                  <Button.Label>{t("workflow.node.stop")}</Button.Label>
+                                </Button>
+                              ) : null}
+                              {canRetryStep ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  isDisabled={!online || runActionBusy !== null}
+                                  onPress={() => void retryStep(step)}
+                                >
+                                  <Button.Label>{t("workflow.node.retry")}</Button.Label>
+                                </Button>
+                              ) : null}
+                              {canRunFromHere && selectedWorkflow ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  isDisabled={!online || startingWorkflowId !== null || runActionBusy !== null}
+                                  onPress={() => void startWorkflowRun(selectedWorkflow, step.nodeId)}
+                                >
+                                  <Play size={13} color={accentColor} strokeWidth={2} />
+                                  <Button.Label>{t("workflow.trigger.runWorkflow")}</Button.Label>
+                                </Button>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              </ScrollView>
+            )
           ) : (
             <ScrollView
               className="flex-1"
@@ -2028,13 +2129,18 @@ export function WorkflowsScreen() {
                   <Button
                     size="sm"
                     variant="primary"
-                    isDisabled={startingWorkflowId !== null}
+                    isDisabled={!online || startingWorkflowId !== null}
                     onPress={() => void startWorkflowRun(selectedWorkflow)}
                   >
                     <Play size={14} color={accentFgColor} />
                     <Button.Label>{t("workflow.trigger.runWorkflow")}</Button.Label>
                   </Button>
-                  <Button size="sm" variant="secondary" isDisabled={runActionBusy !== null} onPress={openRenameView}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={!online || runActionBusy !== null}
+                    onPress={openRenameView}
+                  >
                     <Pencil size={14} color={fgColor} strokeWidth={1.8} />
                     <Button.Label>{t("workflow.canvas.switcher.rename")}</Button.Label>
                   </Button>
@@ -2055,7 +2161,7 @@ export function WorkflowsScreen() {
                   <Button
                     size="sm"
                     variant="danger"
-                    isDisabled={runActionBusy !== null}
+                    isDisabled={!online || runActionBusy !== null}
                     onPress={() => confirmDeleteWorkflow(selectedWorkflow)}
                   >
                     <Trash2 size={14} color={dangerFgColor} strokeWidth={1.8} />
@@ -2075,7 +2181,7 @@ export function WorkflowsScreen() {
                   <Typography.Paragraph className="text-danger-text" style={typeScale.small}>
                     {detailError}
                   </Typography.Paragraph>
-                  <Button size="sm" variant="secondary" onPress={() => void detailQuery.refetch()}>
+                  <Button size="sm" variant="secondary" isDisabled={!online} onPress={() => void detailQuery.refetch()}>
                     <Button.Label>{t("common.tryAgain")}</Button.Label>
                   </Button>
                 </View>
@@ -2148,7 +2254,7 @@ export function WorkflowsScreen() {
                                 <Button
                                   size="sm"
                                   variant="primary"
-                                  isDisabled={runActionBusy !== null}
+                                  isDisabled={!online || runActionBusy !== null}
                                   onPress={() => void decideStep(solo, true)}
                                 >
                                   <Check size={13} color={accentFgColor} />
@@ -2157,7 +2263,7 @@ export function WorkflowsScreen() {
                                 <Button
                                   size="sm"
                                   variant="danger"
-                                  isDisabled={runActionBusy !== null}
+                                  isDisabled={!online || runActionBusy !== null}
                                   onPress={() => void decideStep(solo, false)}
                                 >
                                   <X size={13} color={dangerFgColor} />
@@ -2171,7 +2277,7 @@ export function WorkflowsScreen() {
                                 <Button
                                   size="sm"
                                   variant="danger"
-                                  isDisabled={runActionBusy !== null}
+                                  isDisabled={!online || runActionBusy !== null}
                                   onPress={() => void stopStep(solo)}
                                 >
                                   <Square size={12} color={dangerFgColor} />
@@ -2182,7 +2288,7 @@ export function WorkflowsScreen() {
                                   <Button
                                     size="sm"
                                     variant="secondary"
-                                    isDisabled={startingWorkflowId !== null || runActionBusy !== null}
+                                    isDisabled={!online || startingWorkflowId !== null || runActionBusy !== null}
                                     onPress={() => void startWorkflowRun(selectedWorkflow, node.id)}
                                   >
                                     <Play size={13} color={accentColor} strokeWidth={2} />
@@ -2193,7 +2299,7 @@ export function WorkflowsScreen() {
                                     <Button
                                       size="sm"
                                       variant="secondary"
-                                      isDisabled={runActionBusy !== null || startingWorkflowId !== null}
+                                      isDisabled={!online || runActionBusy !== null || startingWorkflowId !== null}
                                       onPress={() => void runSingleStep(selectedWorkflow.id, node.id)}
                                     >
                                       {runningSolo ? (
@@ -2206,7 +2312,7 @@ export function WorkflowsScreen() {
                                     <Button
                                       size="sm"
                                       variant="ghost"
-                                      isDisabled={startingWorkflowId !== null || runActionBusy !== null}
+                                      isDisabled={!online || startingWorkflowId !== null || runActionBusy !== null}
                                       onPress={() => void startWorkflowRun(selectedWorkflow, node.id)}
                                     >
                                       <Button.Label>{t("workflow.trigger.runWorkflow")}</Button.Label>
@@ -2219,7 +2325,7 @@ export function WorkflowsScreen() {
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  isDisabled={runActionBusy !== null}
+                                  isDisabled={!online || runActionBusy !== null}
                                   onPress={() => openEditStepView(node)}
                                 >
                                   <Pencil size={13} color={mutedColor} strokeWidth={1.8} />
@@ -2295,7 +2401,12 @@ export function WorkflowsScreen() {
                 ) : null}
 
                 {nextBefore ? (
-                  <Button size="sm" variant="secondary" isDisabled={loadingOlder} onPress={() => void loadOlderRuns()}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={!online || loadingOlder}
+                    onPress={() => void loadOlderRuns()}
+                  >
                     <Button.Label>{t("workflow.canvas.run.older")}</Button.Label>
                   </Button>
                 ) : null}
@@ -2356,6 +2467,7 @@ export function WorkflowsScreen() {
                   variant="primary"
                   size="sm"
                   isDisabled={
+                    !online ||
                     linkSaveBusy ||
                     !linkEditor ||
                     (linkEditor.mode === "create" &&
@@ -2370,6 +2482,13 @@ export function WorkflowsScreen() {
               </>
             )}
           </View>
+          {!online ? (
+            <View className="border-b border-grouped-border bg-grouped px-4 py-2.5">
+              <Typography.Paragraph className="text-muted" style={typeScale.caption}>
+                {t("mobile.server.routines.offline")}
+              </Typography.Paragraph>
+            </View>
+          ) : null}
           {linkEditor && pickingField !== null ? (
             <AgentPickerListContent
               agents={

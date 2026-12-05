@@ -14,6 +14,8 @@ import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useLiveActivityHost } from "@/features/live-activity/model/live-activity-host";
 import { liveActivityHostKeys, loadLiveActivitySecret } from "@/features/live-activity/model/live-activity-keys";
 import {
+  clearNotificationModesCache,
+  invalidateServerNotificationModesFetch,
   isPushwardDeliveryActive,
   useAllServerNotificationModes,
 } from "@/features/push-notifications/model/notification-modes-store";
@@ -62,7 +64,8 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
   const [token, setToken] = useState<string | null>(null);
   const [secret, setSecret] = useState<Uint8Array | null>(null);
   /** What the phone last told each host, so an unchanged state is not sent again. */
-  const registered = useRef(new Map<string, { key: string; removed: boolean }>());
+  const registered = useRef(new Map<string, { key: string; seq: number; removed: boolean }>());
+  const nextSeq = useRef(0);
   const postRef = useRef(post);
   postRef.current = post;
   const queues = useRef(new Map<string, Promise<void>>());
@@ -78,6 +81,8 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
   }, []);
   const [attempt, setAttempt] = useState(0);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [tokenAttempt, setTokenAttempt] = useState(0);
+  const tokenRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enabled = preference.ready && preference.enabled;
 
   useEffect(() => {
@@ -105,8 +110,16 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
 
   // The phone asks once. The answer can change in the phone settings while the app is away, so it is read again.
   useEffect(() => {
+    void tokenAttempt;
     if (!native || !enabled || !foreground) return;
     let current = true;
+    const scheduleTokenRetry = () => {
+      if (!current || tokenRetry.current !== null) return;
+      tokenRetry.current = setTimeout(() => {
+        tokenRetry.current = null;
+        setTokenAttempt((count) => count + 1);
+      }, RETRY_MS);
+    };
     void (async () => {
       const permission = await native.permission((answer) =>
         mobileAnalytics.track("notification_settings_action", { action: "permission_prompted", permission: answer }),
@@ -115,16 +128,41 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
       setNotificationPermission(permission);
       if (permission !== "granted") return;
       const device = await native.deviceToken();
-      if (current) setToken(device);
+      if (!current) return;
+      if (device) {
+        if (tokenRetry.current !== null) {
+          clearTimeout(tokenRetry.current);
+          tokenRetry.current = null;
+        }
+        setToken(device);
+      } else {
+        setToken(null);
+        scheduleTokenRetry();
+      }
     })().catch((error: unknown) => {
       supportLog.add("warn", "app", `Push notification permission or token read failed: ${supportLogValue(error)}`);
+      scheduleTokenRetry();
     });
     return () => {
       current = false;
+      if (tokenRetry.current !== null) {
+        clearTimeout(tokenRetry.current);
+        tokenRetry.current = null;
+      }
     };
-  }, [enabled, foreground]);
+  }, [enabled, foreground, tokenAttempt]);
 
-  useEffect(() => native?.onDeviceToken(setToken), []);
+  useEffect(
+    () =>
+      native?.onDeviceToken((nextToken) => {
+        if (nextToken && tokenRetry.current !== null) {
+          clearTimeout(tokenRetry.current);
+          tokenRetry.current = null;
+        }
+        setToken(nextToken);
+      }),
+    [],
+  );
 
   // The file is written again only when a server or its name changes.
   useEffect(() => {
@@ -149,11 +187,11 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
   }, [secret, servers]);
 
   useEffect(() => {
+    void attempt;
     if (!native || !preference.ready || !liveActivities.ready || !secret) return;
-    // Wait for iOS and the token, so a phone that has notifications does not remove them at launch.
+    // Wait for iOS permission before changing registrations so launch does not remove existing ones.
     if (preference.enabled && preference.permission === null) return;
     const deliverable = preference.enabled && preference.permission === "granted";
-    if (deliverable && !token) return;
     // With notifications off, the Live Activity of an iPhone can still play the sound, which the host
     // starts. Android has no Live Activity.
     const activitySound = !isAndroid && liveActivities.enabled && preference.playSound;
@@ -162,20 +200,20 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
       // A host forgets nothing when the phone goes offline, but the phone tells it again on reconnect.
       if (server.state !== "online") {
         registered.current.delete(server.id);
+        invalidateServerNotificationModesFetch(server.id);
         continue;
       }
       if (!supportsPush(server.id)) continue;
-      // When PushWard handles mobile delivery for this server, suppress duplicate native push registration.
-      const pushwardActive = isPushwardDeliveryActive(notificationModesByServer.get(server.id));
+      // When PushWard handles mobile push notifications for this server, suppress duplicate native registration.
+      const pushwardActive = isPushwardDeliveryActive(notificationModesByServer.get(server.id), "pushNotifications");
       const setting = serverNotificationSetting(preference, server.id);
       const muted = mutedUntil(setting, now);
+      const wantsPush = !pushwardActive && setting.level !== "nothing" && muted !== Number.POSITIVE_INFINITY;
+      // Wait for the device token before sending a registration/removal when push is deliverable and
+      // no iOS Live Activity sound fallback can register without a token.
+      if (wantsPush && deliverable && !token && !activitySound) continue;
       let registration: PushNotificationRegistration | AndroidPushNotificationRegistration | null = null;
-      if (
-        !pushwardActive &&
-        (deliverable || activitySound) &&
-        setting.level !== "nothing" &&
-        muted !== Number.POSITIVE_INFINITY
-      ) {
+      if (wantsPush && setting.level !== "nothing" && ((deliverable && token) || activitySound)) {
         const common = {
           serverId: server.id,
           secret: encodeLiveActivityBytes(liveActivityHostKeys(secret, server.id).secret),
@@ -190,7 +228,7 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
         else {
           registration = {
             ...common,
-            token: deliverable ? token : null,
+            token: deliverable && token ? token : null,
             environment: pushEnvironment(),
             liveActivityStartedAt:
               activityHost.serverId === server.id && activityHost.startedAt !== null
@@ -199,10 +237,11 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
           };
         }
       }
-      // A retry after a failed request sends the state again.
-      const key = `${attempt}:${JSON.stringify(registration)}`;
+      // Keep the dedup key independent of `attempt` so retrying one failed server does not re-POST healthy servers.
+      const key = JSON.stringify(registration);
       if (registered.current.get(server.id)?.key === key) continue;
-      registered.current.set(server.id, { key, removed: registration === null });
+      const seq = ++nextSeq.current;
+      registered.current.set(server.id, { key, seq, removed: registration === null });
       const serverId = server.id;
       enqueue(serverId, async () => {
         try {
@@ -217,7 +256,7 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
             "connection",
             `Push ${registration ? "registration" : "removal"} failed for ${serverId}: ${supportLogValue(error)}`,
           );
-          if (registered.current.get(serverId)?.key !== key) return;
+          if (registered.current.get(serverId)?.seq !== seq) return;
           registered.current.delete(serverId);
           retry.current ??= setTimeout(() => {
             retry.current = null;
@@ -245,6 +284,8 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
     return () => {
       if (retry.current) clearTimeout(retry.current);
       retry.current = null;
+      if (tokenRetry.current) clearTimeout(tokenRetry.current);
+      tokenRetry.current = null;
       // Sign-out removes the workspace. Its hosts must not notify about it, and the extension must not
       // open a notification of it. The requests go at once: the server connections close after this
       // cleanup. A host that does not get one learns it from the account service, which refuses the
@@ -253,6 +294,7 @@ export function usePushNotifications({ servers, foreground, post, supportsPush }
         if (!removed) void postRef.current(serverId, ROUTES.remove, {}).catch(() => undefined);
       }
       sent.clear();
+      clearNotificationModesCache();
       try {
         native?.removeKeys();
       } catch {

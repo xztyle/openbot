@@ -3,7 +3,7 @@ import * as Crypto from "expo-crypto";
 import { type Href, router, useFocusEffect } from "expo-router";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { type ParamListBase, useNavigation } from "expo-router/react-navigation";
-import { Spinner, Typography } from "heroui-native";
+import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import type { LucideIcon } from "lucide-react-native";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
@@ -22,6 +22,7 @@ import SquareCheck from "lucide-react-native/icons/square-check";
 import UsersRound from "lucide-react-native/icons/users-round";
 import {
   type ComponentProps,
+  memo,
   type PropsWithChildren,
   type RefObject,
   useCallback,
@@ -34,9 +35,9 @@ import {
 import {
   AccessibilityInfo,
   BackHandler,
+  FlatList,
   Keyboard,
   Pressable,
-  ScrollView,
   TextInput,
   type TextInputInstance,
   View,
@@ -58,10 +59,11 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { useCSSVariable } from "uniwind";
-import { BloubAvatar } from "@/features/agents/components/bloub-avatar";
+import { BloubAvatar, BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { ChatNavigationGateContext } from "@/features/agents/components/chat-link-pressable";
 import { getBloubAvatarColor } from "@/features/agents/model/bloub-activity";
 import { reportMobileNotification } from "@/features/analytics/failure-reports";
+import { useChannelList } from "@/features/channels/components/use-channels";
 import { MobileSearchResults, SearchCaption } from "@/features/search/components/mobile-search-results";
 import { setHomeSearchOpener } from "@/features/search/model/home-search-request";
 import { useAppDrawerShown } from "@/features/servers/components/app-drawer-activity";
@@ -76,6 +78,7 @@ import {
 import { BlurSwap } from "@/shared/components/blur-swap";
 import { ANDROID_BLUR, GLASS_CAPSULE_HEIGHT, GlassCapsule } from "@/shared/components/glass-capsule";
 import { SheetScrollEdgeEffect } from "@/shared/components/sheet-scroll-edge-effect";
+import { openAgentChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion, useTransitionMode } from "@/shared/lib/motion";
 import { isAndroid } from "@/shared/lib/platform";
@@ -231,9 +234,18 @@ export function useHomeSearch(): HomeSearch {
 
   // `open` at once, for the end of a close animation that comes before the next render.
   const openNow = useRef(false);
+  // Defer clearing query/target until the close animation unmounts the overlay so closing from a
+  // search result does not flash and mount `HomeSearchIdle` during the chat push transition.
+  const pendingClearRef = useRef(false);
   const prepare = useCallback(() => setPrepared(true), []);
   const openSearch = useCallback(() => {
     openNow.current = true;
+    if (pendingClearRef.current) {
+      pendingClearRef.current = false;
+      setQuery("");
+      setTarget(null);
+      draft.current = "";
+    }
     setOpen(true);
     setMounted(true);
     // The results take the screen, so a swipe right must not open the drawer under them.
@@ -255,18 +267,20 @@ export function useHomeSearch(): HomeSearch {
   // A reopen can come after the close animation ends and before its callback runs: then the results stay.
   const finishClose = useCallback(() => {
     if (openNow.current) return;
+    pendingClearRef.current = false;
     setMounted(false);
     setPrepared(false);
+    setQuery("");
+    setTarget(null);
+    draft.current = "";
   }, []);
   const closeSearch = useCallback(() => {
     openNow.current = false;
+    pendingClearRef.current = true;
     input.current?.blur();
     Keyboard.dismiss();
     setOpen(false);
     setSettled(false);
-    setQuery("");
-    setTarget(null);
-    draft.current = "";
     setOpeningBlocked(false);
     closing.set(1);
     progress.set(
@@ -331,18 +345,26 @@ export function useHomeSearch(): HomeSearch {
   }, [targetMatches, target, query, chooseTarget, startTask]);
 
   useEffect(() => () => setOpeningBlocked(false), [setOpeningBlocked]);
-  /** The field returns. After a failure it holds the task again; `reopen` also opens it for editing. */
+  /** The field returns. `reopen` restores a failed task for editing; timer expiry clears it cleanly. */
   const finishResult = useCallback(
     (ended: TaskStartResult, reopen: boolean) => {
       setResult((current) => (current?.id === ended.id ? null : current));
+      if (!reopen) {
+        if (!openNow.current) {
+          pendingClearRef.current = false;
+          setTarget(null);
+          setQuery("");
+          draft.current = "";
+        }
+        return;
+      }
       // A failed task comes back only on its own server: another server has other agents.
       if (ended.ok || ended.agent.serverId !== serverId) return;
+      pendingClearRef.current = false;
       setTarget(ended.agent);
       setQuery(ended.text);
-      if (reopen) {
-        openSearch();
-        input.current?.focus();
-      }
+      openSearch();
+      input.current?.focus();
     },
     [openSearch, serverId],
   );
@@ -506,6 +528,8 @@ export function HomeSearchResults({
   );
 }
 
+const TARGET_MATCH_PAGE = 25;
+
 /**
  * What the results show: the agents for `@name`, the task that Return starts, the agents that can
  * take the typed text, and the search results of the text.
@@ -514,18 +538,38 @@ function HomeSearchBody({ search }: { search: HomeSearch }) {
   const { t } = useText();
   const motion = useTransitionMode("searchTransitions");
   const text = search.query.trim();
-  const { target, targetMatches } = search;
+  const { target, targetMatches, chooseTarget } = search;
   const agents = useMobileWorkspaceSelector((current) => current.activeAgents);
+  const [targetPage, setTargetPage] = useState<{ query: string; limit: number }>({
+    query: search.query,
+    limit: TARGET_MATCH_PAGE,
+  });
+  const targetLimit = targetPage.query === search.query ? targetPage.limit : TARGET_MATCH_PAGE;
+  const visibleTargets = targetMatches ? targetMatches.slice(0, targetLimit) : null;
+  const selectTaskAgent = useCallback((agent: MobileAgent) => chooseTarget(agent, text), [chooseTarget, text]);
   const idle = <HomeSearchIdle onLeave={search.leave} canUseTasks={search.canUseTasks} />;
   return (
     <BlurSwap swapKey={targetMatches ? "targets" : "search"} mode={motion}>
-      {targetMatches ? (
+      {visibleTargets && targetMatches ? (
         <View className="pb-2">
           <SearchCaption label={t("mobile.search.task.giveTo")} />
-          {targetMatches.length > 0 ? (
-            targetMatches.map((agent) => (
-              <TaskTargetRow key={agent.id} agent={agent} onPress={() => search.chooseTarget(agent)} />
-            ))
+          {visibleTargets.length > 0 ? (
+            <>
+              {visibleTargets.map((agent) => (
+                <TaskTargetRow key={agent.id} agent={agent} onPress={() => chooseTarget(agent)} />
+              ))}
+              {targetMatches.length > visibleTargets.length ? (
+                <View className="items-center px-8 py-4">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => setTargetPage({ query: search.query, limit: targetLimit + TARGET_MATCH_PAGE })}
+                  >
+                    <Button.Label>{t("mobile.search.showMore")}</Button.Label>
+                  </Button>
+                </View>
+              ) : null}
+            </>
           ) : (
             <SearchHint text={t("mobile.search.task.noAgent")} />
           )}
@@ -536,19 +580,12 @@ function HomeSearchBody({ search }: { search: HomeSearch }) {
           {!target && text && search.canUseTasks && agents.length > 0 ? (
             <>
               <SearchCaption label={t("mobile.search.task.newTextFor", { text })} />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerClassName="gap-3.5 px-5 pt-1 pb-1.5"
-              >
-                {agents.map((agent) => (
-                  <AgentChip key={agent.id} agent={agent} onPress={() => search.chooseTarget(agent, text)} />
-                ))}
-              </ScrollView>
+              <AgentChipStrip agents={agents} onSelect={selectTaskAgent} />
             </>
           ) : null}
-          {!target && text && search.canUseTasks ? <SearchTasks query={text} onLeave={search.leave} /> : null}
+          {!target && text && search.canUseTasks ? (
+            <SearchTasks query={text} active={search.open} onLeave={search.leave} />
+          ) : null}
           {/* Text to an agent is a task, not a search. */}
           {target ? null : (
             <MobileSearchResults query={search.query} active={search.open} idle={idle} onLeave={search.leave} />
@@ -568,7 +605,7 @@ function SearchHint({ text }: { text: string }) {
 }
 
 /** An agent that an `@name` query matches. */
-function TaskTargetRow({ agent, onPress }: { agent: MobileAgent; onPress: () => void }) {
+const TaskTargetRow = memo(function TaskTargetRow({ agent, onPress }: { agent: MobileAgent; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -577,13 +614,12 @@ function TaskTargetRow({ agent, onPress }: { agent: MobileAgent; onPress: () => 
       style={({ pressed }) => ({ opacity: pressed ? 0.58 : 1 })}
       onPress={onPress}
     >
-      <BloubAvatar
+      <BloubAvatarThumbnail
         agentId={agent.id}
         serverId={agent.serverId}
         hue={agent.avatarHue}
         seed={agent.avatarSeed}
         size={36}
-        animateIdle={false}
       />
       <View className="min-w-0 flex-1 gap-0.5">
         <Typography.Paragraph className="font-medium" numberOfLines={1} style={typeScale.body}>
@@ -597,7 +633,7 @@ function TaskTargetRow({ agent, onPress }: { agent: MobileAgent; onPress: () => 
       </View>
     </Pressable>
   );
-}
+});
 
 /** The field at the bottom of home. It rides on the keyboard, and a close button comes in beside it. */
 export function HomeSearchBar({
@@ -1050,7 +1086,11 @@ function HomeSearchIdle({ onLeave, canUseTasks }: { onLeave: () => void; canUseT
     current.servers.some((server) => server.id === current.activeServer.id),
   );
   const agents = useMobileWorkspaceSelector((current) => current.activeAgents);
-  const hasHiddenChats = useMobileWorkspaceSelector((current) => current.hiddenAgents.length > 0);
+  const channels = useChannelList(serverId);
+  const hasHiddenAgents = useMobileWorkspaceSelector((current) => current.hiddenAgents.length > 0);
+  const hiddenChannelIds = useMobileWorkspaceSelector((current) => current.hiddenChannelIds);
+  const hasHiddenChats =
+    hasHiddenAgents || channels.some((channel) => !channel.archived && hiddenChannelIds.includes(channel.id));
   const shortcuts = useMemo<Shortcut[]>(
     () => [
       ...(hasServer && canUseTasks
@@ -1099,10 +1139,13 @@ function HomeSearchIdle({ onLeave, canUseTasks }: { onLeave: () => void; canUseT
     ],
     [t, hasServer, hasHiddenChats, serverId, canUseTasks],
   );
-  const openChat = (agent: MobileAgent) => {
-    onLeave();
-    if (!gate?.openFromHome(agent.id)) router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
-  };
+  const openChat = useCallback(
+    (agent: MobileAgent) => {
+      onLeave();
+      openAgentChat(agent.id, { forcePushFromHome: () => Boolean(gate?.openFromHome(agent.id)) });
+    },
+    [gate, onLeave],
+  );
   return (
     <View className="pb-2">
       <SearchCaption label={t("mobile.search.goTo")} />
@@ -1121,16 +1164,7 @@ function HomeSearchIdle({ onLeave, canUseTasks }: { onLeave: () => void; canUseT
       {agents.length > 0 ? (
         <>
           <SearchCaption label={t("mobile.search.filter.agents")} />
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerClassName="gap-3.5 px-5 pt-1 pb-1.5"
-          >
-            {agents.map((agent) => (
-              <AgentChip key={agent.id} agent={agent} onPress={() => openChat(agent)} />
-            ))}
-          </ScrollView>
+          <AgentChipStrip agents={agents} onSelect={openChat} />
         </>
       ) : null}
     </View>
@@ -1161,7 +1195,7 @@ function TaskEditorPage({ agent, search }: { agent: MobileAgent; search: HomeSea
   const [before = "", after = ""] = t("mobile.search.task.newFor", { name: NAME_MARK }).split(NAME_MARK);
   const message = () => {
     search.leave();
-    if (!gate?.openFromHome(agent.id)) router.push({ pathname: "/chat/[agentId]", params: { agentId: agent.id } });
+    openAgentChat(agent.id, { forcePushFromHome: () => Boolean(gate?.openFromHome(agent.id)) });
   };
   return (
     // The spacing of the prototype: 4 pt above the page, 8 pt beside the avatar, 10 pt above the line.
@@ -1253,16 +1287,30 @@ function TaskEditorPage({ agent, search }: { agent: MobileAgent; search: HomeSea
 
 /** The most tasks that a search section shows. */
 const SEARCH_TASK_LIMIT = 5;
+/** Wait after typing stops before fan-out task fetches run across all server agents. */
+const SEARCH_TASKS_DEBOUNCE_MS = 300;
+const SEARCH_TASKS_MIN_LENGTH = 2;
 
 /**
- * Tasks matching a non-empty search query. Deferred until the user types so opening or touching
- * the search bar never triggers N-agent task fetches.
+ * Tasks matching a non-empty search query. Debounced and gated on a minimum query length so typing
+ * keystroke 1 never fires an N-agent task fetch storm; cached tasks still filter immediately.
  */
-function SearchTasks({ query, onLeave }: { query: string; onLeave: () => void }) {
+function SearchTasks({ query, active, onLeave }: { query: string; active: boolean; onLeave: () => void }) {
   const { t } = useText();
   const serverId = useMobileWorkspaceSelector((current) => current.activeServer.id);
   const needle = query.trim().toLocaleLowerCase();
-  const { agents, tasks } = useServerTasks(serverId, { enabled: needle.length > 0 });
+  const [debouncedNeedle, setDebouncedNeedle] = useState("");
+  useEffect(() => {
+    if (!active || needle.length < SEARCH_TASKS_MIN_LENGTH) {
+      setDebouncedNeedle("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedNeedle(needle), SEARCH_TASKS_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [active, needle]);
+  const { agents, tasks } = useServerTasks(serverId, {
+    enabled: active && debouncedNeedle.length >= SEARCH_TASKS_MIN_LENGTH,
+  });
   if (!needle) return null;
   const shown = tasks
     .filter((task) => task.title.toLocaleLowerCase().includes(needle))
@@ -1291,6 +1339,53 @@ function SearchTasks({ query, onLeave }: { query: string; onLeave: () => void })
   );
 }
 
+const AGENT_CHIP_WIDTH = 60;
+const AGENT_CHIP_GAP = 14;
+const AGENT_CHIP_STEP = AGENT_CHIP_WIDTH + AGENT_CHIP_GAP;
+
+function AgentChipSeparator() {
+  return <View style={{ width: AGENT_CHIP_GAP }} />;
+}
+
+/** Virtualized horizontal agent strip so large workspaces (100+ agents) mount only visible chips. */
+const AgentChipStrip = memo(function AgentChipStrip({
+  agents,
+  onSelect,
+}: {
+  agents: readonly MobileAgent[];
+  onSelect: (agent: MobileAgent) => void;
+}) {
+  const renderItem = useCallback(
+    ({ item }: { item: MobileAgent }) => <AgentChip agent={item} onPress={() => onSelect(item)} />,
+    [onSelect],
+  );
+  const getItemLayout = useCallback(
+    (_: ArrayLike<MobileAgent> | null | undefined, index: number) => ({
+      length: AGENT_CHIP_WIDTH,
+      offset: AGENT_CHIP_STEP * index,
+      index,
+    }),
+    [],
+  );
+  return (
+    <FlatList
+      horizontal
+      data={agents}
+      keyExtractor={(agent) => agent.id}
+      renderItem={renderItem}
+      ItemSeparatorComponent={AgentChipSeparator}
+      getItemLayout={getItemLayout}
+      initialNumToRender={8}
+      maxToRenderPerBatch={8}
+      windowSize={5}
+      removeClippedSubviews
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 6 }}
+    />
+  );
+});
+
 function ShortcutChip({ shortcut, onPress }: { shortcut: Shortcut; onPress: () => void }) {
   const secondary = String(useThemeColor("muted"));
   const Icon = shortcut.icon;
@@ -1317,7 +1412,7 @@ function ShortcutChip({ shortcut, onPress }: { shortcut: Shortcut; onPress: () =
   );
 }
 
-function AgentChip({ agent, onPress }: { agent: MobileAgent; onPress: () => void }) {
+const AgentChip = memo(function AgentChip({ agent, onPress }: { agent: MobileAgent; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -1332,13 +1427,12 @@ function AgentChip({ agent, onPress }: { agent: MobileAgent; onPress: () => void
           className="w-15 items-center gap-2"
           style={[{ transform: [{ scale: pressed ? 0.96 : 1 }] }, PRESS_SCALE]}
         >
-          <BloubAvatar
+          <BloubAvatarThumbnail
             agentId={agent.id}
             serverId={agent.serverId}
             hue={agent.avatarHue}
             seed={agent.avatarSeed}
             size={48}
-            animateIdle={false}
           />
           <Typography.Paragraph
             align="center"
@@ -1352,4 +1446,4 @@ function AgentChip({ agent, onPress }: { agent: MobileAgent; onPress: () => void
       )}
     </Pressable>
   );
-}
+});

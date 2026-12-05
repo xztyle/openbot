@@ -13,7 +13,7 @@ import type { AgentFaceSkin, AgentFaceStyle } from "@openbot/contracts/agent-fac
 import { ImageFormat, type SkImage, Skia } from "@shopify/react-native-skia";
 import { Directory, File, Paths } from "expo-file-system";
 import { Image } from "expo-image";
-import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { PixelRatio, View } from "react-native";
 import Animated, {
   cancelAnimation,
@@ -66,7 +66,9 @@ const faceSvgCache = new Map<string, string>();
 const thumbUriCache = new Map<string, string>();
 const diskThumbByFileName = new Map<string, string>();
 const thumbFailedKeys = new Set<string>();
+const thumbErrorCounts = new Map<string, number>();
 const thumbListeners = new Map<string, Set<() => void>>();
+const MAX_THUMB_ERROR_RETRIES = 1;
 
 interface ThumbRasterJob {
   key: string;
@@ -129,10 +131,27 @@ function lookupCachedThumbUri(key: string, fileName: string): string | undefined
   return undefined;
 }
 
-function invalidateCachedThumb(key: string, fileName: string): void {
-  thumbUriCache.delete(key);
-  diskThumbByFileName.delete(fileName);
-  thumbFailedKeys.add(key);
+function invalidateCachedThumb(job: ThumbRasterJob): void {
+  thumbUriCache.delete(job.key);
+  diskThumbByFileName.delete(job.fileName);
+  try {
+    const target = new File(new Directory(Paths.cache, FACE_THUMB_DIR), job.fileName);
+    if (target.exists) target.delete();
+  } catch {
+    // Ignore cleanup errors for corrupt or evicted cache entries.
+  }
+  const attempts = (thumbErrorCounts.get(job.key) ?? 0) + 1;
+  thumbErrorCounts.set(job.key, attempts);
+  if (attempts <= MAX_THUMB_ERROR_RETRIES) {
+    thumbFailedKeys.delete(job.key);
+    if (!pendingThumbJobs.has(job.key)) {
+      pendingThumbJobs.set(job.key, job);
+      scheduleThumbDrain();
+    }
+  } else {
+    thumbFailedKeys.add(job.key);
+  }
+  notifyThumbKey(job.key);
 }
 
 function notifyThumbKey(key: string): void {
@@ -149,17 +168,36 @@ function scheduleThumbHydration(): void {
       const folder = new Directory(Paths.cache, FACE_THUMB_DIR);
       if (!folder.exists) return;
       thumbDirCreated = true;
+      let populated = false;
       for (const entry of folder.list()) {
         if (entry instanceof Directory) continue;
+        if (entry.name.endsWith(".tmp")) {
+          // Remove orphaned temporary writes left by interrupted rasterizations.
+          try {
+            entry.delete();
+          } catch {
+            // Ignore cleanup errors for stale temporary files.
+          }
+          continue;
+        }
         if (!entry.name.endsWith(".png")) continue;
         if (entry.name.startsWith(FACE_THUMB_PREFIX)) {
           diskThumbByFileName.set(entry.name, entry.uri);
+          populated = true;
         } else {
           // Remove stale pre-v2 thumbnails whose SVG rasterization was not scaled to full px.
           try {
             entry.delete();
           } catch {
             // Ignore cleanup errors for stale cache entries.
+          }
+        }
+      }
+      if (populated) {
+        for (const key of [...thumbListeners.keys()]) {
+          if (diskThumbByFileName.has(hashThumbKey(key))) {
+            pendingThumbJobs.delete(key);
+            notifyThumbKey(key);
           }
         }
       }
@@ -275,13 +313,18 @@ async function drainThumbQueue(): Promise<void> {
 }
 
 function subscribeFaceThumb(job: ThumbRasterJob, listener: () => void): () => void {
+  if (!thumbHydrationStarted) scheduleThumbHydration();
   let set = thumbListeners.get(job.key);
   if (!set) {
     set = new Set();
     thumbListeners.set(job.key, set);
   }
   set.add(listener);
-  if (!pendingThumbJobs.has(job.key)) {
+  if (
+    lookupCachedThumbUri(job.key, job.fileName) === undefined &&
+    !thumbFailedKeys.has(job.key) &&
+    !pendingThumbJobs.has(job.key)
+  ) {
     pendingThumbJobs.set(job.key, job);
     scheduleThumbDrain();
   }
@@ -381,7 +424,8 @@ export const AtelierFace = memo(function AtelierFace({
   const resolvedBrand: Brand = brand ?? atelierBrandFromTheme(uniwindTheme);
   const reducedMotion = useReducedMotion();
   const facesMotion = useMotionPreference("agentFaces");
-  const canAnimate = animated && !disconnected && !reducedMotion && facesMotion;
+  const animatesState = state !== "idle" && state !== "sleeping";
+  const canAnimate = animated && animatesState && !disconnected && !reducedMotion && facesMotion;
   const focused = useScreenFocusedWhile(canAnimate);
   const foreground = useAppForeground();
   const shouldAnimate = canAnimate && focused && foreground;
@@ -433,29 +477,6 @@ export const AtelierFace = memo(function AtelierFace({
     const sine = Easing.inOut(Easing.sin);
 
     switch (state) {
-      case "idle":
-        scale.set(
-          withRepeat(
-            withSequence(
-              withTiming(1.022, { duration: 1900, easing: sine }),
-              withTiming(1, { duration: 1900, easing: sine }),
-            ),
-            -1,
-            false,
-          ),
-        );
-        translateY.set(
-          withRepeat(
-            withSequence(
-              withTiming(-0.8, { duration: 1900, easing: sine }),
-              withTiming(0, { duration: 1900, easing: sine }),
-            ),
-            -1,
-            false,
-          ),
-        );
-        break;
-
       case "working":
         translateY.set(
           withRepeat(
@@ -564,39 +585,6 @@ export const AtelierFace = memo(function AtelierFace({
           ),
         );
         break;
-
-      case "sleeping":
-        scale.set(
-          withRepeat(
-            withSequence(
-              withTiming(1.015, { duration: 2200, easing: sine }),
-              withTiming(1, { duration: 2200, easing: sine }),
-            ),
-            -1,
-            false,
-          ),
-        );
-        translateY.set(
-          withRepeat(
-            withSequence(
-              withTiming(1, { duration: 2200, easing: sine }),
-              withTiming(0, { duration: 2200, easing: sine }),
-            ),
-            -1,
-            false,
-          ),
-        );
-        stateOpacity.set(
-          withRepeat(
-            withSequence(
-              withTiming(0.7, { duration: 2200, easing: sine }),
-              withTiming(SLEEPING_OPACITY, { duration: 2200, easing: sine }),
-            ),
-            -1,
-            false,
-          ),
-        );
-        break;
     }
 
     return () => {
@@ -675,37 +663,23 @@ export const AtelierFaceThumbnail = memo(function AtelierFaceThumbnail({
     pixelRatio,
   ].join("|");
   const fileName = useMemo(() => hashThumbKey(thumbKey), [thumbKey]);
-
-  const [failedUri, setFailedUri] = useState<string | null>(null);
-
-  if (SKIA_AVAILABLE && !thumbHydrationStarted) scheduleThumbHydration();
-
-  const subscribeThumb = useCallback(
-    (onStoreChange: () => void) => {
-      if (!SKIA_AVAILABLE) return () => undefined;
-      if (lookupCachedThumbUri(thumbKey, fileName) !== undefined || thumbFailedKeys.has(thumbKey)) {
-        return () => undefined;
-      }
-      return subscribeFaceThumb(
-        {
-          key: thumbKey,
-          fileName,
-          px,
-          spec: {
-            id,
-            name: roleWords,
-            style: resolvedStyle,
-            faceSeed: cleanFaceSeed,
-            skin: resolvedSkin,
-            state,
-            theme: resolvedTheme,
-            brand: resolvedBrand,
-            small,
-          },
-        },
-        onStoreChange,
-      );
-    },
+  const thumbJob = useMemo<ThumbRasterJob>(
+    () => ({
+      key: thumbKey,
+      fileName,
+      px,
+      spec: {
+        id,
+        name: roleWords,
+        style: resolvedStyle,
+        faceSeed: cleanFaceSeed,
+        skin: resolvedSkin,
+        state,
+        theme: resolvedTheme,
+        brand: resolvedBrand,
+        small,
+      },
+    }),
     [
       cleanFaceSeed,
       fileName,
@@ -722,44 +696,23 @@ export const AtelierFaceThumbnail = memo(function AtelierFaceThumbnail({
     ],
   );
 
+  const subscribeThumb = useCallback(
+    (onStoreChange: () => void) => {
+      if (!SKIA_AVAILABLE) return () => undefined;
+      return subscribeFaceThumb(thumbJob, onStoreChange);
+    },
+    [thumbJob],
+  );
+
   const getThumbSnapshot = useCallback((): string | "failed" | undefined => {
     if (!SKIA_AVAILABLE || thumbFailedKeys.has(thumbKey)) return "failed";
     return lookupCachedThumbUri(thumbKey, fileName);
   }, [fileName, thumbKey]);
 
   const thumbState = useSyncExternalStore(subscribeThumb, getThumbSnapshot, getThumbSnapshot);
-  const useSvgFallback = thumbState === "failed" || (thumbState !== undefined && thumbState === failedUri);
-  const activeUri =
-    thumbState !== undefined && thumbState !== "failed" && thumbState !== failedUri ? thumbState : undefined;
+  const activeUri = thumbState !== undefined && thumbState !== "failed" ? thumbState : undefined;
 
-  const fallbackXml = useMemo(
-    () =>
-      useSvgFallback
-        ? resolveFaceSvg({
-            id,
-            name: roleWords,
-            style: resolvedStyle,
-            faceSeed: cleanFaceSeed,
-            skin: resolvedSkin,
-            state,
-            theme: resolvedTheme,
-            brand: resolvedBrand,
-            small,
-          })
-        : null,
-    [
-      cleanFaceSeed,
-      id,
-      resolvedBrand,
-      resolvedSkin,
-      resolvedStyle,
-      resolvedTheme,
-      roleWords,
-      small,
-      state,
-      useSvgFallback,
-    ],
-  );
+  const fallbackXml = useMemo(() => (activeUri ? null : resolveFaceSvg(thumbJob.spec)), [activeUri, thumbJob.spec]);
 
   const opacity = (disconnected ? DISCONNECTED_APPEARANCE.opacity : 1) * (state === "sleeping" ? SLEEPING_OPACITY : 1);
 
@@ -775,40 +728,22 @@ export const AtelierFaceThumbnail = memo(function AtelierFaceThumbnail({
           accessibilityElementsHidden
           accessible={false}
           onError={() => {
-            invalidateCachedThumb(thumbKey, fileName);
-            setFailedUri(activeUri);
+            invalidateCachedThumb(thumbJob);
           }}
         />
       </View>
     );
   }
 
-  if (fallbackXml) {
-    return (
-      <View pointerEvents="none" style={{ width: size, height: size, opacity }}>
-        <SvgXml
-          xml={fallbackXml}
-          width={size}
-          height={size}
-          pointerEvents="none"
-          accessibilityElementsHidden
-          accessible={false}
-        />
-      </View>
-    );
-  }
-
-  const placeholderTint = agentHue(resolvedBrand, agentTraits(id).hue, resolvedTheme).tint;
   return (
     <View pointerEvents="none" style={{ width: size, height: size, opacity }}>
-      <View
-        style={{
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: placeholderTint,
-          opacity: 0.35,
-        }}
+      <SvgXml
+        xml={fallbackXml ?? ""}
+        width={size}
+        height={size}
+        pointerEvents="none"
+        accessibilityElementsHidden
+        accessible={false}
       />
     </View>
   );

@@ -293,8 +293,9 @@ export function ServerWorkspaceSettingsScreen() {
   );
 
   const dirty = workspaceDirty || turnLimitsDirty;
-  const gateValid =
-    !draftWorkspace || (draftWorkspace.gateProvider.trim() !== "" && draftWorkspace.gateModel.trim() !== "");
+  const gateProviderEmpty = Boolean(draftWorkspace && draftWorkspace.gateProvider.trim() === "");
+  const gateModelEmpty = Boolean(draftWorkspace && draftWorkspace.gateModel.trim() === "");
+  const gateValid = !gateProviderEmpty && !gateModelEmpty;
 
   const [discarding, setDiscarding] = useState(false);
   usePreventRemove(!discarding && (dirty || saving), ({ repeat }) => {
@@ -366,7 +367,10 @@ export function ServerWorkspaceSettingsScreen() {
       void haptics.notification("success");
     } catch (caught: unknown) {
       void haptics.notification("error");
-      setError(errorMessage(caught, t("mobile.server.settings.updateFailed")));
+      const fallback = t("mobile.server.settings.updateFailed");
+      const message = errorMessage(caught, fallback);
+      setError(message);
+      Alert.alert(fallback, message === fallback ? undefined : message);
     } finally {
       pendingRef.current = false;
       setSaving(false);
@@ -496,6 +500,12 @@ export function ServerWorkspaceSettingsScreen() {
   return (
     <SettingsContent>
       <SheetSaveAction dirty={dirty} canSave={available && gateValid} pending={saving} onSave={() => void save()} />
+
+      {error ? (
+        <Typography.Paragraph accessibilityRole="alert" className="px-4 text-danger-text">
+          {error}
+        </Typography.Paragraph>
+      ) : null}
 
       {draftWorkspace ? (
         <>
@@ -633,19 +643,23 @@ export function ServerWorkspaceSettingsScreen() {
 
           <SheetFormField
             label={t("mobile.server.route.provider")}
+            isRequired
             autoCapitalize="none"
             autoCorrect={false}
             editable={!saving}
             value={draftWorkspace.gateProvider}
+            hint={gateProviderEmpty ? t("agentSettings.eventCheck.required") : undefined}
             onChangeText={(value) => updateWorkspace((current) => ({ ...current, gateProvider: value }))}
           />
 
           <SheetFormField
             label={t("agentSettings.runtime.model")}
+            isRequired
             autoCapitalize="none"
             autoCorrect={false}
             editable={!saving}
             value={draftWorkspace.gateModel}
+            hint={gateModelEmpty ? t("agentSettings.eventCheck.required") : undefined}
             onChangeText={(value) => updateWorkspace((current) => ({ ...current, gateModel: value }))}
           />
 
@@ -823,12 +837,6 @@ export function ServerWorkspaceSettingsScreen() {
             <Typography.Paragraph className="text-accent">{t("common.tryAgain")}</Typography.Paragraph>
           </SettingsRow>
         </SettingsSection>
-      ) : null}
-
-      {error ? (
-        <Typography.Paragraph accessibilityRole="alert" className="px-4 text-danger-text">
-          {error}
-        </Typography.Paragraph>
       ) : null}
     </SettingsContent>
   );

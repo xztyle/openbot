@@ -16,6 +16,7 @@ const SHEET_FADE_STOPS = [
 ] as const;
 
 // Solid opaque upper plateau for floating chat headers and ticket chips over scrolled messages.
+// Fallback stops used when the scrim height is not specified as a numeric style height.
 const OPAQUE_TOP_FADE_STOPS = [
   { offset: 0, opacity: 1 },
   { offset: 0.62, opacity: 1 },
@@ -24,11 +25,34 @@ const OPAQUE_TOP_FADE_STOPS = [
   { offset: 1, opacity: 0 },
 ] as const;
 
+/** Fixed fade tail below the solid opaque header band (matches ChatHeader's 28 pt clearance below 48 pt pills). */
+const OPAQUE_TOP_FADE_TAIL = 28;
+
+function resolveOpaqueTopStops(totalHeight: number | undefined, opaqueHeight?: number) {
+  if (typeof totalHeight !== "number" || !Number.isFinite(totalHeight) || totalHeight <= OPAQUE_TOP_FADE_TAIL) {
+    return OPAQUE_TOP_FADE_STOPS;
+  }
+  const solidPx =
+    typeof opaqueHeight === "number" && Number.isFinite(opaqueHeight)
+      ? opaqueHeight
+      : totalHeight - OPAQUE_TOP_FADE_TAIL;
+  const solidEnd = Math.min(0.92, Math.max(0.62, solidPx / totalHeight));
+  const tail = 1 - solidEnd;
+  return [
+    { offset: 0, opacity: 1 },
+    { offset: solidEnd, opacity: 1 },
+    { offset: solidEnd + tail * 0.42, opacity: 0.92 },
+    { offset: solidEnd + tail * 0.74, opacity: 0.35 },
+    { offset: 1, opacity: 0 },
+  ] as const;
+}
+
 export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
   style,
   edge = "top",
   surface = "sheet",
   opaqueTop = false,
+  opaqueHeight,
 }: {
   style: StyleProp<ViewStyle>;
   edge?: "top" | "bottom";
@@ -36,6 +60,8 @@ export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
   surface?: "canvas" | "sheet";
   /** Keeps the upper band solid opaque so floating headers stay readable over scrolled content. */
   opaqueTop?: boolean;
+  /** Optional explicit height in points for the solid opaque band when `opaqueTop` is true. */
+  opaqueHeight?: number;
 }) {
   const gradientId = `sheet-edge-${useId().replaceAll(":", "")}`;
   const background = useThemeColor("background");
@@ -44,7 +70,9 @@ export const ProgressiveSheetBlur = memo(function ProgressiveSheetBlur({
     surface === "sheet" && typeof sheetBackground === "string" && sheetBackground.length > 0
       ? sheetBackground
       : background;
-  const stops = opaqueTop ? OPAQUE_TOP_FADE_STOPS : SHEET_FADE_STOPS;
+  const flattenedHeight = opaqueTop ? StyleSheet.flatten(style)?.height : undefined;
+  const numericHeight = typeof flattenedHeight === "number" ? flattenedHeight : undefined;
+  const stops = opaqueTop ? resolveOpaqueTopStops(numericHeight, opaqueHeight) : SHEET_FADE_STOPS;
 
   return (
     <View

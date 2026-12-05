@@ -195,8 +195,15 @@ function BrowserView({
   const allowed = useBrowserFeature();
   // The agent's thread, from its chat. A tab with no agent owner belongs to the agent by its thread.
   const threadId = conversationStore.get(agent.id)?.threadId ?? null;
+  const takeover = useBrowserRequests(agent.serverId).find(
+    (request) => request.agentId === agent.id && (!request.secret || request.secret.requiresReload),
+  );
   const tabs = useAgentBrowserTabs(agent.serverId, agent.id, threadId);
-  const tab = useAgentBrowserTab(agent.serverId, agent.id, preferredTabId, threadId);
+  const effectivePreferredTabId = preferredTabId ?? takeover?.tabId;
+  const tab = useAgentBrowserTab(agent.serverId, agent.id, effectivePreferredTabId, threadId);
+  const takeoverOnOtherTab = Boolean(
+    takeover?.tabId && tab && takeover.tabId !== tab.id && tabs.some((candidate) => candidate.id === takeover.tabId),
+  );
   // The view stays open under the help sheet, and closes while the app is in the background.
   const appForeground = useAppForeground();
   const serverLive = useIsServerLive(agent.serverId);
@@ -206,7 +213,7 @@ function BrowserView({
   const live = useBrowserLiveView(
     agent.serverId,
     tab?.id ?? null,
-    allowed && online && support.view && appForeground,
+    allowed && online && serverLive && support.view && appForeground,
     (menu) => contextMenu.current(menu),
   );
   const [mode, setMode] = useState<LiveViewMode>(rememberedMode);
@@ -229,9 +236,6 @@ function BrowserView({
     at: { x: number; y: number };
   } | null>(null);
   const pageMenuView = useRef<MenuComponentRef>(null);
-  const takeover = useBrowserRequests(agent.serverId).find(
-    (request) => request.agentId === agent.id && (!request.secret || request.secret.requiresReload),
-  );
   const [heldTabIds, setHeldTabIds] = useState<string[]>([]);
   const [pageStates, setPageStates] = useState<BrowserPageState[]>([]);
   const [controlBusy, setControlBusy] = useState(false);
@@ -541,13 +545,15 @@ function BrowserView({
     if (pageMenu) pageMenuView.current?.show();
   }, [pageMenu]);
 
-  const handBack = async () => {
+  const resolveTakeover = async (decision: "complete" | "cancel") => {
     if (!takeover || handBackBusy) return;
     setHandBackBusy(true);
     try {
-      await respondToBrowserTakeover(agent.serverId, { requestId: takeover.requestId, decision: "complete" });
+      await respondToBrowserTakeover(agent.serverId, { requestId: takeover.requestId, decision });
       void haptics.notification("success");
-      if (router.canGoBack()) router.back();
+      if (decision === "complete" && (!takeover.tabId || takeover.tabId === tab?.id) && router.canGoBack()) {
+        router.back();
+      }
     } catch {
       void haptics.notification("error");
       setNotice(t("mobile.browser.notice.handBackFailed"));
@@ -585,10 +591,23 @@ function BrowserView({
     });
   }
   if (takeover) {
+    if (takeoverOnOtherTab && takeover.tabId) {
+      options.push({
+        id: "jump-takeover",
+        title: t("mobile.chat.browserSecret.takeoverTitle"),
+        image: "arrow.uturn.right.circle",
+      });
+    }
     options.push({
       id: "hand-back",
       title: t("mobile.chat.browserSecret.done"),
       image: "checkmark.circle",
+    });
+    options.push({
+      id: "cancel-takeover",
+      title: t("common.cancel"),
+      image: "xmark.circle",
+      attributes: { destructive: true },
     });
   }
   const clipboardActions: MenuAction[] = [
@@ -601,6 +620,7 @@ function BrowserView({
   const status = (() => {
     if (!allowed) return { text: t("mobile.browser.status.off"), action: null };
     if (!online) return { text: t("mobile.browser.status.offline"), action: null };
+    if (!serverLive) return { text: t("mobile.browser.status.connecting"), action: null };
     if (!support.view) return { text: t("mobile.browser.status.unsupported"), action: null };
     if (!tab) return { text: t("mobile.browser.status.noTab", { name: agent.name }), action: null };
     if (live.status.kind === "connecting") return { text: t("mobile.browser.status.connecting"), action: null };
@@ -927,8 +947,13 @@ function BrowserView({
               stopLoading();
             } else if (nativeEvent.event === "toggle-control") {
               void toggleUserControl();
+            } else if (nativeEvent.event === "jump-takeover" && takeover?.tabId) {
+              void haptics.selection();
+              onChooseTab(takeover.tabId);
             } else if (nativeEvent.event === "hand-back") {
-              void handBack();
+              void resolveTakeover("complete");
+            } else if (nativeEvent.event === "cancel-takeover") {
+              void resolveTakeover("cancel");
             }
           }}
           style={{ height: CONTROL_SIZE, width: CONTROL_SIZE }}
@@ -953,21 +978,59 @@ function BrowserView({
           style={{ top: insets.top + CONTROL_OFFSET + CONTROL_SIZE + 8 }}
         >
           {takeover ? (
-            <ChatGlassButton
-              accessibilityLabel={t("mobile.chat.browserSecret.done")}
-              className="h-10 items-center justify-center px-4"
-              fallbackBackground={fieldBackground}
-              liquidGlassAvailable={liquidGlass}
-              disabled={handBackBusy}
-              onPress={() => void handBack()}
-            >
-              <View className="flex-row items-center gap-2">
-                <Check color={accentColor} size={16} strokeWidth={2.2} />
-                <Typography.Paragraph weight="semibold" type="body-sm" className="text-accent">
-                  {t("mobile.chat.browserSecret.done")}
-                </Typography.Paragraph>
-              </View>
-            </ChatGlassButton>
+            <View pointerEvents="box-none" className="flex-row items-center gap-2">
+              {takeoverOnOtherTab && takeover.tabId ? (
+                <ChatGlassButton
+                  accessibilityLabel={t("mobile.chat.browserSecret.takeoverTitle")}
+                  className="h-10 items-center justify-center px-4"
+                  fallbackBackground={fieldBackground}
+                  liquidGlassAvailable={liquidGlass}
+                  disabled={handBackBusy}
+                  onPress={() => {
+                    void haptics.selection();
+                    onChooseTab(takeover.tabId);
+                  }}
+                >
+                  <View className="flex-row items-center gap-2">
+                    <Hand color={accentColor} size={16} strokeWidth={2} />
+                    <Typography.Paragraph weight="semibold" type="body-sm" className="text-accent">
+                      {t("mobile.chat.browserSecret.takeoverTitle")}
+                    </Typography.Paragraph>
+                  </View>
+                </ChatGlassButton>
+              ) : (
+                <ChatGlassButton
+                  accessibilityLabel={t("mobile.chat.browserSecret.done")}
+                  className="h-10 items-center justify-center px-4"
+                  fallbackBackground={fieldBackground}
+                  liquidGlassAvailable={liquidGlass}
+                  disabled={handBackBusy}
+                  onPress={() => void resolveTakeover("complete")}
+                >
+                  <View className="flex-row items-center gap-2">
+                    <Check color={accentColor} size={16} strokeWidth={2.2} />
+                    <Typography.Paragraph weight="semibold" type="body-sm" className="text-accent">
+                      {t("mobile.chat.browserSecret.done")}
+                    </Typography.Paragraph>
+                  </View>
+                </ChatGlassButton>
+              )}
+              <ChatGlassButton
+                accessibilityLabel={t("common.cancel")}
+                className="h-10 items-center justify-center px-3.5"
+                fallbackBackground={fieldBackground}
+                liquidGlassAvailable={liquidGlass}
+                disabled={handBackBusy}
+                onPress={() => void resolveTakeover("cancel")}
+              >
+                <View className="flex-row items-center gap-1.5">
+                  <X color={iconColor} size={15} strokeWidth={2} />
+                  <Typography.Paragraph weight="semibold" type="body-sm">
+                    {t("common.cancel")}
+                  </Typography.Paragraph>
+                </View>
+              </ChatGlassButton>
+            </View>
           ) : (
             <ChatGlassButton
               accessibilityLabel={t(

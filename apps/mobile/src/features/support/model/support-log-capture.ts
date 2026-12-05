@@ -5,6 +5,7 @@ import { AppState } from "react-native";
 import {
   formatSupportLogEntry,
   parseSupportLog,
+  type SupportLogEntry,
   type SupportLogLevel,
   serializeSupportLog,
   supportLog,
@@ -22,6 +23,7 @@ let restored = false;
 let restorePromise: Promise<void> | null = null;
 let writeDirty = false;
 let writeLoopActive = false;
+let lastPersistedSnapshot: readonly SupportLogEntry[] | null = null;
 
 /** Reads the earlier launch synchronously. Reserved for fatal crash persistence. */
 function restoreNowSync(): void {
@@ -70,11 +72,18 @@ async function runPersistLoop(): Promise<void> {
     await restoreAsync();
     while (writeDirty) {
       writeDirty = false;
-      const payload = serializeSupportLog(supportLog.entries());
+      const entries = supportLog.entries();
+      if (entries === lastPersistedSnapshot) continue;
+      const payload = serializeSupportLog(entries);
       const tmp = new File(Paths.cache, `${CACHE_FILE}.tmp`);
       const target = new File(Paths.cache, CACHE_FILE);
       await tmp.write(payload);
       await tmp.move(target, { overwrite: true });
+      lastPersistedSnapshot = entries;
+      if (persistTimer !== null && supportLog.entries() === lastPersistedSnapshot) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }
     }
   } catch {
     // The log on the screen and the saved file still work without the cache copy.
@@ -100,13 +109,16 @@ function persistSync(): void {
   writeDirty = false;
   restoreNowSync();
   try {
-    new File(Paths.cache, CACHE_FILE).writeSync(serializeSupportLog(supportLog.entries()));
+    const entries = supportLog.entries();
+    new File(Paths.cache, CACHE_FILE).writeSync(serializeSupportLog(entries));
+    lastPersistedSnapshot = entries;
   } catch {
     // The log on the screen and the saved file still work without the cache copy.
   }
 }
 
 function schedulePersist(): void {
+  if (supportLog.entries() === lastPersistedSnapshot) return;
   persistTimer ??= setTimeout(() => {
     persistTimer = null;
     void persistAsync();
@@ -205,6 +217,7 @@ export function installSupportLog(): void {
   captureFetch();
   AppState.addEventListener("change", (state) => {
     supportLog.add("info", "app", `App state: ${state}`);
-    if (state === "background" || state === "inactive") void persistAsync();
+    // Flush on background; skip transient inactive transitions (control center, biometrics, pre-background).
+    if (state === "background") void persistAsync();
   });
 }

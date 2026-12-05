@@ -230,6 +230,7 @@ function Departure({
   index,
   reach,
   leaving,
+  motion,
   children,
 }: {
   x: `${number}%`;
@@ -237,8 +238,10 @@ function Departure({
   index: number;
   reach: number;
   leaving: boolean;
+  motion: CrowdMotion;
   children: ReactNode;
 }) {
+  const fullMotion = motion === "full";
   const dx = share(x) - 0.5;
   const dy = share(y) - 0.5;
   const length = Math.hypot(dx, dy) || 1;
@@ -248,14 +251,22 @@ function Departure({
       className="absolute inset-0"
       style={{
         opacity: leaving ? 0 : 1,
-        transform: [
-          { translateX: leaving ? (dx / length) * reach : 0 },
-          { translateY: leaving ? (dy / length) * reach : 0 },
-          { rotate: leaving ? `${dx < 0 ? -18 : 18}deg` : "0deg" },
-        ],
-        transitionProperty: ["opacity", "transform"],
-        transitionDuration: 300,
-        transitionDelay: leaving ? index * 18 : 0,
+        ...(fullMotion
+          ? {
+              transform: [
+                { translateX: leaving ? (dx / length) * reach : 0 },
+                { translateY: leaving ? (dy / length) * reach : 0 },
+                { rotate: leaving ? `${dx < 0 ? -18 : 18}deg` : "0deg" },
+              ],
+              transitionProperty: ["opacity", "transform"],
+              transitionDuration: 300,
+              transitionDelay: leaving ? index * 18 : 0,
+            }
+          : {
+              transitionProperty: ["opacity"],
+              transitionDuration: motion === "none" ? 0 : 300,
+              transitionDelay: 0,
+            }),
         transitionTimingFunction: EASE_OUT,
       }}
     >
@@ -294,7 +305,15 @@ export function AgentCrowd({
       onLayout={({ nativeEvent: { layout } }) => setArea({ width: layout.width, height: layout.height })}
     >
       {CROWD.map((member, index) => (
-        <Departure key={member.id} x={member.x} y={member.y} index={index} reach={reach} leaving={leaving}>
+        <Departure
+          key={member.id}
+          x={member.x}
+          y={member.y}
+          index={index}
+          reach={reach}
+          leaving={leaving}
+          motion={motion}
+        >
           <FloatingAgent
             member={member}
             index={index}
@@ -307,7 +326,15 @@ export function AgentCrowd({
         </Departure>
       ))}
       {BADGES.map((badge, index) => (
-        <Departure key={badge.id} x={badge.x} y={badge.y} index={CROWD.length + index} reach={reach} leaving={leaving}>
+        <Departure
+          key={badge.id}
+          x={badge.x}
+          y={badge.y}
+          index={CROWD.length + index}
+          reach={reach}
+          leaving={leaving}
+          motion={motion}
+        >
           <Badge badge={badge} index={index} motion={motion} focused={focused} instant={instant} />
         </Departure>
       ))}

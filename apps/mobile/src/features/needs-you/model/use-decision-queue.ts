@@ -376,17 +376,26 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     }
     return top;
   }, [spaces.available, spaces.currentSpaceId, spaces.data.spaces]);
-  const spaceIdsKey = spaceIds.join("\n");
+  const spaceIdsRef = useRef(spaceIds);
+  spaceIdsRef.current = spaceIds;
+  const knownSpaceIds = useMemo(
+    () => (spaces.available && spaces.data.spaces.length > 0 ? new Set(spaces.data.spaces.map((s) => s.id)) : null),
+    [spaces.available, spaces.data.spaces],
+  );
+  const knownSpaceIdsRef = useRef(knownSpaceIds);
+  knownSpaceIdsRef.current = knownSpaceIds;
   const currentSpaceIdRef = useRef(spaces.currentSpaceId);
   currentSpaceIdRef.current = spaces.currentSpaceId;
 
   const pollLoops = useCallback(async () => {
     if (unsupportedRef.current.loops) return;
     const api = actions.channelsApi(serverId);
+    const targetSpaceIds = spaceIdsRef.current;
     const activeSpaceId = currentSpaceIdRef.current;
-    const orderedSpaceIds = spaceIds.includes(activeSpaceId)
-      ? [activeSpaceId, ...spaceIds.filter((id) => id !== activeSpaceId)]
-      : spaceIds;
+    const orderedSpaceIds = targetSpaceIds.includes(activeSpaceId)
+      ? [activeSpaceId, ...targetSpaceIds.filter((id) => id !== activeSpaceId)]
+      : targetSpaceIds;
+    const polledSpaceIds = new Set<string>();
     const collected: LoopDecision[] = [];
     let sawSuccess = false;
     let sawUnsupported404 = false;
@@ -400,6 +409,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
       try {
         const response = await api.workspaceLoops({ spaceId, decisionsOnly: true });
         sawSuccess = true;
+        polledSpaceIds.add(spaceId);
         for (const decision of response.decisions) {
           if (decision.status === "pending") collected.push(decision);
         }
@@ -421,8 +431,21 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
       return;
     }
     if (!sawSuccess && firstError !== null) throw firstError;
-    writeSources(serverId, { answered: true, loopDecisions: collected });
-  }, [actions, serverId, spaceIds]);
+    // Merge polled space results with retained decisions from unpolled spaces (e.g. beyond MAX_LOOP_SPACES).
+    const knownSpaces = knownSpaceIdsRef.current;
+    const retained = readSources(serverId).loopDecisions.filter(
+      (decision) =>
+        !polledSpaceIds.has(decision.spaceId) && (knownSpaces === null || knownSpaces.has(decision.spaceId)),
+    );
+    const seenIds = new Set<string>();
+    const merged: LoopDecision[] = [];
+    for (const decision of [...collected, ...retained]) {
+      if (seenIds.has(decision.id)) continue;
+      seenIds.add(decision.id);
+      merged.push(decision);
+    }
+    writeSources(serverId, { answered: true, loopDecisions: merged });
+  }, [actions, serverId]);
 
   const pollInsight = useCallback(async () => {
     if (unsupportedRef.current.insight) return;
@@ -478,7 +501,7 @@ export function useDecisionQueue(serverId: string, options: UseDecisionQueueOpti
     intervalMs: POLL_INTERVALS_MS.decisions,
     run: pollLoops,
     tag: "decision-loops",
-    key: `${serverId}\n${spaceIdsKey}`,
+    key: serverId,
     requireFocus,
   });
   const insightPoller = useForegroundPoll({

@@ -81,7 +81,7 @@ function renderKeyboardAwareScroll(props: ScrollViewProps) {
   return (
     <KeyboardAwareScrollView
       {...props}
-      bottomOffset={24}
+      bottomOffset={180}
       disableScrollOnKeyboardHide
       mode="insets"
       automaticallyAdjustKeyboardInsets={false}
@@ -1631,6 +1631,7 @@ export function PortfolioScreen() {
   const [outcomeRating, setOutcomeRating] = useState(4);
   const [outcomeAgentId, setOutcomeAgentId] = useState<string | null>(null);
   const [savingRating, setSavingRating] = useState(false);
+  const [ratingError, setRatingError] = useState<string | null>(null);
 
   // --- Reality check state ---
   const [realityPage, setRealityPage] = useState<RealityPage | null>(null);
@@ -1686,21 +1687,35 @@ export function PortfolioScreen() {
 
       let anySucceeded = false;
       if (valueRes.status === "fulfilled") {
-        if (valSeq === valueSeqRef.current) setValueReport(valueRes.value);
+        if (valSeq === valueSeqRef.current) {
+          setValueReport(valueRes.value);
+          setValueError(null);
+        }
         anySucceeded = true;
+      } else if (valSeq === valueSeqRef.current) {
+        setValueError(errorMessage(valueRes.reason, t("portfolio.loadFailed")));
       }
       if (realityRes.status === "fulfilled") {
         setRealityPage(realityRes.value);
+        setRealityError(null);
         anySucceeded = true;
+      } else {
+        setRealityError(errorMessage(realityRes.reason, t("portfolio.loadFailed")));
       }
       if (qualityRes.status === "fulfilled") {
         setQualityPage(qualityRes.value);
+        setQualityError(null);
         anySucceeded = true;
+      } else {
+        setQualityError(errorMessage(qualityRes.reason, t("portfolio.loadFailed")));
       }
       if (templatesRes.status === "fulfilled") {
         setStarters(templatesRes.value.starters);
         setImports(templatesRes.value.imports);
+        setTemplateError(null);
         anySucceeded = true;
+      } else {
+        setTemplateError(errorMessage(templatesRes.reason, t("portfolio.loadFailed")));
       }
       if (!anySucceeded) {
         const firstFailure = [valueRes, realityRes, qualityRes, templatesRes].find(
@@ -1721,6 +1736,7 @@ export function PortfolioScreen() {
     valueSeqRef.current += 1;
     setValueReport(null);
     setValueError(null);
+    setRatingError(null);
     setRealityPage(null);
     setRealityError(null);
     setSelectedRealityReportId(null);
@@ -1798,16 +1814,26 @@ export function PortfolioScreen() {
   const submitRating = useCallback(async () => {
     const trimmed = outcomeTitle.trim();
     if (!trimmed || savingRating || !online) return;
-    const parsedWorth = Number(outcomeWorth.replace(",", "."));
+    const rawWorth = outcomeWorth.trim();
+    let valueUsd: number | undefined;
+    if (rawWorth) {
+      const parsedWorth = Number(rawWorth.replace(",", "."));
+      if (!Number.isFinite(parsedWorth) || parsedWorth < 0) {
+        void haptics.notification("error");
+        setRatingError(t("workspace.loops.notNumber", { fields: t("portfolio.value.worth") }));
+        return;
+      }
+      valueUsd = parsedWorth;
+    }
     setSavingRating(true);
-    setValueError(null);
+    setRatingError(null);
     try {
       const next = await calls.rate({
         spaceId: currentSpaceId,
         ...(outcomeAgentId ? { agentId: outcomeAgentId } : {}),
         title: trimmed,
         rating: outcomeRating,
-        ...(outcomeWorth.trim() && Number.isFinite(parsedWorth) && parsedWorth >= 0 ? { valueUsd: parsedWorth } : {}),
+        ...(valueUsd === undefined ? {} : { valueUsd }),
       });
       setValueReport(next);
       setOutcomeTitle("");
@@ -1817,7 +1843,7 @@ export function PortfolioScreen() {
       void haptics.notification("success");
     } catch (failure) {
       void haptics.notification("error");
-      setValueError(errorMessage(failure, t("portfolio.value.rateFailed")));
+      setRatingError(errorMessage(failure, t("portfolio.value.rateFailed")));
     } finally {
       setSavingRating(false);
     }
@@ -2157,9 +2183,18 @@ export function PortfolioScreen() {
         </Typography.Paragraph>
 
         {valueError ? (
-          <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text" style={typeScale.small}>
-            {valueError}
-          </Typography.Paragraph>
+          <View className="flex-row items-center justify-between gap-3 rounded-grouped bg-grouped px-3.5 py-2.5">
+            <Typography.Paragraph
+              accessibilityRole="alert"
+              className="min-w-0 flex-1 text-danger-text"
+              style={typeScale.small}
+            >
+              {valueError}
+            </Typography.Paragraph>
+            <Button variant="secondary" size="sm" onPress={() => void loadAll(days)}>
+              <Button.Label>{t("common.retry")}</Button.Label>
+            </Button>
+          </View>
         ) : null}
 
         {valueReport && valueReport.spaces.length > 0 ? (
@@ -2218,6 +2253,7 @@ export function PortfolioScreen() {
           accessibilityRole="button"
           onPress={() => {
             void haptics.selection();
+            setRatingError(null);
             setRateOpen((open) => !open);
           }}
           className="flex-row items-center justify-between gap-2"
@@ -2243,7 +2279,10 @@ export function PortfolioScreen() {
               </Typography.Paragraph>
               <TextInput
                 value={outcomeTitle}
-                onChangeText={setOutcomeTitle}
+                onChangeText={(next) => {
+                  setOutcomeTitle(next);
+                  setRatingError(null);
+                }}
                 placeholder={t("portfolio.value.outcomePlaceholder")}
                 placeholderTextColor={mutedColor}
                 className="rounded-xl bg-control px-3 py-2.5 text-foreground"
@@ -2286,7 +2325,10 @@ export function PortfolioScreen() {
               </Typography.Paragraph>
               <TextInput
                 value={outcomeWorth}
-                onChangeText={setOutcomeWorth}
+                onChangeText={(next) => {
+                  setOutcomeWorth(next);
+                  setRatingError(null);
+                }}
                 keyboardType="decimal-pad"
                 placeholder="0"
                 placeholderTextColor={mutedColor}
@@ -2300,6 +2342,11 @@ export function PortfolioScreen() {
               fallbackLabel={t("portfolio.value.wholeSpace")}
               onPress={() => setRateAgentPickerOpen(true)}
             />
+            {ratingError ? (
+              <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.small}>
+                {ratingError}
+              </Typography.Paragraph>
+            ) : null}
             <Button
               variant="primary"
               size="sm"
@@ -2329,9 +2376,18 @@ export function PortfolioScreen() {
           </Typography.Paragraph>
 
           {qualityError ? (
-            <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.small}>
-              {qualityError}
-            </Typography.Paragraph>
+            <View className="flex-row items-center justify-between gap-3">
+              <Typography.Paragraph
+                accessibilityRole="alert"
+                className="min-w-0 flex-1 text-danger-text"
+                style={typeScale.small}
+              >
+                {qualityError}
+              </Typography.Paragraph>
+              <Button variant="secondary" size="sm" onPress={() => void loadAll(days)}>
+                <Button.Label>{t("common.retry")}</Button.Label>
+              </Button>
+            </View>
           ) : null}
 
           {qualityPage?.settings ? (
@@ -2464,13 +2520,18 @@ export function PortfolioScreen() {
                     </Typography.Paragraph>
 
                     {realityError ? (
-                      <Typography.Paragraph
-                        accessibilityRole="alert"
-                        className="text-danger-text"
-                        style={typeScale.small}
-                      >
-                        {realityError}
-                      </Typography.Paragraph>
+                      <View className="flex-row items-center justify-between gap-3">
+                        <Typography.Paragraph
+                          accessibilityRole="alert"
+                          className="min-w-0 flex-1 text-danger-text"
+                          style={typeScale.small}
+                        >
+                          {realityError}
+                        </Typography.Paragraph>
+                        <Button variant="secondary" size="sm" onPress={() => void loadAll(days)}>
+                          <Button.Label>{t("common.retry")}</Button.Label>
+                        </Button>
+                      </View>
                     ) : null}
 
                     {realityPage?.settings ? (
@@ -2683,13 +2744,18 @@ export function PortfolioScreen() {
                   </Typography.Paragraph>
 
                   {templateError ? (
-                    <Typography.Paragraph
-                      accessibilityRole="alert"
-                      className="px-1 text-danger-text"
-                      style={typeScale.small}
-                    >
-                      {templateError}
-                    </Typography.Paragraph>
+                    <View className="flex-row items-center justify-between gap-3 rounded-grouped bg-grouped px-3.5 py-2.5">
+                      <Typography.Paragraph
+                        accessibilityRole="alert"
+                        className="min-w-0 flex-1 text-danger-text"
+                        style={typeScale.small}
+                      >
+                        {templateError}
+                      </Typography.Paragraph>
+                      <Button variant="secondary" size="sm" onPress={() => void loadAll(days)}>
+                        <Button.Label>{t("common.retry")}</Button.Label>
+                      </Button>
+                    </View>
                   ) : null}
 
                   {templateNotice ? (

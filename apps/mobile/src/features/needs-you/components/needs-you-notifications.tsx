@@ -163,9 +163,7 @@ export function NeedsYouNotifications() {
       writeQuietHours(null);
       return;
     }
-    if (awayByServer.has(activeServerId)) {
-      writeQuietHours(awayByServer.get(activeServerId) ?? null);
-    }
+    writeQuietHours(awayByServer.get(activeServerId) ?? null);
   }, [activeOwnerAway.state, activeOwnerAway.unsupported, activeServerId, awayByServer]);
 
   // Read quiet hours for non-active online servers without re-fetching the active server or cancelling siblings.

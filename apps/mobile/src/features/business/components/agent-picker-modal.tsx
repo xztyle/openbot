@@ -134,6 +134,7 @@ export interface AgentPickerListContentProps {
   selectedId: string | null;
   onSelect: (agentId: string | null) => void;
   hint?: string;
+  error?: string | null;
   searchPlaceholder?: string;
   allowAll?: boolean;
   allOptionLabel?: string;
@@ -151,6 +152,7 @@ export function AgentPickerListContent({
   selectedId,
   onSelect,
   hint,
+  error,
   searchPlaceholder,
   allowAll = false,
   allOptionLabel,
@@ -284,6 +286,12 @@ export function AgentPickerListContent({
             </Typography.Paragraph>
           </View>
         ) : null}
+
+        {error ? (
+          <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
+            {error}
+          </Typography.Paragraph>
+        ) : null}
       </View>
 
       <FlatList
@@ -324,6 +332,7 @@ export interface AgentPickerModalProps {
   onClose: () => void;
   title?: string;
   hint?: string;
+  error?: string | null;
   searchPlaceholder?: string;
   allowAll?: boolean;
   allOptionLabel?: string;
@@ -343,6 +352,7 @@ export function AgentPickerModal({
   onClose,
   title,
   hint,
+  error,
   searchPlaceholder,
   allowAll = false,
   allOptionLabel,
@@ -355,8 +365,9 @@ export function AgentPickerModal({
   const foregroundStr = String(foreground);
 
   const handleRequestClose = useCallback(() => {
+    if (busy) return;
     onClose();
-  }, [onClose]);
+  }, [busy, onClose]);
 
   const handleClosePress = useCallback(() => {
     if (busy) return;
@@ -417,6 +428,7 @@ export function AgentPickerModal({
             selectedId={selectedId}
             onSelect={handleSelect}
             hint={hint}
+            error={error}
             searchPlaceholder={searchPlaceholder}
             allowAll={allowAll}
             allOptionLabel={allOptionLabel}

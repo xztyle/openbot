@@ -11,7 +11,7 @@ import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Moon from "lucide-react-native/icons/moon";
 import Network from "lucide-react-native/icons/network";
 import X from "lucide-react-native/icons/x";
-import { memo, useCallback, useContext, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useDeferredValue, useMemo, useState } from "react";
 import { Alert, FlatList, Pressable, RefreshControl, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
@@ -33,7 +33,7 @@ import { showsOnline } from "@/features/workspace/model/server-status";
 import { type MenuAction, MenuView } from "@/shared/components/menu-view";
 import { openAgentChat } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
-import { isIOS } from "@/shared/lib/platform";
+import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
@@ -61,7 +61,15 @@ function agentMatchesQuery(agent: MobileAgent, needle: string): boolean {
 }
 
 const OrgTreeRow = memo(function OrgTreeRow({
-  node,
+  agent,
+  depth,
+  spaceName,
+  directReportCount,
+  hasReports,
+  collapsed,
+  collapseDisabled,
+  teamHasAwake,
+  teamHasSleeping,
   showSpaceTag,
   canManage,
   busy,
@@ -69,7 +77,15 @@ const OrgTreeRow = memo(function OrgTreeRow({
   onOpenManagerPicker,
   onSleepTarget,
 }: {
-  node: OrgTreeNode;
+  agent: MobileAgent;
+  depth: number;
+  spaceName: string | undefined;
+  directReportCount: number;
+  hasReports: boolean;
+  collapsed: boolean;
+  collapseDisabled: boolean;
+  teamHasAwake: boolean;
+  teamHasSleeping: boolean;
   showSpaceTag: boolean;
   canManage: boolean;
   busy: boolean;
@@ -80,7 +96,6 @@ const OrgTreeRow = memo(function OrgTreeRow({
   const { t } = useText();
   const { theme } = useUniwind();
   const muted = String(useThemeColor("muted"));
-  const { agent, depth, hasReports, collapsed } = node;
   const activity = useAgentActivity(agent.id);
   const waitReason = useAgentWaitReason(agent.id);
   const hasFailedTurn = Boolean(useAgentFailedTurn(agent.serverId, agent.id));
@@ -97,16 +112,16 @@ const OrgTreeRow = memo(function OrgTreeRow({
         state: isSleeping ? "on" : "off",
       });
       if (hasReports) {
-        if (node.teamHasAwake) {
+        if (teamHasAwake) {
           items.push({ id: "sleep-team", title: t("efficiency.sleep.team") });
         }
-        if (node.teamHasSleeping) {
+        if (teamHasSleeping) {
           items.push({ id: "wake-team", title: t("efficiency.sleep.teamWake") });
         }
       }
     }
     return items;
-  }, [canManage, hasReports, isSleeping, node.teamHasAwake, node.teamHasSleeping, t]);
+  }, [canManage, hasReports, isSleeping, t, teamHasAwake, teamHasSleeping]);
 
   const handleMenuAction = useCallback(
     (eventId: string) => {
@@ -146,7 +161,7 @@ const OrgTreeRow = memo(function OrgTreeRow({
       style={{ paddingLeft: indentPx, opacity: busy ? 0.55 : isSleeping ? 0.72 : 1 }}
     >
       {depth > 0 ? <View className="mr-2 h-full w-px self-stretch bg-grouped-border/70" /> : null}
-      {hasReports ? (
+      {hasReports && !collapseDisabled ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t(collapsed ? "workspace.org.expand" : "workspace.org.collapse", { name: agent.name })}
@@ -163,6 +178,12 @@ const OrgTreeRow = memo(function OrgTreeRow({
             <ChevronRight size={15} color={muted} strokeWidth={2.2} />
           </View>
         </Pressable>
+      ) : hasReports ? (
+        <View className="mr-1 size-7 items-center justify-center" style={{ opacity: 0.35 }}>
+          <View style={{ transform: [{ rotate: "90deg" }] }}>
+            <ChevronRight size={15} color={muted} strokeWidth={2.2} />
+          </View>
+        </View>
       ) : (
         <View className="mr-1 size-7" />
       )}
@@ -234,13 +255,13 @@ const OrgTreeRow = memo(function OrgTreeRow({
             ) : null}
             {hasReports ? (
               <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                {t("workspace.org.reports", { count: node.directReportCount })}
+                {t("workspace.org.reports", { count: directReportCount })}
               </Typography.Paragraph>
             ) : null}
-            {showSpaceTag && node.spaceName ? (
+            {showSpaceTag && spaceName ? (
               <View className="rounded-full bg-control/80 px-2 py-0.5">
                 <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                  {node.spaceName}
+                  {spaceName}
                 </Typography.Paragraph>
               </View>
             ) : null}
@@ -293,8 +314,11 @@ export function OrgChartScreen() {
 
   const [scope, setScope] = useState<SpaceScope>("space");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const searchActive = deferredSearch.trim().length > 0;
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pickerAgent, setPickerAgent] = useState<MobileAgent | null>(null);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [savingManager, setSavingManager] = useState(false);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -383,7 +407,7 @@ export function OrgChartScreen() {
   }, [orgData.childrenByManager]);
 
   const visibleNodes = useMemo<OrgTreeNode[]>(() => {
-    const needle = search.trim().toLocaleLowerCase();
+    const needle = deferredSearch.trim().toLocaleLowerCase();
     const matchedIds = new Set<string>();
     if (needle) {
       for (const agent of orgData.agentById.values()) {
@@ -432,7 +456,7 @@ export function OrgChartScreen() {
       visit(root, 0);
     }
     return result;
-  }, [collapsedIds, orgData, search, spaceNameById, spaces.currentSpaceId]);
+  }, [collapsedIds, deferredSearch, orgData, spaceNameById, spaces.currentSpaceId]);
 
   const handleToggleCollapse = useCallback((agentId: string) => {
     setCollapsedIds((current) => {
@@ -451,6 +475,7 @@ export function OrgChartScreen() {
   }, [allCollapsed, managerIdsWithReports]);
 
   const handleOpenManagerPicker = useCallback((agent: MobileAgent) => {
+    setPickerError(null);
     setPickerAgent(agent);
   }, []);
 
@@ -474,6 +499,7 @@ export function OrgChartScreen() {
         return;
       }
       setSavingManager(true);
+      setPickerError(null);
       try {
         await actions.updateAgent({ agentId: pickerAgent.id, reportsToAgentId: managerId }, pickerAgent.serverId);
         void haptics.notification("success");
@@ -486,7 +512,7 @@ export function OrgChartScreen() {
         setPickerAgent(null);
       } catch (cause) {
         void haptics.notification("error");
-        Alert.alert(t("workspace.org.moveFailed"), errorMessage(cause, t("workspace.org.moveFailed")));
+        setPickerError(errorMessage(cause, t("workspace.org.moveFailed")));
       } finally {
         setSavingManager(false);
       }
@@ -529,10 +555,20 @@ export function OrgChartScreen() {
     }
   }, [actions, serverId]);
 
+  const keyExtractor = useCallback((node: OrgTreeNode) => node.agent.id, []);
+
   const renderItem = useCallback(
     ({ item }: { item: OrgTreeNode }) => (
       <OrgTreeRow
-        node={item}
+        agent={item.agent}
+        depth={item.depth}
+        spaceName={item.spaceName}
+        directReportCount={item.directReportCount}
+        hasReports={item.hasReports}
+        collapsed={item.collapsed}
+        collapseDisabled={searchActive}
+        teamHasAwake={item.teamHasAwake}
+        teamHasSleeping={item.teamHasSleeping}
         showSpaceTag={scope === "all" && spaces.available}
         canManage={canManage}
         busy={busyAgentId === item.agent.id}
@@ -541,7 +577,16 @@ export function OrgChartScreen() {
         onSleepTarget={onSleepTarget}
       />
     ),
-    [busyAgentId, canManage, handleOpenManagerPicker, handleToggleCollapse, onSleepTarget, scope, spaces.available],
+    [
+      busyAgentId,
+      canManage,
+      handleOpenManagerPicker,
+      handleToggleCollapse,
+      onSleepTarget,
+      scope,
+      searchActive,
+      spaces.available,
+    ],
   );
 
   return (
@@ -617,7 +662,7 @@ export function OrgChartScreen() {
             </Typography.Paragraph>
           </View>
 
-          {managerIdsWithReports.length > 0 ? (
+          {managerIdsWithReports.length > 0 && !searchActive ? (
             <Pressable
               accessibilityRole="button"
               onPress={handleToggleAll}
@@ -651,10 +696,14 @@ export function OrgChartScreen() {
       <FlatList
         className="flex-1"
         data={visibleNodes}
-        keyExtractor={(node) => node.agent.id}
+        keyExtractor={keyExtractor}
         renderItem={renderItem}
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
+        windowSize={7}
+        initialNumToRender={16}
+        maxToRenderPerBatch={16}
+        removeClippedSubviews={isAndroid}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
         contentContainerStyle={{
           paddingTop: 8,
@@ -685,13 +734,17 @@ export function OrgChartScreen() {
         selectedId={pickerCandidates.currentManagerId}
         title={t("workspace.org.changeManager")}
         hint={pickerAgent ? t("workspace.org.managerPickerHint", { name: pickerAgent.name }) : undefined}
+        error={pickerError}
         searchPlaceholder={t("workspace.org.managerSearch")}
         allowAll
         allOptionLabel={t("workspace.org.topLevel")}
         busy={savingManager}
         keepOpenOnSelect
         onSelect={(managerId) => void handleSelectManager(managerId)}
-        onClose={() => setPickerAgent(null)}
+        onClose={() => {
+          setPickerError(null);
+          setPickerAgent(null);
+        }}
       />
     </View>
   );

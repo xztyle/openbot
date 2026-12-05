@@ -17,7 +17,7 @@ import {
   widgetURL,
 } from "@expo/ui/swift-ui/modifiers";
 import { isDynamicRecord } from "@openbot/contracts/runtime-values";
-import type { AgentLiveActivityProps } from "@openbot/team-client/live-activity-props";
+import { type AgentLiveActivityProps, LIVE_ACTIVITY_LIST_URL } from "@openbot/team-client/live-activity-props";
 import { Directory, File, Paths } from "expo-file-system";
 import {
   LiveActivity,
@@ -69,21 +69,26 @@ function agentLiveActivityLayout(
     critical: { lock: isLight ? "#D70015" : "#FF453A", island: "#FF453A" },
   } as const;
 
-  const label = stale ? props.staleLabel : props.label;
-  const detail = stale ? props.staleDetail : props.detail;
+  const label = stale ? props.staleLabel || "" : props.label || "";
+  const detail = stale ? props.staleDetail || "" : props.detail || "";
+  const appName = props.appName || "";
+  const tapUrl = props.tapUrl || props.listUrl || "";
+  const listUrl = props.listUrl || tapUrl;
+  const detailLines =
+    typeof props.detailLines === "number" && Number.isFinite(props.detailLines) ? props.detailLines : 2;
   const secondary = { type: "hierarchical", style: "secondary" } as const;
   const tertiary = { type: "hierarchical", style: "tertiary" } as const;
   const primary = { type: "hierarchical", style: "primary" } as const;
   const working = props.mode === "working";
-  const rows = stale ? [] : props.rows;
+  const rows = stale || !Array.isArray(props.rows) ? [] : props.rows;
   // Old answers can target a request that is gone. The app checks again, but the view offers none.
-  const buttons = stale ? [] : props.buttons;
+  const buttons = stale || !Array.isArray(props.buttons) ? [] : props.buttons;
   const spaceName = stale ? "" : (props.spaceName ?? "");
   const runningCount = stale ? 0 : (props.runningCount ?? (working ? rows.length : 0));
   const waitingCount = stale ? 0 : (props.waitingCount ?? 0);
   const waitingSummary = stale ? "" : (props.waitingSummary ?? "");
-  const waitingRows = stale ? [] : (props.waitingRows ?? []);
-  const waitingUrl = props.waitingUrl || props.tapUrl;
+  const waitingRows = stale || !Array.isArray(props.waitingRows) ? [] : props.waitingRows;
+  const waitingUrl = props.waitingUrl || tapUrl;
   const reviewLabel = props.reviewLabel || "";
   const urgency = props.urgency ?? (waitingCount > 0 ? "warning" : "info");
   const needColor = urgencyColors[urgency].lock;
@@ -213,11 +218,7 @@ function agentLiveActivityLayout(
   const workingList = (maxRows: number, size: number, island: boolean) => (
     <VStack alignment="leading" spacing={size > 22 ? 7 : 5}>
       {rows.slice(0, maxRows).map((row) => (
-        <Link
-          key={`${row.name}${row.url ?? ""}`}
-          destination={row.url || props.tapUrl}
-          modifiers={[buttonStyle("plain")]}
-        >
+        <Link key={`${row.name}${row.url ?? ""}`} destination={row.url || tapUrl} modifiers={[buttonStyle("plain")]}>
           <HStack spacing={8}>
             {photo(row.avatar ?? "", size, "person.fill", row.tint || (island ? islandAccent : accent))}
             <Text
@@ -241,7 +242,7 @@ function agentLiveActivityLayout(
         </Link>
       ))}
       {runningCount > maxRows ? (
-        <Link destination={props.listUrl} modifiers={[buttonStyle("plain")]}>
+        <Link destination={listUrl} modifiers={[buttonStyle("plain")]}>
           <HStack spacing={-size * 0.32}>
             {rows
               .slice(maxRows, maxRows + 3)
@@ -271,7 +272,7 @@ function agentLiveActivityLayout(
   );
 
   // Several agents with unread replies: a row for each chat.
-  const agents = stale ? [] : props.agents;
+  const agents = stale || !Array.isArray(props.agents) ? [] : props.agents;
   const agentList = (lines: number, size: number, island: boolean) => {
     const shown = props.moreLabel ? lines - 1 : lines;
     return (
@@ -305,7 +306,7 @@ function agentLiveActivityLayout(
           </Link>
         ))}
         {props.moreLabel ? (
-          <Link destination={props.listUrl} modifiers={[buttonStyle("plain")]}>
+          <Link destination={listUrl} modifiers={[buttonStyle("plain")]}>
             <Text modifiers={[font({ size: 12.5, weight: "medium" }), foregroundStyle(secondary), lineLimit(1)]}>
               {props.moreLabel}
             </Text>
@@ -316,33 +317,38 @@ function agentLiveActivityLayout(
   };
 
   // The request or reply itself: title and detail beside the agent face.
-  const message = (avatarSize: number, island: boolean, lines: number) => (
-    <HStack alignment="top" spacing={11}>
-      {mainAvatar(avatarSize, island)}
-      <VStack alignment="leading" spacing={2}>
-        <Text
-          modifiers={[
-            font({ size: 15, weight: "semibold" }),
-            foregroundStyle(island ? islandInk : primary),
-            lineLimit(1),
-            privacySensitive(),
-          ]}
-        >
-          {props.title}
-        </Text>
-        <Text
-          markdownEnabled={!stale && props.detailMarkdown === true}
-          modifiers={[font({ size: 13.5 }), foregroundStyle(secondary), lineLimit(lines), privacySensitive()]}
-        >
-          {detail}
-        </Text>
-        {props.footer && !stale && !showNeedsStrip ? (
-          <Text modifiers={[font({ size: 12 }), foregroundStyle(tertiary), lineLimit(1)]}>{props.footer}</Text>
-        ) : null}
-      </VStack>
-      <Spacer />
-    </HStack>
-  );
+  const message = (avatarSize: number, island: boolean, lines: number) => {
+    const heading = stale ? appName : props.title || "";
+    return (
+      <HStack alignment="top" spacing={11}>
+        {mainAvatar(avatarSize, island)}
+        <VStack alignment="leading" spacing={2}>
+          {heading ? (
+            <Text
+              modifiers={[
+                font({ size: 15, weight: "semibold" }),
+                foregroundStyle(island ? islandInk : primary),
+                lineLimit(1),
+                privacySensitive(),
+              ]}
+            >
+              {heading}
+            </Text>
+          ) : null}
+          <Text
+            markdownEnabled={!stale && props.detailMarkdown === true}
+            modifiers={[font({ size: 13.5 }), foregroundStyle(secondary), lineLimit(lines), privacySensitive()]}
+          >
+            {detail}
+          </Text>
+          {props.footer && !stale && !showNeedsStrip ? (
+            <Text modifiers={[font({ size: 12 }), foregroundStyle(tertiary), lineLimit(1)]}>{props.footer}</Text>
+          ) : null}
+        </VStack>
+        <Spacer />
+      </HStack>
+    );
+  };
 
   const needsStrip = (island: boolean, withRows: boolean) => {
     if (!showNeedsStrip) return null;
@@ -449,7 +455,7 @@ function agentLiveActivityLayout(
 
   // The Lock Screen is at most 160 points tall: the rows give way to the strip and the buttons.
   const lockRows = showNeedsStrip ? 2 : 3;
-  const lockLines = Math.min(showNeedsStrip || buttons.length > 0 ? 2 : 3, props.detailLines);
+  const lockLines = Math.min(showNeedsStrip || buttons.length > 0 ? 2 : 3, detailLines);
   const islandRows = showNeedsStrip ? 2 : 3;
 
   // The top right of the header: the work clock, else the wait clock, else the Atelier name.
@@ -468,7 +474,7 @@ function agentLiveActivityLayout(
           foregroundStyle(island ? islandInk : secondary),
         ]}
       >
-        {props.appName}
+        {appName}
       </Text>
     );
 
@@ -477,7 +483,7 @@ function agentLiveActivityLayout(
       ? workingList(island ? islandRows : lockRows, island ? 22 : 24, island)
       : agents.length > 0
         ? agentList(showNeedsStrip ? 2 : 3, island ? 22 : 26, island)
-        : message(island ? 36 : 40, island, island ? Math.min(2, props.detailLines) : lockLines);
+        : message(island ? 36 : 40, island, island ? Math.min(2, detailLines) : lockLines);
 
   return {
     // Lock Screen: header (state, space, clock), then the agents or the request, then Needs you and buttons.
@@ -485,7 +491,7 @@ function agentLiveActivityLayout(
       <VStack
         alignment="leading"
         spacing={9}
-        modifiers={[padding({ horizontal: 16, vertical: 13 }), widgetURL(props.tapUrl)]}
+        modifiers={[padding({ horizontal: 16, vertical: 13 }), widgetURL(tapUrl)]}
       >
         <HStack spacing={7}>
           {stateLine(stateColor, 13.5)}
@@ -511,7 +517,7 @@ function agentLiveActivityLayout(
     ),
     // Apple Watch and CarPlay: one line with the state and the most important number.
     bannerSmall: (
-      <HStack spacing={6} modifiers={[padding({ horizontal: 10, vertical: 8 }), widgetURL(props.tapUrl)]}>
+      <HStack spacing={6} modifiers={[padding({ horizontal: 10, vertical: 8 }), widgetURL(tapUrl)]}>
         {stateLine(stateColor, 13)}
         <Spacer />
         {waitingCount > 0
@@ -523,7 +529,7 @@ function agentLiveActivityLayout(
     ),
     // Compact island: faces on the left; on the right the Needs-you count, else the work clock.
     compactLeading: (
-      <HStack modifiers={[padding({ leading: 5 }), widgetURL(props.tapUrl)]}>
+      <HStack modifiers={[padding({ leading: 5 }), widgetURL(tapUrl)]}>
         {working && rows.length > 1 ? (
           faces(19, true)
         ) : agents.length > 1 ? (
@@ -571,7 +577,7 @@ function agentLiveActivityLayout(
     ),
     // Minimal island (another app shares it): the shield in the urgency color when anything waits.
     minimal: (
-      <HStack modifiers={[widgetURL(waitingCount > 0 ? waitingUrl : props.tapUrl)]}>
+      <HStack modifiers={[widgetURL(waitingCount > 0 ? waitingUrl : tapUrl)]}>
         {waitingCount > 0 ? (
           <Image systemName="checkmark.shield.fill" color={islandNeedColor} size={14} />
         ) : working && rows.length > 0 && !props.avatar ? (
@@ -597,7 +603,7 @@ function agentLiveActivityLayout(
       <VStack
         alignment="leading"
         spacing={9}
-        modifiers={[padding({ horizontal: 6, top: 2, bottom: 6 }), widgetURL(props.tapUrl)]}
+        modifiers={[padding({ horizontal: 6, top: 2, bottom: 6 }), widgetURL(tapUrl)]}
       >
         {body(true)}
         {needsStrip(true, !working || rows.length <= 1)}
@@ -623,11 +629,36 @@ function composeLayout(constants: {
   seal: string;
   tag: string;
   fallback: AgentLiveActivityProps | null;
+  defaultUrl: string;
 }): string {
   return `(function () {
   var c = ${JSON.stringify(constants)};
   var open = ${String(openSealedLiveActivity)};
   var layout = ${String(agentLiveActivityLayout)};
+  var base = {
+    mode: "working",
+    label: "",
+    symbol: "sparkles",
+    tint: "#8E8E93",
+    title: "",
+    detail: "",
+    compact: "",
+    compactTint: "#8E8E93",
+    footer: "",
+    detailLines: 2,
+    detailMarkdown: false,
+    rows: [],
+    avatar: "",
+    tapUrl: c.defaultUrl,
+    buttons: [],
+    agents: [],
+    agentCount: 0,
+    listUrl: c.defaultUrl,
+    moreLabel: "",
+    appName: "",
+    staleLabel: "",
+    staleDetail: "",
+  };
   return function (props, environment) {
     var shown = props || {};
     var context = environment;
@@ -638,7 +669,7 @@ function composeLayout(constants: {
       shown = opened || c.fallback || {};
       if (!opened) context = Object.assign({}, environment, { isStale: true });
     }
-    return layout(Object.assign({}, shown, { dir: c.dir }), context);
+    return layout(Object.assign({}, base, shown, { dir: c.dir }), context);
   };
 })()`;
 }
@@ -699,7 +730,7 @@ export const agentLiveActivity: AgentLiveActivityLoader = () => {
   const dir = widgetsDirectory ?? "";
   let factory = new ExpoWidgetsModule.LiveActivityFactory(
     ACTIVITY_NAME,
-    composeLayout({ dir, seal: "", tag: "", fallback: null }),
+    composeLayout({ dir, seal: "", tag: "", fallback: null, defaultUrl: LIVE_ACTIVITY_LIST_URL }),
   );
   let layoutKeys = "";
   native = {
@@ -722,7 +753,13 @@ export const agentLiveActivity: AgentLiveActivityLoader = () => {
       layoutKeys = next;
       factory = new ExpoWidgetsModule.LiveActivityFactory(
         ACTIVITY_NAME,
-        composeLayout({ dir, seal: keys?.seal ?? "", tag: keys?.tag ?? "", fallback }),
+        composeLayout({
+          dir,
+          seal: keys?.seal ?? "",
+          tag: keys?.tag ?? "",
+          fallback,
+          defaultUrl: LIVE_ACTIVITY_LIST_URL,
+        }),
       );
     },
     saveAvatar(name, dataUrl) {

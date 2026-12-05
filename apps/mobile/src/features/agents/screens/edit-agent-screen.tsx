@@ -49,7 +49,7 @@ import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Pencil from "lucide-react-native/icons/pencil";
 import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useUniwind } from "uniwind";
@@ -237,8 +237,15 @@ function AgentForm({
   const [photo, setPhoto] = useState<AgentPhotoDraft | null | undefined>();
   const [pickingPhoto, setPickingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedNote, setSavedNote] = useState(false);
+  const [channelFocusDirty, setChannelFocusDirty] = useState(false);
   const pending = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!savedNote) return;
+    const timer = setTimeout(() => setSavedNote(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [savedNote]);
   // The account is not in the agent summary. Only an owner or admin of a host with
   // `provider-accounts-v1` reads it.
   const { queryKey: accountsKey, accounts: hostAccounts } = useProviderAccounts(agent, available && page === "runtime");
@@ -286,7 +293,7 @@ function AgentForm({
 
   // Discard turns prevention off before it repeats the action, so the hook does not warn.
   const [discarding, setDiscarding] = useState(false);
-  usePreventRemove(!discarding && (dirty || saving || pickingPhoto), ({ repeat }) => {
+  usePreventRemove(!discarding && (dirty || channelFocusDirty || saving || pickingPhoto), ({ repeat }) => {
     if (pending.current || pickingPhoto) return;
     Alert.alert(t("mobile.agent.discard.title"), t("mobile.agent.discard.body"), [
       { text: t("mobile.agent.discard.keepEditing"), style: "cancel" },
@@ -304,19 +311,23 @@ function AgentForm({
   function change(value: AgentEdits) {
     setEdits((current) => ({ ...current, ...value }));
     setError(null);
+    setSavedNote(false);
   }
   // Stable handlers let the memoized face and color choices skip unrelated renders.
   const changeAvatarSeed = useCallback((avatarSeed: string) => {
     setEdits((current) => ({ ...current, avatarSeed }));
     setError(null);
+    setSavedNote(false);
   }, []);
   const changeAvatarHue = useCallback((avatarHue: AvatarHue | null) => {
     setEdits((current) => ({ ...current, avatarHue }));
     setError(null);
+    setSavedNote(false);
   }, []);
   const changeFace = useCallback((change: AgentFaceChange) => {
     setEdits((current) => ({ ...current, ...change }));
     setError(null);
+    setSavedNote(false);
   }, []);
   const hasPhoto = photo === undefined ? Boolean(agent.avatarUrl) : Boolean(photo);
   const photoField = useMemo(
@@ -331,6 +342,7 @@ function AgentForm({
         onChange={(value) => {
           setPhoto(value);
           setError(null);
+          setSavedNote(false);
         }}
         onBusyChange={setPickingPhoto}
       />
@@ -343,6 +355,7 @@ function AgentForm({
     pending.current = true;
     setSaving(true);
     setError(null);
+    setSavedNote(false);
     try {
       if (Object.keys(edits).length > 0)
         await updateAgent(
@@ -384,6 +397,7 @@ function AgentForm({
         await setAgentAvatar(agent.id, photo ?? null, agent.serverId);
         setPhoto(undefined);
       }
+      setSavedNote(true);
       void haptics.notification("success");
     } catch (cause) {
       void haptics.notification("error");
@@ -518,6 +532,7 @@ function AgentForm({
           onAccountChange={(value) => {
             setAccount(value);
             setError(null);
+            setSavedNote(false);
           }}
         />
       ) : null}
@@ -560,6 +575,15 @@ function AgentForm({
           {error}
         </Typography.Paragraph>
       ) : null}
+      {savedNote && !error ? (
+        <Typography.Paragraph
+          accessibilityLiveRegion="polite"
+          className="text-grouped-secondary"
+          style={typeScale.caption}
+        >
+          {t("agentSettings.trust.saved")}
+        </Typography.Paragraph>
+      ) : null}
       {page === "info" || page === "appearance" || page === "runtime" ? (
         <SheetSaveAction
           dirty={dirty}
@@ -590,7 +614,12 @@ function AgentForm({
           </SettingsSection>
           {showAgentNoise ? <AgentWhereSection agent={agent} available={available} /> : null}
           {showAgentNoise && host && canAdministerServer(host.role) ? (
-            <AgentChannelDefaultsSection key={`${agent.serverId}:${agent.id}`} agent={agent} available={available} />
+            <AgentChannelDefaultsSection
+              key={`${agent.serverId}:${agent.id}`}
+              agent={agent}
+              available={available}
+              onFocusDirtyChange={setChannelFocusDirty}
+            />
           ) : null}
           <SettingsSection title={t("mobile.agent.groups.knows")}>
             <SettingsRow
@@ -765,16 +794,25 @@ function AgentModelPolicyRow({ agent, available }: { agent: MobileAgent; availab
   const { theme } = useUniwind();
   const { updateAgent } = useMobileWorkspace();
   const [pending, setPending] = useState<AgentModelPolicy | null>(null);
+  const [savedNote, setSavedNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const value: AgentModelPolicy = pending ?? agent.modelPolicy ?? "fixed";
+
+  useEffect(() => {
+    if (!savedNote) return;
+    const timer = setTimeout(() => setSavedNote(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [savedNote]);
 
   async function save(next: AgentModelPolicy) {
     if (next === value || !available || pending !== null) return;
     void haptics.selection();
     setPending(next);
+    setSavedNote(false);
     setError(null);
     try {
       await updateAgent({ agentId: agent.id, modelPolicy: next }, agent.serverId);
+      setSavedNote(true);
       void haptics.notification("success");
     } catch (cause) {
       void haptics.notification("error");
@@ -790,21 +828,26 @@ function AgentModelPolicyRow({ agent, available }: { agent: MobileAgent; availab
         disclosure={false}
         supportingText={t("efficiency.policy.hint")}
         trailing={
-          <SettingsPicker<AgentModelPolicy>
-            value={value}
-            options={[
-              { value: "fixed", label: t("efficiency.policy.fixed") },
-              { value: "auto", label: t("efficiency.policy.auto") },
-            ]}
-            enabled={available && pending === null}
-            dark={isDarkTheme(theme)}
-            label={t("efficiency.policy.label")}
-            onChange={(next) => void save(next)}
-          />
+          pending !== null ? (
+            <Spinner size="sm" />
+          ) : (
+            <SettingsPicker<AgentModelPolicy>
+              value={value}
+              options={[
+                { value: "fixed", label: t("efficiency.policy.fixed") },
+                { value: "auto", label: t("efficiency.policy.auto") },
+              ]}
+              enabled={available && pending === null}
+              dark={isDarkTheme(theme)}
+              label={t("efficiency.policy.label")}
+              onChange={(next) => void save(next)}
+            />
+          )
         }
       >
         <Typography.Paragraph>{t("efficiency.policy.label")}</Typography.Paragraph>
       </SettingsRow>
+      {savedNote && !error ? <SettingsNote>{t("agentSettings.trust.saved")}</SettingsNote> : null}
       {error ? (
         <View className="px-4 pb-3">
           <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
@@ -830,8 +873,15 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
   const canReadProviders = canManageProviders(agent.serverId);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedNote, setSavedNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [addingModelKey, setAddingModelKey] = useState("");
+
+  useEffect(() => {
+    if (!savedNote) return;
+    const timer = setTimeout(() => setSavedNote(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [savedNote]);
 
   const adminCalls = useMemo(() => hostAgentAdminCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
   const queryKey = queryKeys.agentRecord(queryScope, agent.serverId, agent.id, "backup-models");
@@ -872,6 +922,7 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
     if (!available || saving) return;
     const bounded = next ? { automatic: next.automatic, order: next.order.slice(0, AGENT_BACKUP_MODEL_LIMIT) } : null;
     setSaving(true);
+    setSavedNote(false);
     setError(null);
     const previous = backupQuery.data;
     queryClient.setQueryData<AgentBackupModelSettings>(queryKey, {
@@ -881,9 +932,11 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
     try {
       const saved = await adminCalls.updateAgentBackupModels({ agentId: agent.id, backupModels: bounded });
       queryClient.setQueryData(queryKey, saved);
+      setSavedNote(true);
       void haptics.notification("success");
     } catch (cause) {
-      if (previous) queryClient.setQueryData(queryKey, previous);
+      if (previous !== undefined) queryClient.setQueryData(queryKey, previous);
+      else queryClient.removeQueries({ queryKey, exact: true });
       void haptics.notification("error");
       setError(errorMessage(cause, t("agentSettings.saveFailed")));
     } finally {
@@ -1015,7 +1068,9 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
         visible={open}
         animationType="slide"
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
-        onRequestClose={() => setOpen(false)}
+        onRequestClose={() => {
+          if (!saving) setOpen(false);
+        }}
       >
         <KeyboardAvoidingView
           behavior={isIOS ? "padding" : "height"}
@@ -1023,15 +1078,21 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
           style={{ paddingTop: isIOS ? 0 : insets.top }}
         >
           <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3">
-            <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
-              {t("agentSettings.backupModels.title")}
-            </Typography.Paragraph>
+            <View className="flex-row items-center gap-2">
+              <Typography.Paragraph weight="semibold" style={typeScale.barTitle}>
+                {t("agentSettings.backupModels.title")}
+              </Typography.Paragraph>
+              {saving ? <Spinner size="sm" /> : null}
+            </View>
             <Button
               isIconOnly
               variant="ghost"
               size="sm"
+              isDisabled={saving}
               accessibilityLabel={t("common.close")}
-              onPress={() => setOpen(false)}
+              onPress={() => {
+                if (!saving) setOpen(false);
+              }}
             >
               <X size={18} color={foreground} />
             </Button>
@@ -1160,6 +1221,15 @@ function AgentBackupModelsRow({ agent, available }: { agent: MobileAgent; availa
                 {error}
               </Typography.Paragraph>
             ) : null}
+            {savedNote && !error ? (
+              <Typography.Paragraph
+                accessibilityLiveRegion="polite"
+                className="text-grouped-secondary"
+                style={typeScale.caption}
+              >
+                {t("agentSettings.trust.saved")}
+              </Typography.Paragraph>
+            ) : null}
           </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
@@ -1284,7 +1354,15 @@ function AgentWhereSection({ agent, available }: { agent: MobileAgent; available
 }
 
 /** Per-agent channel defaults (answer mode, focus, share main chat) stored in WorkspaceSettings. */
-function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent; available: boolean }) {
+function AgentChannelDefaultsSection({
+  agent,
+  available,
+  onFocusDirtyChange,
+}: {
+  agent: MobileAgent;
+  available: boolean;
+  onFocusDirtyChange?: (dirty: boolean) => void;
+}) {
   const { t, errorMessage } = useText();
   const { theme } = useUniwind();
   const { teamApi, hasServerCapability } = useMobileWorkspace();
@@ -1306,23 +1384,37 @@ function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent;
   const workspaceMode: ChannelAnswerMode = settingsQuery.data?.defaults.agentAnswerMode ?? "mention";
   const [focusDraft, setFocusDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savedNote, setSavedNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!supported || (!settingsQuery.data && !settingsQuery.isError)) return null;
-
   const focusValue = focusDraft ?? savedEntry?.focus ?? "";
-  const focusDirty = focusDraft !== null && focusDraft.trim() !== (savedEntry?.focus ?? "");
+  const focusDirty = supported && focusDraft !== null && focusDraft.trim() !== (savedEntry?.focus ?? "");
   const modeValue: ChannelModeChoice = savedEntry?.answerMode ?? WORKSPACE_DEFAULT_MODE;
+
+  useEffect(() => {
+    onFocusDirtyChange?.(focusDirty);
+    return () => onFocusDirtyChange?.(false);
+  }, [focusDirty, onFocusDirtyChange]);
+
+  useEffect(() => {
+    if (!savedNote) return;
+    const timer = setTimeout(() => setSavedNote(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [savedNote]);
+
+  if (!supported || (!settingsQuery.data && !settingsQuery.isError)) return null;
 
   async function save(change: WorkspaceAgentChannelDefaults) {
     if (!available || saving) return;
     setSaving(true);
+    setSavedNote(false);
     setError(null);
     try {
       const latest = await wsCalls.getWorkspaceSettings();
       const updated = await wsCalls.setWorkspaceSettings(withAgentChannelDefaults(latest, agent.id, change));
       queryClient.setQueryData(queryKey, updated);
       if (change.focus !== undefined) setFocusDraft(null);
+      setSavedNote(true);
       void haptics.notification("success");
     } catch (cause) {
       void haptics.notification("error");
@@ -1379,7 +1471,14 @@ function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent;
               maxLength={CHANNEL_FOCUS_LIMIT}
               value={focusValue}
               editable={available && !saving}
-              onChangeText={setFocusDraft}
+              returnKeyType="done"
+              onChangeText={(value) => {
+                setFocusDraft(value);
+                setSavedNote(false);
+              }}
+              onSubmitEditing={() => {
+                if (focusDirty && available && !saving) void save({ focus: focusValue.trim() });
+              }}
             />
             {focusDirty ? (
               <Button
@@ -1404,6 +1503,7 @@ function AgentChannelDefaultsSection({ agent, available }: { agent: MobileAgent;
           </SettingsRow>
         </>
       )}
+      {savedNote && !error ? <SettingsNote>{t("agentSettings.trust.saved")}</SettingsNote> : null}
       {error ? (
         <View className="px-4 pb-3">
           <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>
@@ -1574,7 +1674,14 @@ function AgentStatusAndWorkSection({
   const [backgroundPending, setBackgroundPending] = useState<boolean | null>(null);
   const [taskLimitSaving, setTaskLimitSaving] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [savedNote, setSavedNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!savedNote) return;
+    const timer = setTimeout(() => setSavedNote(false), 4_000);
+    return () => clearTimeout(timer);
+  }, [savedNote]);
 
   const efficiencyCalls = useMemo(() => hostEfficiencyCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
   const adminCalls = useMemo(() => hostAgentAdminCalls(() => teamApi(agent.serverId)), [teamApi, agent.serverId]);
@@ -1611,7 +1718,7 @@ function AgentStatusAndWorkSection({
     try {
       await efficiencyCalls.sleep({ kind: "agent", id: agent.id }, sleeping);
       void haptics.notification("success");
-      void refreshServer(agent.serverId);
+      await refreshServer(agent.serverId).catch(() => undefined);
     } catch (cause) {
       void haptics.notification("error");
       setError(errorMessage(cause, t("efficiency.sleep.failed")));
@@ -1639,15 +1746,18 @@ function AgentStatusAndWorkSection({
     if (!available || taskLimitSaving) return;
     const taskLimit = nextValue === "default" ? null : Number(nextValue);
     setTaskLimitSaving(true);
+    setSavedNote(false);
     setError(null);
     const previous = taskLimitQuery.data;
     queryClient.setQueryData(taskLimitKey, { taskLimit });
     try {
       const saved = await adminCalls.updateAgentTaskLimit({ agentId: agent.id, taskLimit });
       queryClient.setQueryData(taskLimitKey, saved);
+      setSavedNote(true);
       void haptics.notification("success");
     } catch (cause) {
-      if (previous) queryClient.setQueryData(taskLimitKey, previous);
+      if (previous !== undefined) queryClient.setQueryData(taskLimitKey, previous);
+      else queryClient.removeQueries({ queryKey: taskLimitKey, exact: true });
       void haptics.notification("error");
       setError(errorMessage(cause, t("agentSettings.saveFailed")));
     } finally {
@@ -1659,6 +1769,7 @@ function AgentStatusAndWorkSection({
     if (!available || profileSaving) return;
     const profile = parseBrowserProfileKey(nextKey);
     setProfileSaving(true);
+    setSavedNote(false);
     setError(null);
     const previous = browserProfilesQuery.data;
     if (previous) {
@@ -1669,9 +1780,11 @@ function AgentStatusAndWorkSection({
       if (previous) {
         queryClient.setQueryData(browserProfileKeyQuery, { ...previous, current: saved });
       }
+      setSavedNote(true);
       void haptics.notification("success");
     } catch (cause) {
-      if (previous) queryClient.setQueryData(browserProfileKeyQuery, previous);
+      if (previous !== undefined) queryClient.setQueryData(browserProfileKeyQuery, previous);
+      else queryClient.removeQueries({ queryKey: browserProfileKeyQuery, exact: true });
       void haptics.notification("error");
       setError(errorMessage(cause, t("agentSettings.saveFailed")));
     } finally {
@@ -1736,7 +1849,7 @@ function AgentStatusAndWorkSection({
           disclosure={false}
           supportingText={t("agentSettings.runtime.taskLimitDescription")}
           trailing={
-            taskLimitQuery.isPending ? (
+            taskLimitQuery.isPending || taskLimitSaving ? (
               <Spinner size="sm" />
             ) : (
               <SettingsPicker<string>
@@ -1758,7 +1871,7 @@ function AgentStatusAndWorkSection({
           disclosure={false}
           supportingText={t("agentSettings.browserProfile.manageDescription")}
           trailing={
-            browserProfilesQuery.isPending ? (
+            browserProfilesQuery.isPending || profileSaving ? (
               <Spinner size="sm" />
             ) : (
               <SettingsPicker<string>
@@ -1775,6 +1888,7 @@ function AgentStatusAndWorkSection({
           <Typography.Paragraph>{t("agentSettings.browserProfile.label")}</Typography.Paragraph>
         </SettingsRow>
       ) : null}
+      {savedNote && !error ? <SettingsNote>{t("agentSettings.trust.saved")}</SettingsNote> : null}
       {error ? (
         <View className="px-4 pb-3">
           <Typography.Paragraph accessibilityRole="alert" className="text-danger-text" style={typeScale.caption}>

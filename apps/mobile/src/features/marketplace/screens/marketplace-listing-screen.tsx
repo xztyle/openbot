@@ -2,8 +2,8 @@ import { serializeChatTagReference } from "@openbot/contracts/chat-tag-reference
 import { canAdministerServer, type MarketplaceAgentDetail, type MarketplaceSkillDetail } from "@openbot/contracts/ipc";
 import { useQuery } from "@tanstack/react-query";
 import * as Crypto from "expo-crypto";
-import { router, Stack, useLocalSearchParams } from "expo-router";
-import { usePreventRemove } from "expo-router/react-navigation";
+import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
+import { StackActions, usePreventRemove } from "expo-router/react-navigation";
 import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
@@ -11,12 +11,14 @@ import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import X from "lucide-react-native/icons/x";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Linking, View } from "react-native";
+import { useCSSVariable } from "uniwind";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
 import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import {
   useMobileWorkspaceActions,
+  useMobileWorkspaceReader,
   useMobileWorkspaceSelector,
 } from "@/features/workspace/context/mobile-workspace-context";
 import { queryKeys } from "@/features/workspace/model/query-keys";
@@ -189,7 +191,9 @@ function AgentPage({
   onBusy: (busy: boolean) => void;
 }) {
   const { t, errorMessage } = useText();
+  const sheetStack = useNavigation().getParent();
   const { installMarketplaceAgent, refreshServer } = useMobileWorkspaceActions();
+  const readWorkspace = useMobileWorkspaceReader();
   const canAdd = useMobileWorkspaceSelector((workspace) => workspace.canAddMarketplaceAgents(serverId));
   const installed = useMarketplaceInstalled(serverId, { includeSkills: false });
   const canUpdate = useMobileWorkspaceSelector((workspace) => workspace.canUpdateMarketplaceAgents(serverId));
@@ -198,6 +202,9 @@ function AgentPage({
   // the `+` comes back in that time, and a second tap adds a second agent.
   const [finished, setFinished] = useState<string | null>(null);
   const addedId = added?.id ?? finished;
+  const agentReady = useMobileWorkspaceSelector(
+    (workspace) => addedId !== null && workspace.agents.some((agent) => agent.id === addedId),
+  );
   const updatable =
     finished === null &&
     canUpdate &&
@@ -206,9 +213,12 @@ function AgentPage({
   const block = useInstallBlock(serverId, canAdd);
   const facts = useCatalogFacts(listing, detail.version, detail.updatedAt, detail.installs);
   const [muted] = useThemeColor(["muted"]);
+  const actionForeground = String(useCSSVariable("--openbot-action-foreground"));
   const [pending, setPending] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lock = useRef(false);
+  const openChatLock = useRef(false);
 
   async function install() {
     if (lock.current) return;
@@ -234,8 +244,8 @@ function AgentPage({
       );
       setFinished(result.id);
       void haptics.notification("success");
-      // The chat list shows the new agent; a failed refresh does not make the install fail.
-      void refreshServer(serverId).catch(() => undefined);
+      // Wait for the refreshed agent list before enabling "Open chat"; a failed refresh does not fail the install.
+      await refreshServer(serverId).catch(() => undefined);
     } catch (cause) {
       void haptics.notification("error");
       setError(errorMessage(cause, t("mobile.marketplace.installFailed")));
@@ -243,6 +253,33 @@ function AgentPage({
       lock.current = false;
       setPending(false);
       onBusy(false);
+    }
+  }
+
+  async function openChat() {
+    if (!addedId || pending || openChatLock.current) return;
+    openChatLock.current = true;
+    setError(null);
+    let ready = agentReady;
+    try {
+      if (!ready) {
+        setOpeningChat(true);
+        await refreshServer(serverId).catch(() => undefined);
+        ready = readWorkspace().agents.some((agent) => agent.id === addedId);
+      }
+    } finally {
+      setOpeningChat(false);
+      openChatLock.current = false;
+    }
+    if (!ready) {
+      setError(t("mobile.marketplace.loadFailed"));
+      return;
+    }
+    // Replace the outer listing sheet in the app stack, matching `useTryInChat`.
+    if (sheetStack) {
+      sheetStack.dispatch(StackActions.replace("chat/[agentId]", { agentId: addedId }));
+    } else {
+      router.replace({ pathname: "/chat/[agentId]", params: { agentId: addedId } });
     }
   }
 
@@ -269,13 +306,10 @@ function AgentPage({
           {t(updatable ? "mobile.marketplace.agent.updating" : "mobile.marketplace.agent.adding")}
         </SettingsNote>
       ) : null}
-      {addedId ? (
+      {addedId && !pending ? (
         // The app's own black or white action, not the accent; the scale feedback has no tinted flash.
-        <Button
-          className="bg-action"
-          feedbackVariant="scale"
-          onPress={() => router.replace({ pathname: "/chat/[agentId]", params: { agentId: addedId } })}
-        >
+        <Button className="bg-action" feedbackVariant="scale" isDisabled={openingChat} onPress={() => void openChat()}>
+          {openingChat ? <Spinner size="sm" color={actionForeground} /> : null}
           <Button.Label className="text-action-foreground">{t("mobile.marketplace.agent.openChat")}</Button.Label>
         </Button>
       ) : null}

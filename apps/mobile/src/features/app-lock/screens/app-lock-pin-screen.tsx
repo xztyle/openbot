@@ -5,6 +5,7 @@ import { View } from "react-native";
 import { PinDots, PinPad } from "@/features/app-lock/components/pin-pad";
 import { confirmOwner, saveAppLockPin } from "@/features/app-lock/model/app-lock";
 import { PIN_LENGTH } from "@/features/app-lock/model/app-lock-storage";
+import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -60,8 +61,12 @@ export function AppLockPinScreen() {
   }
 
   return (
-    <View className="flex-1 items-center justify-center gap-8 pb-safe-offset-4">
-      <View className="items-center gap-3 px-8">
+    <SheetScrollView
+      scrollEdgeEffect={false}
+      keyboardAware={false}
+      contentContainerClassName="items-center justify-center gap-8 px-4 pt-5 pb-safe-offset-4"
+    >
+      <View className="items-center gap-3 px-4">
         <Typography.Heading type="h4" align="center" accessibilityRole="header">
           {first === null ? t("mobile.appLock.pinSetup.enter") : t("mobile.appLock.pinSetup.confirm")}
         </Typography.Heading>
@@ -85,6 +90,6 @@ export function AppLockPinScreen() {
         onDigit={addDigit}
         onDelete={() => setPin((current) => current.slice(0, -1))}
       />
-    </View>
+    </SheetScrollView>
   );
 }

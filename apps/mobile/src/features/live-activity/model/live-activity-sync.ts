@@ -97,8 +97,16 @@ export class LiveActivitySync<Props> {
       try {
         await activity.update(props, staleDate);
         return;
-      } catch {
-        // The user or the host can end the activity. Start a new one.
+      } catch (error) {
+        const [current = null, ...extra] = this.#starter.getInstances();
+        for (const item of extra) void item.end("immediate").catch(() => undefined);
+        if (current) {
+          // ActivityKit still has a live instance (e.g. throttled or rejected update): keep the
+          // existing handle and push token instead of spawning a duplicate or orphaning it.
+          if (!this.#activity || this.#activity.startedAt !== current.startedAt) this.#setActivity(current);
+          throw error;
+        }
+        // The user or the host ended the activity. Start a new one.
         this.#setActivity(null);
       }
     }

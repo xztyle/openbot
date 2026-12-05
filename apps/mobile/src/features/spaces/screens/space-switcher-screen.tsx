@@ -60,8 +60,15 @@ export function SpaceSwitcherScreen() {
     for (const space of spaces.data.spaces) {
       map.set(space.id, { agents: 0, sleeping: 0, channels: 0 });
     }
+    const snapshot = {
+      available: spaces.available,
+      data: spaces.data,
+      placed: spaces.placed,
+      currentSpaceId: GENERAL_SPACE_ID,
+      settled: true,
+    };
     for (const agent of serverAgents) {
-      const spaceId = agentSpaceFromSnapshot(spaces, agent.id);
+      const spaceId = agentSpaceFromSnapshot(snapshot, agent.id);
       const entry = map.get(spaceId);
       if (entry) {
         entry.agents += 1;
@@ -69,12 +76,12 @@ export function SpaceSwitcherScreen() {
       }
     }
     for (const channel of openChannels) {
-      const spaceId = channelSpaceFromSnapshot(spaces, channel.id);
+      const spaceId = channelSpaceFromSnapshot(snapshot, channel.id);
       const entry = map.get(spaceId);
       if (entry) entry.channels += 1;
     }
     return map;
-  }, [openChannels, serverAgents, spaces]);
+  }, [openChannels, serverAgents, spaces.available, spaces.data, spaces.placed]);
 
   const handleSelectSpace = useCallback(
     (spaceId: string) => {
@@ -159,66 +166,71 @@ export function SpaceSwitcherScreen() {
     [runAction, serverId, spaceStats, t, workspace],
   );
 
-  const buildMenuActions = (space: WorkspaceSpace, index: number): MenuAction[] => {
-    const stats = spaceStats.get(space.id) ?? { agents: 0, sleeping: 0, channels: 0 };
-    const allAsleep = stats.agents > 0 && stats.sleeping === stats.agents;
-    const isGeneral = space.id === GENERAL_SPACE_ID;
+  const menuActionsBySpaceId = useMemo(() => {
+    const byId = new Map<string, MenuAction[]>();
+    if (!isAdmin) return byId;
     const total = spaces.data.spaces.length;
-    const actions: MenuAction[] = [
-      { id: "edit", title: t("workspace.spaces.edit"), image: "pencil", attributes: { disabled: busy } },
-      {
-        id: "move",
-        title: t("workspace.spaces.moveToSpace"),
-        image: "folder",
-        attributes: { disabled: busy },
-      },
-    ];
-    if (stats.agents > 0) {
-      actions.push({
-        id: allAsleep ? "wake" : "sleep",
-        title: t(allAsleep ? "efficiency.sleep.spaceWake" : "efficiency.sleep.space"),
-        image: allAsleep ? "sun.max" : "moon",
-        attributes: { disabled: busy },
-      });
+    for (const [index, space] of spaces.data.spaces.entries()) {
+      const stats = spaceStats.get(space.id) ?? { agents: 0, sleeping: 0, channels: 0 };
+      const allAsleep = stats.agents > 0 && stats.sleeping === stats.agents;
+      const isGeneral = space.id === GENERAL_SPACE_ID;
+      const actions: MenuAction[] = [
+        { id: "edit", title: t("workspace.spaces.edit"), image: "pencil", attributes: { disabled: busy } },
+        {
+          id: "move",
+          title: t("workspace.spaces.moveToSpace"),
+          image: "folder",
+          attributes: { disabled: busy },
+        },
+      ];
+      if (stats.agents > 0) {
+        actions.push({
+          id: allAsleep ? "wake" : "sleep",
+          title: t(allAsleep ? "efficiency.sleep.spaceWake" : "efficiency.sleep.space"),
+          image: allAsleep ? "sun.max" : "moon",
+          attributes: { disabled: busy },
+        });
+      }
+      if (total > 1) {
+        actions.push({
+          id: "order",
+          title: "",
+          displayInline: true,
+          subactions: [
+            {
+              id: "up",
+              title: t("workspace.sidebar.moveUp"),
+              image: "arrow.up",
+              attributes: { disabled: busy || index <= 0 },
+            },
+            {
+              id: "down",
+              title: t("workspace.sidebar.moveDown"),
+              image: "arrow.down",
+              attributes: { disabled: busy || index >= total - 1 },
+            },
+          ],
+        });
+      }
+      if (!isGeneral) {
+        actions.push({
+          id: "danger",
+          title: "",
+          displayInline: true,
+          subactions: [
+            {
+              id: "delete",
+              title: t("workspace.spaces.delete"),
+              image: "trash",
+              attributes: { destructive: true, disabled: busy },
+            },
+          ],
+        });
+      }
+      byId.set(space.id, actions);
     }
-    if (total > 1) {
-      actions.push({
-        id: "order",
-        title: "",
-        displayInline: true,
-        subactions: [
-          {
-            id: "up",
-            title: t("workspace.sidebar.moveUp"),
-            image: "arrow.up",
-            attributes: { disabled: busy || index <= 0 },
-          },
-          {
-            id: "down",
-            title: t("workspace.sidebar.moveDown"),
-            image: "arrow.down",
-            attributes: { disabled: busy || index >= total - 1 },
-          },
-        ],
-      });
-    }
-    if (!isGeneral) {
-      actions.push({
-        id: "danger",
-        title: "",
-        displayInline: true,
-        subactions: [
-          {
-            id: "delete",
-            title: t("workspace.spaces.delete"),
-            image: "trash",
-            attributes: { destructive: true, disabled: busy },
-          },
-        ],
-      });
-    }
-    return actions;
-  };
+    return byId;
+  }, [busy, isAdmin, spaceStats, spaces.data.spaces, t]);
 
   const openCreateSpace = () => {
     void haptics.impact("soft");
@@ -249,7 +261,7 @@ export function SpaceSwitcherScreen() {
       ) : null}
 
       <SettingsSection title={activeServer.name}>
-        {spaces.data.spaces.map((space, index) => {
+        {spaces.data.spaces.map((space) => {
           const selected = space.id === spaces.currentSpaceId;
           const summary = unreadSummary.bySpace[space.id];
           const stats = spaceStats.get(space.id) ?? { agents: 0, sleeping: 0, channels: 0 };
@@ -287,7 +299,7 @@ export function SpaceSwitcherScreen() {
                   {isAdmin ? (
                     <MenuView
                       colorScheme={isDarkTheme(theme) ? "dark" : "light"}
-                      actions={buildMenuActions(space, index)}
+                      actions={menuActionsBySpaceId.get(space.id) ?? []}
                       onPressAction={({ nativeEvent }) => {
                         const action = nativeEvent.event;
                         if (action === "edit")

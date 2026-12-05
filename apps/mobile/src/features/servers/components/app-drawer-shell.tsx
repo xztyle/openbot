@@ -53,6 +53,8 @@ interface AppDrawerContextValue {
 
 const AppDrawerContext = createContext<AppDrawerContextValue | null>(null);
 const DRAWER_SURFACE_MIN_RADIUS = 34;
+// Left-edge activation zone so right-swipes on horizontal scroll containers (pill bars) are not stolen.
+const DRAWER_EDGE_OPEN_WIDTH = 36;
 // The surface reaches its full corner radius after this part of the opening motion.
 const DRAWER_SURFACE_ROUNDING_PROGRESS = 0.15;
 const DRAWER_SPRING = {
@@ -99,10 +101,13 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
   const drawerShownOnUI = useSharedValue(false);
   const drawerProgress = useSharedValue(0);
   const drawerWidth = Math.min(360, Math.max(280, width - 52));
+  const openingEdgeWidth = Math.max(DRAWER_EDGE_OPEN_WIDTH, insets.left + 24);
   const drawerSideInset = Math.max(insets.left, 18);
   const surfaceCornerRadius = Math.max(DRAWER_SURFACE_MIN_RADIUS, insets.top, insets.right, insets.bottom, insets.left);
 
   const drawerOpenOnUI = useSharedValue(false);
+  const openingStartProgress = useSharedValue(0);
+  const closingStartProgress = useSharedValue(1);
   const commitDrawerState = useCallback((open: boolean) => {
     setDrawerOpen(open);
     if (!open) setDrawerSettled(false);
@@ -134,6 +139,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
 
   const closeDrawer = useCallback(() => {
     if (!drawerOpenOnUI.get()) return;
+    drawerOpenOnUI.set(false);
     triggerDrawerHaptic();
     drawerProgress.set(withSpring(0, DRAWER_SPRING, finishClosing));
   }, [drawerOpenOnUI, drawerProgress, finishClosing]);
@@ -174,14 +180,24 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
     () => ({
       onTouchesDown: (event) => {
         "worklet";
-        if (!openingEnabled.get() || drawerOpenOnUI.get()) GestureStateManager.fail(event.handlerTag);
+        const touchX = event.allTouches[0]?.x;
+        // Restrict opening from closed state to the left edge so horizontal ScrollViews keep their swipes;
+        // while closing (progress > 0), allow catching the surface anywhere to pull it back open.
+        const inEdgeZone = drawerProgress.get() > 0 || (touchX !== undefined && touchX <= openingEdgeWidth);
+        if (!openingEnabled.get() || drawerOpenOnUI.get() || !inEdgeZone) {
+          GestureStateManager.fail(event.handlerTag);
+        }
       },
       activeOffsetX: 12,
       failOffsetX: -10,
       failOffsetY: [-10, 10],
+      onActivate: () => {
+        "worklet";
+        openingStartProgress.set(drawerProgress.get());
+      },
       onUpdate: (event) => {
         "worklet";
-        drawerProgress.set(Math.min(1, Math.max(0, event.translationX / drawerWidth)));
+        drawerProgress.set(Math.min(1, Math.max(0, openingStartProgress.get() + event.translationX / drawerWidth)));
       },
       onDeactivate: (event) => {
         "worklet";
@@ -191,17 +207,29 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
           drawerOpenOnUI.set(true);
           scheduleOnRN(triggerDrawerHaptic);
           scheduleOnRN(commitDrawerState, true);
+        } else {
+          drawerOpenOnUI.set(false);
         }
         drawerProgress.set(
           withSpring(
             shouldOpen ? 1 : 0,
             { ...DRAWER_SPRING, velocity: event.velocityX / drawerWidth },
-            shouldOpen ? finishOpening : undefined,
+            shouldOpen ? finishOpening : finishClosing,
           ),
         );
       },
     }),
-    [commitDrawerState, drawerOpenOnUI, drawerProgress, drawerWidth, finishOpening, openingEnabled],
+    [
+      commitDrawerState,
+      drawerOpenOnUI,
+      drawerProgress,
+      drawerWidth,
+      finishClosing,
+      finishOpening,
+      openingEdgeWidth,
+      openingEnabled,
+      openingStartProgress,
+    ],
   );
   const openingGesture = usePanGesture(openingConfig);
 
@@ -214,13 +242,21 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
         .activeOffsetX(-8)
         .failOffsetX(12)
         .failOffsetY([-12, 12])
+        .onStart(() => {
+          closingStartProgress.set(drawerProgress.get());
+        })
         .onUpdate((event) => {
-          drawerProgress.set(Math.min(1, Math.max(0, 1 + event.translationX / drawerWidth)));
+          drawerProgress.set(Math.min(1, Math.max(0, closingStartProgress.get() + event.translationX / drawerWidth)));
         })
         .onEnd((event) => {
           const projected = drawerProgress.get() + event.velocityX / drawerWidth / 6;
           const shouldOpen = projected > 0.55;
-          if (!shouldOpen) scheduleOnRN(triggerDrawerHaptic);
+          if (!shouldOpen) {
+            drawerOpenOnUI.set(false);
+            scheduleOnRN(triggerDrawerHaptic);
+          } else {
+            drawerOpenOnUI.set(true);
+          }
           drawerProgress.set(
             withSpring(
               shouldOpen ? 1 : 0,
@@ -230,7 +266,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
             ),
           );
         }),
-    [drawerOpenOnUI, drawerProgress, drawerWidth, finishClosing, finishOpening],
+    [closingStartProgress, drawerOpenOnUI, drawerProgress, drawerWidth, finishClosing, finishOpening],
   );
 
   const surfaceStyle = useAnimatedStyle(() =>

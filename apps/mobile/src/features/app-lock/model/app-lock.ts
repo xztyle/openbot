@@ -52,9 +52,12 @@ let installed = false;
 let ownerConfirmedUntil = 0;
 let pendingConfirmation: ((confirmed: boolean) => void) | null = null;
 let heldNavigation: (() => void) | null = null;
+/** Monotonic epoch incremented on every lock, unlock, confirmation start/cancel, or reset. */
+let lockEpoch = 0;
 /** A Face ID or passcode prompt can take the app out of the foreground. That time does not lock it. */
 let deviceAuthentications = 0;
 let awayDuringAuthentication: AwayState | null = null;
+let activeDeviceAuth: Promise<DeviceUnlockResult> | null = null;
 
 /** True while the lock screen shows, or while the app does not know whether it must show. */
 function appLockBlocks(state: AppLockState = useAppLock.getState()): boolean {
@@ -62,6 +65,7 @@ function appLockBlocks(state: AppLockState = useAppLock.getState()): boolean {
 }
 
 function lock(): void {
+  lockEpoch += 1;
   Keyboard.dismiss();
   ownerConfirmedUntil = 0;
   resolveConfirmation(false);
@@ -69,6 +73,7 @@ function lock(): void {
 }
 
 function unlock(): void {
+  lockEpoch += 1;
   useAppLock.setState({ locked: false, confirming: false, covered: false });
   ownerConfirmedUntil = Date.now() + OWNER_CONFIRMATION_MS;
   resolveConfirmation(true);
@@ -127,6 +132,7 @@ async function load(): Promise<void> {
     const [config, attempts] = await Promise.all([readAppLockConfig(), readPinAttempts().catch(() => null)]);
     const enabled = appLockEnabled(config);
     const first = useAppLock.getState().status !== "ready";
+    if (first && enabled) lockEpoch += 1;
     useAppLock.setState((state) => ({
       status: "ready",
       config,
@@ -150,6 +156,7 @@ export function installAppLock(): void {
   AppState.addEventListener("change", (next) => {
     const state = useAppLock.getState();
     if (next !== "active") {
+      if (next === "inactive" && deviceAuthentications > 0) return;
       if (state.status === "ready" && appLockEnabled(state.config)) useAppLock.setState({ covered: true });
       return;
     }
@@ -246,30 +253,42 @@ async function resetAttempts(): Promise<void> {
 }
 
 /** Face ID, Touch ID, a fingerprint or the phone's passcode. */
-async function confirmWithDevice(promptMessage: string, cancelLabel: string): Promise<DeviceUnlockResult> {
+function confirmWithDevice(promptMessage: string, cancelLabel: string): Promise<DeviceUnlockResult> {
+  if (activeDeviceAuth) return activeDeviceAuth;
+  const startEpoch = lockEpoch;
   deviceAuthentications += 1;
-  let result: DeviceUnlockResult = "failed";
-  try {
-    result = await authenticateWithDevice(promptMessage, cancelLabel);
-  } finally {
-    // Time away that a prompt caused is dropped only when the owner passed it.
-    const away = mergeAway(
-      awayDuringAuthentication,
-      await takeAwayState().catch(() => ({ awayMs: null, phoneLocked: false })),
-    );
-    awayDuringAuthentication = null;
-    deviceAuthentications -= 1;
-    const state = useAppLock.getState();
-    if (result !== "success" && mustLock(away, state)) lock();
-  }
-  return result;
+  const run = (async (): Promise<DeviceUnlockResult> => {
+    let result: DeviceUnlockResult = "failed";
+    try {
+      result = await authenticateWithDevice(promptMessage, cancelLabel);
+    } finally {
+      // Time away that a prompt caused is dropped only when the owner passed it.
+      const away = mergeAway(
+        awayDuringAuthentication,
+        await takeAwayState().catch(() => ({ awayMs: null, phoneLocked: false })),
+      );
+      deviceAuthentications = Math.max(0, deviceAuthentications - 1);
+      if (deviceAuthentications === 0) awayDuringAuthentication = null;
+      activeDeviceAuth = null;
+      const state = useAppLock.getState();
+      if (result !== "success" && lockEpoch === startEpoch && mustLock(away, state)) lock();
+    }
+    return result;
+  })();
+  activeDeviceAuth = run;
+  return run;
 }
 
 export async function unlockWithDevice(promptMessage: string, cancelLabel: string): Promise<DeviceUnlockResult> {
-  if (!useAppLock.getState().config.deviceUnlock) return "unavailable";
+  const initial = useAppLock.getState();
+  if (!initial.config.deviceUnlock) return "unavailable";
+  const startEpoch = lockEpoch;
   const result = await confirmWithDevice(promptMessage, cancelLabel);
   if (result === "success") {
+    const afterPrompt = useAppLock.getState();
+    if (lockEpoch !== startEpoch || !afterPrompt.locked) return "cancel";
     await resetAttempts();
+    if (lockEpoch !== startEpoch || !useAppLock.getState().locked) return "cancel";
     unlock();
   }
   return result;
@@ -281,6 +300,7 @@ export function confirmOwner(): Promise<boolean> {
   if (!appLockEnabled(state.config) || Date.now() < ownerConfirmedUntil) return Promise.resolve(true);
   if (state.locked) return Promise.resolve(false);
   resolveConfirmation(false);
+  lockEpoch += 1;
   return new Promise((resolve) => {
     pendingConfirmation = resolve;
     useAppLock.setState((current) => ({ confirming: true, locked: true, lockCount: current.lockCount + 1 }));
@@ -289,6 +309,7 @@ export function confirmOwner(): Promise<boolean> {
 
 export function cancelOwnerConfirmation(): void {
   if (!useAppLock.getState().confirming) return;
+  lockEpoch += 1;
   useAppLock.setState({ confirming: false, locked: false });
   resolveConfirmation(false);
 }
@@ -342,6 +363,7 @@ export async function forgetAppLockAndSignOut(signOut: () => Promise<void>): Pro
 }
 
 async function forgetAppLock(): Promise<void> {
+  lockEpoch += 1;
   useAppLock.setState({ config: DEFAULT_APP_LOCK_CONFIG, attempts: { failures: 0, lastFailureAt: 0 } });
   try {
     await writeAppLockConfig(DEFAULT_APP_LOCK_CONFIG);

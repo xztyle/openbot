@@ -20,8 +20,10 @@ import { Button, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import X from "lucide-react-native/icons/x";
 import { useMemo, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Modal, ScrollView, View } from "react-native";
+import { Alert, Modal, View } from "react-native";
+import { KeyboardAwareScrollView, KeyboardProvider } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { withUniwind } from "uniwind";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
 import { TrailingValue } from "@/features/servers/components/trailing-value";
 import {
@@ -43,6 +45,8 @@ import { haptics } from "@/shared/lib/haptics";
 import { isIOS } from "@/shared/lib/platform";
 import { currentText, type MobileText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
+
+const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
 
 const BASE_URL_PLACEHOLDER = "http://127.0.0.1:11434/v1";
 const PROVIDER_ID_PLACEHOLDER = "ollama";
@@ -127,6 +131,9 @@ function buildCustomProviderInput(
   const baseUrl = draft.baseUrl.trim();
   if (!isValidEndpointUrl(baseUrl)) return null;
   const apiKey = draft.apiKey.trim();
+  // `providers-v1` has no update route that preserves omitted secrets; require re-entering the key
+  // when replacing a keyed endpoint so editing never silently wipes a saved API key.
+  if (editing?.hasApiKey && !apiKey) return null;
   if (apiKey.length > CUSTOM_PROVIDER_LIMITS.apiKey) return null;
 
   const filledModels = draft.models.filter((model) => model.id.trim() || model.name.trim());
@@ -408,11 +415,18 @@ function CustomProvidersSection({
     busyRef.current = true;
     setSaving(true);
     setModalError(null);
+    const targetEditing = editing;
+    let deletedExisting = false;
     try {
       // The Team API has `customSave` and `customDelete` (no separate edit route), and `customSave`
-      // rejects an existing ID, so editing replaces the endpoint after client-side validation passes.
-      if (editing) {
-        await admin.deleteCustomProvider({ id: editing.id });
+      // rejects an existing ID. Clear `editing` as soon as delete commits so a retry after a save
+      // failure runs as a clean save instead of attempting to delete the removed ID again.
+      if (targetEditing) {
+        const deleted = await admin.deleteCustomProvider({ id: targetEditing.id });
+        deletedExisting = true;
+        queryClient.setQueryData(queryKey, deleted.providers);
+        setEditing(null);
+        onChanged();
       }
       const result = await admin.saveCustomProvider(builtInput);
       queryClient.setQueryData(queryKey, result.providers);
@@ -420,7 +434,7 @@ function CustomProvidersSection({
       void haptics.notification("success");
       setModalOpen(false);
     } catch (cause) {
-      if (editing) {
+      if (targetEditing || deletedExisting) {
         void queryClient.invalidateQueries({ queryKey, exact: true });
         onChanged();
       }
@@ -543,256 +557,267 @@ function CustomProvidersSection({
         presentationStyle={isIOS ? "pageSheet" : "fullScreen"}
         onRequestClose={closeModal}
       >
-        <KeyboardAvoidingView
-          behavior={isIOS ? "padding" : "height"}
-          className="flex-1 bg-sheet"
-          style={{ paddingTop: isIOS ? 0 : insets.top }}
-        >
-          <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
-            <Button variant="ghost" size="sm" isDisabled={busy} onPress={closeModal}>
-              <Button.Label>{t("common.cancel")}</Button.Label>
-            </Button>
-            <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.barTitle}>
-              {t(editing ? "common.edit" : "provider.custom.addLabel")}
-            </Typography.Paragraph>
-            <Button
-              variant="primary"
-              size="sm"
-              isDisabled={busy || builtInput === null}
-              onPress={() => void saveProvider()}
-            >
-              <Button.Label>{t(saving ? "common.saving" : "common.save")}</Button.Label>
-            </Button>
-          </View>
-
-          <ScrollView
-            className="flex-1"
-            contentContainerClassName="gap-5 px-4 pt-5"
-            contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-          >
-            {modalError ? (
-              <Typography.Paragraph accessibilityRole="alert" type="body-xs" className="px-4 text-danger-text">
-                {modalError}
+        <KeyboardProvider>
+          <View className="flex-1 bg-sheet" style={{ paddingTop: isIOS ? 0 : insets.top }}>
+            <View className="flex-row items-center justify-between border-b border-grouped-border px-4 py-3.5">
+              <Button variant="ghost" size="sm" isDisabled={busy} onPress={closeModal}>
+                <Button.Label>{t("common.cancel")}</Button.Label>
+              </Button>
+              <Typography.Paragraph weight="semibold" numberOfLines={1} style={typeScale.barTitle}>
+                {t(editing ? "common.edit" : "provider.custom.addLabel")}
               </Typography.Paragraph>
-            ) : null}
-
-            <View className="gap-4">
-              <SheetFormField
-                label={t("mobile.server.mcp.name")}
-                isRequired
-                placeholder={t("provider.custom.name")}
-                maxLength={INPUT_LIMITS.agentName}
-                editable={!busy}
-                value={draft.name}
-                onChangeText={(name) => {
-                  setDraft((current) => ({
-                    ...current,
-                    name,
-                    ...(editing || idEdited ? {} : { id: slugifyProviderId(name) }),
-                  }));
-                  setModalError(null);
-                }}
-              />
-              <SheetFormField
-                label={t("mcp.panel.key")}
-                isRequired
-                placeholder={PROVIDER_ID_PLACEHOLDER}
-                autoCapitalize="none"
-                autoCorrect={false}
-                maxLength={INPUT_LIMITS.identifier}
-                editable={!busy && editing === null}
-                value={draft.id}
-                onChangeText={(id) => {
-                  setIdEdited(true);
-                  setDraft((current) => ({ ...current, id }));
-                  setModalError(null);
-                }}
-              />
-              <SheetFormField
-                label={t("mobile.server.mcp.url")}
-                isRequired
-                placeholder={BASE_URL_PLACEHOLDER}
-                autoCapitalize="none"
-                autoCorrect={false}
-                inputMode="url"
-                maxLength={CUSTOM_PROVIDER_LIMITS.baseUrl}
-                editable={!busy}
-                value={draft.baseUrl}
-                hint={baseUrlInvalid ? t("mobile.server.mcp.urlInvalid") : undefined}
-                onChangeText={(baseUrl) => {
-                  setDraft((current) => ({ ...current, baseUrl }));
-                  setModalError(null);
-                }}
-              />
-              <SheetFormField
-                label={t(editing?.hasApiKey ? "mobile.server.providers.replaceKey" : "mobile.server.providers.apiKey")}
-                autoCapitalize="none"
-                autoCorrect={false}
-                secureTextEntry
-                maxLength={CUSTOM_PROVIDER_LIMITS.apiKey}
-                editable={!busy}
-                value={draft.apiKey}
-                hint={t("mobile.server.providers.keyHint")}
-                onChangeText={(apiKey) => {
-                  setDraft((current) => ({ ...current, apiKey }));
-                  setModalError(null);
-                }}
-              />
+              <Button
+                variant="primary"
+                size="sm"
+                isDisabled={busy || builtInput === null}
+                onPress={() => void saveProvider()}
+              >
+                <Button.Label>{t(saving ? "common.saving" : "common.save")}</Button.Label>
+              </Button>
             </View>
 
-            <SettingsSection title={t("mobile.agent.usage.models")}>
-              {draft.models.map((model, index) => (
-                <View key={model.key} className="flex-row items-center pr-2">
-                  <View className="min-w-0 flex-1 flex-row items-center">
-                    <View className="min-w-0 flex-1">
-                      <SheetFormField
-                        hideLabel
-                        appearance="soft"
-                        label={t("provider.picker.model")}
-                        placeholder={MODEL_ID_PLACEHOLDER}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        maxLength={INPUT_LIMITS.identifier}
-                        editable={!busy}
-                        value={model.id}
-                        onChangeText={(id) => {
-                          updateModel(index, { id });
-                          setModalError(null);
-                        }}
-                      />
+            {modalError ? (
+              <View className="border-b border-grouped-border bg-sheet px-4 py-2.5">
+                <Typography.Paragraph accessibilityRole="alert" type="body-xs" className="text-danger-text">
+                  {modalError}
+                </Typography.Paragraph>
+              </View>
+            ) : null}
+
+            <StyledKeyboardAwareScrollView
+              className="flex-1"
+              bottomOffset={24}
+              disableScrollOnKeyboardHide
+              contentContainerClassName="gap-5 px-4 pt-5"
+              contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+            >
+              <View className="gap-4">
+                <SheetFormField
+                  label={t("mobile.server.mcp.name")}
+                  isRequired
+                  placeholder={t("provider.custom.name")}
+                  maxLength={INPUT_LIMITS.agentName}
+                  editable={!busy}
+                  value={draft.name}
+                  onChangeText={(name) => {
+                    setDraft((current) => ({
+                      ...current,
+                      name,
+                      ...(editing || idEdited ? {} : { id: slugifyProviderId(name) }),
+                    }));
+                    setModalError(null);
+                  }}
+                />
+                <SheetFormField
+                  label={t("mcp.panel.key")}
+                  isRequired
+                  placeholder={PROVIDER_ID_PLACEHOLDER}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={INPUT_LIMITS.identifier}
+                  editable={!busy && editing === null}
+                  value={draft.id}
+                  onChangeText={(id) => {
+                    setIdEdited(true);
+                    setDraft((current) => ({ ...current, id }));
+                    setModalError(null);
+                  }}
+                />
+                <SheetFormField
+                  label={t("mobile.server.mcp.url")}
+                  isRequired
+                  placeholder={BASE_URL_PLACEHOLDER}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  inputMode="url"
+                  maxLength={CUSTOM_PROVIDER_LIMITS.baseUrl}
+                  editable={!busy}
+                  value={draft.baseUrl}
+                  hint={baseUrlInvalid ? t("mobile.server.mcp.urlInvalid") : undefined}
+                  onChangeText={(baseUrl) => {
+                    setDraft((current) => ({ ...current, baseUrl }));
+                    setModalError(null);
+                  }}
+                />
+                <SheetFormField
+                  label={t(
+                    editing?.hasApiKey ? "mobile.server.providers.replaceKey" : "mobile.server.providers.apiKey",
+                  )}
+                  isRequired={editing?.hasApiKey === true}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                  maxLength={CUSTOM_PROVIDER_LIMITS.apiKey}
+                  editable={!busy}
+                  value={draft.apiKey}
+                  hint={
+                    editing?.hasApiKey && !draft.apiKey.trim()
+                      ? t("agentSettings.eventCheck.required")
+                      : t("mobile.server.providers.keyHint")
+                  }
+                  onChangeText={(apiKey) => {
+                    setDraft((current) => ({ ...current, apiKey }));
+                    setModalError(null);
+                  }}
+                />
+              </View>
+
+              <SettingsSection title={t("mobile.agent.usage.models")}>
+                {draft.models.map((model, index) => (
+                  <View key={model.key} className="flex-row items-center pr-2">
+                    <View className="min-w-0 flex-1 flex-row items-center">
+                      <View className="min-w-0 flex-1">
+                        <SheetFormField
+                          hideLabel
+                          appearance="soft"
+                          label={t("provider.picker.model")}
+                          placeholder={MODEL_ID_PLACEHOLDER}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          maxLength={INPUT_LIMITS.identifier}
+                          editable={!busy}
+                          value={model.id}
+                          onChangeText={(id) => {
+                            updateModel(index, { id });
+                            setModalError(null);
+                          }}
+                        />
+                      </View>
+                      <View className="h-6 w-px bg-grouped-border" />
+                      <View className="min-w-0 flex-1">
+                        <SheetFormField
+                          hideLabel
+                          appearance="soft"
+                          label={t("mobile.server.mcp.name")}
+                          placeholder={t("mobile.server.mcp.name")}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          maxLength={INPUT_LIMITS.modelName}
+                          editable={!busy}
+                          value={model.name}
+                          onChangeText={(name) => {
+                            updateModel(index, { name });
+                            setModalError(null);
+                          }}
+                        />
+                      </View>
                     </View>
-                    <View className="h-6 w-px bg-grouped-border" />
-                    <View className="min-w-0 flex-1">
-                      <SheetFormField
-                        hideLabel
-                        appearance="soft"
-                        label={t("mobile.server.mcp.name")}
-                        placeholder={t("mobile.server.mcp.name")}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        maxLength={INPUT_LIMITS.modelName}
-                        editable={!busy}
-                        value={model.name}
-                        onChangeText={(name) => {
-                          updateModel(index, { name });
-                          setModalError(null);
+                    {draft.models.length > 1 ? (
+                      <Button
+                        isIconOnly
+                        variant="ghost"
+                        size="sm"
+                        isDisabled={busy}
+                        accessibilityLabel={t("common.remove")}
+                        onPress={() => {
+                          void haptics.selection();
+                          removeModel(index);
                         }}
-                      />
-                    </View>
+                      >
+                        <X color={muted} size={18} />
+                      </Button>
+                    ) : null}
                   </View>
-                  {draft.models.length > 1 ? (
+                ))}
+                <SettingsRow
+                  disclosure={false}
+                  disabled={busy || draft.models.length >= CUSTOM_PROVIDER_LIMITS.models}
+                  onPress={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      models: [...current.models, { key: allocRowKey(), id: "", name: "" }],
+                    }))
+                  }
+                >
+                  <Typography.Paragraph className="text-accent">{t("common.add")}</Typography.Paragraph>
+                </SettingsRow>
+              </SettingsSection>
+
+              <SettingsSection title={t("mobile.server.mcp.headers")} footer={t("mobile.server.mcp.headersHint")}>
+                {draft.headers.map((header, index) => (
+                  <View key={header.key} className="flex-row items-center pr-2">
+                    <View className="min-w-0 flex-1 flex-row items-center">
+                      <View className="min-w-0 flex-1">
+                        <SheetFormField
+                          hideLabel
+                          appearance="soft"
+                          label={t("mobile.server.mcp.headerName", { position: index + 1 })}
+                          placeholder={t("mobile.server.mcp.key")}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          maxLength={INPUT_LIMITS.mcpEnvName}
+                          editable={!busy}
+                          value={header.name}
+                          onChangeText={(name) => {
+                            updateHeader(index, { name });
+                            setModalError(null);
+                          }}
+                        />
+                      </View>
+                      <View className="h-6 w-px bg-grouped-border" />
+                      <View className="min-w-0 flex-1">
+                        <SheetFormField
+                          hideLabel
+                          appearance="soft"
+                          label={t("mobile.server.mcp.headerValue", { position: index + 1 })}
+                          placeholder={t("mobile.server.mcp.value")}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          maxLength={INPUT_LIMITS.mcpHeaderValue}
+                          editable={!busy}
+                          value={header.value}
+                          onChangeText={(value) => {
+                            updateHeader(index, { value });
+                            setModalError(null);
+                          }}
+                        />
+                      </View>
+                    </View>
                     <Button
                       isIconOnly
                       variant="ghost"
                       size="sm"
                       isDisabled={busy}
-                      accessibilityLabel={t("common.remove")}
+                      accessibilityLabel={t("mobile.server.mcp.removeHeader", { position: index + 1 })}
                       onPress={() => {
                         void haptics.selection();
-                        removeModel(index);
+                        removeHeader(index);
                       }}
                     >
                       <X color={muted} size={18} />
                     </Button>
-                  ) : null}
-                </View>
-              ))}
-              <SettingsRow
-                disclosure={false}
-                disabled={busy || draft.models.length >= CUSTOM_PROVIDER_LIMITS.models}
-                onPress={() =>
-                  setDraft((current) => ({
-                    ...current,
-                    models: [...current.models, { key: allocRowKey(), id: "", name: "" }],
-                  }))
-                }
-              >
-                <Typography.Paragraph className="text-accent">{t("common.add")}</Typography.Paragraph>
-              </SettingsRow>
-            </SettingsSection>
-
-            <SettingsSection title={t("mobile.server.mcp.headers")} footer={t("mobile.server.mcp.headersHint")}>
-              {draft.headers.map((header, index) => (
-                <View key={header.key} className="flex-row items-center pr-2">
-                  <View className="min-w-0 flex-1 flex-row items-center">
-                    <View className="min-w-0 flex-1">
-                      <SheetFormField
-                        hideLabel
-                        appearance="soft"
-                        label={t("mobile.server.mcp.headerName", { position: index + 1 })}
-                        placeholder={t("mobile.server.mcp.key")}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        maxLength={INPUT_LIMITS.mcpEnvName}
-                        editable={!busy}
-                        value={header.name}
-                        onChangeText={(name) => {
-                          updateHeader(index, { name });
-                          setModalError(null);
-                        }}
-                      />
-                    </View>
-                    <View className="h-6 w-px bg-grouped-border" />
-                    <View className="min-w-0 flex-1">
-                      <SheetFormField
-                        hideLabel
-                        appearance="soft"
-                        label={t("mobile.server.mcp.headerValue", { position: index + 1 })}
-                        placeholder={t("mobile.server.mcp.value")}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        maxLength={INPUT_LIMITS.mcpHeaderValue}
-                        editable={!busy}
-                        value={header.value}
-                        onChangeText={(value) => {
-                          updateHeader(index, { value });
-                          setModalError(null);
-                        }}
-                      />
-                    </View>
                   </View>
-                  <Button
-                    isIconOnly
-                    variant="ghost"
-                    size="sm"
-                    isDisabled={busy}
-                    accessibilityLabel={t("mobile.server.mcp.removeHeader", { position: index + 1 })}
-                    onPress={() => {
-                      void haptics.selection();
-                      removeHeader(index);
-                    }}
-                  >
-                    <X color={muted} size={18} />
-                  </Button>
-                </View>
-              ))}
-              <SettingsRow
-                disclosure={false}
-                disabled={busy || draft.headers.length >= CUSTOM_PROVIDER_LIMITS.headers}
-                onPress={() =>
-                  setDraft((current) => ({
-                    ...current,
-                    headers: [...current.headers, { key: allocRowKey(), name: "", value: "" }],
-                  }))
-                }
-              >
-                <Typography.Paragraph className="text-accent">{t("mobile.server.mcp.addHeader")}</Typography.Paragraph>
-              </SettingsRow>
-            </SettingsSection>
-
-            {editing ? (
-              <SettingsSection>
-                <SettingsRow disclosure={false} disabled={busy} onPress={() => confirmDelete(editing)}>
-                  <Typography.Paragraph className="text-danger-text">
-                    {t(deleting ? "common.deleting" : "common.delete")}
+                ))}
+                <SettingsRow
+                  disclosure={false}
+                  disabled={busy || draft.headers.length >= CUSTOM_PROVIDER_LIMITS.headers}
+                  onPress={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      headers: [...current.headers, { key: allocRowKey(), name: "", value: "" }],
+                    }))
+                  }
+                >
+                  <Typography.Paragraph className="text-accent">
+                    {t("mobile.server.mcp.addHeader")}
                   </Typography.Paragraph>
                 </SettingsRow>
               </SettingsSection>
-            ) : null}
-          </ScrollView>
-        </KeyboardAvoidingView>
+
+              {editing ? (
+                <SettingsSection>
+                  <SettingsRow disclosure={false} disabled={busy} onPress={() => confirmDelete(editing)}>
+                    <Typography.Paragraph className="text-danger-text">
+                      {t(deleting ? "common.deleting" : "common.delete")}
+                    </Typography.Paragraph>
+                  </SettingsRow>
+                </SettingsSection>
+              ) : null}
+            </StyledKeyboardAwareScrollView>
+          </View>
+        </KeyboardProvider>
       </Modal>
     </>
   );

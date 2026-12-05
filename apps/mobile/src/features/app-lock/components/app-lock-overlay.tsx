@@ -38,6 +38,8 @@ const LOCK_EXIT_MS = 280;
 // The header logo sits cleanly below the status bar with room for the PIN controls below.
 const MIN_LOCK_HEADER = 96;
 const MAX_LOCK_HEADER_SHARE = 0.34;
+/** Tracked outside LockScreen so iOS FullWindowOverlay route-key remounts do not re-trigger auto-prompt. */
+let lastAutoPromptedLockCount = -1;
 
 export function deviceUnlockName(kind: DeviceUnlockKind | null, t: MobileText["t"]): string {
   if (kind === "faceId") return t("mobile.appLock.method.faceId");
@@ -180,6 +182,15 @@ function LockScreen({ leaving }: { leaving: boolean }) {
   const [kind, setKind] = useState<DeviceUnlockKind | null>(null);
   const [now, setNow] = useState(Date.now);
   const method = deviceUnlockName(kind, t);
+  const mountedRef = useRef(true);
+  const devicePromptingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!config.deviceUnlock) return;
@@ -223,18 +234,33 @@ function LockScreen({ leaving }: { leaving: boolean }) {
     ]);
 
   const promptDevice = useCallback(async () => {
+    if (devicePromptingRef.current) return;
+    devicePromptingRef.current = true;
+    setBusy(true);
     setMessage(null);
-    const result = await unlockWithDevice(t("mobile.appLock.lock.unlockPrompt"), t("common.cancel"));
-    if (result === "unavailable") setMessage(t("mobile.appLock.device.unavailable"));
-    else if (result === "failed") setMessage(t("mobile.appLock.device.failed", { method }));
-  }, [method, t]);
+    try {
+      const [result, resolvedKind] = await Promise.all([
+        unlockWithDevice(t("mobile.appLock.lock.unlockPrompt"), t("common.cancel")),
+        kind !== null ? Promise.resolve(kind) : deviceUnlockKind().catch(() => null),
+      ]);
+      if (!mountedRef.current) return;
+      if (resolvedKind !== null && kind === null) setKind(resolvedKind);
+      if (result === "unavailable") {
+        setMessage(t("mobile.appLock.device.unavailable"));
+      } else if (result === "failed") {
+        setMessage(t("mobile.appLock.device.failed", { method: deviceUnlockName(resolvedKind, t) }));
+      }
+    } finally {
+      devicePromptingRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }, [kind, t]);
 
   // Offer Face ID once for each lock, when the app is active. iOS can start the app while the phone is
   // locked, and that start locks the app. A prompt then would wake the phone.
-  const prompted = useRef(-1);
   useEffect(() => {
-    if (!appActive || status !== "ready" || !config.deviceUnlock || prompted.current === lockCount) return;
-    prompted.current = lockCount;
+    if (!appActive || status !== "ready" || !config.deviceUnlock || lastAutoPromptedLockCount === lockCount) return;
+    lastAutoPromptedLockCount = lockCount;
     void promptDevice();
   }, [appActive, config.deviceUnlock, lockCount, promptDevice, status]);
 

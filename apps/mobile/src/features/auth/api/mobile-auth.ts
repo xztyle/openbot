@@ -320,12 +320,19 @@ async function readStoredSessionAndRevokeInvalid(requireRevocation: boolean): Pr
   if (!stored) return null;
   // A keychain that the lock keeps closed does not make the session invalid. Only the stored data can.
   const storedRevocations = await LockedKeychain.getItemAsync(MOBILE_REVOCATIONS_KEY);
+  let pendingRevocations: MobileCredential[];
+  try {
+    pendingRevocations = decodePendingRevocations(storedRevocations);
+  } catch {
+    pendingRevocations = [];
+    await LockedKeychain.deleteItemAsync(MOBILE_REVOCATIONS_KEY).catch(() => undefined);
+  }
   let credential: MobileCredential | null = null;
   try {
     const value = JSON.parse(stored);
     credential = decodeStoredMobileCredential(value);
     const storedCredential = credential;
-    if (decodePendingRevocations(storedRevocations).some((pending) => sameCredential(pending, storedCredential))) {
+    if (pendingRevocations.some((pending) => sameCredential(pending, storedCredential))) {
       await LockedKeychain.deleteItemAsync(MOBILE_SESSION_KEY);
       return null;
     }
@@ -487,15 +494,29 @@ async function writeMobileProfile(session: MobileSession, change: MobileProfileC
 
 export async function logoutMobileSession(session: MobileSession): Promise<void> {
   await serializeMobileSessionStorage(async () => {
-    const pending = await readPendingRevocations();
+    const storedRevocations = await LockedKeychain.getItemAsync(MOBILE_REVOCATIONS_KEY);
+    let pending: MobileCredential[];
+    try {
+      pending = decodePendingRevocations(storedRevocations);
+    } catch {
+      pending = [];
+    }
     if (!pending.some((item) => sameCredential(item, session))) {
       pending.push({ apiUrl: session.apiUrl, sessionToken: session.sessionToken });
       await LockedKeychain.setItemAsync(MOBILE_REVOCATIONS_KEY, JSON.stringify(pending));
       revocationRetryRequested = true;
     }
     const stored = await LockedKeychain.getItemAsync(MOBILE_SESSION_KEY);
-    if (stored && sameCredential(decodeStoredMobileCredential(JSON.parse(stored)), session)) {
-      await LockedKeychain.deleteItemAsync(MOBILE_SESSION_KEY);
+    if (stored) {
+      let shouldDelete = true;
+      try {
+        shouldDelete = sameCredential(decodeStoredMobileCredential(JSON.parse(stored)), session);
+      } catch {
+        // Corrupt session data cannot represent another valid session; clear it so sign-out completes.
+      }
+      if (shouldDelete) {
+        await LockedKeychain.deleteItemAsync(MOBILE_SESSION_KEY);
+      }
     }
   });
   void retryMobileSessionRevocations();

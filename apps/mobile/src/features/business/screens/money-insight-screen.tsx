@@ -46,8 +46,9 @@ import {
   ScrollView,
   View,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useCSSVariable, useUniwind } from "uniwind";
+import { useCSSVariable, useUniwind, withUniwind } from "uniwind";
 import { BloubAvatarThumbnail } from "@/features/agents/components/bloub-avatar";
 import { UsageSegments } from "@/features/agents/components/usage-segments";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
@@ -72,6 +73,8 @@ import { POLL_INTERVALS_MS, useForegroundPoll } from "@/shared/lib/use-foregroun
 
 type MoneyInsightTab = "money" | "goals" | "costs" | "briefing";
 type InsightCostSort = "cost" | "idle" | "side" | "tokens" | "name";
+
+const StyledKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
 
 const PERIOD_OPTIONS = [7, 30, 90] as const;
 const COST_SORTS: readonly InsightCostSort[] = ["cost", "idle", "side", "tokens", "name"];
@@ -258,6 +261,22 @@ export function MoneyInsightScreen() {
   daysRef.current = days;
   const briefingDirtyRef = useRef(false);
 
+  useEffect(() => {
+    void serverId;
+    askedRef.current += 1;
+    briefingDirtyRef.current = false;
+    setBriefingDraft(null);
+    setBriefingNotice(null);
+    setCostSpace("all");
+    setProgressEdit(null);
+    setMoneyModalOpen(false);
+    setMoneyDraft(null);
+    setMoneyFormError(null);
+    setGoalDraft(null);
+    setGoalFormError(null);
+    setActionError(null);
+  }, [serverId]);
+
   const [mutedColor, warningColor] = useThemeColor(["muted", "warning"]);
   const muted = String(mutedColor);
   const warning = String(warningColor);
@@ -416,8 +435,10 @@ export function MoneyInsightScreen() {
   );
 
   const formatAmounts = useCallback(
-    (values: ReadonlyMap<string, number>) => {
-      if (values.size === 0) return format.number(0);
+    (values: ReadonlyMap<string, number>, fallbackCurrency?: string) => {
+      if (values.size === 0) {
+        return fallbackCurrency ? format.currency(0, fallbackCurrency, { maximumFractionDigits: 2 }) : format.number(0);
+      }
       return [...values]
         .map(([currency, amount]) => format.currency(amount, currency, { maximumFractionDigits: 2 }))
         .join(" + ");
@@ -1003,8 +1024,9 @@ export function MoneyInsightScreen() {
           }
         />
       ) : (
-        <ScrollView
+        <StyledKeyboardAwareScrollView
           className="flex-1"
+          bottomOffset={80}
           contentInsetAdjustmentBehavior="automatic"
           contentContainerClassName="gap-5 px-4 pt-3"
           contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}
@@ -1125,7 +1147,7 @@ export function MoneyInsightScreen() {
               ) : null}
             </>
           ) : null}
-        </ScrollView>
+        </StyledKeyboardAwareScrollView>
       )}
 
       {/* Add Manual Money Entry Modal */}
@@ -1465,7 +1487,7 @@ function MoneyTabContent({
   }[];
   syncing: boolean;
   serverId: string;
-  formatAmounts: (values: ReadonlyMap<string, number>) => string;
+  formatAmounts: (values: ReadonlyMap<string, number>, fallbackCurrency?: string) => string;
   formatNet: (money: MoneyTotals) => string | null;
   formatCalendarDay: (day: string) => string;
   onSync: (spaceId?: string) => void;
@@ -1478,6 +1500,8 @@ function MoneyTabContent({
   const mutedColor = String(muted);
   const accentFgColor = String(accentForeground);
   const overallNet = formatNet(overallMoney);
+  const siblingCurrency = (other: ReadonlyMap<string, number>): string | undefined =>
+    other.size === 1 ? other.keys().next().value : undefined;
 
   return (
     <View className="gap-5">
@@ -1520,7 +1544,7 @@ function MoneyTabContent({
               {t("insight.money.spend")}
             </Typography.Paragraph>
             <Typography.Paragraph weight="semibold" style={typeScale.body}>
-              {formatAmounts(overallMoney.spend)}
+              {formatAmounts(overallMoney.spend, siblingCurrency(overallMoney.revenue))}
             </Typography.Paragraph>
           </View>
           <View className="flex-1 gap-0.5">
@@ -1528,7 +1552,7 @@ function MoneyTabContent({
               {t("insight.money.revenue")}
             </Typography.Paragraph>
             <Typography.Paragraph weight="semibold" style={typeScale.body}>
-              {formatAmounts(overallMoney.revenue)}
+              {formatAmounts(overallMoney.revenue, siblingCurrency(overallMoney.spend))}
             </Typography.Paragraph>
           </View>
         </View>
@@ -1636,8 +1660,8 @@ function MoneyTabContent({
                       key={day.date}
                       disclosure={false}
                       supportingText={t("insight.money.dayLine", {
-                        spend: formatAmounts(day.money.spend),
-                        revenue: formatAmounts(day.money.revenue),
+                        spend: formatAmounts(day.money.spend, siblingCurrency(day.money.revenue)),
+                        revenue: formatAmounts(day.money.revenue, siblingCurrency(day.money.spend)),
                         sales: day.money.sales,
                       })}
                       trailing={
@@ -1913,10 +1937,12 @@ const CostAgentRow = memo(function CostAgentRow({
   const { t, format } = useText();
   const name = agent?.name ?? t("mobile.workspace.needsYou.unknownAgent");
   const idleShare = row.costUsd > 0 ? row.idleCostUsd / row.costUsd : 0;
+  const formatUsd = (amount: number) =>
+    format.currencyUsd(amount, { maximumFractionDigits: amount > 0 && amount < 0.01 ? 3 : 2 });
   const summaryLine = t("insight.costs.line", {
     turns: format.number(row.turns),
     tokens: format.compact(row.tokens),
-    side: format.currencyUsd(row.sideCostUsd),
+    side: formatUsd(row.sideCostUsd),
   });
 
   return (
@@ -1936,11 +1962,11 @@ const CostAgentRow = memo(function CostAgentRow({
         trailing={
           <View className="items-end">
             <Typography.Paragraph weight="semibold" style={typeScale.body}>
-              {format.currencyUsd(row.costUsd)}
+              {formatUsd(row.costUsd)}
             </Typography.Paragraph>
             {todayUsd !== undefined && todayUsd > 0 ? (
               <Typography.Paragraph className="text-muted" style={typeScale.small}>
-                {t("workspace.today.costToday", { cost: format.currencyUsd(todayUsd) })}
+                {t("workspace.today.costToday", { cost: formatUsd(todayUsd) })}
               </Typography.Paragraph>
             ) : null}
           </View>
@@ -1960,7 +1986,7 @@ const CostAgentRow = memo(function CostAgentRow({
           >
             {t("insight.costs.idleLine", {
               count: row.idleTurns,
-              cost: format.currencyUsd(row.idleCostUsd),
+              cost: formatUsd(row.idleCostUsd),
             })}
           </Typography.Paragraph>
         ) : null}

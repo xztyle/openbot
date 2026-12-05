@@ -5,7 +5,7 @@ import { Button, Spinner, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import Check from "lucide-react-native/icons/check";
 import Lock from "lucide-react-native/icons/lock";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Linking, View } from "react-native";
 import { useCSSVariable } from "uniwind";
 import { useMobileSession } from "@/features/auth/context/mobile-session-context";
@@ -39,9 +39,13 @@ export function MarketplaceAppConnectScreen() {
   const connect = usePluginConnect(serverId, app, method);
   const [values, setValues] = useState<McpAuthValues>({});
   const [address, setAddress] = useState("");
+  const [pasting, setPasting] = useState(false);
+  const pastingLock = useRef(false);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  const [suppressedHookError, setSuppressedHookError] = useState<string | null>(null);
   const phase = connect.state.phase;
   const working = phase === "working" || phase === "waiting";
-  usePreventRemove(phase === "working", () => undefined);
+  usePreventRemove(phase === "working" || pasting, () => undefined);
   // Back to the listing, which now shows the app as connected, after the guard is released.
   useEffect(() => {
     if (phase === "done") router.back();
@@ -62,6 +66,34 @@ export function MarketplaceAppConnectScreen() {
   const signingIn = connect.state.phase === "signIn" ? connect.state : null;
   // The step the browser sign-in is on: 0 before the page opens, 1 while the user signs in.
   const step = signingIn ? 1 : 0;
+  const displayedError = reopenError ?? (connect.error && connect.error !== suppressedHookError ? connect.error : null);
+
+  async function submitPaste() {
+    if (pastingLock.current || !address.trim()) return;
+    pastingLock.current = true;
+    setPasting(true);
+    setReopenError(null);
+    setSuppressedHookError(null);
+    try {
+      await connect.paste(address);
+    } finally {
+      pastingLock.current = false;
+      setPasting(false);
+    }
+  }
+
+  function handleReopen() {
+    if (!signingIn || pasting) return;
+    setReopenError(null);
+    setSuppressedHookError(connect.error);
+    void Linking.openURL(signingIn.url).catch(() => setReopenError(t("mobile.marketplace.app.openFailed")));
+  }
+
+  function startConnect() {
+    setReopenError(null);
+    setSuppressedHookError(null);
+    void connect.connect(values);
+  }
 
   return (
     <SheetScrollView
@@ -84,7 +116,7 @@ export function MarketplaceAppConnectScreen() {
           pending={phase === "working"}
           label={t("mobile.marketplace.app.connect")}
           pendingLabel={t("mobile.marketplace.app.connecting")}
-          onSave={() => void connect.connect(values)}
+          onSave={startConnect}
         />
       ) : null}
       <View className="items-center gap-3 px-4 pt-2">
@@ -147,6 +179,7 @@ export function MarketplaceAppConnectScreen() {
               <SheetFormField
                 label={t("mobile.marketplace.app.pasteLabel")}
                 value={address}
+                editable={!pasting}
                 autoCapitalize="none"
                 autoCorrect={false}
                 inputMode="url"
@@ -155,25 +188,28 @@ export function MarketplaceAppConnectScreen() {
             </View>
           ) : null}
           {signingIn?.paste ? (
-            <Button
-              className="bg-action"
-              feedbackVariant="scale"
-              isDisabled={!address.trim()}
-              onPress={() => void connect.paste(address)}
-            >
-              <Button.Label className="text-action-foreground">{t("mobile.marketplace.app.finishSignIn")}</Button.Label>
-            </Button>
+            <View className="gap-3">
+              <Button
+                className="bg-action"
+                feedbackVariant="scale"
+                isDisabled={!address.trim() || pasting}
+                onPress={() => void submitPaste()}
+              >
+                {pasting ? <Spinner size="sm" color={actionForeground} /> : null}
+                <Button.Label className="text-action-foreground">
+                  {t("mobile.marketplace.app.finishSignIn")}
+                </Button.Label>
+              </Button>
+              <Button variant="secondary" feedbackVariant="scale" isDisabled={pasting} onPress={handleReopen}>
+                <Button.Label>{t("mobile.marketplace.app.openAgain")}</Button.Label>
+              </Button>
+            </View>
           ) : signingIn ? (
-            <Button variant="secondary" feedbackVariant="scale" onPress={connect.reopen}>
+            <Button variant="secondary" feedbackVariant="scale" onPress={handleReopen}>
               <Button.Label>{t("mobile.marketplace.app.openAgain")}</Button.Label>
             </Button>
           ) : (
-            <Button
-              className="bg-action"
-              feedbackVariant="scale"
-              isDisabled={working}
-              onPress={() => void connect.connect(values)}
-            >
+            <Button className="bg-action" feedbackVariant="scale" isDisabled={working} onPress={startConnect}>
               {working ? <Spinner size="sm" color={actionForeground} /> : null}
               <Button.Label className="text-action-foreground">
                 {working ? t("mobile.marketplace.app.waiting") : t("mobile.marketplace.app.openSignIn")}
@@ -182,9 +218,9 @@ export function MarketplaceAppConnectScreen() {
           )}
         </View>
       )}
-      {connect.error ? (
+      {displayedError ? (
         <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text">
-          {connect.error}
+          {displayedError}
         </Typography.Paragraph>
       ) : null}
       <View className="flex-row items-start justify-center gap-2 px-4">

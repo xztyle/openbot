@@ -30,6 +30,7 @@ export interface RemoteHostSummary {
    * A hosted server with a plan: its owner and its admins can restart it. An older account server sends none.
    */
   hosted?: boolean;
+  hidden?: true;
 }
 
 export interface RemoteInviteRecord {
@@ -171,6 +172,7 @@ export function decodeRemoteHosts(value: unknown): RemoteHostSummary[] {
       ...(validLimit ? { memberLimit } : {}),
       // A bad value drops only the flag, as for the limit.
       ...(isBoolean(host.hosted) ? { hosted: host.hosted } : {}),
+      ...(host.hidden === true ? { hidden: true as const } : {}),
     };
   });
 }

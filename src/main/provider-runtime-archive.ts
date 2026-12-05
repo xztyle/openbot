@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { type FileHandle, mkdir, open, readdir, writeFile } from "node:fs/promises";
+import { chmod, type FileHandle, mkdir, open, readdir, readlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -13,31 +13,65 @@ import { ProviderRuntimeFailure, runtimeIO } from "./provider-runtime-effects";
 const execFileAsync = promisify(execFile);
 
 const MAX_ARCHIVE_LIST_BYTES = 16 * 1024 * 1024;
+export function tarExecutable(): string {
+  if (process.platform !== "win32") return "tar";
+  return join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "tar.exe");
+}
+export function archiveEntryName(name: string): string {
+  return name.replace(/^(?:\.\/)+/u, "");
+}
+
+export function isSafeLinkTarget(target: string): boolean {
+  return (
+    target !== "" &&
+    !target.includes("\0") &&
+    !target.includes("\\") &&
+    !target.startsWith("/") &&
+    !/^[A-Za-z]:/u.test(target) &&
+    target.split("/").every((part) => part !== "..")
+  );
+}
+
 export const assertSafeArchive = Effect.fn("ProviderArchive.assertSafeArchive")(function* (
   path: string,
   allowedRoots: readonly string[],
   message: string,
+  options: { links?: boolean } = {},
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
   const [{ stdout: namesValue }, { stdout: detailsValue }] = yield* Effect.all(
     [
       runtimeIO((signal) =>
-        execFileAsync("tar", ["-tzf", path], { encoding: "utf8", maxBuffer: MAX_ARCHIVE_LIST_BYTES, signal }),
+        execFileAsync(tarExecutable(), ["-tzf", path], { encoding: "utf8", maxBuffer: MAX_ARCHIVE_LIST_BYTES, signal }),
       ),
       runtimeIO((signal) =>
-        execFileAsync("tar", ["-tvzf", path], { encoding: "utf8", maxBuffer: MAX_ARCHIVE_LIST_BYTES, signal }),
+        execFileAsync(tarExecutable(), ["-tvzf", path], {
+          encoding: "utf8",
+          maxBuffer: MAX_ARCHIVE_LIST_BYTES,
+          signal,
+        }),
       ),
     ],
     { concurrency: "unbounded" },
   );
   const names = namesValue.split(/\r?\n/u).filter(Boolean);
   const details = detailsValue.split(/\r?\n/u).filter(Boolean);
-  if (details.some((line) => !["-", "d"].includes(line.trimStart().charAt(0)))) {
+  const unsafeEntry = (line: string, index: number) => {
+    const type = line.trimStart().charAt(0);
+    if (type === "-" || type === "d") return false;
+    if (type !== "l" || !options.links || details.length !== names.length) return true;
+    const marker = ` ${names[index]} -> `;
+    const at = line.indexOf(marker);
+    return at < 0 || !isSafeLinkTarget(line.slice(at + marker.length));
+  };
+  if (details.some(unsafeEntry)) {
     return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveSpecialFile")) });
   }
   for (const name of names) {
     if (name.includes("\0") || name.includes("\\"))
       return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveUnsafePath")) });
-    const normalized = name.replace(/\/+$/u, "");
+    const relative = archiveEntryName(name);
+    if (!relative) continue;
+    const normalized = relative.replace(/\/+$/u, "");
     const parts = normalized.split("/");
     if (
       !normalized ||
@@ -55,7 +89,7 @@ export const extractArchive = Effect.fn("ProviderArchive.extractArchive")(functi
   destination: string,
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
   yield* runtimeIO((signal) =>
-    execFileAsync("tar", ["-xzf", archive, "-C", destination, "--no-same-owner"], {
+    execFileAsync(tarExecutable(), ["-xzf", archive, "-C", destination, "--no-same-owner"], {
       encoding: "utf8",
       maxBuffer: MAX_ARCHIVE_LIST_BYTES,
       signal,
@@ -70,6 +104,7 @@ interface ZipEntry {
   compressedBytes: number;
   bytes: number;
   localHeaderOffset: number;
+  unixPermissions: number;
 }
 
 /** The largest end-of-central-directory record: 22 bytes and a comment of up to 64 KB. */
@@ -77,6 +112,9 @@ const ZIP_END_MAX_BYTES = 22 + 0xffff;
 const ZIP_UNIX_TYPE_MASK = 0o170000;
 const ZIP_UNIX_REGULAR_FILE = 0o100000;
 const ZIP_UNIX_DIRECTORY = 0o040000;
+const ZIP_UNIX_PERMISSIONS_MASK = 0o777;
+const EXTRACTED_FILE_MAX_MODE = 0o755;
+const EXTRACTED_FILE_OWNER_MODE = 0o600;
 export const extractZipFiles = Effect.fn("ProviderArchive.extractZipFiles")(function* (
   archive: string,
   destination: string,
@@ -100,7 +138,7 @@ export const extractZipFiles = Effect.fn("ProviderArchive.extractZipFiles")(func
 export const extractZipTree = Effect.fn("ProviderArchive.extractZipTree")(function* (
   archive: string,
   destination: string,
-  root: string,
+  root: string | readonly string[],
   message: string,
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
   yield* Effect.acquireUseRelease(
@@ -123,12 +161,13 @@ export const extractZipTree = Effect.fn("ProviderArchive.extractZipTree")(functi
   );
 });
 
-function isZipTreeName(name: string, root: string): boolean {
+function isZipTreeName(name: string, root: string | readonly string[]): boolean {
   if (name.includes("\0") || name.includes("\\")) return false;
   const parts = name.replace(/\/$/u, "").split("/");
+  const roots: readonly string[] = typeof root === "string" ? [root] : root;
   // A `:` names an NTFS stream on Windows, which would write beside the file rather than into it.
   return (
-    (root === "" || parts[0] === root) &&
+    (roots.includes("") || roots.includes(parts[0] ?? "")) &&
     parts.every((part) => part && part !== "." && part !== ".." && !part.includes(":"))
   );
 }
@@ -176,6 +215,7 @@ const readZipDirectoryEffect = Effect.fn("ProviderArchive.readZipDirectory")(fun
       compressedBytes: directory.readUInt32LE(offset + 20),
       bytes: directory.readUInt32LE(offset + 24),
       localHeaderOffset: directory.readUInt32LE(offset + 42),
+      unixPermissions: madeBy === 3 ? unixMode & ZIP_UNIX_PERMISSIONS_MASK : 0,
     };
     offset += 46 + nameBytes + extraBytes + commentBytes;
     // Unix is host 3; its mode is the high half of the external attributes. A link or device is
@@ -183,7 +223,8 @@ const readZipDirectoryEffect = Effect.fn("ProviderArchive.readZipDirectory")(fun
     // folder, and holds no data.
     const folder = entry.name.endsWith("/");
     const type = folder ? ZIP_UNIX_DIRECTORY : ZIP_UNIX_REGULAR_FILE;
-    if (madeBy === 3 && unixMode !== 0 && (unixMode & ZIP_UNIX_TYPE_MASK) !== type) {
+    const unixType = unixMode & ZIP_UNIX_TYPE_MASK;
+    if (madeBy === 3 && unixType !== 0 && unixType !== type) {
       return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveSpecialFile")) });
     }
     if (folder && entry.bytes !== 0)
@@ -234,6 +275,8 @@ const extractZipEntryEffect = Effect.fn("ProviderArchive.extractZipEntry")(funct
   }
   if (bytes !== entry.bytes || crc >>> 0 !== entry.crc)
     return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveUnreadable")) });
+  if (entry.unixPermissions !== 0 && process.platform !== "win32")
+    yield* runtimeIO(() => chmod(path, (entry.unixPermissions & EXTRACTED_FILE_MAX_MODE) | EXTRACTED_FILE_OWNER_MODE));
 });
 
 const readAtEffect = Effect.fn("ProviderArchive.readAt")(function* (
@@ -249,6 +292,7 @@ const readAtEffect = Effect.fn("ProviderArchive.readAt")(function* (
 });
 export const rejectNonRegularFiles = Effect.fn("ProviderArchive.rejectNonRegularFiles")(function* (
   root: string,
+  options: { links?: boolean } = {},
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
   const entries = yield* runtimeIO(() => readdir(root, { withFileTypes: true }));
   yield* Effect.forEach(
@@ -256,11 +300,13 @@ export const rejectNonRegularFiles = Effect.fn("ProviderArchive.rejectNonRegular
     (entry) =>
       Effect.gen(function* () {
         const path = join(root, entry.name);
-        if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory()))
+        const safeLink =
+          entry.isSymbolicLink() && options.links && isSafeLinkTarget(yield* runtimeIO(() => readlink(path)));
+        if (!safeLink && (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())))
           return yield* new ProviderRuntimeFailure({
             cause: new Error(sourceText("error.provider.runtimeSpecialFile")),
           });
-        if (entry.isDirectory()) yield* rejectNonRegularFiles(path);
+        if (entry.isDirectory()) yield* rejectNonRegularFiles(path, options);
       }),
     { concurrency: "unbounded", discard: true },
   );

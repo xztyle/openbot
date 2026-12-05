@@ -111,6 +111,18 @@ export interface AccountRateLimitWindowResult {
   resetsAt?: number | null | undefined;
 }
 
+export function bindingWindow<T extends { usedPercent: number; resetsAt?: number | null | undefined }>(
+  weekly: T,
+  monthly: T,
+): T {
+  if (weekly.usedPercent >= 100 && monthly.usedPercent >= 100) {
+    return (monthly.resetsAt ?? Number.POSITIVE_INFINITY) >= (weekly.resetsAt ?? Number.POSITIVE_INFINITY)
+      ? monthly
+      : weekly;
+  }
+  return monthly.usedPercent > weekly.usedPercent ? monthly : weekly;
+}
+
 export interface AccountRateLimitResult {
   limitId?: string | null | undefined;
   limitName?: string | null | undefined;

@@ -12,7 +12,7 @@ import {
   relayCallbackQuery,
 } from "@openbot/contracts/ipc";
 import { PROVIDER_ACCOUNT_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
-import { SIGN_IN_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
+import type { providerSignInRelay } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { sourceText } from "@openbot/i18n/source";
 import { runTeamEffect } from "@openbot/team-client";
 import {
@@ -51,7 +51,10 @@ type RelayApi = Pick<
   | "cancelRelaySignIn"
 >;
 
-export function webProviderRelay(request: (serverId?: string) => TeamApiRequest): RelayApi {
+export function webProviderRelay(
+  request: (serverId?: string) => TeamApiRequest,
+  providerRelay: (provider: AgentProviderId) => ReturnType<typeof providerSignInRelay>,
+): RelayApi {
   const relayed = new Map<string, RelayedSignIn>();
   const keyOf = (provider: AgentProviderId, serverId: string) => `${serverId}\n${provider}`;
   const run = <T>(effect: Effect.Effect<T, TeamAdminRequestError>) =>
@@ -111,9 +114,9 @@ export function webProviderRelay(request: (serverId?: string) => TeamApiRequest)
 
   return {
     startRelaySignIn: (provider, serverId) => {
-      const relayProvider = SIGN_IN_RELAY_PROVIDERS.find((candidate) => candidate === provider);
-      if (!relayProvider) return Promise.reject(new Error(sourceText("error.team.providersUnsupported")));
-      return startRelay(provider, serverId, (send) => startProviderSignInRelay(send, relayProvider));
+      const match = providerRelay(provider);
+      if (!match) return Promise.reject(new Error(sourceText("error.team.providersUnsupported")));
+      return startRelay(provider, serverId, (send) => startProviderSignInRelay(send, match.relay, match.provider));
     },
     startAccountRelaySignIn: ({ provider, accountId }, serverId) => {
       const relayProvider = PROVIDER_ACCOUNT_RELAY_PROVIDERS.find((candidate) => candidate === provider);

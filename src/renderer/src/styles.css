@@ -22,6 +22,8 @@
 @import "@openbot/ui/styles/sliding-tabs.css";
 @import "@openbot/ui/styles/action-menu.css";
 @import "@openbot/ui/styles/patterns.css";
+@import "@xterm/xterm/css/xterm.css";
+@import "./features/terminal/terminal.css";
 @import "@openbot/ui/features/dynamic-island/dynamic-island.css";
 @import "@openbot/ui/features/dynamic-island/dynamic-island-surface.css";
 @import "@openbot/ui/features/sidebar/sidebar-mobile-app.css";

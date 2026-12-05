@@ -21,4 +21,7 @@ export const messages = {
     "サーバーのサインインページは戻り先アドレスを保護していないため、Atelier はこのコンピューターでは開きません。",
   "error.mcp.relayAddressInvalid":
     "これはこのサインインの最後のアドレスではありません。ブラウザーからアドレス全体をコピーしてください。",
+  "error.mcp.redirectNotWaiting":
+    "このコンピューターの Atelier は、このサインインを待っていません。Atelier の Web アプリ、スマートフォンのアプリ、または別のコンピューターで開始した場合は、アドレスバーからこのページの完全なアドレスをコピーし、そちらのサインイン画面に貼り付けてください。このコンピューターで開始した場合は、Atelier に戻って、もう一度サインインを開始してください。",
+  "error.mcp.redirectNotSaved": "サインインは完了しませんでした。Atelier に戻って理由を確認してください。",
 } as const satisfies PartialTranslation<typeof source>;

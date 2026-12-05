@@ -144,6 +144,8 @@ export function isMissingProviderSessionError(error: unknown, provider: AgentPro
       provider !== "antigravity" &&
       provider !== "cursor" &&
       provider !== "cline" &&
+      provider !== "kimi" &&
+      provider !== "devin" &&
       provider !== "acp") ||
     !(error instanceof Error)
   ) {

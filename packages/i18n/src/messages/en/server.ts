@@ -776,4 +776,9 @@ export const messages = defineMessages("server", {
   "server.settings.remoteChatContent": "Load remote content in chats",
   "server.settings.remoteChatContentDescription":
     "Show pictures, site icons, diagrams and pages that load content from other web sites in chats. When this is off, this content loads only after a click, so other web sites do not learn when a chat opens. This applies to everyone on this server.",
+  "server.rail.hide": "Hide server",
+  "server.rail.showLocal": "Show {name}",
+  "server.rail.hiddenServers": "Hidden servers",
+  "server.rail.hideFailed": "Could not hide {name}",
+  "server.rail.showFailed": "Could not show {name}",
 });

@@ -90,7 +90,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
   // workspace does not render the drawer again.
   const activeServerId = useMobileWorkspaceSelector((current) => current.activeServer.id);
   const servers = useMobileWorkspaceSelector((current) => current.servers);
-  const { leaveServer, removeServer, reorderServers, selectServer } = useMobileWorkspaceActions();
+  const { leaveServer, removeServer, setServerHidden, reorderServers, selectServer } = useMobileWorkspaceActions();
   const [muted] = useThemeColor(["muted"]);
   // The accessibility state of the drawer. It changes when the drawer starts to open and when it has closed.
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -380,6 +380,7 @@ export function AppDrawerShell({ children }: PropsWithChildren) {
                   onNavigate={navigateAfterClosing}
                   onLeave={leaveServer}
                   onRemove={removeServer}
+                  onSetHidden={setServerHidden}
                   onReorder={reorderServers}
                   onSelectServer={selectServerAndClose}
                 />

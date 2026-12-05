@@ -98,4 +98,6 @@ export const messages = {
   "onboarding.server.hint":
     "Die Anmeldung bleibt auf dem Server. Du kannst den Anbieter später für jeden Agenten ändern.",
   "onboarding.server.continue": "Weiter",
+  "onboarding.provider.kimiAccount": "Kimi-Modelle mit einem Kimi-Code-Konto",
+  "onboarding.provider.devinAccount": "Viele Modelle mit einem Devin-Konto",
 } as const satisfies PartialTranslation<typeof source>;

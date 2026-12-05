@@ -430,6 +430,7 @@ export type RightPanelMode =
   | "file-preview"
   | "files"
   | "task"
+  | "terminal"
   | "question"
   | "voice"
   | "subagent";

@@ -91,4 +91,6 @@ export const messages = {
   "onboarding.server.label": "选择该服务器的 AI 服务商",
   "onboarding.server.hint": "登录状态保存在服务器上。之后可以为每个助手单独更改服务商。",
   "onboarding.server.continue": "继续",
+  "onboarding.provider.kimiAccount": "使用 Kimi Code 账号的 Kimi 模型",
+  "onboarding.provider.devinAccount": "使用 Devin 账号的多种模型",
 } as const satisfies PartialTranslation<typeof source>;

@@ -206,4 +206,19 @@ export const messages = {
   "provider.settings.promptCacheHour": "1 ora",
   "provider.settings.promptCacheDefault": "Predefinito di Claude Code",
   "provider.settings.promptCacheLoadFailed": "Impossibile caricare la durata della cache dei prompt di questo server.",
+  "provider.action.signInMainlandChina": "Accedi con {site} (Cina)",
+  "provider.aria.addressFallback": "Incolla l’indirizzo di accesso per {name}",
+  "provider.codeLogin.addressDescription":
+    "Completa l’accesso nel browser. Questa finestra si chiude quando l’accesso è completato.",
+  "provider.codeLogin.thisComputerDescription":
+    "Apri questo link in un browser su questo computer. Atelier attende qui.",
+  "provider.codeLogin.copyLink": "Copia link",
+  "provider.account.disconnect": "Disconnetti",
+  "provider.settings.disconnectTitle": "Disconnettere {name}?",
+  "provider.settings.disconnectOthers": "Gli altri account {provider} attendono finché non ricolleghi {provider}.",
+  "provider.settings.disconnectLocal":
+    "Atelier disconnette {provider} su questo computer. Anche la CLI {provider} nel terminale viene disconnessa.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier disconnette {provider} su questo computer. La CLI di {provider} nel tuo terminale mantiene il proprio accesso.",
+  "provider.settings.disconnectHost": "Atelier disconnette {provider} sul server.",
 } as const satisfies PartialTranslation<typeof source>;

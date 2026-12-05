@@ -94,4 +94,6 @@ export const messages = {
   "onboarding.server.label": "Wybierz dostawcę AI dla tego serwera",
   "onboarding.server.hint": "Logowanie zostaje na serwerze. Później możesz zmienić dostawcę każdego agenta.",
   "onboarding.server.continue": "Kontynuuj",
+  "onboarding.provider.kimiAccount": "Modele Kimi z kontem Kimi Code",
+  "onboarding.provider.devinAccount": "Wiele modeli z kontem Devin",
 } as const satisfies PartialTranslation<typeof source>;

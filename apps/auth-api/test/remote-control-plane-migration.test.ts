@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { migratedDatabase, migration } from "./sqlite-d1";
 
 describe("remote control plane migration", () => {
   it("keeps each tunnel owner and does not import other members", () => {
@@ -89,6 +90,55 @@ describe("remote control plane migration", () => {
         { max_uses: 1, use_count: 0 },
         { max_uses: 1, use_count: 0 },
       ]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("adds nullable hidden_at on remote_memberships without breaking old Workers", () => {
+    const database = migratedDatabase("0042_remote_host_direct_transport.sql");
+    try {
+      database
+        .prepare(
+          "INSERT INTO users(id, identity_key, email, name, avatar_url, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?)",
+        )
+        .run("owner", "email:owner@example.test", "owner@example.test", "Owner", 1, 1);
+      database
+        .prepare(
+          "INSERT INTO users(id, identity_key, email, name, avatar_url, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?)",
+        )
+        .run("member", "email:member@example.test", "member@example.test", "Member", 1, 1);
+      database
+        .prepare(
+          `INSERT INTO remote_hosts(host_id, owner_user_id, name, auth_epoch, created_at, updated_at)
+           VALUES ('host-1', 'owner', 'Studio Mac', 1, 10, 10)`,
+        )
+        .run();
+      database
+        .prepare(
+          `INSERT INTO remote_memberships(membership_id, host_id, user_id, role, status, created_at, updated_at)
+           VALUES ('m-owner', 'host-1', 'owner', 'owner', 'active', 10, 10)`,
+        )
+        .run();
+
+      database.exec(migration("0043_membership_hidden_at.sql"));
+
+      // A Worker deployed before 0043 does not name hidden_at on INSERT.
+      database
+        .prepare(
+          `INSERT INTO remote_memberships(membership_id, host_id, user_id, role, status, created_at, updated_at)
+           VALUES ('m-member', 'host-1', 'member', 'member', 'active', 20, 20)`,
+        )
+        .run();
+
+      expect(
+        database.prepare("SELECT membership_id, hidden_at FROM remote_memberships ORDER BY membership_id").all(),
+      ).toEqual([
+        { membership_id: "m-member", hidden_at: null },
+        { membership_id: "m-owner", hidden_at: null },
+      ]);
+      expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(database.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     } finally {
       database.close();
     }

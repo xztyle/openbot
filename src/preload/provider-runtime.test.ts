@@ -13,6 +13,8 @@ function snapshot(availableVersion?: string | number | null) {
       antigravity: runtime,
       cursor: runtime,
       cline: runtime,
+      kimi: runtime,
+      devin: runtime,
       pi: runtime,
       muse: runtime,
     },

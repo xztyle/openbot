@@ -385,4 +385,25 @@ export const messages = {
   "error.provider.registryInstallFailed": "에이전트 설치에 실패했어요. 이전 설치는 변경되지 않았어요.",
   "error.provider.registryRemoveBusy":
     "에이전트를 제거하기 전에 에이전트 설치와 진행 중인 ACP 작업이 끝날 때까지 기다려 주세요.",
+  "error.provider.noMainlandChinaSignIn": "{provider}에는 중국 본토용 로그인이 없습니다.",
+  "error.provider.cliBusySignOut":
+    "{provider} CLI가 턴을 처리하고 있습니다. 끝날 때까지 기다린 다음 연결을 해제하세요.",
+  "error.provider.kimiArchivePath": "Kimi 아카이브에 예상하지 못한 경로가 있어요.",
+  "error.provider.kimiChecksum": "Kimi 런타임 체크섬이 일치하지 않아요.",
+  "error.provider.kimiLicenseChecksum": "Kimi 라이선스 체크섬이 일치하지 않아요.",
+  "error.provider.kimiMissing": "Kimi가 다운로드되지 않았어요. 계속하려면 Atelier에서 다운로드하세요.",
+  "error.provider.kimiOutdated": "Kimi CLI {version}이(가) 너무 오래되었어요. Atelier에는 1.52.0 이상이 필요해요.",
+  "error.provider.kimiNotStarted": "Kimi를 시작할 수 없었어요. 터미널에서 `kimi --version`을 실행해 보세요.",
+  "error.provider.kimiVersionUnreadable": "Kimi CLI 버전을 읽을 수 없어요.",
+  "error.provider.kimiSignIn": "Kimi를 사용하려면 Kimi Code로 로그인하세요.",
+  "error.provider.devinSignIn": "Devin을 사용하려면 Devin으로 로그인하세요.",
+  "error.provider.acpSignInNoStart":
+    "제공자가 시작되지 않아 로그인을 시작할 수 없었어요. 다시 시도하거나 Atelier를 다시 시작해 주세요.",
+  "error.provider.acpSignInNetwork":
+    "로그인 중 제공업체 서버에 연결하지 못했어요. Atelier를 실행하는 컴퓨터의 네트워크 연결과 DNS 설정을 확인한 다음 다시 시도하세요.",
+  "error.provider.acpSignOutFailed": "로그아웃이 완료되지 않았어요.",
+  "error.provider.acpSignOutFailedReason": "로그아웃이 완료되지 않았어요: {reason}",
+  "error.provider.signOutUnsupported": "Atelier는 {provider} 로그인의 연결을 해제할 수 없습니다.",
+  "error.provider.nativeManagedNotStarted":
+    "이 서버를 실행하는 컴퓨터에서 {provider}가 시작되지 않았어요. 그 컴퓨터에서 Atelier를 다시 시작하세요. 그래도 시작되지 않으면 도움말 > 문제 신고를 선택하세요.",
 } as const satisfies PartialTranslation<typeof source>;

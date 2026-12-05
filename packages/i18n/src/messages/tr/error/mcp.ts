@@ -20,4 +20,7 @@ export const messages = {
   "error.mcp.relayNoState":
     "Sunucunun oturum açma sayfası dönüş adresini korumuyor, bu yüzden Atelier onu bu bilgisayarda açmaz.",
   "error.mcp.relayAddressInvalid": "Bu, bu oturum açmanın sonundaki adres değil. Tarayıcıdan tam adresi kopyalayın.",
+  "error.mcp.redirectNotWaiting":
+    "Bu bilgisayardaki Atelier bu oturum açma işlemini beklemiyor. İşlemi Atelier web uygulamasında, telefon uygulamasında veya başka bir bilgisayarda başlattıysanız, bu sayfanın tam adresini adres çubuğundan kopyalayın ve oradaki oturum açma penceresine yapıştırın. İşlemi bu bilgisayarda başlattıysanız, Atelier'ye dönün ve oturum açmayı yeniden başlatın.",
+  "error.mcp.redirectNotSaved": "Oturum açma tamamlanmadı. Nedenini görmek için Atelier'ye dönün.",
 } as const satisfies PartialTranslation<typeof source>;

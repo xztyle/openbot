@@ -109,3 +109,30 @@ export const waitForSuccessfulProcess = Effect.fnUntraced(function* (
     }),
   );
 });
+
+export interface SavedSignInWatch {
+  readonly before: string | null;
+  readonly read: Effect.Effect<string | null>;
+}
+
+export const watchSavedSignIn = (
+  read: Effect.Effect<string | null> | undefined,
+): Effect.Effect<SavedSignInWatch | undefined> =>
+  read ? Effect.map(read, (before) => ({ before, read })) : Effect.succeed(undefined);
+
+export const orNewSavedSignIn = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  watch: SavedSignInWatch | undefined,
+  value: A,
+): Effect.Effect<A, E, R> =>
+  watch
+    ? effect.pipe(
+        Effect.catch((failure) =>
+          watch.read.pipe(
+            Effect.flatMap((after) =>
+              after !== null && after !== watch.before ? Effect.succeed(value) : Effect.fail(failure),
+            ),
+          ),
+        ),
+      )
+    : effect;

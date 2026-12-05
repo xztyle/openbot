@@ -92,4 +92,6 @@ export const messages = {
   "onboarding.server.label": "이 서버의 AI 제공자 선택",
   "onboarding.server.hint": "로그인 정보는 서버에 보관돼요. 에이전트별 제공자는 나중에 바꿀 수 있어요.",
   "onboarding.server.continue": "계속",
+  "onboarding.provider.kimiAccount": "Kimi Code 계정으로 쓰는 Kimi 모델",
+  "onboarding.provider.devinAccount": "Devin 계정으로 쓰는 다양한 모델",
 } as const satisfies PartialTranslation<typeof source>;

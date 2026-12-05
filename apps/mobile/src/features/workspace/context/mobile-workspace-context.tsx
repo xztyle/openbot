@@ -169,9 +169,11 @@ import {
 } from "@/features/workspace/model/server-order";
 import {
   applyServerRecovery,
+  hostWithHidden,
   sameServerRecovery,
   serverFromHost,
   serverKind,
+  serverWithHidden,
   showsOnline,
 } from "@/features/workspace/model/server-status";
 import { withoutTaskTurns } from "@/features/workspace/model/task-cache";
@@ -533,6 +535,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     ),
   );
   const removedServers = useRef(new Set<string>());
+  const pendingHidden = useRef(new Map<string, boolean>());
   const readRefresh = useMemo(() => createRemoteReadRefresh(), []);
   const serverCapabilities = useRef(
     new Map<string, readonly string[]>(initialCopy ? [[initialCopy.serverId, initialCopy.copy.capabilities]] : []),
@@ -643,6 +646,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         serverProjectionContexts.current.delete(serverId);
         serverMemberIds.current.delete(serverId);
         removedServers.current.add(serverId);
+        pendingHidden.current.delete(serverId);
         deleteServerAvatars(serverId);
         connectionWaits.drop(serverId, new Error(currentText().t("mobile.workspace.error.transportNotReady")));
         readRefresh.invalidate(serverId);
@@ -724,7 +728,11 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
   );
 
   const installHosts = useCallback(
-    (hosts: RemoteTeamHost[]) => {
+    (listed: readonly RemoteTeamHost[]) => {
+      const hosts = listed.map((host) => {
+        const hidden = pendingHidden.current.get(host.hostId);
+        return hidden === undefined ? host : hostWithHidden(host, hidden);
+      });
       const available = new Set(hosts.map((host) => host.hostId));
       const removedIds = serversRef.current.filter((server) => !available.has(server.id)).map(({ id }) => id);
       if (removedIds.length > 0) dropServerState(new Set(removedIds));
@@ -751,10 +759,11 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           ? current
           : next;
       });
+      const shown = hosts.filter((host) => !host.hidden);
       setActiveServerId((current) =>
-        hosts.some((host) => host.hostId === current)
+        shown.some((host) => host.hostId === current)
           ? current
-          : (sortByPreference(hosts.map((host) => ({ id: host.hostId })))[0]?.id ?? null),
+          : (sortByPreference(shown.map((host) => ({ id: host.hostId })))[0]?.id ?? null),
       );
     },
     [dropServerState, session.host?.hostId, sortByPreference],
@@ -1160,7 +1169,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     const server = serversRef.current.find((candidate) => candidate.id === serverId);
     const summaries = server ? serverSummaries.current.get(server.id) : undefined;
     if (!server || !summaries || server.state !== "online" || copyServerIdRef.current === server.id) return;
-    if (sortByPreference(serversRef.current)[0]?.id !== server.id) return;
+    if (sortByPreference(serversRef.current.filter((candidate) => !candidate.hidden))[0]?.id !== server.id) return;
     const agentIds = new Set(summaries.map((agent) => agent.id));
     const keptConversations: { agentId: string; entry: NonNullable<ReturnType<typeof conversationStore.get>> }[] = [];
     const pageSignatureParts: string[] = [];
@@ -2141,7 +2150,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       setServerDirectoryError(null);
       if (activeServerIdRef.current === serverId) {
         loadGeneration.current += 1;
-        const remaining = serversRef.current.filter((candidate) => candidate.id !== serverId);
+        const remaining = serversRef.current.filter((candidate) => candidate.id !== serverId && !candidate.hidden);
         setActiveServerId(sortByPreference(remaining)[0]?.id ?? null);
       }
       setServers((current) => current.filter((candidate) => candidate.id !== serverId));
@@ -2240,6 +2249,47 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         if (server?.role !== "owner") throw new Error(currentText().t("mobile.workspace.error.removeOwnedServerOnly"));
         await runTeamEffect(directory.removeOwnedHost(server.id));
         forgetServer(serverId);
+      },
+      setServerHidden: async (serverId, hidden) => {
+        const server = serversRef.current.find((candidate) => candidate.id === serverId);
+        if (!server || (server.hidden === true) === hidden) return;
+        const others = sortByPreference(
+          serversRef.current.filter((candidate) => candidate.id !== serverId && !candidate.hidden),
+        );
+        if (hidden && others.length === 0) return;
+        const apply = (value: boolean) =>
+          setServers((current) =>
+            current.map((candidate) => (candidate.id === serverId ? serverWithHidden(candidate, value) : candidate)),
+          );
+        pendingHidden.current.set(serverId, hidden);
+        apply(hidden);
+        const previousActive = activeServerIdRef.current;
+        const activeShown = others.some((candidate) => candidate.id === previousActive);
+        const nextActive = hidden ? (others[0]?.id ?? null) : serverId;
+        const switches = hidden ? previousActive === serverId : !activeShown;
+        const select = (id: string | null) => {
+          loadGeneration.current += 1;
+          conversationStore.cancelRequests();
+          if (id !== activeServerIdRef.current) {
+            cancelScheduledCopySave();
+            lastSavedCopyRef.current = null;
+            clearMobileWorkspaceCopy(copyAccount);
+            setCopyServerId(null);
+            setCopySavedAt(null);
+          }
+          setActiveServerId(id);
+        };
+        if (switches) select(nextActive);
+        try {
+          await runTeamEffect(directory.setHostHidden(serverId, hidden));
+        } catch (error) {
+          pendingHidden.current.delete(serverId);
+          apply(!hidden);
+          if (switches && activeServerIdRef.current === nextActive) select(previousActive);
+          throw error;
+        }
+        await refreshMemberships().catch(() => undefined);
+        pendingHidden.current.delete(serverId);
       },
       refreshServer: async (serverId) => {
         connections.current.get(serverId)?.refresh();
@@ -2627,6 +2677,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     refreshHosts,
     refreshMemberships,
     reorderServers,
+    sortByPreference,
     applySidebarLayout,
     channelStore,
     conversationStore,

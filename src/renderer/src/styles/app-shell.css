@@ -923,6 +923,27 @@ textarea {
   height: 100%;
 }
 
+.server-menu-hidden-folder-icon {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--openbot-text-secondary);
+}
+
+.server-menu-hidden-count {
+  flex: 0 0 auto;
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.server-menu-hidden-show {
+  flex: 0 0 auto;
+  color: var(--openbot-text-muted);
+}
+
 .server-menu-name {
   min-width: 0;
   flex: 1 1 auto;

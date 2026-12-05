@@ -101,6 +101,8 @@ export interface ProviderConnectionOptions {
    * provider whose Connect is that sign-in has no Connect.
    */
   connectInBrowser?: (provider: AgentProviderId) => Promise<void>;
+  /** Browser sign-in through the provider's mainland China host, when offered. */
+  connectInMainlandChina?: (provider: AgentProviderId) => Promise<void>;
   openVerificationUrl: (url: string) => void;
   /** Opens the page that downloads the OpenBot app, for a provider that only the app can sign in. */
   openAppDownload?: () => void;
@@ -548,6 +550,11 @@ export function createProviderConnection(options: ProviderConnectionOptions): Pr
       void startProviderCodeLogin(provider, relay ? "relay" : "host-page", null, accountId);
     },
     alternative: (provider, opener) => run(provider, route(provider).alternative, opener ?? null),
+    mainlandChinaSite: (provider) =>
+      route(provider).connect === "browser" && options.connectInMainlandChina
+        ? (agentProviderDescriptor(provider).mainlandChinaSignInSite ?? null)
+        : null,
+    connectInMainlandChina: (provider) => options.connectInMainlandChina?.(provider) ?? Promise.resolve(),
     useApp,
     closeUseApp: () => setUseApp(null),
     openAppDownload: options.openAppDownload,

@@ -179,4 +179,8 @@ export const messages = {
   "conversation.direct.olderFailed": "Не удалось загрузить прежние сообщения.",
   "conversation.direct.unreadFailed": "Не удалось загрузить непрочитанное сообщение.",
   "conversation.direct.noPerson": "Сначала выберите человека.",
+  "conversation.sidePanel.closePanel": "Закрыть панель",
+  "conversation.sidePanel.pane.terminal": "Терминал",
+  "conversation.terminal.exited": "Оболочка завершилась с кодом {code}.",
+  "conversation.terminal.restart": "Перезапустить",
 } as const satisfies PartialTranslation<typeof source>;

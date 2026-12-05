@@ -1,14 +1,71 @@
 import type { ServerSummary } from "@openbot/contracts/ipc";
-import { buttonVariants, ChevronsUpDown, ContextMenu, DropdownMenu, Moon } from "@openbot/ui";
+import {
+  buttonVariants,
+  ChevronRight,
+  ChevronsUpDown,
+  ContextMenu,
+  DropdownMenu,
+  Eye,
+  Folder,
+  Moon,
+} from "@openbot/ui";
 import { SwapLabel } from "@openbot/ui/components/SwapLabel";
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { useText } from "../../text";
 import { type ServerActionCallbacks, ServerActionItems } from "./ServerActionItems";
 import { ServerMark, serverHostedSleep } from "./ServerMark";
 
+export interface HiddenServer extends Pick<ServerSummary, "id" | "name" | "logoUrl"> {
+  show: () => void;
+}
+
+function HiddenServerShowItem(props: { server: HiddenServer }) {
+  const { t } = useText();
+  return (
+    <DropdownMenu.Item
+      class="server-menu-row server-menu-hidden-row"
+      aria-label={t("server.rail.showLocal", { name: props.server.name })}
+      onSelectAfterClose={props.server.show}
+    >
+      <span class="server-menu-mark" aria-hidden="true">
+        <ServerMark server={props.server} />
+      </span>
+      <span class="server-menu-name">{props.server.name}</span>
+      <Eye class="server-menu-hidden-show size-4" aria-hidden="true" />
+    </DropdownMenu.Item>
+  );
+}
+
+export function HiddenServerFolderItem(props: { servers: HiddenServer[] }) {
+  const { t } = useText();
+  return (
+    <Show when={props.servers.length > 0}>
+      <DropdownMenu.Sub>
+        <DropdownMenu.SubTrigger class="server-menu-row server-menu-hidden-folder">
+          <span class="server-menu-hidden-folder-icon" aria-hidden="true">
+            <Folder class="size-4" />
+          </span>
+          <span class="server-menu-name">{t("server.rail.hiddenServers")}</span>
+          <span class="server-menu-hidden-count">{props.servers.length}</span>
+          <ChevronRight class="agent-context-submenu-chevron size-4" aria-hidden="true" />
+        </DropdownMenu.SubTrigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.SubContent
+            class="ui-action-menu agent-context-menu"
+            aria-label={t("server.rail.hiddenServers")}
+          >
+            <For each={props.servers}>{(server) => <HiddenServerShowItem server={server} />}</For>
+          </DropdownMenu.SubContent>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Sub>
+    </Show>
+  );
+}
+
 export interface ServerMenuProps extends ServerActionCallbacks {
   servers: ServerSummary[];
   serverName: string;
+  hiddenServers?: HiddenServer[] | undefined;
   /** The compact sidebar hides the server name. */
   compact?: boolean;
 }
@@ -105,8 +162,14 @@ export function ServerMenu(props: ServerMenuProps) {
                   canRestart={props.canRestart}
                   onRemove={props.onRemove}
                   canRemove={props.canRemove}
+                  onHide={props.onHide}
+                  canHide={props.canHide}
                 />
               )}
+            </Show>
+            <Show when={(props.hiddenServers?.length ?? 0) > 0}>
+              <DropdownMenu.Separator />
+              <HiddenServerFolderItem servers={props.hiddenServers ?? []} />
             </Show>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
@@ -138,6 +201,8 @@ export function ServerMenu(props: ServerMenuProps) {
                   canRestart={props.canRestart}
                   onRemove={props.onRemove}
                   canRemove={props.canRemove}
+                  onHide={props.onHide}
+                  canHide={props.canHide}
                 />
               )}
             </Show>

@@ -206,4 +206,19 @@ export const messages = {
   "provider.settings.promptCacheHour": "1 時間",
   "provider.settings.promptCacheDefault": "Claude Code の既定",
   "provider.settings.promptCacheLoadFailed": "このサーバーのプロンプトキャッシュ時間を読み込めませんでした。",
+  "provider.action.signInMainlandChina": "{site} でログイン (中国)",
+  "provider.aria.addressFallback": "{name} のサインインアドレスを貼り付け",
+  "provider.codeLogin.addressDescription":
+    "ブラウザーでサインインを完了してください。サインインが完了すると、このウィンドウは閉じます。",
+  "provider.codeLogin.thisComputerDescription":
+    "このコンピューターのブラウザーでこのリンクを開いてください。Atelier はここで待機します。",
+  "provider.codeLogin.copyLink": "リンクをコピー",
+  "provider.account.disconnect": "切断",
+  "provider.settings.disconnectTitle": "{name} を切断しますか？",
+  "provider.settings.disconnectOthers": "{provider} を再接続するまで、ほかの {provider} アカウントは待機します。",
+  "provider.settings.disconnectLocal":
+    "Atelier はこのコンピュータで {provider} からサインアウトします。ターミナルの {provider} CLI もサインアウトします。",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier はこのコンピュータで {provider} からサインアウトします。ターミナルの {provider} CLI はサインインしたままです。",
+  "provider.settings.disconnectHost": "Atelier はサーバーで {provider} からサインアウトします。",
 } as const satisfies PartialTranslation<typeof source>;

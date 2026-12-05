@@ -205,4 +205,8 @@ export const messages = defineMessages("conversation", {
   "conversation.direct.olderFailed": "Older messages could not load.",
   "conversation.direct.unreadFailed": "The unread message could not load.",
   "conversation.direct.noPerson": "Select a person first.",
+  "conversation.sidePanel.closePanel": "Close panel",
+  "conversation.sidePanel.pane.terminal": "Terminal",
+  "conversation.terminal.exited": "The shell stopped with code {code}.",
+  "conversation.terminal.restart": "Restart",
 });

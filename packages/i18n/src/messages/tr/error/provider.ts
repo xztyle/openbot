@@ -392,4 +392,25 @@ export const messages = {
   "error.provider.registryInstallFailed": "Ajan kurulumu başarısız oldu. Önceki kurulum değişmedi.",
   "error.provider.registryRemoveBusy":
     "Kaldırmadan önce ajan kurulumunun ve etkin ACP çalışmasının bitmesini bekleyin.",
+  "error.provider.noMainlandChinaSignIn": "{provider} için Çin anakarası oturum açma yok.",
+  "error.provider.cliBusySignOut":
+    "{provider} CLI bir tur üzerinde çalışıyor. Bitmesini bekleyin, sonra bağlantıyı kesin.",
+  "error.provider.kimiArchivePath": "Kimi arşivi beklenmeyen bir yola sahip.",
+  "error.provider.kimiChecksum": "Kimi çalışma zamanı sağlama toplamı (checksum) eşleşmiyor.",
+  "error.provider.kimiLicenseChecksum": "Kimi lisansı sağlama toplamı (checksum) eşleşmiyor.",
+  "error.provider.kimiMissing": "Kimi indirilmedi. Devam etmek için Atelier içinde indirin.",
+  "error.provider.kimiOutdated": "Kimi CLI {version} çok eski. Atelier 1.52.0 veya daha yenisini gerektirir.",
+  "error.provider.kimiNotStarted": "Kimi başlatılamadı. Bir terminalde `kimi --version` komutunu çalıştırın.",
+  "error.provider.kimiVersionUnreadable": "Kimi CLI sürümü okunamıyor.",
+  "error.provider.kimiSignIn": "Kimi'yi kullanmak için Kimi Code ile oturum açın.",
+  "error.provider.devinSignIn": "Devin'i kullanmak için Devin ile oturum açın.",
+  "error.provider.acpSignInNoStart":
+    "Sağlayıcı başlamadı, bu yüzden oturum açma başlayamadı. Yeniden deneyin veya Atelier'yi yeniden başlatın.",
+  "error.provider.acpSignInNetwork":
+    "Oturum açma, sağlayıcının sunucusuna ulaşamadı. Atelier'yi çalıştıran bilgisayarın ağ bağlantısını ve DNS ayarlarını kontrol edip yeniden deneyin.",
+  "error.provider.acpSignOutFailed": "Oturum kapatma tamamlanmadı.",
+  "error.provider.acpSignOutFailedReason": "Oturum kapatma tamamlanmadı: {reason}",
+  "error.provider.signOutUnsupported": "Atelier {provider} oturumunun bağlantısını kesemiyor.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} bu sunucuyu çalıştıran bilgisayarda başlamadı. Atelier'yi o bilgisayarda yeniden başlatın. Yine başlamazsa Yardım > Sorun bildir'i seçin.",
 } as const satisfies PartialTranslation<typeof source>;

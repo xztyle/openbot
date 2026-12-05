@@ -19,4 +19,8 @@ export const messages = {
     "Die Anmeldeseite des Servers schützt ihre Rückkehradresse nicht, darum öffnet Atelier sie nicht auf diesem Computer.",
   "error.mcp.relayAddressInvalid":
     "Das ist nicht die Adresse am Ende dieser Anmeldung. Kopiere die vollständige Adresse aus dem Browser.",
+  "error.mcp.redirectNotWaiting":
+    "Atelier auf diesem Computer wartet nicht auf diese Anmeldung. Wenn du sie in der Atelier-Web-App, in der Handy-App oder auf einem anderen Computer gestartet hast, kopiere die vollständige Adresse dieser Seite aus der Adressleiste und füge sie dort im Anmeldefenster ein. Wenn du sie auf diesem Computer gestartet hast, geh zurück zu Atelier und starte die Anmeldung erneut.",
+  "error.mcp.redirectNotSaved":
+    "Die Anmeldung wurde nicht abgeschlossen. Gehe zurück zu Atelier, um den Grund zu sehen.",
 } as const satisfies PartialTranslation<typeof source>;

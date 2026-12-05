@@ -139,4 +139,6 @@ export const messages = {
     "{provider} compactou o contexto várias vezes, e em cada vez ele continuou cheio demais para continuar, então o Atelier parou este turno. Desative os servidores MCP ou o uso do computador de que este agente não precisa e envie uma mensagem. Se você ou o agente mudaram quando o {provider} compacta, desfaça essa mudança.",
   "error.agent.compactionConnectionLost":
     "A conexão parou enquanto o agente compactava o contexto, então a tarefa parou. Verifique sua conexão com a internet e envie uma mensagem para continuar.",
+  "error.agent.terminalNoAgent": "A pasta deste agente não está neste computador.",
+  "error.agent.terminalFailed": "Não foi possível iniciar o terminal.",
 } as const satisfies PartialTranslation<typeof source>;

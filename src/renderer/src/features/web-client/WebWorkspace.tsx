@@ -147,6 +147,7 @@ import {
   ServerPanelLoadNotice,
   serverWorkspacePhase,
 } from "@openbot/ui/features/servers/ServerConnectionNotice";
+import type { HiddenServer } from "@openbot/ui/features/servers/ServerMenu";
 import { ChatAppsDialog } from "@openbot/ui/features/settings/ChatAppsDialog";
 import type { SettingsPagePlacement } from "@openbot/ui/features/settings/SettingsDialogShell";
 import { createSettingsHostedServersStore } from "@openbot/ui/features/settings/stores/hosted-servers-store";
@@ -764,6 +765,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
         remoteDesktopAvailable: false,
         ...(host.memberLimit === undefined ? {} : { memberLimit: host.memberLimit }),
         ...(host.hosted === undefined ? {} : { hosted: host.hosted }),
+        ...(host.hidden === true ? { hidden: true } : {}),
         compatibility: {
           localAppVersion: "web",
           hostAppVersion: incompatibility?.hostAppVersion ?? null,
@@ -779,6 +781,47 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     }),
   );
   const server = createMemo(() => servers().find((item) => item.active));
+  const shownServers = createMemo(() => servers().filter((item) => item.active || item.hidden !== true));
+  const hiddenServers = createMemo<HiddenServer[]>(() =>
+    servers()
+      .filter((item) => item.hidden === true)
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        logoUrl: item.logoUrl,
+        show: () => void changeServerHidden(item.id, false),
+      })),
+  );
+  function canHideServer(serverId: string): boolean {
+    if (!workspace.canHideHosts) return false;
+    const target = servers().find((item) => item.id === serverId);
+    if (!target || target.hidden === true) return false;
+    return servers().some((item) => item.id !== serverId && item.hidden !== true);
+  }
+  async function changeServerHidden(serverId: string, hidden: boolean): Promise<void> {
+    const host = workspace.state.hosts.find((item) => item.hostId === serverId);
+    if (!host) return;
+    try {
+      await workspace.setHostHidden(host, hidden);
+    } catch (error) {
+      actionToast.error(t(hidden ? "server.rail.hideFailed" : "server.rail.showFailed", { name: host.name }), {
+        error,
+        report: { operation: "team", source: "action", cause_code: classifyFailure(error) },
+      });
+    }
+  }
+  async function hideServer(serverId: string): Promise<void> {
+    if (!canHideServer(serverId)) return;
+    if (workspace.state.host?.hostId === serverId) {
+      const others = shownServers().filter((item) => item.id !== serverId);
+      const other = others.find((item) => item.state === "online") ?? others[0];
+      if (!other) return;
+      chatHistory.userOpensServer(other.id);
+      await connectServer(other.id);
+      if (workspace.state.host?.hostId === serverId) return;
+    }
+    await changeServerHidden(serverId, true);
+  }
   const blockedServer = createMemo(() => {
     const current = server();
     return current?.state === "incompatible" ? current : null;
@@ -1765,6 +1808,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     canDelete: hostedServers.isHosted,
     onRestart: (hostId, trigger) => setRestartRequest({ hostId, trigger }),
     canRestart: hostedServers.isHosted,
+    onHide: (serverId) => void hideServer(serverId),
+    canHide: canHideServer,
   } satisfies ServerActionCallbacks;
   // Each time the user enters a host that has a new version, the update dialog opens. A reconnect does not offer again.
   let entry: { id: string; offered: boolean } | null = null;
@@ -3842,7 +3887,11 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                           const badge = id ? serverUpdateBadge(id) : null;
                           return id && badge ? { ...badge, onOpen: () => void showServerUpdate(id) } : undefined;
                         })()}
-                        serverMenu={{ servers: servers(), ...serverActionCallbacks }}
+                        serverMenu={{
+                          servers: shownServers(),
+                          hiddenServers: hiddenServers(),
+                          ...serverActionCallbacks,
+                        }}
                         agents={workspace.profiles()}
                         activeAgentId={tasksOpen() || channelOpen() ? "" : (workspace.state.selectedId ?? "")}
                         people={[]}

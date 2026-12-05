@@ -133,7 +133,7 @@ export function WorkspaceSidebar(props: { peopleEnabled: boolean }) {
   const tasksOpen = () => windowPage.page() === "tasks";
   const platform = usePlatform();
   const channels = useChannels();
-  const { servers, activeServer, activeServerId, activeServerSupportsCapability } = useServers();
+  const { activeServer, activeServerId, activeServerSupportsCapability } = useServers();
   // The chats that main shows in a window of their own. Main sends the list on each change.
   const [chatWindows, setChatWindows] = createSignal<ChatWindowTarget[]>([]);
   onSettled(() => {
@@ -362,7 +362,15 @@ export function WorkspaceSidebar(props: { peopleEnabled: boolean }) {
       }}
       chatHistory={sidebarChatHistory()}
       serverUpdate={serverUpdate()}
-      serverMenu={platform.appInfo() ? { servers: servers(), ...serverActions.callbacks } : undefined}
+      serverMenu={
+        platform.appInfo()
+          ? {
+              servers: serverActions.shownServers(),
+              hiddenServers: serverActions.hiddenServers(),
+              ...serverActions.callbacks,
+            }
+          : undefined
+      }
       agents={agentList()}
       activeAgentId={tasksOpen() || activeDirectMember() || channels.state.selectedId ? "" : (activeAgent()?.id ?? "")}
       showPeople={props.peopleEnabled}

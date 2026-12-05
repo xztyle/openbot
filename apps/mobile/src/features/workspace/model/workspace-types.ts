@@ -156,6 +156,8 @@ export interface MobileServer {
   memberLimit?: number;
   /** A hosted server, which its owner and its admins can restart. Absent when the account server did not say. */
   hosted?: boolean;
+  /** Hidden from the main server list in this account. */
+  hidden?: true;
 }
 
 export interface MobileAgent {
@@ -306,6 +308,8 @@ export interface MobileWorkspaceContextValue {
   leaveServer: (serverId: string) => Promise<void>;
   /** Removes a server that this account owns from the account service. The host can be offline. */
   removeServer: (serverId: string) => Promise<void>;
+  /** Hides or shows a server in the account directory. Keeps at least one visible server. */
+  setServerHidden: (serverId: string, hidden: boolean) => Promise<void>;
   refreshServers: () => Promise<void>;
   refreshServer: (serverId: string) => Promise<void>;
   /** The account server says that a hosted server starts, for example after a restart. The app connects again soon. */

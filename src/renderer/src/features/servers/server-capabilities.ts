@@ -8,9 +8,11 @@ import {
 } from "@openbot/contracts/ipc";
 import type { TeamCurrentCapability } from "@openbot/contracts/team-protocol/current";
 import { PROVIDER_HOST_SIGN_IN_PROVIDERS } from "@openbot/contracts/team-protocol/provider-host-sign-in-v1";
+import { providerSignInRelayProviders } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { PROVIDERS_ADMIN_CODE_SIGN_IN_PROVIDERS } from "@openbot/contracts/team-protocol/providers-v1";
 import { PROVIDERS_SIGN_IN_V3_PROVIDERS } from "@openbot/contracts/team-protocol/providers-v3";
 import { PROVIDERS_V4_SIGN_IN_PROVIDERS } from "@openbot/contracts/team-protocol/providers-v4";
+import { PROVIDERS_V8_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v8";
 import { SIGN_IN_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 
 /**
@@ -38,6 +40,7 @@ export function serverSupportsCapability(
       capability === "mcp-sign-in-v1" ||
       capability === "mcp-sign-in-app-v1" ||
       capability === "sign-in-relay-v1" ||
+      capability === "provider-sign-in-relay-v2" ||
       capability === "connectors-v1" ||
       capability === "onepassword-connector-v1" ||
       capability === "bitwarden-connector-v1" ||
@@ -60,6 +63,7 @@ export function serverSupportsCapability(
       capability === "providers-v3" ||
       capability === "providers-v4" ||
       capability === "providers-v5" ||
+      capability === "providers-v8" ||
       capability === "agent-session-settings-v1" ||
       capability === "acp-registry-v1" ||
       capability === "host-admin-v1" ||
@@ -148,8 +152,8 @@ export function hostSignInProviders(server: ServerSummary | undefined): readonly
  * over the host's code and live view.
  */
 export function relaySignInProviders(server: ServerSummary | undefined): readonly AgentProviderId[] {
-  return server?.kind === "remote" && serverSupportsCapability(server, "sign-in-relay-v1")
-    ? SIGN_IN_RELAY_PROVIDERS
+  return server?.kind === "remote"
+    ? providerSignInRelayProviders((capability) => serverSupportsCapability(server, capability))
     : [];
 }
 
@@ -183,8 +187,15 @@ export function serverCodeRouteProviders(server: ServerSummary | undefined): rea
   if (server?.kind !== "remote") return [];
   if (serverSupportsCapability(server, "providers-v4")) {
     const paste = serverSupportsCapability(server, "providers-v3");
-    return PROVIDERS_V4_SIGN_IN_PROVIDERS.filter(
+    const v4: readonly AgentProviderId[] = PROVIDERS_V4_SIGN_IN_PROVIDERS.filter(
       (provider) => paste || agentProviderDescriptor(provider).localCodeSignIn !== "paste",
+    );
+    if (!serverSupportsCapability(server, PROVIDERS_V8_CAPABILITY)) return v4;
+    const earlier: readonly AgentProviderId[] = [...PROVIDERS_V4_SIGN_IN_PROVIDERS, ...SIGN_IN_RELAY_PROVIDERS];
+    return AGENT_PROVIDERS.filter(
+      (provider) =>
+        v4.includes(provider) ||
+        (agentProviderDescriptor(provider).localCodeSignIn === "device" && !earlier.includes(provider)),
     );
   }
   if (serverSupportsCapability(server, "providers-v3")) return PROVIDERS_SIGN_IN_V3_PROVIDERS;

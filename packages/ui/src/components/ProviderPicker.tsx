@@ -15,6 +15,7 @@ import {
   Copy,
   DropdownMenu,
   Ellipsis,
+  Globe2,
   Input,
   Link,
   RefreshCw,
@@ -71,6 +72,10 @@ export interface ProviderConnection {
   connect: (provider: AgentProviderId) => void | Promise<void>;
   /** Runs the second way in from the ⋯ menu. */
   alternative: (provider: AgentProviderId) => void;
+  /** The mainland China sign-in host, when the provider offers a separate China sign-in flow here. */
+  mainlandChinaSite?: (provider: AgentProviderId) => string | null;
+  /** Runs the mainland China browser sign-in flow. */
+  connectInMainlandChina?: (provider: AgentProviderId) => Promise<void>;
 }
 
 export interface ProviderPickerOption {
@@ -457,6 +462,8 @@ export function ProviderPicker(props: ProviderPickerProps) {
                 version,
                 visualState,
                 alternative,
+                mainlandChinaSite,
+                connectInMainlandChina,
                 connectOptional,
                 runtimeAction,
                 browserConnect,
@@ -481,7 +488,11 @@ export function ProviderPicker(props: ProviderPickerProps) {
                 freeKey,
               } = createProviderRow(option, props);
               const actionsMenu = () =>
-                alternative() !== null || updateOffered() || restartOffered() || diagnosticsOffered();
+                alternative() !== null ||
+                mainlandChinaSite() !== null ||
+                updateOffered() ||
+                restartOffered() ||
+                diagnosticsOffered();
               const inputId = () => `${pickerId}-${option().id}`;
               /** An off row is not a choice, so it never holds the check. */
               const checked = () => !off() && checkedProvider() === option().id;
@@ -780,6 +791,14 @@ export function ProviderPicker(props: ProviderPickerProps) {
                                         ? "provider.action.pasteAddress"
                                         : "provider.action.signInWithCode",
                                     )}
+                                  </DropdownMenu.Item>
+                                )}
+                              </Show>
+                              <Show when={mainlandChinaSite()}>
+                                {(site) => (
+                                  <DropdownMenu.Item onSelect={connectInMainlandChina}>
+                                    <Globe2 aria-hidden="true" />
+                                    {t("provider.action.signInMainlandChina", { site: site() })}
                                   </DropdownMenu.Item>
                                 )}
                               </Show>

@@ -2,11 +2,11 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { pasteCodeSignInSupported } from "@openbot/contracts/agent-providers";
 import { sourceText } from "@openbot/i18n/source";
 import { registerSecretValue } from "@openbot/logging";
-import { Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Fiber, Option, Schema } from "effect";
 import { shellQuote } from "../automation-command";
 import { cliSpawnTarget } from "../cli";
 import { stopProcessTree } from "../windows-process-tree";
-import { waitForSuccessfulProcess } from "./provider-status";
+import { orNewSavedSignIn, waitForSuccessfulProcess, watchSavedSignIn } from "./provider-status";
 
 /**
  * What a provider CLI prints for a sign-in the user finishes on another device.
@@ -25,8 +25,8 @@ export interface CliCodeLogin {
   child: ChildProcess;
   /** Settles when the CLI exits: resolves on success, rejects on failure or after `timeoutMs`. */
   done: Effect.Effect<void, CliCodeLoginFailed>;
-  /** Resolves when the CLI has printed what the user needs. Rejects when it exits or goes quiet first. */
-  prompt: Effect.Effect<CliCodePrompt, CliCodeLoginFailed>;
+  /** Resolves when the CLI has printed what the user needs, or null when it signed in directly. */
+  prompt: Effect.Effect<CliCodePrompt | null, CliCodeLoginFailed>;
   /** Types the code into the CLI's prompt. Only a `paste` sign-in reads it. */
   submit(code: string): void;
 }
@@ -54,6 +54,7 @@ export const startCliCodeLogin = Effect.fnUntraced(function* (options: {
   argv: readonly string[];
   env: Record<string, string>;
   timeoutMs: number;
+  savedSignIn?: Effect.Effect<string | null>;
   platform?: NodeJS.Platform;
 }) {
   const platform = options.platform ?? process.platform;
@@ -61,6 +62,7 @@ export const startCliCodeLogin = Effect.fnUntraced(function* (options: {
     try: () => (options.flow === "paste" ? terminalCommand(platform, options.argv) : null),
     catch: (cause) => new CliCodeLoginFailed({ cause }),
   });
+  const watch = yield* watchSavedSignIn(options.savedSignIn);
   const child = yield* Effect.acquireRelease(
     Effect.try({
       try: () => {
@@ -83,10 +85,11 @@ export const startCliCodeLogin = Effect.fnUntraced(function* (options: {
   );
   child.stdin?.on("error", () => undefined);
   let submitted = false;
+  const prompt = Deferred.makeUnsafe<CliCodePrompt | null, CliCodeLoginFailed>();
   // After a pasted code, an exit with a failure code is the provider refusing it. A timeout is a
   // signal, so it keeps its own message.
   const done = yield* Effect.forkScoped(
-    waitForSuccessfulProcess(child, options.timeoutMs).pipe(
+    orNewSavedSignIn(waitForSuccessfulProcess(child, options.timeoutMs), watch, undefined).pipe(
       Effect.mapError(
         (failure) =>
           new CliCodeLoginFailed({
@@ -96,14 +99,26 @@ export const startCliCodeLogin = Effect.fnUntraced(function* (options: {
                 : failure.cause,
           }),
       ),
+      Effect.tapError((failure) => Deferred.fail(prompt, failure)),
+      Effect.tap(() => Deferred.succeed(prompt, null)),
     ),
     { startImmediately: true },
   );
-  const prompt = yield* Effect.forkScoped(readCodePrompt(child, options.flow), { startImmediately: true });
+  const afterFailedExit = watch
+    ? Fiber.join(done).pipe(
+        Effect.as(null),
+        Effect.mapError(
+          () => new CliCodeLoginFailed({ cause: new Error(sourceText("error.provider.codeLoginNoLink")) }),
+        ),
+      )
+    : undefined;
+  yield* Effect.forkScoped(Deferred.complete(prompt, readCodePrompt(child, options.flow, afterFailedExit)), {
+    startImmediately: true,
+  });
   return {
     child,
     done: Fiber.join(done),
-    prompt: Fiber.join(prompt),
+    prompt: Deferred.await(prompt),
     submit(code) {
       if (options.flow !== "paste") throw new Error(sourceText("error.provider.codeLoginNotWaiting"));
       const value = normalizePastedCode(code);
@@ -121,23 +136,34 @@ export class CliCodeLoginFailed extends Schema.TaggedError<CliCodeLoginFailed>()
 }) {}
 
 // Output contains credentials and must not become a trace payload.
-const readCodePrompt = Effect.fnUntraced(function* (child: ChildProcess, flow: CliCodePrompt["flow"]) {
-  return yield* Effect.callback<CliCodePrompt, CliCodeLoginFailed>((resume) => {
+const readCodePrompt = Effect.fnUntraced(function* (
+  child: ChildProcess,
+  flow: CliCodePrompt["flow"],
+  afterFailedExit?: Effect.Effect<null, CliCodeLoginFailed>,
+) {
+  return yield* Effect.callback<CliCodePrompt | null, CliCodeLoginFailed>((resume) => {
     let output = "";
     let settled = false;
     const cleanup = () => {
       child.stdout?.off("data", read);
       child.stderr?.off("data", read);
       child.off("error", unavailable);
-      child.off("exit", unavailable);
+      child.off("exit", exited);
     };
-    const settle = (result: CliCodePrompt | Error) => {
+    const settle = (result: CliCodePrompt | Error | null) => {
       if (settled) return;
       settled = true;
       cleanup();
       resume(result instanceof Error ? Effect.fail(new CliCodeLoginFailed({ cause: result })) : Effect.succeed(result));
     };
     const unavailable = () => settle(new Error(sourceText("error.provider.codeLoginNoLink")));
+    const exited = (code: number | null) => {
+      if (code === 0) return settle(null);
+      if (!afterFailedExit || settled) return unavailable();
+      settled = true;
+      cleanup();
+      resume(afterFailedExit);
+    };
     const read = (chunk: Buffer) => {
       if (output.length >= MAX_OUTPUT_CHARS) return;
       output += chunk.toString("utf8").slice(0, MAX_OUTPUT_CHARS - output.length);
@@ -147,7 +173,7 @@ const readCodePrompt = Effect.fnUntraced(function* (child: ChildProcess, flow: C
     child.stdout?.on("data", read);
     child.stderr?.on("data", read);
     child.once("error", unavailable);
-    child.once("exit", unavailable);
+    child.once("exit", exited);
     return Effect.sync(cleanup);
   }).pipe(
     Effect.timeoutOrElse({
@@ -194,8 +220,14 @@ function terminalCommand(platform: NodeJS.Platform, argv: readonly string[]): { 
  */
 function parseCliCodePrompt(flow: CliCodePrompt["flow"], output: string): CliCodePrompt | null {
   const text = stripTerminalCodes(output);
+  if (flow === "device") {
+    const event = deviceCodeEvent(text);
+    if (event) return event;
+  }
   // Only a link that something has ended: a chunk can stop in the middle of one.
-  const url = text.match(/https:\/\/[^\s"'<>]+(?=[\s"'<>])/)?.[0];
+  const url =
+    (flow === "device" ? text.match(/\bopen:[ \t]*(https:\/\/[^\s"'<>]+)(?=[\s"'<>])/i)?.[1] : undefined) ??
+    text.match(/https:\/\/[^\s"'<>]+(?=[\s"'<>])/)?.[0];
   if (!url) return null;
   let parsed: URL;
   try {
@@ -205,7 +237,7 @@ function parseCliCodePrompt(flow: CliCodePrompt["flow"], output: string): CliCod
   }
   if (flow === "paste") {
     // The CLI reads stdin only once it shows the prompt, so a code typed before then is lost.
-    return /paste code/i.test(text) ? { flow, verificationUrl: parsed.href } : null;
+    return /paste (?:the authorization )?code/i.test(text) ? { flow, verificationUrl: parsed.href } : null;
   }
   if (flow === "link") return { flow, verificationUrl: parsed.href };
   const userCode = codeAfterConfirmLine(text) ?? codeOnEnterLine(text);
@@ -226,15 +258,43 @@ function parseCliCodePrompt(flow: CliCodePrompt["flow"], output: string): CliCod
  */
 function codeAfterConfirmLine(text: string): string | null {
   const lines = text.split("\n").map((line) => line.trim());
-  const confirm = lines.findIndex((line) => /confirm this code/i.test(line));
+  const confirm = lines.findIndex((line) => /confirm this code|enter this one-time code/i.test(line));
   if (confirm < 0) return null;
   const code = lines.slice(confirm + 1, -1).find(Boolean);
   return code && /^[A-Z0-9]{3,12}(?:-[A-Z0-9]{3,12})*$/.test(code) ? code : null;
 }
 
+const DeviceCodeEvent = Schema.Struct({
+  type: Schema.Literal("verification_url"),
+  data: Schema.Struct({ verification_url: Schema.String, user_code: Schema.String }),
+});
+const decodeDeviceCodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(DeviceCodeEvent));
+
+function deviceCodeEvent(text: string): CliCodePrompt | null {
+  for (const line of text.split("\n").slice(0, -1)) {
+    const event = decodeDeviceCodeEvent(line.trim());
+    if (Option.isNone(event)) continue;
+    const { verification_url: url, user_code: userCode } = event.value.data;
+    if (!/^[A-Za-z0-9]{3,12}(?:-[A-Za-z0-9]{3,12})*$/.test(userCode) || !URL.canParse(url)) continue;
+    const page = new URL(url);
+    if (page.protocol !== "https:") continue;
+    const base = new URL(page.href);
+    base.search = "";
+    return {
+      flow: "device",
+      userCode,
+      verificationUrl: base.href,
+      verificationUrlComplete: page.search ? page.href : null,
+    };
+  }
+  return null;
+}
+
 /** The code at the end of an "Enter this code in your browser: CODE" line that has ended (Cline). */
 function codeOnEnterLine(text: string): string | null {
-  return text.match(/enter this code[^:\n]*:[ \t]*([A-Z0-9]{3,12}(?:-[A-Z0-9]{3,12})*)[ \t]*\n/i)?.[1] ?? null;
+  return (
+    text.match(/enter (?:this )?code(?:[^:\n]*:)?[ \t]*([A-Z0-9]{3,12}(?:-[A-Z0-9]{3,12})*)[ \t]*\n/i)?.[1] ?? null
+  );
 }
 
 const ESC = 0x1b;

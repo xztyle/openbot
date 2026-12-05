@@ -602,4 +602,9 @@ export const messages = {
   "server.settings.remoteChatContent": "チャットでリモートコンテンツを読み込む",
   "server.settings.remoteChatContentDescription":
     "チャットで、別のサイトからコンテンツを読み込む画像、サイトアイコン、図、ページを表示します。オフのときは、クリックした後にだけ読み込むため、ほかのサイトはチャットが開かれたことを知りません。このサーバーの全員に適用されます。",
+  "server.rail.hide": "サーバーを非表示",
+  "server.rail.showLocal": "{name} を表示",
+  "server.rail.hiddenServers": "非表示のサーバー",
+  "server.rail.hideFailed": "{name} を非表示にできませんでした",
+  "server.rail.showFailed": "{name} を表示できませんでした",
 } as const satisfies PartialTranslation<typeof source>;

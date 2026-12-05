@@ -57,6 +57,8 @@ export function providerAuthKind(agent: AgentSummary, facts: ProviderAuthFacts):
     case "cursor":
       if (facts.envKey("CURSOR_API_KEY")) return "api_key";
       return facts.account("cursor") ? "subscription" : "unknown";
+    case "devin":
+      return facts.account("devin") ? "subscription" : "unknown";
     case "cline":
       return model.startsWith("cline-free/") ? "free" : "unknown";
     case "opencode": {

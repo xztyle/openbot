@@ -51,6 +51,7 @@ import {
   PROVIDER_HOST_SIGN_IN_ERROR_LIMIT,
   PROVIDER_HOST_SIGN_IN_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-host-sign-in-v1";
+import { providerSignInRelay } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import {
   PROVIDER_USAGE_RESET_CAPABILITY,
   PROVIDER_USAGE_RESET_ROUTES,
@@ -65,11 +66,6 @@ import {
   PROVIDERS_SIGN_IN_V3_ROUTES,
 } from "@openbot/contracts/team-protocol/providers-v3";
 import { PROVIDERS_V4_CAPABILITY, PROVIDERS_V4_ROUTES } from "@openbot/contracts/team-protocol/providers-v4";
-import {
-  SIGN_IN_RELAY_CAPABILITY,
-  SIGN_IN_RELAY_PROVIDERS,
-  SIGN_IN_RELAY_ROUTES,
-} from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { sourceText } from "@openbot/i18n/source";
 import {
   loadProviderAccountParts,
@@ -290,12 +286,10 @@ export function providerAdminIpcHandlers({
       local: () => Promise.reject(new Error(sourceText("error.team.providersUnsupported"))),
       remote: run,
     });
-  function requireRelay(serverId: string, provider: AgentProviderId): void {
-    if (
-      !remoteServers.supportsCapability(serverId, SIGN_IN_RELAY_CAPABILITY) ||
-      !SIGN_IN_RELAY_PROVIDERS.some((candidate) => candidate === provider)
-    )
-      throw new Error(sourceText("error.team.providersUnsupported"));
+  function requireRelay(serverId: string, provider: AgentProviderId) {
+    const match = providerSignInRelay(provider, (capability) => remoteServers.supportsCapability(serverId, capability));
+    if (!match) throw new Error(sourceText("error.team.providersUnsupported"));
+    return match;
   }
   /** Starts the flow that the `start` route opens on the host, in place of any relayed sign-in of `provider`. */
   async function startRelay(serverId: string, provider: AgentProviderId, path: string, body: unknown): Promise<void> {
@@ -420,8 +414,8 @@ export function providerAdminIpcHandlers({
         decodeProviderUsageResetOutcomeFromHost,
       ),
       startRelaySignIn: relaySignIn(parseProviderId, (provider, serverId) => {
-        requireRelay(serverId, provider);
-        return startRelay(serverId, provider, SIGN_IN_RELAY_ROUTES.providerStart, { provider });
+        const match = requireRelay(serverId, provider);
+        return startRelay(serverId, provider, match.relay.start, { provider: match.provider });
       }),
       startAccountRelaySignIn: relaySignIn(parseConnectProviderAccountInput, ({ provider, accountId }, serverId) => {
         if (

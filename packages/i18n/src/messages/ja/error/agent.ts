@@ -148,4 +148,6 @@ export const messages = {
     "{provider} がコンテキストを何度も圧縮しましたが、毎回いっぱいのままで続行できなかったため、Atelier はこのターンを停止しました。このエージェントに不要な MCP サーバーやコンピューター操作をオフにしてから、メッセージを送信してください。{provider} が圧縮するタイミングをあなたかエージェントが変更した場合は、その変更を元に戻してください。",
   "error.agent.compactionConnectionLost":
     "エージェントがコンテキストを圧縮している間に接続が切れたため、タスクが停止しました。インターネット接続を確認してから、メッセージを送って続けてください。",
+  "error.agent.terminalNoAgent": "このエージェントのフォルダーはこのコンピューターにありません。",
+  "error.agent.terminalFailed": "ターミナルを起動できませんでした。",
 } as const satisfies PartialTranslation<typeof source>;

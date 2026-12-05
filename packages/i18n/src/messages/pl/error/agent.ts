@@ -138,4 +138,6 @@ export const messages = {
     "{provider} kompaktował kontekst raz za razem i za każdym razem był on zbyt pełny, aby kontynuować, więc Atelier zatrzymał tę turę. Wyłącz serwery MCP lub użycie komputera, których ten agent nie potrzebuje, a potem wyślij wiadomość. Jeśli ty lub agent zmieniliście, kiedy {provider} kompaktuje, cofnij tę zmianę.",
   "error.agent.compactionConnectionLost":
     "Połączenie przerwało się, gdy agent kompaktował kontekst, więc zadanie się zatrzymało. Sprawdź połączenie z internetem, a potem wyślij wiadomość, aby kontynuować.",
+  "error.agent.terminalNoAgent": "Folderu tego agenta nie ma na tym komputerze.",
+  "error.agent.terminalFailed": "Nie udało się uruchomić terminala.",
 } as const satisfies PartialTranslation<typeof source>;

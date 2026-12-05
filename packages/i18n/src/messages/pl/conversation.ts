@@ -178,4 +178,8 @@ export const messages = {
   "conversation.direct.olderFailed": "Nie udało się wczytać starszych wiadomości.",
   "conversation.direct.unreadFailed": "Nie udało się wczytać nieprzeczytanej wiadomości.",
   "conversation.direct.noPerson": "Najpierw wybierz osobę.",
+  "conversation.sidePanel.closePanel": "Zamknij panel",
+  "conversation.sidePanel.pane.terminal": "Terminal",
+  "conversation.terminal.exited": "Powłoka zakończyła działanie z kodem {code}.",
+  "conversation.terminal.restart": "Uruchom ponownie",
 } as const satisfies PartialTranslation<typeof source>;

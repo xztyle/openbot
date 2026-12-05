@@ -338,6 +338,7 @@ import {
   decodeTeamPresenceSnapshot,
   decodeTeamSessions,
 } from "./team-decoding";
+import { decodeTerminalExit, decodeTerminalOutput, decodeTerminalSnapshot } from "./terminal-decoding";
 import { decodeVaultImportResult, decodeVaultSecret, decodeVaultState } from "./vault-decoding";
 import {
   decodeWorkflowDetail,
@@ -649,6 +650,7 @@ const serversGroup = bridgeGroup(IPC_ENDPOINTS.servers, {
   select: decodeServers,
   reorder: decodeServers,
   setMuted: decodeServers,
+  setHidden: decodeServers,
   setNotificationLevel: decodeServers,
   join: decodeServer,
   previewInvite: decodeInvitePreview,
@@ -734,6 +736,7 @@ const openbotApi: OpenBotDesktopApi = {
   }),
   ...bridgeGroup(IPC_ENDPOINTS.providers, {
     connectProvider: decodeAgentStatusFromMain,
+    connectProviderInMainlandChina: decodeAgentStatusFromMain,
     cancelProviderSignIn: decodeAgentStatusFromMain,
     refreshAgentProviders: decodeAgentStatusFromMain,
     setProviderOn: decodeAgentStatusFromMain,
@@ -784,6 +787,13 @@ const openbotApi: OpenBotDesktopApi = {
     startPermissionAppDrag: decodeVoid,
     revealPermissionApp: decodeVoid,
     highlightPlacement: decodeComputerUseHighlightPlacement,
+  }),
+  terminal: bridgeGroup(IPC_ENDPOINTS.terminal, {
+    open: decodeTerminalSnapshot,
+    write: decodeVoid,
+    resize: decodeVoid,
+    output: dropInvalid(decodeTerminalOutput),
+    exit: dropInvalid(decodeTerminalExit),
   }),
   providerRuntimes: bridgeGroup(IPC_ENDPOINTS.providerRuntimes, {
     getStatus: decodeProviderRuntimeSnapshot,
@@ -1329,6 +1339,7 @@ const openbotApi: OpenBotDesktopApi = {
     select: async (serverId) => rememberActiveServer(await serversGroup.select(serverId)),
     reorder: async (input) => rememberActiveServer(await serversGroup.reorder(input)),
     setMuted: async (input) => rememberActiveServer(await serversGroup.setMuted(input)),
+    setHidden: async (input) => rememberActiveServer(await serversGroup.setHidden(input)),
     setNotificationLevel: async (input) => rememberActiveServer(await serversGroup.setNotificationLevel(input)),
     join: async (input) => selectJoinedServer(await serversGroup.join(input)),
     login: async (input) => selectJoinedServer(await serversGroup.login(input)),

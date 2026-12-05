@@ -628,4 +628,9 @@ export const messages = {
   "server.settings.remoteChatContent": "在聊天中加载远程内容",
   "server.settings.remoteChatContentDescription":
     "在聊天中显示会从其他网站加载内容的图片、网站图标、图表和页面。关闭时，这些内容只有在点击后才会加载，因此其他网站不会知道聊天何时被打开。此设置适用于此服务器上的所有人。",
+  "server.rail.hide": "隐藏服务器",
+  "server.rail.showLocal": "显示 {name}",
+  "server.rail.hiddenServers": "已隐藏的服务器",
+  "server.rail.hideFailed": "无法隐藏 {name}",
+  "server.rail.showFailed": "无法显示 {name}",
 } as const satisfies PartialTranslation<typeof source>;

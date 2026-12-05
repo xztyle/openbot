@@ -1057,7 +1057,9 @@ export function createWebWorkspace(
         for (const left of leftHostIds) if (!hosts.some((host) => host.hostId === left)) leftHostIds.delete(left);
         if (!hostId) {
           const savedHostId = readWebServerSelection(props.accountId);
-          const initialHost = hosts.find((host) => host.hostId === savedHostId) ?? orderWebHosts(hosts, serverOrder)[0];
+          const visibleHosts = hosts.filter((host) => host.hidden !== true);
+          const pool = visibleHosts.length > 0 ? visibleHosts : hosts;
+          const initialHost = pool.find((host) => host.hostId === savedHostId) ?? orderWebHosts(pool, serverOrder)[0];
           if (initialHost) await connect(initialHost);
         }
         // After the opened host, so it takes its Signal connection before the status connections.
@@ -1100,6 +1102,19 @@ export function createWebWorkspace(
     const remove = runtime.removeOwnedHost;
     if (!remove) throw new Error(currentText().t("server.settings.actionFailed"));
     await departHost(host, () => remove(host.hostId));
+  }
+  async function setHostHidden(host: RemoteTeamHost, hidden: boolean): Promise<void> {
+    const change = runtime.setHostHidden;
+    if (!change) throw new Error(currentText().t("server.settings.actionFailed"));
+    await change(host.hostId, hidden);
+    setState((draft) => {
+      const listed = draft.hosts.find((candidate) => candidate.hostId === host.hostId);
+      if (!listed) return;
+      if (hidden) listed.hidden = true;
+      else delete listed.hidden;
+    });
+    runtime.hosts?.setHosts(state.hosts);
+    void (hostsRefreshPromise ?? Promise.resolve()).catch(() => undefined).then(retryHosts);
   }
   async function departHost(host: RemoteTeamHost, operation: () => Promise<void>): Promise<void> {
     // Before the request: the host revokes this session before the request answers.
@@ -2509,6 +2524,8 @@ export function createWebWorkspace(
     refreshHosts,
     leaveHost,
     removeOwnedHost,
+    setHostHidden,
+    canHideHosts: runtime.setHostHidden !== undefined,
     retryHosts,
     reconnect,
     joinInvite,

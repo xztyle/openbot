@@ -19,4 +19,7 @@ export const messages = {
   "error.mcp.relayNoState":
     "A página de login do servidor não protege o endereço de retorno, então o Atelier não a abre neste computador.",
   "error.mcp.relayAddressInvalid": "Este não é o endereço do fim deste login. Copie o endereço completo do navegador.",
+  "error.mcp.redirectNotWaiting":
+    "O Atelier neste computador não está aguardando este login. Se você o iniciou no app web do Atelier, no app do celular ou em outro computador, copie o endereço completo desta página na barra de endereços e cole-o na janela de login de lá. Se você o iniciou neste computador, volte ao Atelier e inicie o login novamente.",
+  "error.mcp.redirectNotSaved": "O login não foi concluído. Volte ao Atelier para ver o motivo.",
 } as const satisfies PartialTranslation<typeof source>;

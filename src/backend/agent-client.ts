@@ -19,6 +19,10 @@ export interface AgentClient {
    * handoff.
    */
   readonly contextCompaction?: "events" | "request" | "native" | "handoff" | "unsupported";
+  /** True when the provider compacts its own context without an explicit request. */
+  readonly compactsItself?: (externalThreadId: string) => boolean;
+  /** True when the session's MCP server list is fixed at start and requires a new session on change. */
+  readonly mcpToolsFixedAtStart?: (externalThreadId: string) => boolean;
   /** Prompt cache lifetime last seen on this thread, in ms, or null when unknown. */
   promptCacheTtlMs?(externalThreadId: string): number | null;
   readonly running: boolean;

@@ -1030,4 +1030,16 @@ export const messages = defineMessages("mobile.server", {
   "mobile.server.audit.roleMemberAdded": "Added {member} to {role}",
   "mobile.server.audit.roleMemberRemoved": "Removed {member} from {role}",
   "mobile.server.audit.agentLevel": "{agent} for {role}: {change}",
+  "mobile.server.drawer.hide": "Hide server",
+  "mobile.server.drawer.show": "Show server",
+  "mobile.server.drawer.hiddenServers": "Hidden servers",
+  "mobile.server.drawer.hideFailed": "Could not hide {name}",
+  "mobile.server.drawer.showFailed": "Could not show {name}",
+  "mobile.server.settings.hide": "Hide server",
+  "mobile.server.settings.show": "Show server",
+  "mobile.server.providers.disconnect": "Disconnect",
+  "mobile.server.providers.disconnectTitle": "Disconnect {name}?",
+  "mobile.server.providers.disconnectBody":
+    "Atelier signs {provider} out on the server. Its agents wait until you connect {provider} again.",
+  "mobile.server.providers.disconnectBlocked": "{agents} cannot run until you sign in again.",
 });

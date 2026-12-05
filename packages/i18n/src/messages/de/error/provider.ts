@@ -417,4 +417,25 @@ export const messages = {
     "Die Installation des Agenten ist fehlgeschlagen. Die vorherige Installation ist unverändert.",
   "error.provider.registryRemoveBusy":
     "Warte, bis die Installation des Agenten und laufende ACP-Arbeit abgeschlossen sind, bevor du ihn entfernst.",
+  "error.provider.noMainlandChinaSignIn": "{provider} hat keine Anmeldung für Festlandchina.",
+  "error.provider.cliBusySignOut":
+    "Die {provider}-CLI arbeitet an einem Zug. Warte, bis er fertig ist, und trenne dann.",
+  "error.provider.kimiArchivePath": "Das Kimi-Archiv hat einen unerwarteten Pfad.",
+  "error.provider.kimiChecksum": "Die Prüfsumme der Kimi-Laufzeit stimmt nicht überein.",
+  "error.provider.kimiLicenseChecksum": "Die Prüfsumme der Kimi-Lizenz stimmt nicht überein.",
+  "error.provider.kimiMissing": "Kimi wurde nicht heruntergeladen. Lade es in Atelier herunter, um fortzufahren.",
+  "error.provider.kimiOutdated": "Kimi CLI {version} ist zu alt. Atelier benötigt 1.52.0 oder neuer.",
+  "error.provider.kimiNotStarted": "Kimi konnte nicht starten. Führe `kimi --version` in einem Terminal aus.",
+  "error.provider.kimiVersionUnreadable": "Die Version von Kimi CLI konnte nicht gelesen werden.",
+  "error.provider.kimiSignIn": "Melde dich mit Kimi Code an, um Kimi zu verwenden.",
+  "error.provider.devinSignIn": "Melde dich mit Devin an, um Devin zu verwenden.",
+  "error.provider.acpSignInNoStart":
+    "Der Anbieter ist nicht gestartet, darum konnte die Anmeldung nicht beginnen. Versuche es erneut oder starte Atelier neu.",
+  "error.provider.acpSignInNetwork":
+    "Die Anmeldung konnte den Server des Anbieters nicht erreichen. Prüfe die Netzwerkverbindung und die DNS-Einstellungen des Computers, auf dem Atelier läuft, und versuche es dann erneut.",
+  "error.provider.acpSignOutFailed": "Die Abmeldung wurde nicht abgeschlossen.",
+  "error.provider.acpSignOutFailedReason": "Die Abmeldung wurde nicht abgeschlossen: {reason}",
+  "error.provider.signOutUnsupported": "Atelier kann die {provider}-Anmeldung nicht trennen.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} ist auf dem Computer, auf dem dieser Server läuft, nicht gestartet. Starte Atelier auf diesem Computer neu. Wenn es dann noch nicht startet, wähle Hilfe > Problem melden.",
 } as const satisfies PartialTranslation<typeof source>;

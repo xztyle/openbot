@@ -415,4 +415,25 @@ export const messages = {
     "L’installation de l’agent a échoué. L’installation précédente n’a pas changé.",
   "error.provider.registryRemoveBusy":
     "Attendez la fin de l’installation de l’agent et du travail ACP en cours avant de le supprimer.",
+  "error.provider.noMainlandChinaSignIn": "{provider} n’a pas de connexion pour la Chine continentale.",
+  "error.provider.cliBusySignOut": "La CLI {provider} traite un tour. Attendez la fin, puis déconnectez-vous.",
+  "error.provider.kimiArchivePath": "L’archive Kimi contient un chemin inattendu.",
+  "error.provider.kimiChecksum": "La somme de contrôle de l’environnement d’exécution Kimi ne correspond pas.",
+  "error.provider.kimiLicenseChecksum": "La somme de contrôle de la licence Kimi ne correspond pas.",
+  "error.provider.kimiMissing": "Kimi n’est pas téléchargé. Téléchargez-le dans Atelier pour continuer.",
+  "error.provider.kimiOutdated":
+    "La CLI Kimi {version} est trop ancienne. Atelier nécessite la version 1.52.0 ou ultérieure.",
+  "error.provider.kimiNotStarted": "Kimi n’a pas pu démarrer. Exécutez `kimi --version` dans un terminal.",
+  "error.provider.kimiVersionUnreadable": "Impossible de lire la version de la CLI Kimi.",
+  "error.provider.kimiSignIn": "Connectez-vous avec Kimi Code pour utiliser Kimi.",
+  "error.provider.devinSignIn": "Connectez-vous avec Devin pour utiliser Devin.",
+  "error.provider.acpSignInNoStart":
+    "Le fournisseur n’a pas démarré, donc la connexion n’a pas pu commencer. Réessayez ou redémarrez Atelier.",
+  "error.provider.acpSignInNetwork":
+    "La connexion n’a pas pu joindre le serveur du fournisseur. Vérifiez la connexion réseau et les réglages DNS de l’ordinateur qui exécute Atelier, puis réessayez.",
+  "error.provider.acpSignOutFailed": "La déconnexion n’a pas abouti.",
+  "error.provider.acpSignOutFailedReason": "La déconnexion n’a pas abouti : {reason}",
+  "error.provider.signOutUnsupported": "Atelier ne peut pas déconnecter la connexion {provider}.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} n’a pas démarré sur l’ordinateur qui exécute ce serveur. Redémarrez Atelier sur cet ordinateur. S’il ne démarre toujours pas, choisissez Aide > Signaler un problème.",
 } as const satisfies PartialTranslation<typeof source>;

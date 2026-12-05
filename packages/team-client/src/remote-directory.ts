@@ -32,6 +32,7 @@ export interface RemoteTeamHost {
    * A hosted server with a plan: its owner and its admins can restart it. An older account server sends none.
    */
   hosted?: boolean;
+  hidden?: true;
 }
 
 export interface RemoteTeamMember {
@@ -226,6 +227,7 @@ export class RemoteTeamDirectoryClient {
                 ...(memberLimit === undefined ? {} : { memberLimit }),
                 // A bad value drops only the flag, so the server stays in the list.
                 ...(isBoolean(hosted) ? { hosted } : {}),
+                ...(candidate.hidden === true ? { hidden: true as const } : {}),
               },
             ];
           }),
@@ -368,6 +370,13 @@ export class RemoteTeamDirectoryClient {
       );
       // Keep the identity pin: leaving a team must not silently trust a substituted key on rejoin.
     });
+  }
+
+  setHostHidden(hostId: string, hidden: boolean): Effect.Effect<void, DirectoryFailure> {
+    return this.#request(`/v2/remote/hosts/${encodeURIComponent(hostId)}/hidden`, {
+      method: "PUT",
+      body: { hidden },
+    }).pipe(Effect.asVoid);
   }
 
   /**

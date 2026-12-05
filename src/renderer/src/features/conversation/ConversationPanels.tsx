@@ -43,7 +43,8 @@ const CONVERSATION_PANEL_MIN = 96;
 const loadAgentSettingsPanel = () => import("./AgentSettingsPanel");
 
 import { Portal } from "@solidjs/web";
-import { createEffect, createMemo, createProjection, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createProjection, For, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import { usePlatform } from "../../platform";
 import { hostMediaAllowanceCalls, type MediaAllowanceCalls } from "../media/media-allowance-port";
 import { hostUntrustedCalls, type UntrustedCalls } from "../untrusted/untrusted-port";
 import { conversationPort } from "./conversation-port";
@@ -144,6 +145,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
     channel,
   } = useConversationViewScope();
   const { t, errorMessage } = useText();
+  const platform = usePlatform();
   const remoteChatContent = useRemoteChatContent();
   const publishAgent = createPublishAgent(
     (url) => void conversationRuntime(props).openUrl(url),
@@ -221,12 +223,18 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
     return { calls: hostMediaAllowanceCalls(() => desktopForkRequest(() => serverId)), owner };
   });
   let browserPreviewTrigger: HTMLButtonElement | undefined;
-  /** The panes this chat can open. The web client has no Files pane, and a chat without a thread has no files. */
+  const localTerminal = () =>
+    props.agent && !channel && props.server?.kind === "local" && !props.runtime && !platform.chatWindow
+      ? conversationRuntime(props).terminal
+      : undefined;
+  const terminalAvailable = () => localTerminal() !== undefined;
+  /** The panes this chat can open. The web client has no Files or Terminal pane, and a chat without a thread has no files. */
   const sidePanelPanes = createMemo((): SidePanelPane[] => [
     // A channel turn's takeover still shows as a card; the pane belongs to one agent's browser.
     ...(props.browserEnabled !== false && !channel ? (["browser"] as const) : []),
     ...(!props.runtime && props.agent?.threadId && serverHasStorage(props.server) ? (["files"] as const) : []),
     ...(props.tasks ? (["tasks"] as const) : []),
+    ...(terminalAvailable() ? (["terminal"] as const) : []),
     ...(props.agent || channel ? (["settings"] as const) : []),
     ...(props.agent && voiceConversationAvailable() ? (["voice"] as const) : []),
   ]);
@@ -503,6 +511,24 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
         />
       </Show>
 
+      <Show when={activeRightPanel() === "terminal"}>
+        <For each={terminalAvailable() && props.agent?.id ? [props.agent.id] : []}>
+          {(agentId) => {
+            const port = localTerminal();
+            if (!port) return null;
+            return (
+              <Loading>
+                <AgentTerminalPane
+                  agentId={agentId}
+                  terminal={port}
+                  onClosePanel={() => closeSidePanelPane("terminal")}
+                />
+              </Loading>
+            );
+          }}
+        </For>
+      </Show>
+
       <Show when={browserSidebarOpen() || browserExpandedOpen()}>
         <BrowserPreviewSidebar
           tabs={browserTabs()}
@@ -702,5 +728,6 @@ const BrowserFullViewAdapter = lazy(() => import("./BrowserFullViewAdapter"));
 const BrowserWindowBridge = lazy(() => import("./BrowserWindowBridge"));
 const FilePreviewPanel = lazy(() => import("./FilePreviewPanel"));
 const ChatFilesPanel = lazy(() => import("../files/ChatFilesPanel"));
+const AgentTerminalPane = lazy(() => import("../terminal/AgentTerminalPane"));
 
 const BrowserPreviewSidebar = lazy(() => import("./BrowserPreviewSidebar"));

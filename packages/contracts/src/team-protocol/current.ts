@@ -70,6 +70,7 @@ import { PROVIDER_ACCOUNTS_EVENTS_CAPABILITY } from "./provider-accounts-events-
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "./provider-accounts-v1";
 import { PROVIDER_ENVIRONMENT_CAPABILITY } from "./provider-environment-v1";
 import { PROVIDER_HOST_SIGN_IN_CAPABILITY } from "./provider-host-sign-in-v1";
+import { PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY } from "./provider-sign-in-relay-v2";
 import { PROVIDER_USAGE_RESET_CAPABILITY } from "./provider-usage-reset-v1";
 import { PROVIDERS_ADMIN_CAPABILITY } from "./providers-v1";
 import { PROVIDERS_RUNTIMES_V2_CAPABILITY } from "./providers-v2";
@@ -192,6 +193,7 @@ export {
   PROVIDER_ACCOUNTS_CAPABILITY,
   PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
   PROVIDER_HOST_SIGN_IN_CAPABILITY,
+  PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY,
   PROVIDER_USAGE_RESET_CAPABILITY,
   PROVIDERS_ADMIN_CAPABILITY,
   PROVIDERS_RUNTIMES_V2_CAPABILITY,
@@ -348,6 +350,7 @@ export const TEAM_CURRENT_CAPABILITIES = [
   MACHINE_RESOURCES_CAPABILITY,
   REMOTE_CHAT_CONTENT_CAPABILITY,
   SERVER_AUDIT_CAPABILITY,
+  PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -559,6 +562,7 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== DASHBOARD_CAPABILITY &&
       capability !== MACHINE_RESOURCES_CAPABILITY &&
       capability !== REMOTE_CHAT_CONTENT_CAPABILITY &&
-      capability !== SERVER_AUDIT_CAPABILITY,
+      capability !== SERVER_AUDIT_CAPABILITY &&
+      capability !== PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY,
   );
 }

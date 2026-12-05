@@ -628,4 +628,9 @@ export const messages = {
   "server.settings.remoteChatContent": "Sohbetlerde uzak içeriği yükle",
   "server.settings.remoteChatContentDescription":
     "Sohbetlerde başka sitelerden içerik yükleyen görselleri, site simgelerini, diyagramları ve sayfaları göster. Kapalıyken bu içerik yalnızca bir tıklamadan sonra yüklenir, böylece diğer siteler bir sohbetin ne zaman açıldığını öğrenmez. Bu, bu sunucudaki herkes için geçerlidir.",
+  "server.rail.hide": "Sunucuyu gizle",
+  "server.rail.showLocal": "{name} sunucusunu göster",
+  "server.rail.hiddenServers": "Gizli sunucular",
+  "server.rail.hideFailed": "{name} gizlenemedi",
+  "server.rail.showFailed": "{name} gösterilemedi",
 } as const satisfies PartialTranslation<typeof source>;

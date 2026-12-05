@@ -90,6 +90,7 @@ export * from "./ipc-skills";
 export * from "./ipc-storage";
 export * from "./ipc-storage-hygiene";
 export * from "./ipc-team-host";
+export * from "./ipc-terminal";
 export * from "./ipc-vault";
 export * from "./ipc-voice";
 export * from "./ipc-workflows";

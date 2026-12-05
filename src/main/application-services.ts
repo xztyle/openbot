@@ -179,6 +179,7 @@ import {
   reloadingAgentMemoryLimit,
 } from "./agent-memory-limit-preference-store";
 import { AgentTemplateService } from "./agent-template-service";
+import { AgentTerminals } from "./agent-terminals";
 import { HostAnalytics } from "./analytics";
 import { analyticsInventoryDayStore, collectAnalyticsInventory } from "./analytics-inventory";
 import { catalogPluginSlug, isReportedMcpServerName, loadCatalogPluginServers } from "./analytics-plugin-catalog";
@@ -528,6 +529,7 @@ const TEARDOWN_ORDER = {
   computerUseHighlight: 18,
   computerUsePermissionHelp: 19,
   dynamicIsland: 20,
+  agentTerminals: 20.75,
   machineAlerts: 21,
   // Before the browser, so no sign-in opens a tab while it stops.
   providerAccountsHost: 27,
@@ -749,6 +751,7 @@ export interface ApplicationServices {
   voice: VoiceTranscriptionService;
   speech: VoiceSpeechService;
   dynamicIsland: DynamicIslandWindowController;
+  agentTerminals: AgentTerminals;
   cuaDriver: CuaDriverRuntime;
   computerUseHighlight: ComputerUseHighlightController;
   computerUsePermissionHelp: ComputerUsePermissionHelpWindowController;
@@ -2205,6 +2208,16 @@ export async function createApplicationServices({
   service.ownerLanguage = ownerLanguage;
   hostTurnLimits.onChange(() => service.turnLimitsChanged());
   teardown.push(TEARDOWN_ORDER.service, "the agent service", () => runCauseEffect(service.stop()));
+  const agentTerminals = new AgentTerminals({
+    agents: () => service.listAgents(),
+    platform: process.platform,
+    environment: process.env,
+    sendOutput: (output) => sendToRenderer(windows.getMainWindow(), IPC_ENDPOINTS.terminal.output, output),
+    sendExit: (exit) => sendToRenderer(windows.getMainWindow(), IPC_ENDPOINTS.terminal.exit, exit),
+  });
+  teardown.push(TEARDOWN_ORDER.agentTerminals, "the agent terminals", () =>
+    Effect.runPromise(agentTerminals.dispose()),
+  );
   // The owner adds the MiniMax key in Keys and passwords: MiniMax connects without a press of Connect.
   let minimaxKeySaved = agentApiKeys.ledger.has("shared", MINIMAX_KEY_NAME);
   const stopMiniMaxKeyWatch = agentApiKeys.ledger.onChange(() => {
@@ -3672,6 +3685,7 @@ export async function createApplicationServices({
           centralAuth.updateRemoteMember(hostId, membershipId, role, reactivate),
         removeMember: (hostId, membershipId) => centralAuth.removeRemoteMember(hostId, membershipId),
         removeOwnedHost: (hostId) => centralAuth.removeOwnedRemoteHost(hostId),
+        setHostHidden: (hostId, hidden) => centralAuth.setRemoteHostHidden(hostId, hidden),
         getPrincipalId: () => centralAuth.getSignedInUser().id,
         controlPlaneUrl: centralAuth.resolveApiUrl("/"),
         downloadHostLogo: (hostId, version) => centralAuth.downloadRemoteHostLogo(hostId, version),
@@ -4308,6 +4322,7 @@ export async function createApplicationServices({
     voice,
     speech,
     dynamicIsland,
+    agentTerminals,
     cuaDriver,
     computerUseHighlight,
     computerUsePermissionHelp,

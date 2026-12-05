@@ -173,4 +173,8 @@ export const messages = {
   "conversation.direct.olderFailed": "이전 메시지를 불러올 수 없어요.",
   "conversation.direct.unreadFailed": "읽지 않은 메시지를 불러올 수 없어요.",
   "conversation.direct.noPerson": "먼저 사람을 선택해 주세요.",
+  "conversation.sidePanel.closePanel": "패널 닫기",
+  "conversation.sidePanel.pane.terminal": "터미널",
+  "conversation.terminal.exited": "셸이 코드 {code}(으)로 종료되었습니다.",
+  "conversation.terminal.restart": "다시 시작",
 } as const satisfies PartialTranslation<typeof source>;

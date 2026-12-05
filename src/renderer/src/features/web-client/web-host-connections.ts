@@ -408,17 +408,17 @@ export function createWebHostConnections(options: {
     const listed = new Map(hosts.map((host) => [host.hostId, host]));
     for (const [hostId, entry] of entries) {
       const host = listed.get(hostId);
-      if (!host || hostId === selected?.hostId || hostChanged(host, entry)) void stop(hostId);
+      if (!host || host.hidden === true || hostId === selected?.hostId || hostChanged(host, entry)) void stop(hostId);
     }
     for (const host of hosts) {
-      if (host.hostId === selected?.hostId || entries.has(host.hostId)) continue;
+      if (host.hidden === true || host.hostId === selected?.hostId || entries.has(host.hostId)) continue;
       const pending = stopping.get(host.hostId);
       if (pending) {
         void pending.then(() => {
           if (disposed || entries.has(host.hostId) || stopping.has(host.hostId) || host.hostId === selected?.hostId)
             return;
           const current = hosts.find((candidate) => candidate.hostId === host.hostId);
-          if (current) start(current);
+          if (current && current.hidden !== true) start(current);
         });
         continue;
       }

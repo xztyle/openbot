@@ -24,6 +24,7 @@ import { sourceText } from "@openbot/i18n/source";
 import { Deferred, Effect, Exit } from "effect";
 import { assertAgentArgs, assertWindowsScriptArgs, resolveAgentCommand } from "./acp-agent-command";
 import type { AcpHistoryPersistence } from "./acp-client";
+import { customAgentFlavor } from "./acp-flavor";
 import type { AgentClient, DiagnosticOrigin } from "./agent-client";
 import { agentLaunchPath } from "./cli";
 import { causeHelpers } from "./effect-boundary";
@@ -164,6 +165,18 @@ export class CustomAcpAgentsClient extends EventEmitter<ClientEvents> implements
 
   get running(): boolean {
     return this.#running;
+  }
+
+  readonly mcpToolsFixedAtStart = (externalThreadId: string): boolean =>
+    this.#flavorOf(sessionAgent(externalThreadId))?.mcpToolsFixedAtStart === true;
+
+  readonly compactsItself = (externalThreadId: string): boolean =>
+    this.#flavorOf(sessionAgent(externalThreadId))?.compactsItself === true;
+
+  #flavorOf(agentId: string | null) {
+    if (!agentId) return null;
+    const config = this.#source().find((candidate) => candidate.id === agentId);
+    return config ? customAgentFlavor(config.command) : null;
   }
 
   /** Keep a custom ACP process alive when one of its held sessions cannot resume or load. */

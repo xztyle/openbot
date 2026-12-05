@@ -47,6 +47,7 @@ export interface BrowserApiServices {
     RemoteControlPlane,
     | "listHosts"
     | "removeOwnedHost"
+    | "setHostHidden"
     | "startSession"
     | "issueSessionTicket"
     | "endSession"
@@ -247,6 +248,13 @@ const handleBrowserOperation = Effect.fn("BrowserApi.handleOperation")(function*
   if (removedHostId !== undefined && request.method === "DELETE") {
     yield* services.remote.removeOwnedHost(user.id, yield* decodeSegment(removedHostId));
     return new Response(null, { status: 204 });
+  }
+  const [, hiddenHostId] = /^v2\/remote\/hosts\/([^/]+)\/hidden$/u.exec(path) ?? [];
+  if (hiddenHostId !== undefined && request.method === "PUT") {
+    const body = yield* readJsonObject(request);
+    if (!isBoolean(body.hidden)) return yield* invalidRemoteRequest("The request is invalid.");
+    yield* services.remote.setHostHidden(user.id, yield* decodeSegment(hiddenHostId), body.hidden);
+    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
   const [, encodedLogoHostId] = /^v2\/remote\/hosts\/([^/]+)\/logo$/u.exec(path) ?? [];
   if (encodedLogoHostId !== undefined && request.method === "GET") {

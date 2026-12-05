@@ -629,4 +629,9 @@ export const messages = {
   "server.settings.remoteChatContent": "Загружать внешний контент в чатах",
   "server.settings.remoteChatContentDescription":
     "Показывать в чатах изображения, значки сайтов, диаграммы и страницы, которые загружают контент с других сайтов. Когда это выключено, такой контент загружается только после нажатия, поэтому другие сайты не узнают, когда открывается чат. Это действует для всех на этом сервере.",
+  "server.rail.hide": "Скрыть сервер",
+  "server.rail.showLocal": "Показать {name}",
+  "server.rail.hiddenServers": "Скрытые серверы",
+  "server.rail.hideFailed": "Не удалось скрыть {name}",
+  "server.rail.showFailed": "Не удалось показать {name}",
 } as const satisfies PartialTranslation<typeof source>;

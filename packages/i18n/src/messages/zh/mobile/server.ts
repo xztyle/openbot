@@ -930,4 +930,16 @@ export const messages = {
   "mobile.server.audit.roleMemberAdded": "将 {member} 添加到 {role}",
   "mobile.server.audit.roleMemberRemoved": "将 {member} 从 {role} 移除",
   "mobile.server.audit.agentLevel": "{role} 的 {agent}：{change}",
+  "mobile.server.drawer.hide": "隐藏服务器",
+  "mobile.server.drawer.show": "显示服务器",
+  "mobile.server.drawer.hiddenServers": "已隐藏的服务器",
+  "mobile.server.drawer.hideFailed": "无法隐藏 {name}",
+  "mobile.server.drawer.showFailed": "无法显示 {name}",
+  "mobile.server.settings.hide": "隐藏服务器",
+  "mobile.server.settings.show": "显示服务器",
+  "mobile.server.providers.disconnect": "断开连接",
+  "mobile.server.providers.disconnectTitle": "断开 {name}？",
+  "mobile.server.providers.disconnectBody":
+    "Atelier 会在服务器上退出 {provider}。其助手会等待，直到你重新连接 {provider}。",
+  "mobile.server.providers.disconnectBlocked": "重新登录之前，{agents} 无法运行。",
 } as const satisfies PartialTranslation<typeof source>;

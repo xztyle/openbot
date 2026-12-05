@@ -15,6 +15,7 @@ import {
   PanelRight,
   Plus,
   Settings,
+  SquareTerminal,
   Tabs,
   Workflow,
   X,
@@ -29,12 +30,13 @@ import { createSignal, For, flush, onSettled, Show } from "solid-js";
  * from the composer only, and a subagent from its row in the chat, so the launcher and Add do not
  * list them.
  */
-export type SidePanelPane = "browser" | "files" | "tasks" | "settings" | "question" | "voice" | "subagent";
+export type SidePanelPane = "browser" | "files" | "tasks" | "terminal" | "settings" | "question" | "voice" | "subagent";
 
 const PANE_LABELS: Record<SidePanelPane, AppTextKey> = {
   browser: "conversation.sidePanel.pane.browser",
   files: "conversation.sidePanel.pane.files",
   tasks: "conversation.sidePanel.pane.tasks",
+  terminal: "conversation.sidePanel.pane.terminal",
   settings: "conversation.sidePanel.pane.settings",
   question: "conversation.sidePanel.pane.question",
   voice: "conversation.sidePanel.pane.voice",
@@ -50,6 +52,8 @@ function PaneIcon(props: { pane: SidePanelPane }): JSX.Element {
       return <Folder aria-hidden="true" />;
     case "tasks":
       return <ListChecks aria-hidden="true" />;
+    case "terminal":
+      return <SquareTerminal aria-hidden="true" />;
     case "settings":
       return <Settings aria-hidden="true" />;
     case "question":

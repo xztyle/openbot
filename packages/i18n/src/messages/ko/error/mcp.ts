@@ -17,4 +17,7 @@ export const messages = {
   "error.mcp.relayEnded": "이 로그인이 종료되었어요. 다시 시작해 주세요.",
   "error.mcp.relayNoState": "서버의 로그인 페이지가 돌아올 주소를 보호하지 않아서 Atelier가 이 컴퓨터에서 열지 않아요.",
   "error.mcp.relayAddressInvalid": "이 로그인의 마지막 주소가 아니에요. 브라우저에서 전체 주소를 복사해 주세요.",
+  "error.mcp.redirectNotWaiting":
+    "이 컴퓨터의 Atelier는 이 로그인을 기다리고 있지 않아요. Atelier 웹 앱, 휴대폰 앱 또는 다른 컴퓨터에서 시작했다면 주소 표시줄에서 이 페이지의 전체 주소를 복사해 그곳의 로그인 창에 붙여 넣으세요. 이 컴퓨터에서 시작했다면 Atelier로 돌아가서 로그인을 다시 시작하세요.",
+  "error.mcp.redirectNotSaved": "로그인이 완료되지 않았어요. Atelier로 돌아가 이유를 확인하세요.",
 } as const satisfies PartialTranslation<typeof source>;

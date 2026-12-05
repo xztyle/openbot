@@ -60,7 +60,7 @@ type SignIn =
   | { kind: "paste"; url: string }
   /** The provider sees the sign-in on the page by itself. */
   | { kind: "link"; url: string }
-  /** `sign-in-relay-v1` or `provider-account-relay-v1`: the host waits for its page. */
+  /** `sign-in-relay-v1`, `provider-sign-in-relay-v2`, or `provider-account-relay-v1`: the host waits for its page. */
   | {
       kind: "relay";
       flowId: string;

@@ -4,11 +4,17 @@ import {
   PROVIDER_ACCOUNT_RELAY_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
 import {
+  PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY,
+  PROVIDER_SIGN_IN_RELAY_V2_PROVIDERS,
+  PROVIDER_SIGN_IN_RELAY_V2_ROUTES,
+} from "@openbot/contracts/team-protocol/provider-sign-in-relay-v2";
+import {
   SIGN_IN_RELAY_CAPABILITY,
   SIGN_IN_RELAY_PROVIDERS,
   SIGN_IN_RELAY_ROUTES,
 } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { sourceText } from "@openbot/i18n/source";
+import { devinSignInPageRelayed } from "../../backend/acp-sign-in";
 import { runCauseEffect } from "../../backend/effect-boundary";
 import { parseTestMcpServer } from "../ipc/mcp-inputs";
 import type { TeamApiSignInRelay } from "./dependencies";
@@ -44,6 +50,15 @@ export async function routeSignInRelay(
       200,
       await runCauseEffect(relay.startProviderAccount(member.id, provider, nullableString(body, "accountId"))),
     );
+  }
+  if (method === "POST" && url.pathname === PROVIDER_SIGN_IN_RELAY_V2_ROUTES.start) {
+    if (!relay || !devinSignInPageRelayed() || !capabilities.has(PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY))
+      throw new HttpError(400, sourceText("error.team.signInRelayUnsupported"));
+    requireAdmin(member);
+    const body = await readJson(request);
+    const provider = PROVIDER_SIGN_IN_RELAY_V2_PROVIDERS.find((id) => id === stringField(body, "provider"));
+    if (!provider) throw new HttpError(400, sourceText("error.team.signInRelayUnsupported"));
+    return json(200, await runCauseEffect(relay.startProvider(member.id, provider)));
   }
   if (method !== "POST" || !ROUTES.has(url.pathname)) return "unmatched";
   if (!relay || !capabilities.has(SIGN_IN_RELAY_CAPABILITY))

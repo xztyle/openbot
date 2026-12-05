@@ -397,4 +397,25 @@ export const messages = {
   "error.provider.registryInstallFailed": "A instalação do agente falhou. A instalação anterior permanece inalterada.",
   "error.provider.registryRemoveBusy":
     "Aguarde a instalação do agente e o trabalho ACP ativo terminarem antes de removê-lo.",
+  "error.provider.noMainlandChinaSignIn": "{provider} não tem login para a China continental.",
+  "error.provider.cliBusySignOut":
+    "A CLI do {provider} está processando um turno. Aguarde terminar e depois desconecte.",
+  "error.provider.kimiArchivePath": "O arquivo compactado do Kimi tem um caminho inesperado.",
+  "error.provider.kimiChecksum": "A soma de verificação do ambiente de execução do Kimi não corresponde.",
+  "error.provider.kimiLicenseChecksum": "A soma de verificação da licença do Kimi não corresponde.",
+  "error.provider.kimiMissing": "O Kimi não foi baixado. Baixe-o no Atelier para continuar.",
+  "error.provider.kimiOutdated": "A CLI do Kimi {version} é muito antiga. O Atelier exige 1.52.0 ou posterior.",
+  "error.provider.kimiNotStarted": "Não foi possível iniciar o Kimi. Execute `kimi --version` em um terminal.",
+  "error.provider.kimiVersionUnreadable": "Não foi possível ler a versão da CLI do Kimi.",
+  "error.provider.kimiSignIn": "Entre com o Kimi Code para usar o Kimi.",
+  "error.provider.devinSignIn": "Entre com o Devin para usar o Devin.",
+  "error.provider.acpSignInNoStart":
+    "O provedor não iniciou, então o login não pôde começar. Tente de novo ou reinicie o Atelier.",
+  "error.provider.acpSignInNetwork":
+    "O login não conseguiu acessar o servidor do provedor. Verifique a conexão de rede e as configurações de DNS do computador que executa o Atelier e tente novamente.",
+  "error.provider.acpSignOutFailed": "O logout não foi concluído.",
+  "error.provider.acpSignOutFailedReason": "O logout não foi concluído: {reason}",
+  "error.provider.signOutUnsupported": "O Atelier não pode desconectar o login do {provider}.",
+  "error.provider.nativeManagedNotStarted":
+    "O {provider} não iniciou no computador que executa este servidor. Reinicie o Atelier nesse computador. Se ainda não iniciar, escolha Ajuda > Relatar um problema.",
 } as const satisfies PartialTranslation<typeof source>;

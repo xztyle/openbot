@@ -172,6 +172,12 @@ function decodeProviderRuntimeStatus(value: unknown): ProviderRuntimeStatus {
   };
 }
 
+function decodeLaterRuntime(value: unknown): ProviderRuntimeStatus {
+  return value === undefined
+    ? { phase: "not-downloaded", progress: null, message: null, version: null, availableVersion: null }
+    : decodeProviderRuntimeStatus(value);
+}
+
 export function decodeProviderRuntimeSnapshot(value: unknown): ProviderRuntimeSnapshot {
   if (
     !isDynamicRecord(value) ||
@@ -185,33 +191,21 @@ export function decodeProviderRuntimeSnapshot(value: unknown): ProviderRuntimeSn
   return {
     revision: value.revision,
     providers: {
-      pi:
-        providers.pi === undefined
-          ? { phase: "not-downloaded", progress: null, message: null, version: null, availableVersion: null }
-          : decodeProviderRuntimeStatus(providers.pi),
-      muse:
-        providers.muse === undefined
-          ? { phase: "not-downloaded", progress: null, message: null, version: null, availableVersion: null }
-          : decodeProviderRuntimeStatus(providers.muse),
+      pi: decodeLaterRuntime(providers.pi),
+      muse: decodeLaterRuntime(providers.muse),
       codex: decodeProviderRuntimeStatus(providers.codex),
       claude: decodeProviderRuntimeStatus(providers.claude),
       grok: decodeProviderRuntimeStatus(providers.grok),
       opencode: decodeProviderRuntimeStatus(providers.opencode),
       // `providers-v1` has no Gemini entry, and this client cannot download Gemini on that host, so
       // the status is "not downloaded". `providers-v2` has one.
-      antigravity:
-        providers.antigravity === undefined
-          ? { phase: "not-downloaded", progress: null, message: null, version: null, availableVersion: null }
-          : decodeProviderRuntimeStatus(providers.antigravity),
+      antigravity: decodeLaterRuntime(providers.antigravity),
       // Only `providers-v4` carries Cursor and Cline; on an older host this client cannot download them.
-      cursor:
-        providers.cursor === undefined
-          ? { phase: "not-downloaded", progress: null, message: null, version: null, availableVersion: null }
-          : decodeProviderRuntimeStatus(providers.cursor),
-      cline:
-        providers.cline === undefined
-          ? { phase: "not-downloaded", progress: null, message: null, version: null, availableVersion: null }
-          : decodeProviderRuntimeStatus(providers.cline),
+      cursor: decodeLaterRuntime(providers.cursor),
+      cline: decodeLaterRuntime(providers.cline),
+      // Only `providers-v8` carries Kimi and Devin; on an older host this client cannot download them.
+      kimi: decodeLaterRuntime(providers.kimi),
+      devin: decodeLaterRuntime(providers.devin),
     },
     toolRuntimes: { bun: decodeProviderRuntimeStatus(toolRuntimes.bun) },
   };

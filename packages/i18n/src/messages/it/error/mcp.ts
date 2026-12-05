@@ -19,4 +19,7 @@ export const messages = {
     "La pagina di accesso del server non protegge il proprio indirizzo di ritorno, quindi Atelier non la apre su questo computer.",
   "error.mcp.relayAddressInvalid":
     "Questo non è l'indirizzo alla fine di questo accesso. Copia l'indirizzo completo dal browser.",
+  "error.mcp.redirectNotWaiting":
+    "Atelier su questo computer non sta aspettando questo accesso. Se l'hai avviato nell'app web di Atelier, nell'app per telefono o su un altro computer, copia l'indirizzo completo di questa pagina dalla barra degli indirizzi e incollalo lì, nella finestra di accesso. Se l'hai avviato su questo computer, torna su Atelier e avvia di nuovo l'accesso.",
+  "error.mcp.redirectNotSaved": "L'accesso non è stato completato. Torna su Atelier per vedere il motivo.",
 } as const satisfies PartialTranslation<typeof source>;

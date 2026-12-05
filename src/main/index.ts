@@ -100,6 +100,7 @@ import { skillIpcHandlers } from "./ipc/skill-handlers";
 import { storageIpcHandlers } from "./ipc/storage-handlers";
 import { storageHygieneIpcHandlers } from "./ipc/storage-hygiene-handlers";
 import { teamIpcHandlers } from "./ipc/team-handlers";
+import { terminalIpcHandlers } from "./ipc/terminal-handlers";
 import { updateIpcHandlers } from "./ipc/update-handlers";
 import { vaultIpcHandlers } from "./ipc/vault-handlers";
 import { voiceIpcHandlers } from "./ipc/voice-handlers";
@@ -614,6 +615,7 @@ function registerIpcHandlers({
   voice,
   speech,
   dynamicIsland,
+  agentTerminals,
   cuaDriver,
   computerUsePermissionHelp,
   analytics,
@@ -680,6 +682,13 @@ function registerIpcHandlers({
       cuaDriver,
       openExternal: (url) => shell.openExternal(url),
       permissionHelp: computerUsePermissionHelp,
+    }),
+    ...terminalIpcHandlers({
+      terminals: agentTerminals,
+      mainRendererId: () => {
+        const window = windowHolder.current;
+        return window && !window.isDestroyed() ? window.webContents.id : null;
+      },
     }),
     ...providerIpcHandlers({ service, providerRuntimes, credentials: providerCredentials, openLink }),
     ...voiceIpcHandlers({ voice, speech, service }),
@@ -1242,6 +1251,9 @@ if (!hasSingleInstanceLock) {
       setIpcCallObserver((call) => trace.record({ kind: "ipc", ...call }));
       service.on("event", (event) => trace.observeAgentEvent(event));
       service.on("event", (event) => forwardAgentEvent("local", event));
+      service.on("event", (event) => {
+        if (event.type === "agents-changed") Effect.runFork(built.agentTerminals.agentsChanged());
+      });
       // A routine or its owner can be deleted outside the events API. Its route is then revoked here.
       // Turns and channel messages also send these events, so only a deleted owner starts a sync.
       let webhookAgentIds = new Set(service.listAgents().map((agent) => agent.id));

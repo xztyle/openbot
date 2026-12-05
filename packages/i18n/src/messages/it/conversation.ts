@@ -179,4 +179,8 @@ export const messages = {
   "conversation.direct.olderFailed": "Impossibile caricare i messaggi precedenti.",
   "conversation.direct.unreadFailed": "Impossibile caricare il messaggio non letto.",
   "conversation.direct.noPerson": "Seleziona prima una persona.",
+  "conversation.sidePanel.closePanel": "Chiudi il pannello",
+  "conversation.sidePanel.pane.terminal": "Terminale",
+  "conversation.terminal.exited": "La shell si è chiusa con il codice {code}.",
+  "conversation.terminal.restart": "Riavvia",
 } as const satisfies PartialTranslation<typeof source>;

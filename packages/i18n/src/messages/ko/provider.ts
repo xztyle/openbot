@@ -254,4 +254,17 @@ export const messages = {
   "provider.settings.endpoints": "엔드포인트",
   "provider.settings.noEndpoints": "엔드포인트가 없어요.",
   "provider.settings.endpointModels": { other: "{url} · 모델 {count}개" },
+  "provider.action.signInMainlandChina": "{site}로 로그인 (중국)",
+  "provider.aria.addressFallback": "{name} 로그인 주소 붙여넣기",
+  "provider.codeLogin.addressDescription": "브라우저에서 로그인을 완료하세요. 로그인이 끝나면 이 창이 닫힙니다.",
+  "provider.codeLogin.thisComputerDescription": "이 컴퓨터의 브라우저에서 이 링크를 여세요. Atelier가 여기서 기다려요.",
+  "provider.codeLogin.copyLink": "링크 복사",
+  "provider.account.disconnect": "연결 해제",
+  "provider.settings.disconnectTitle": "{name} 연결을 해제할까요?",
+  "provider.settings.disconnectOthers": "{provider}을(를) 다시 연결할 때까지 다른 {provider} 계정은 대기합니다.",
+  "provider.settings.disconnectLocal":
+    "Atelier가 이 컴퓨터에서 {provider}에서 로그아웃합니다. 터미널의 {provider} CLI도 로그아웃됩니다.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier가 이 컴퓨터에서 {provider} 로그아웃을 해요. 터미널의 {provider} CLI는 로그인 상태를 유지해요.",
+  "provider.settings.disconnectHost": "Atelier가 서버에서 {provider}에서 로그아웃합니다.",
 } as const satisfies PartialTranslation<typeof source>;

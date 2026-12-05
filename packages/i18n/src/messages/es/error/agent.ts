@@ -168,4 +168,6 @@ export const messages = {
     "Un agente que aprueba por un agente restringido también debe tener acceso restringido.",
   "error.agent.untrustedApproverInUse":
     "Este agente aprueba por un agente restringido. Quítalo antes de los aprobadores de ese agente.",
+  "error.agent.terminalNoAgent": "La carpeta de este agente no está en este equipo.",
+  "error.agent.terminalFailed": "No se pudo iniciar la terminal.",
 } as const satisfies PartialTranslation<typeof source>;

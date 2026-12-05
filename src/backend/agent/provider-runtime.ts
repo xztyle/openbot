@@ -34,7 +34,7 @@ import { matchingSourceKeys, sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, redactText } from "@openbot/logging";
 import { classifyUserError } from "@openbot/user-errors";
 import { Deferred, Effect, Exit, Result, Schema, Scope, Semaphore } from "effect";
-import { startAcpAuthentication } from "./../acp-sign-in";
+import { devinSignInPageRelayed, startAcpAuthentication } from "./../acp-sign-in";
 import { type AgentClient, AgentProcessExitError, type AgentProvider } from "./../agent-client";
 import { agentInheritedEnvironment } from "../agent-inherited-environment";
 import { AgentJailUnavailableError, clientRunsJailed, markClientJailed } from "../agent-jail";
@@ -48,6 +48,8 @@ import {
 } from "./../cli";
 import { readCursorUsage } from "./../cursor-usage";
 import { causeHelpers } from "../effect-boundary";
+import { isPythonKimiCli, type SignInRegion } from "../kimi-region";
+import { readKimiUsage } from "../kimi-usage";
 import { McpHandoffLog } from "./../mcp-handoff-log";
 import { providerMcpServerName } from "./../mcp-provider-shapes";
 import { openCodeSignInMessage } from "./../opencode-config";
@@ -107,10 +109,12 @@ import {
 } from "./provider-diagnostics";
 import {
   isProviderTimeout,
+  orNewSavedSignIn,
   providerFailureStatus,
   setProviderStatus,
   updateProviderStatus,
   waitForSuccessfulProcess,
+  watchSavedSignIn,
 } from "./provider-status";
 import { providerForAgent, providerLabel } from "./thread-items";
 import { UsageReadGate } from "./usage-read-gate";
@@ -201,6 +205,8 @@ const SPAWN_ENVIRONMENT_PROVIDERS: readonly AgentProvider[] = [
   "antigravity",
   "cursor",
   "cline",
+  "kimi",
+  "devin",
   "acp",
 ];
 
@@ -1007,6 +1013,13 @@ export class ProviderRuntime implements ProviderPort {
           } else if (provider === "cursor") {
             // Cursor's usage is two HTTPS requests with the CLI's token, so do not start the CLI for it.
             usage = normalizeAccountUsage(yield* readCursorUsage().pipe(toProviderOperationFailed, deadline));
+          } else if (provider === "kimi") {
+            const cli = this.#cli.get(provider);
+            if (!cli) return null;
+            const env = { ...process.env, ...this.#credentials.agentEnvironment?.() };
+            usage = normalizeAccountUsage(
+              yield* readKimiUsage(isPythonKimiCli(cli), env).pipe(toProviderOperationFailed, deadline),
+            );
           } else {
             // Starting a provider that has no usage reading only to get nothing back cost a cold
             // start on every dock poll.
@@ -1466,8 +1479,9 @@ export class ProviderRuntime implements ProviderPort {
     this: ProviderRuntime,
     provider: AgentProvider,
     openExternal: (url: string) => Promise<void>,
+    region: SignInRegion = "global",
   ) {
-    return yield* this.#connectProvider(provider, openExternal, false);
+    return yield* this.#connectProvider(provider, openExternal, false, region);
   }).bind(this);
 
   /** `onHost`: the user is not at this computer, so the CLI's page goes to `openExternal`, never to a browser here. */
@@ -1476,6 +1490,7 @@ export class ProviderRuntime implements ProviderPort {
     provider: AgentProvider,
     openExternal: (url: string) => Promise<void>,
     onHost: boolean,
+    region: SignInRegion = "global",
   ) {
     this.#startFailures.delete(provider);
     const start = this.#providerStarts.get(provider);
@@ -1486,7 +1501,7 @@ export class ProviderRuntime implements ProviderPort {
     }
     const signIn = requireProviderDriver(provider).signIn;
     return yield* this.#runProviderConnectionCommand(provider, () =>
-      this.#signIn(provider, signIn, openExternal, onHost),
+      this.#signIn(provider, signIn, openExternal, onHost, region),
     );
   });
 
@@ -1496,6 +1511,7 @@ export class ProviderRuntime implements ProviderPort {
     signIn: ReturnType<typeof requireProviderDriver>["signIn"],
     openExternal: (url: string) => Promise<void>,
     onHost: boolean,
+    region: SignInRegion,
   ) {
     switch (signIn.kind) {
       case "browser":
@@ -1508,13 +1524,26 @@ export class ProviderRuntime implements ProviderPort {
           .start(provider, (cli) =>
             Effect.gen(function* () {
               const browser = onHost ? yield* captureBrowser(openExternal) : {};
-              const target = cliSpawnTarget(cli.executable, signIn.command.argv);
+              const argv =
+                typeof signIn.command.argv === "function"
+                  ? yield* signIn.command
+                      .argv(cli, region)
+                      .pipe(Effect.mapError((cause) => new CliLoginFailed({ cause })))
+                  : signIn.command.argv;
+              const target = cliSpawnTarget(cli.executable, argv);
+              const env = {
+                ...process.env,
+                ...cliPathEnvironment(cli),
+                ...signIn.command.env(cli, region),
+                ...browser,
+              };
+              const watch = yield* watchSavedSignIn(signIn.command.savedSignIn?.(cli, env));
               const child = yield* Effect.acquireRelease(
                 Effect.try({
                   try: () =>
                     spawn(target.command, target.args, {
                       cwd: process.cwd(),
-                      env: { ...process.env, ...signIn.command.env(cli), ...browser },
+                      env,
                       stdio: "ignore",
                       shell: false,
                       windowsHide: process.platform === "win32",
@@ -1524,7 +1553,10 @@ export class ProviderRuntime implements ProviderPort {
                 }),
                 (child) => stopProcessTree(child).pipe(Effect.orDie),
               );
-              return { child, done: waitForSuccessfulProcess(child, signIn.command.timeoutMs) };
+              return {
+                child,
+                done: orNewSavedSignIn(waitForSuccessfulProcess(child, signIn.command.timeoutMs), watch, undefined),
+              };
             }),
           )
           .pipe(toProviderOperationFailed);
@@ -1566,6 +1598,9 @@ export class ProviderRuntime implements ProviderPort {
               privateTemp: temp && { ...temp, provider: providerLabel(provider) },
               ...(provider === "antigravity" && (onHost || process.platform === "linux")
                 ? { openGoogleSignIn: openExternal }
+                : {}),
+              ...(provider === "devin" && onHost && devinSignInPageRelayed()
+                ? { openSignInPage: { site: "devin", open: openExternal } }
                 : {}),
             }).pipe(
               // A sign-in that stops after the sign-out leaves no account behind it.
@@ -1863,12 +1898,17 @@ export class ProviderRuntime implements ProviderPort {
       .startCode(
         provider,
         (cli) =>
-          startCliCodeLogin({
-            flow,
-            executable: cli.executable,
-            argv: command.argv,
-            env: { ...cliPathEnvironment(cli), ...command.env(cli) },
-            timeoutMs: command.timeoutMs,
+          Effect.gen(function* () {
+            const env = { ...cliPathEnvironment(cli), ...command.env(cli, "global") };
+            const argv = typeof command.argv === "function" ? yield* command.argv(cli, "global") : command.argv;
+            return yield* startCliCodeLogin({
+              flow,
+              executable: cli.executable,
+              argv,
+              env,
+              timeoutMs: command.timeoutMs,
+              ...(command.savedSignIn ? { savedSignIn: command.savedSignIn(cli, { ...process.env, ...env }) } : {}),
+            });
           }),
         command.timeoutMs,
       )
@@ -3758,6 +3798,7 @@ export class ProviderRuntime implements ProviderPort {
       if (
         isUsageLimitDiagnostic(message) &&
         client.provider !== "cursor" &&
+        client.provider !== "kimi" &&
         agentProviderDescriptor(client.provider).reportsUsage
       ) {
         stderrLogger.warn("A provider reported an exhausted usage limit.", { provider: client.provider, message });
@@ -3774,6 +3815,10 @@ export class ProviderRuntime implements ProviderPort {
         // stderr line. Its stderr repeats them as harness records and Python tracebacks, one
         // "Provider error" toast per line, and a canceled request after each Stop.
         stderrLogger.warn("Gemini logged a diagnostic.", { provider: client.provider, message });
+        return;
+      }
+      if (client.provider === "devin") {
+        stderrLogger.warn("Devin logged a diagnostic.", { provider: client.provider, message });
         return;
       }
       // Without the timestamp, a repeat of one failure is the same message, and the renderer shows

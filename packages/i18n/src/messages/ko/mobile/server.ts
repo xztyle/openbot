@@ -957,4 +957,16 @@ export const messages = {
   "mobile.server.audit.roleMemberAdded": "{member} 님을 {role}에 추가했어요",
   "mobile.server.audit.roleMemberRemoved": "{member} 님을 {role}에서 제거했어요",
   "mobile.server.audit.agentLevel": "{role}의 {agent}: {change}",
+  "mobile.server.drawer.hide": "서버 숨기기",
+  "mobile.server.drawer.show": "서버 표시",
+  "mobile.server.drawer.hiddenServers": "숨긴 서버",
+  "mobile.server.drawer.hideFailed": "{name}을(를) 숨길 수 없습니다",
+  "mobile.server.drawer.showFailed": "{name}을(를) 표시할 수 없습니다",
+  "mobile.server.settings.hide": "서버 숨기기",
+  "mobile.server.settings.show": "서버 표시",
+  "mobile.server.providers.disconnect": "연결 해제",
+  "mobile.server.providers.disconnectTitle": "{name} 연결을 해제할까요?",
+  "mobile.server.providers.disconnectBody":
+    "Atelier가 서버에서 {provider} 로그아웃을 합니다. 에이전트는 {provider}에 다시 연결할 때까지 기다립니다.",
+  "mobile.server.providers.disconnectBlocked": "다시 로그인할 때까지 {agents}을(를) 실행할 수 없어요.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -211,4 +211,19 @@ export const messages = {
   "provider.settings.promptCacheHour": "1 Stunde",
   "provider.settings.promptCacheDefault": "Claude Code-Standard",
   "provider.settings.promptCacheLoadFailed": "Die Prompt-Cache-Dauer dieses Servers konnte nicht geladen werden.",
+  "provider.action.signInMainlandChina": "Mit {site} anmelden (China)",
+  "provider.aria.addressFallback": "Anmeldeadresse für {name} einfügen",
+  "provider.codeLogin.addressDescription":
+    "Schließe die Anmeldung im Browser ab. Dieses Fenster schließt sich, wenn die Anmeldung fertig ist.",
+  "provider.codeLogin.thisComputerDescription":
+    "Öffne diesen Link in einem Browser auf diesem Computer. Atelier wartet hier.",
+  "provider.codeLogin.copyLink": "Link kopieren",
+  "provider.account.disconnect": "Trennen",
+  "provider.settings.disconnectTitle": "{name} trennen?",
+  "provider.settings.disconnectOthers": "Die anderen {provider}-Konten warten, bis du {provider} wieder verbindest.",
+  "provider.settings.disconnectLocal":
+    "Atelier meldet {provider} auf diesem Computer ab. Die {provider}-CLI in deinem Terminal wird auch abgemeldet.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier meldet {provider} auf diesem Computer ab. Die {provider}-CLI in deinem Terminal bleibt angemeldet.",
+  "provider.settings.disconnectHost": "Atelier meldet {provider} auf dem Server ab.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -24,4 +24,7 @@ export const messages = {
     "La página de inicio de sesión del servidor no protege su dirección de retorno, así que Atelier no la abre en este equipo.",
   "error.mcp.relayAddressInvalid":
     "Esta no es la dirección del final de este inicio de sesión. Copia la dirección completa del navegador.",
+  "error.mcp.redirectNotWaiting":
+    "Atelier en este equipo no está esperando este inicio de sesión. Si lo iniciaste en la app web de Atelier, en la app del teléfono o en otro equipo, copia la dirección completa de esta página desde la barra de direcciones y pégala allí, en la ventana de inicio de sesión. Si lo iniciaste en este equipo, vuelve a Atelier e inicia sesión de nuevo.",
+  "error.mcp.redirectNotSaved": "El inicio de sesión no terminó. Vuelve a Atelier para ver el motivo.",
 } as const satisfies PartialTranslation<typeof source>;

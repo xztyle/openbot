@@ -6,6 +6,7 @@ import type { AgentRuntimeLock } from "../../scripts/agent-runtime-lock";
 import {
   codexTag,
   cursorPackageUrl,
+  kimiAssetName,
   OPENCODE_CLI_PACKAGE,
   providerRuntimeDescriptor,
   type RuntimeSpec,
@@ -142,6 +143,44 @@ const LATEST_RELEASES: Record<
       archiveDigest: { algorithm: "sha256" as const, hex: asset.checksum },
       downloadBytes: asset.size,
       installedBytes: asset.size,
+    };
+  }),
+  devin: Effect.fn("ProviderRelease.devin")(function* ({ target, lock, fetch }: LatestReleaseContext) {
+    const pinned = providerRuntimeDescriptor("devin").spec(target, lock);
+    const manifest = yield* fetchJsonEffect(fetch, "https://static.devin.ai/cli/current/manifest.json");
+    const triples: Record<RuntimeTarget, string> = {
+      "darwin-arm64": "aarch64-apple-darwin",
+      "darwin-x64": "x86_64-apple-darwin",
+      "linux-arm64": "aarch64-unknown-linux",
+      "linux-x64": "x86_64-unknown-linux",
+      "win32-x64": "x86_64-pc-windows",
+    };
+    const version = isString(manifest.version) && VERSION.test(manifest.version) ? manifest.version : null;
+    const asset = isDynamicRecord(manifest.platforms) ? manifest.platforms[triples[target]] : null;
+    const extension = target === "win32-x64" ? "zip" : "tar.gz";
+    if (
+      !version ||
+      !isDynamicRecord(asset) ||
+      !isString(asset.sha256) ||
+      !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
+      !isString(asset.url)
+    )
+      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.nativeArchiveInvalid")) });
+    const url = new URL(asset.url);
+    if (
+      url.origin !== "https://static.devin.ai" ||
+      url.pathname !== `/cli/${version}/devin-${version}-${triples[target]}.${extension}` ||
+      url.search !== ""
+    )
+      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.nativeArchiveInvalid")) });
+    return {
+      ...pinned,
+      source: "latest" as const,
+      version,
+      packageVersion: version,
+      url: url.toString(),
+      archiveDigest: { algorithm: "sha256" as const, hex: asset.sha256 },
+      downloadBytes: yield* downloadSizeEffect(fetch, url.toString()),
     };
   }),
   codex: Effect.fn("ProviderRelease.codex")(function* ({
@@ -334,6 +373,36 @@ const LATEST_RELEASES: Record<
       "latest",
     );
     return { ...pinned, ...artifact, version: artifact.packageVersion, source: "latest" };
+  }),
+  kimi: Effect.fn("ProviderRelease.kimi")(function* ({ target, lock, fetch }: LatestReleaseContext) {
+    const pinned = providerRuntimeDescriptor("kimi").spec(target, lock);
+    const release = yield* fetchJsonEffect(fetch, "https://api.github.com/repos/MoonshotAI/kimi-cli/releases/latest", {
+      Accept: "application/vnd.github+json",
+    });
+    const version = isString(release.tag_name) && VERSION.test(release.tag_name) ? release.tag_name : null;
+    const assetName = version ? kimiAssetName(version, target) : null;
+    const asset = Array.isArray(release.assets)
+      ? release.assets.find((entry: unknown) => isDynamicRecord(entry) && entry.name === assetName)
+      : null;
+    if (
+      !version ||
+      !assetName ||
+      !isDynamicRecord(asset) ||
+      !isString(asset.digest) ||
+      !/^sha256:[a-f0-9]{64}$/u.test(asset.digest) ||
+      !isNumber(asset.size) ||
+      asset.size <= 0
+    )
+      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.nativeArchiveInvalid")) });
+    return {
+      ...pinned,
+      source: "latest" as const,
+      version,
+      packageVersion: version,
+      url: `${lock.kimi.repository}/releases/download/${encodeURIComponent(version)}/${assetName}`,
+      archiveDigest: { algorithm: "sha256" as const, hex: asset.digest.slice(7) },
+      downloadBytes: asset.size,
+    };
   }),
 };
 

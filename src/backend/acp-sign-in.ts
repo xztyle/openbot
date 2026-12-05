@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import { type DynamicRecord, isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
@@ -54,20 +57,29 @@ export const startAcpAuthentication = Effect.fnUntraced(function* (options: {
   onLoggedOut?: () => void;
   /** Linux Gemini delegates its browser launch to the desktop so failure is visible. */
   openGoogleSignIn?: (url: string) => Promise<void>;
+  /** Intercepts the CLI's browser opener (`open`/`xdg-open`) for a relayed sign-in page (Devin on Linux). */
+  openSignInPage?: { site: SignInPageSite; open: (url: string) => Promise<void> };
   /** A temporary folder of its own for the process (`provider-temp.ts`). */
   privateTemp?: ProviderTempOptions | undefined;
 }) {
+  const opener = options.openSignInPage
+    ? yield* Effect.acquireRelease(
+        Effect.tryPromise({ try: () => makeOpenerFolder(), catch: providerFailure }),
+        (folder) => Effect.promise(() => rm(folder, { recursive: true, force: true })),
+      )
+    : null;
   // Cursor's Windows launcher is a `.cmd` file, which starts only through `cmd.exe`.
   const target = cliSpawnTarget(options.executable, options.argv);
   const child = yield* Effect.acquireRelease(
     Effect.try({
       try: () =>
-        spawnWithProviderTemp(options.privateTemp, (tempEnv) =>
-          spawn(target.command, target.args, {
+        spawnWithProviderTemp(options.privateTemp, (tempEnv) => {
+          const baseEnv = { ...process.env, ...options.env };
+          return spawn(target.command, target.args, {
             cwd: process.cwd(),
             env: {
-              ...process.env,
-              ...options.env,
+              ...baseEnv,
+              ...(opener ? { PATH: [opener, baseEnv.PATH].filter(Boolean).join(delimiter) } : {}),
               ...(options.openGoogleSignIn ? { BROWSER: "true" } : {}),
               ...tempEnv,
             },
@@ -76,8 +88,8 @@ export const startAcpAuthentication = Effect.fnUntraced(function* (options: {
             stdio: ["pipe", "pipe", "pipe"],
             shell: false,
             windowsHide: process.platform === "win32",
-          }),
-        ),
+          });
+        }),
       catch: providerFailure,
     }),
     (child) => stopProcessTree(child).pipe(Effect.orDie),
@@ -93,10 +105,39 @@ export const startAcpAuthentication = Effect.fnUntraced(function* (options: {
       };
       const fail = (error: Error) => settle(error);
       const openGoogleSignIn = options.openGoogleSignIn;
+      const signInPage = options.openSignInPage;
       let output = "";
       let opened = false;
       const signInFailed = (message: string) => fail(new ProviderSignInError({ message }));
-      const browserFailed = () => signInFailed(sourceText("error.provider.geminiBrowserUnavailable"));
+      const browserFailed = () =>
+        signInFailed(
+          sourceText(
+            signInPage?.site === "devin" ? "error.provider.acpSignInFailed" : "error.provider.geminiBrowserUnavailable",
+          ),
+        );
+      const readSignInPage = () => {
+        if (settled || opened || !opener || !signInPage) return;
+        void readFile(join(opener, OPENER_PAGE), "utf8").then(
+          (text) => {
+            const end = text.indexOf("\n");
+            if (settled || opened || end < 0) return;
+            const url = URL.parse(text.slice(0, end).trim());
+            if (!url || !SIGN_IN_PAGES[signInPage.site](url) || url.username || url.password) return browserFailed();
+            opened = true;
+            const page = SIGN_IN_PAGE_LINKS[signInPage.site](url);
+            registerSecretValue(url.toString());
+            registerSecretValue(page);
+            void Promise.resolve()
+              .then(() => {
+                if (!settled) return signInPage.open(page);
+              })
+              .catch(browserFailed);
+          },
+          () => undefined,
+        );
+      };
+      const poll = opener ? setInterval(readSignInPage, OPENER_POLL_MS) : undefined;
+      poll?.unref?.();
       const readSignInLink = (chunk: Buffer) => {
         if (settled || opened || !openGoogleSignIn) return;
         output += chunk.toString("utf8");
@@ -182,6 +223,7 @@ export const startAcpAuthentication = Effect.fnUntraced(function* (options: {
       });
       return Effect.sync(() => {
         clearTimeout(timer);
+        clearInterval(poll);
         settled = true;
         output = "";
         child.stderr?.removeListener("data", readSignInLink);
@@ -194,3 +236,31 @@ export const startAcpAuthentication = Effect.fnUntraced(function* (options: {
   );
   return { child, done: Fiber.join(done) };
 });
+
+const OPENER_POLL_MS = 250;
+const OPENER_PAGE = "page";
+const GOOGLE_SIGN_IN_PATHS = new Set(["/o/oauth2/auth", "/o/oauth2/v2/auth"]);
+
+export type SignInPageSite = "google" | "devin";
+
+export function devinSignInPageRelayed(): boolean {
+  return process.platform === "linux";
+}
+
+const SIGN_IN_PAGES: Record<SignInPageSite, (url: URL) => boolean> = {
+  google: (url) => url.origin === "https://accounts.google.com" && GOOGLE_SIGN_IN_PATHS.has(url.pathname),
+  devin: (url) => url.origin === "https://app.devin.ai",
+};
+
+const SIGN_IN_PAGE_LINKS: Record<SignInPageSite, (url: URL) => string> = {
+  google: (url) => url.toString(),
+  devin: (url) => url.toString(),
+};
+
+async function makeOpenerFolder(): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), "openbot-sign-in-"));
+  const page = join(folder, OPENER_PAGE).replaceAll("'", `'\\''`);
+  const script = `#!/bin/sh\nprintf '%s\\n' "$1" >> '${page}'\n`;
+  for (const name of ["open", "xdg-open"]) await writeFile(join(folder, name), script, { mode: 0o700 });
+  return folder;
+}

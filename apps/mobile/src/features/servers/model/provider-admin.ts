@@ -34,8 +34,8 @@ import {
 } from "@openbot/contracts/ipc";
 import { isOneOf } from "@openbot/contracts/runtime-values";
 import { PROVIDER_ACCOUNT_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
+import { providerSignInRelay } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { PROVIDERS_V8_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v8";
-import { SIGN_IN_RELAY_CAPABILITY, SIGN_IN_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import type { MobileTextKey } from "@openbot/i18n/mobile";
 import {
   createHostProviderAdmin,
@@ -49,8 +49,9 @@ import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
  * How Connect signs in a provider of the host. A phone cannot take a sign-in callback.
  *
  * - `code`: the host's code route. The host shows a device code, a page for a pasted code, or a link.
- * - `relay`: the host starts the sign-in and the phone opens the page (`sign-in-relay-v1`). A page that
- *   returns to the host's loopback address needs that address pasted back.
+ * - `relay`: the host starts the sign-in and the phone opens the page (`sign-in-relay-v1` or
+ *   `provider-sign-in-relay-v2`). A page that returns to the host's loopback address needs that
+ *   address pasted back.
  */
 export type ProviderSignInMethod = "code" | "relay";
 
@@ -70,7 +71,7 @@ function providerSignInMethod(
   has: (capability: string) => boolean,
 ): ProviderSignInMethod | null {
   if (codeSignInProviders(has).includes(provider)) return "code";
-  return has(SIGN_IN_RELAY_CAPABILITY) && isOneOf(SIGN_IN_RELAY_PROVIDERS, provider) ? "relay" : null;
+  return providerSignInRelay(provider, has) ? "relay" : null;
 }
 
 function runtimeProviders(has: (capability: string) => boolean): readonly ManagedProviderId[] {
@@ -229,7 +230,8 @@ export function relayPage(
 /**
  * The Providers admin of one host (`providers-v1` through `providers-v8`, `provider-accounts-v1`,
  * `provider-account-pool-v1`, `provider-account-relay-v1`, `provider-usage-reset-v1`,
- * `claude-api-key-v1`, `sign-in-relay-v1`), delegating to the unified `createHostProviderAdmin` client.
+ * `claude-api-key-v1`, `sign-in-relay-v1`, `provider-sign-in-relay-v2`), delegating to the unified
+ * `createHostProviderAdmin` client.
  */
 export function createProviderAdmin(request: TeamApiRequest, capabilities: readonly string[]) {
   const has = (capability: string) => capabilities.includes(capability);

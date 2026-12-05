@@ -394,4 +394,24 @@ export const messages = defineMessages("error.provider", {
   "error.provider.registryInstallFailed": "The agent installation failed. The previous installation is unchanged.",
   "error.provider.registryRemoveBusy":
     "Wait for the agent installation and active ACP work to finish before you remove it.",
+  "error.provider.noMainlandChinaSignIn": "{provider} has no sign-in for mainland China.",
+  "error.provider.cliBusySignOut": "The {provider} CLI is working on a turn. Wait for it to finish, then disconnect.",
+  "error.provider.kimiArchivePath": "The Kimi archive has an unexpected path.",
+  "error.provider.kimiChecksum": "Kimi runtime checksum mismatch.",
+  "error.provider.kimiLicenseChecksum": "Kimi license checksum mismatch.",
+  "error.provider.kimiMissing": "Kimi is not downloaded. Download it in Atelier to continue.",
+  "error.provider.kimiOutdated": "Kimi CLI {version} is too old. Atelier requires 1.52.0 or newer.",
+  "error.provider.kimiNotStarted": "Kimi could not start. Run `kimi --version` in a terminal.",
+  "error.provider.kimiVersionUnreadable": "Unable to read the Kimi CLI version.",
+  "error.provider.kimiSignIn": "Sign in with Kimi Code to use Kimi.",
+  "error.provider.devinSignIn": "Sign in with Devin to use Devin.",
+  "error.provider.acpSignInNoStart":
+    "The provider did not start, so the sign-in could not begin. Try again, or restart Atelier.",
+  "error.provider.acpSignInNetwork":
+    "The sign-in could not reach the provider's server. Check the network connection and the DNS settings of the computer that runs Atelier, then try again.",
+  "error.provider.acpSignOutFailed": "The sign-out did not complete.",
+  "error.provider.acpSignOutFailedReason": "The sign-out did not complete: {reason}",
+  "error.provider.signOutUnsupported": "Atelier cannot disconnect the {provider} sign-in.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} did not start on the computer that runs this server. Restart Atelier on that computer. If it still does not start, choose Help > Report a problem.",
 });

@@ -95,4 +95,6 @@ export const messages = {
   "onboarding.server.label": "Выберите провайдера ИИ для этого сервера",
   "onboarding.server.hint": "Вход сохраняется на сервере. Позже можно изменить провайдера для каждого агента.",
   "onboarding.server.continue": "Продолжить",
+  "onboarding.provider.kimiAccount": "Модели Kimi с аккаунтом Kimi Code",
+  "onboarding.provider.devinAccount": "Много моделей с аккаунтом Devin",
 } as const satisfies PartialTranslation<typeof source>;

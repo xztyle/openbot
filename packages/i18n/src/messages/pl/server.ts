@@ -624,4 +624,9 @@ export const messages = {
   "server.settings.remoteChatContent": "Wczytuj treści zdalne w czatach",
   "server.settings.remoteChatContentDescription":
     "Pokazuj w czatach obrazy, ikony witryn, diagramy i strony, które wczytują treści z innych witryn. Gdy to jest wyłączone, te treści wczytują się dopiero po kliknięciu, więc inne witryny nie wiedzą, kiedy otwiera się czat. Dotyczy to wszystkich na tym serwerze.",
+  "server.rail.hide": "Ukryj serwer",
+  "server.rail.showLocal": "Pokaż {name}",
+  "server.rail.hiddenServers": "Ukryte serwery",
+  "server.rail.hideFailed": "Nie udało się ukryć {name}",
+  "server.rail.showFailed": "Nie udało się pokazać {name}",
 } as const satisfies PartialTranslation<typeof source>;

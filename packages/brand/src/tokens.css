@@ -503,6 +503,14 @@
   --openbot-provider-current: var(--openbot-text-primary);
 }
 
+[data-provider="kimi"] {
+  --openbot-provider-current: var(--openbot-text-primary);
+}
+
+[data-provider="devin"] {
+  --openbot-provider-current: var(--openbot-text-primary);
+}
+
 [data-provider="acp"] {
   --openbot-provider-current: var(--openbot-text-primary);
 }

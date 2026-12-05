@@ -329,6 +329,7 @@ import { guardrailsRuntime } from "./guardrails/guardrails-runtime";
 import type { GuardrailsService } from "./guardrails/guardrails-service";
 import type { HostMemory } from "./host-memory";
 import type { InsightService } from "./insight/insight-service";
+import type { SignInRegion } from "./kimi-region";
 import { motionTicketCreator } from "./loops/loop-motion";
 import { LoopService } from "./loops/loop-service";
 import type { MailboxStore } from "./mailbox-store";
@@ -5914,9 +5915,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   connectProvider(
     provider: AgentProvider,
     openExternal: (url: string) => Promise<void>,
+    region: SignInRegion = "global",
   ): Effect.Effect<AgentStatus, AgentLifecycleFailed> {
     return this.#providers
-      .connectProvider(provider, openExternal)
+      .connectProvider(provider, openExternal, region)
       .pipe(
         Effect.mapError((failure) => new AgentLifecycleFailed({ operation: "connectProvider", cause: failure.cause })),
       );

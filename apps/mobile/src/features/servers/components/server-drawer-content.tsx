@@ -6,6 +6,7 @@ import Calendar from "lucide-react-native/icons/calendar";
 import ChartColumn from "lucide-react-native/icons/chart-column";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Folder from "lucide-react-native/icons/folder";
 import Plus from "lucide-react-native/icons/plus";
 import Settings from "lucide-react-native/icons/settings";
 import Settings2 from "lucide-react-native/icons/settings-2";
@@ -68,6 +69,7 @@ interface ServerDrawerContentProps {
   onNavigate: (href: Href) => void;
   onLeave: (serverId: string) => Promise<void>;
   onRemove: (serverId: string) => Promise<void>;
+  onSetHidden: (serverId: string, hidden: boolean) => Promise<void>;
   onReorder: (serverIds: string[]) => boolean;
   onSelectServer: (serverId: string) => void;
 }
@@ -82,6 +84,17 @@ function serverDetail(server: MobileServer, t: MobileTranslate): string {
 function ignoreLongPress(): void {}
 
 type ServerExit = "leave" | "remove";
+
+const VISIBILITY_TEXT = {
+  hide: { action: "mobile.server.drawer.hide", failed: "mobile.server.drawer.hideFailed" },
+  show: { action: "mobile.server.drawer.show", failed: "mobile.server.drawer.showFailed" },
+} as const;
+
+type ServerVisibility = keyof typeof VISIBILITY_TEXT;
+
+function isServerVisibility(value: string): value is ServerVisibility {
+  return value === "hide" || value === "show";
+}
 
 function serverKindLabel(server: MobileServer, t: MobileTranslate): string {
   return server.kind === "local" ? t("mobile.server.drawer.local") : t("mobile.server.drawer.remote");
@@ -103,6 +116,7 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
   onNavigate,
   onLeave,
   onRemove,
+  onSetHidden,
   onReorder,
   onSelectServer,
 }: ServerDrawerContentProps) {
@@ -118,13 +132,22 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
   const [editing, setEditing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [listOpen, setListOpen] = useState(false);
+  const [hiddenOpen, setHiddenOpen] = useState(false);
   // The iOS menu host sizes to its content, so a row in a menu gets the slot width explicitly.
   const [rowWidth, setRowWidth] = useState<number>();
-  const activeServer = servers.find((server) => server.id === activeServerId);
-  const serverIds = servers.map((server) => server.id);
+  const visibleServers = servers.filter((server) => !server.hidden);
+  const hiddenServers = servers.filter((server) => server.hidden);
+  const activeServer = visibleServers.find((server) => server.id === activeServerId);
+  const serverIds = visibleServers.map((server) => server.id);
   const canReorder = serverIds.length > 1;
   // Without an open server the list is the only content, so it stays open.
   const showsList = listOpen || editing || !activeServer;
+  const showsHidden = hiddenOpen || serverIds.length === 0;
+  const reorderVisible = (ids: string[]) => {
+    const visible = new Set(serverIds);
+    let index = 0;
+    return onReorder(servers.map((server) => (visible.has(server.id) ? (ids[index++] ?? server.id) : server.id)));
+  };
   const memberCount = useDrawerMemberCount(activeServer?.id ?? "");
   const hostedServerIds = useHostedServerAvailability((state) =>
     state.userId === session.user.id ? state.serverIds : null,
@@ -136,10 +159,22 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
     if (server.role !== "owner") return "leave";
     return hostedServerIds && !hostedServerIds.has(server.id) ? "remove" : null;
   }
+  function serverVisibility(server: MobileServer): ServerVisibility | null {
+    if (server.hidden) return "show";
+    return serverIds.length > 1 ? "hide" : null;
+  }
   function menuActions(server: MobileServer): MenuAction[] {
-    const actions: MenuAction[] = canReorder
-      ? [{ id: "reorder", title: t("mobile.server.drawer.editOrder"), image: "arrow.up.arrow.down" }]
-      : [];
+    const actions: MenuAction[] =
+      canReorder && !server.hidden
+        ? [{ id: "reorder", title: t("mobile.server.drawer.editOrder"), image: "arrow.up.arrow.down" }]
+        : [];
+    const visibility = serverVisibility(server);
+    if (visibility)
+      actions.push({
+        id: visibility,
+        title: t(VISIBILITY_TEXT[visibility].action),
+        image: visibility === "hide" ? "eye.slash" : "eye",
+      });
     const exit = serverExit(server);
     if (exit)
       actions.push({
@@ -200,6 +235,26 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
     }
   }
 
+  async function changeVisibility(server: MobileServer, visibility: ServerVisibility) {
+    if (exiting.current) return;
+    exiting.current = true;
+    try {
+      await onSetHidden(server.id, visibility === "hide");
+      void haptics.notification("success");
+    } catch (error) {
+      void haptics.notification("error");
+      const text = currentText();
+      showFailureAlert(
+        error,
+        "team",
+        text.t(VISIBILITY_TEXT[visibility].failed, { name: server.name }),
+        text.errorMessage(error, text.t("mobile.server.drawer.actionFailed")),
+      );
+    } finally {
+      exiting.current = false;
+    }
+  }
+
   // A drag cut short by leaving edit mode never reports its end, so leaving also releases the scroll lock.
   const stopEditing = () => {
     void haptics.selection();
@@ -213,6 +268,7 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
     setEditing(false);
     setDragging(false);
     setListOpen(false);
+    setHiddenOpen(false);
   }, [open]);
 
   // The plus button opens the plans and the account's hosted servers when the account can have
@@ -228,18 +284,20 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
 
   function move(serverId: string, targetIndex: number) {
     const next = moveServerId(serverIds, serverId, targetIndex);
-    if (next.join("\n") !== serverIds.join("\n")) onReorder(next);
+    if (next.join("\n") !== serverIds.join("\n")) reorderVisible(next);
   }
 
   function renderRow(serverItem: MobileServer, width?: number) {
     const selected = serverItem.id === activeServerId;
     const listIndex = serverIds.indexOf(serverItem.id);
     const serverLabel = serverKindLabel(serverItem, t);
+    const visibility = serverVisibility(serverItem);
     const exit = serverExit(serverItem);
     const accessibilityActions = [
       ...(editing
         ? []
         : [
+            ...(visibility ? [{ name: visibility, label: t(VISIBILITY_TEXT[visibility].action) }] : []),
             ...(exit === "leave" ? [{ name: "leave", label: t("mobile.server.settings.leave") }] : []),
             ...(exit === "remove" ? [{ name: "remove", label: t("mobile.server.settings.remove") }] : []),
           ]),
@@ -258,11 +316,12 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
         onAccessibilityAction={(event) => {
           const action = event.nativeEvent.actionName;
           if (action === "leave" || action === "remove") confirmExit(serverItem, action);
+          if (isServerVisibility(action)) void changeVisibility(serverItem, action);
           if (action === "moveUp") move(serverItem.id, listIndex - 1);
           if (action === "moveDown") move(serverItem.id, listIndex + 1);
         }}
         className={`flex-row items-center gap-3 rounded-2xl px-2.5 ${selected ? "bg-control" : ""}`}
-        onPress={editing ? undefined : () => onSelectServer(serverItem.id)}
+        onPress={editing || serverItem.hidden ? undefined : () => onSelectServer(serverItem.id)}
         // The native context menu does not cancel this touch. Without a long-press handler, lifting the
         // finger after the menu opens counts as a tap and closes the drawer under the open menu.
         onLongPress={editing ? undefined : isAndroid ? () => menus.current.get(serverItem.id)?.show() : ignoreLongPress}
@@ -323,6 +382,7 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
           if (event.nativeEvent.event === "reorder") setEditing(true);
           if (event.nativeEvent.event === "leave" || event.nativeEvent.event === "remove")
             confirmExit(serverItem, event.nativeEvent.event);
+          if (isServerVisibility(event.nativeEvent.event)) void changeVisibility(serverItem, event.nativeEvent.event);
         }}
       >
         {renderRow(serverItem, rowWidth)}
@@ -432,15 +492,65 @@ export const ServerDrawerContent = memo(function ServerDrawerContent({
                 return serverItem ? renderRow(serverItem) : null;
               }}
               onDragActive={setDragging}
-              onReorder={onReorder}
+              onReorder={reorderVisible}
             />
           ) : (
-            servers.map(withMenu)
+            visibleServers.map(withMenu)
           )}
           {editing ? (
             <Typography.Paragraph className="px-3 pt-3 text-text-secondary" style={typeScale.caption}>
               {t("mobile.server.drawer.orderHint")}
             </Typography.Paragraph>
+          ) : null}
+          {!editing && hiddenServers.length > 0 ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showsHidden }}
+                className="flex-row items-center gap-3 rounded-2xl px-2.5"
+                disabled={serverIds.length === 0}
+                style={({ pressed }) => ({ height: SERVER_ROW_HEIGHT - 4, opacity: pressed ? 0.58 : 1 })}
+                onPress={() => {
+                  void haptics.selection();
+                  setHiddenOpen((current) => !current);
+                }}
+              >
+                <View
+                  className="items-center justify-center bg-control"
+                  style={{
+                    width: SERVER_AVATAR_SIZE,
+                    height: SERVER_AVATAR_SIZE,
+                    borderCurve: "continuous",
+                    borderRadius: SERVER_AVATAR_SIZE * 0.32,
+                  }}
+                >
+                  <Folder color={mutedColor} size={20} />
+                </View>
+                <Typography.Paragraph
+                  className="min-w-0 shrink font-medium"
+                  numberOfLines={1}
+                  style={typeScale.rowTitle}
+                >
+                  {t("mobile.server.drawer.hiddenServers")}
+                </Typography.Paragraph>
+                <Typography.Paragraph className="text-muted" style={typeScale.rowTitle}>
+                  {hiddenServers.length}
+                </Typography.Paragraph>
+                <Animated.View
+                  style={{
+                    transform: [{ rotate: showsHidden ? "180deg" : "0deg" }],
+                    transitionProperty: "transform",
+                    transitionDuration: reducedMotion ? 0 : 240,
+                    transitionTimingFunction: cubicBezier(0.23, 1, 0.32, 1),
+                  }}
+                >
+                  <ChevronDown color={mutedColor} size={18} />
+                </Animated.View>
+              </Pressable>
+              <ServerListCollapse open={showsHidden} reducedMotion={reducedMotion}>
+                {hiddenServers.map(withMenu)}
+              </ServerListCollapse>
+            </>
           ) : null}
           {activeServer ? <DrawerDivider /> : null}
         </ServerListCollapse>

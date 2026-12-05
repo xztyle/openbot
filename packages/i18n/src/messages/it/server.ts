@@ -608,4 +608,9 @@ export const messages = {
   "server.settings.remoteChatContent": "Carica contenuti remoti nelle chat",
   "server.settings.remoteChatContentDescription":
     "Mostra nelle chat immagini, icone dei siti, diagrammi e pagine che caricano contenuti da altri siti. Se è disattivato, questi contenuti si caricano solo dopo un clic, così gli altri siti non sanno quando si apre una chat. Vale per tutti su questo server.",
+  "server.rail.hide": "Nascondi il server",
+  "server.rail.showLocal": "Mostra {name}",
+  "server.rail.hiddenServers": "Server nascosti",
+  "server.rail.hideFailed": "Impossibile nascondere {name}",
+  "server.rail.showFailed": "Impossibile mostrare {name}",
 } as const satisfies PartialTranslation<typeof source>;

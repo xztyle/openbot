@@ -179,4 +179,8 @@ export const messages = {
   "conversation.direct.olderFailed": "Daha eski mesajlar yüklenemedi.",
   "conversation.direct.unreadFailed": "Okunmamış mesaj yüklenemedi.",
   "conversation.direct.noPerson": "Önce bir kişi seçin.",
+  "conversation.sidePanel.closePanel": "Paneli kapat",
+  "conversation.sidePanel.pane.terminal": "Terminal",
+  "conversation.terminal.exited": "Kabuk {code} koduyla durdu.",
+  "conversation.terminal.restart": "Yeniden başlat",
 } as const satisfies PartialTranslation<typeof source>;

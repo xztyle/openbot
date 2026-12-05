@@ -396,4 +396,24 @@ export const messages = {
     "Instalacja agenta nie powiodła się. Poprzednia instalacja pozostała bez zmian.",
   "error.provider.registryRemoveBusy":
     "Zaczekaj na zakończenie instalacji agenta i aktywnej pracy ACP, zanim go usuniesz.",
+  "error.provider.noMainlandChinaSignIn": "{provider} nie ma logowania dla Chin kontynentalnych.",
+  "error.provider.cliBusySignOut": "CLI {provider} przetwarza turę. Poczekaj, aż skończy, a potem odłącz.",
+  "error.provider.kimiArchivePath": "Archiwum Kimi ma nieoczekiwaną ścieżkę.",
+  "error.provider.kimiChecksum": "Niezgodna suma kontrolna środowiska uruchomieniowego Kimi.",
+  "error.provider.kimiLicenseChecksum": "Niezgodna suma kontrolna licencji Kimi.",
+  "error.provider.kimiMissing": "Kimi nie jest pobrany. Pobierz go w Atelier, aby kontynuować.",
+  "error.provider.kimiOutdated": "Kimi CLI {version} jest za stary. Atelier wymaga wersji 1.52.0 lub nowszej.",
+  "error.provider.kimiNotStarted": "Nie udało się uruchomić Kimi. Uruchom `kimi --version` w terminalu.",
+  "error.provider.kimiVersionUnreadable": "Nie można odczytać wersji Kimi CLI.",
+  "error.provider.kimiSignIn": "Zaloguj się przez Kimi Code, aby używać Kimi.",
+  "error.provider.devinSignIn": "Zaloguj się do Devin, aby z niego korzystać.",
+  "error.provider.acpSignInNoStart":
+    "Dostawca się nie uruchomił, więc logowanie nie mogło się zacząć. Spróbuj ponownie lub uruchom ponownie Atelier.",
+  "error.provider.acpSignInNetwork":
+    "Logowanie nie mogło połączyć się z serwerem dostawcy. Sprawdź połączenie sieciowe i ustawienia DNS komputera, na którym działa Atelier, a następnie spróbuj ponownie.",
+  "error.provider.acpSignOutFailed": "Wylogowanie nie zostało ukończone.",
+  "error.provider.acpSignOutFailedReason": "Wylogowanie nie zostało ukończone: {reason}",
+  "error.provider.signOutUnsupported": "Atelier nie może odłączyć logowania {provider}.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} nie uruchomił się na komputerze, na którym działa ten serwer. Uruchom ponownie Atelier na tym komputerze. Jeśli nadal się nie uruchamia, wybierz Pomoc > Zgłoś problem.",
 } as const satisfies PartialTranslation<typeof source>;

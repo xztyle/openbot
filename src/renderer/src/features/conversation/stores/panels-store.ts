@@ -57,6 +57,7 @@ export const SIDE_PANEL_MODES = {
   browser: "browser",
   files: "files",
   tasks: "task",
+  terminal: "terminal",
   settings: "settings",
   question: "question",
   voice: "voice",

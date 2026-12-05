@@ -348,4 +348,23 @@ export const messages = {
   "error.provider.registryBindingChanged": "安装期间自定义助手发生了变更，请重试。",
   "error.provider.registryInstallFailed": "助手安装失败，之前的安装保持不变。",
   "error.provider.registryRemoveBusy": "请等待助手安装与正在进行的 ACP 工作结束，再移除它。",
+  "error.provider.noMainlandChinaSignIn": "{provider} 没有中国大陆的登录方式。",
+  "error.provider.cliBusySignOut": "{provider} CLI 正在处理一轮对话。请等待其完成，然后断开连接。",
+  "error.provider.kimiArchivePath": "Kimi 压缩包中包含异常的路径。",
+  "error.provider.kimiChecksum": "Kimi 运行时校验和不匹配。",
+  "error.provider.kimiLicenseChecksum": "Kimi 许可证校验和不匹配。",
+  "error.provider.kimiMissing": "Kimi 尚未下载。请在 Atelier 中下载后继续。",
+  "error.provider.kimiOutdated": "Kimi CLI {version} 版本过低。Atelier 需要 1.52.0 或更高版本。",
+  "error.provider.kimiNotStarted": "Kimi 无法启动。请在终端中运行 `kimi --version`。",
+  "error.provider.kimiVersionUnreadable": "无法读取 Kimi CLI 版本。",
+  "error.provider.kimiSignIn": "请使用 Kimi Code 登录以使用 Kimi。",
+  "error.provider.devinSignIn": "请使用 Devin 登录以使用 Devin。",
+  "error.provider.acpSignInNoStart": "服务商没有启动，所以无法开始登录。请重试，或重新启动 Atelier。",
+  "error.provider.acpSignInNetwork":
+    "登录时无法连接到提供方的服务器。请检查运行 Atelier 的电脑的网络连接和 DNS 设置，然后重试。",
+  "error.provider.acpSignOutFailed": "退出登录未完成。",
+  "error.provider.acpSignOutFailedReason": "退出登录未完成：{reason}",
+  "error.provider.signOutUnsupported": "Atelier 无法断开 {provider} 的登录。",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} 未能在运行该服务器的那台电脑上启动。请在那台电脑上重新启动 Atelier。如果仍然无法启动，请选择 帮助 > 反馈问题。",
 } as const satisfies PartialTranslation<typeof source>;

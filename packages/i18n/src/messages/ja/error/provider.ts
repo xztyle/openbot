@@ -409,4 +409,24 @@ export const messages = {
     "エージェントのインストールに失敗しました。以前のインストールは変更されていません。",
   "error.provider.registryRemoveBusy":
     "削除する前に、エージェントのインストールと実行中の ACP の作業が終わるまでお待ちください。",
+  "error.provider.noMainlandChinaSignIn": "{provider} には中国本土向けのログインがありません。",
+  "error.provider.cliBusySignOut": "{provider} CLI はターンを処理中です。終わるまで待ってから切断してください。",
+  "error.provider.kimiArchivePath": "Kimi のアーカイブに予期しないパスがあります。",
+  "error.provider.kimiChecksum": "Kimi ランタイムのチェックサムが一致しません。",
+  "error.provider.kimiLicenseChecksum": "Kimi のライセンスのチェックサムが一致しません。",
+  "error.provider.kimiMissing": "Kimi はダウンロードされていません。続けるには Atelier でダウンロードしてください。",
+  "error.provider.kimiOutdated": "Kimi CLI {version} は古すぎます。Atelier には 1.52.0 以降が必要です。",
+  "error.provider.kimiNotStarted": "Kimi を起動できませんでした。ターミナルで `kimi --version` を実行してください。",
+  "error.provider.kimiVersionUnreadable": "Kimi CLI のバージョンを読み取れません。",
+  "error.provider.kimiSignIn": "Kimi を使うには Kimi Code でサインインしてください。",
+  "error.provider.devinSignIn": "Devin を使うには Devin でサインインしてください。",
+  "error.provider.acpSignInNoStart":
+    "プロバイダーが起動しなかったため、ログインを開始できませんでした。もう一度お試しいただくか、Atelier を再起動してください。",
+  "error.provider.acpSignInNetwork":
+    "サインインでプロバイダーのサーバーに接続できませんでした。Atelier を実行しているコンピューターのネットワーク接続と DNS 設定を確認してから、もう一度お試しください。",
+  "error.provider.acpSignOutFailed": "サインアウトが完了しませんでした。",
+  "error.provider.acpSignOutFailedReason": "サインアウトが完了しませんでした: {reason}",
+  "error.provider.signOutUnsupported": "Atelier は {provider} のサインインを切断できません。",
+  "error.provider.nativeManagedNotStarted":
+    "このサーバーを実行するコンピューターで {provider} が起動しませんでした。そのコンピューターで Atelier を再起動してください。それでも起動しない場合は、ヘルプ > 問題を報告 を選んでください。",
 } as const satisfies PartialTranslation<typeof source>;

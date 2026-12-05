@@ -996,4 +996,16 @@ export const messages = {
   "mobile.server.audit.roleMemberAdded": "Aggiunto {member} a {role}",
   "mobile.server.audit.roleMemberRemoved": "Rimosso {member} da {role}",
   "mobile.server.audit.agentLevel": "{agent} per {role}: {change}",
+  "mobile.server.drawer.hide": "Nascondi il server",
+  "mobile.server.drawer.show": "Mostra il server",
+  "mobile.server.drawer.hiddenServers": "Server nascosti",
+  "mobile.server.drawer.hideFailed": "Impossibile nascondere {name}",
+  "mobile.server.drawer.showFailed": "Impossibile mostrare {name}",
+  "mobile.server.settings.hide": "Nascondi il server",
+  "mobile.server.settings.show": "Mostra il server",
+  "mobile.server.providers.disconnect": "Disconnetti",
+  "mobile.server.providers.disconnectTitle": "Disconnettere {name}?",
+  "mobile.server.providers.disconnectBody":
+    "Atelier esce da {provider} sul server. I suoi agenti attendono finché non ricolleghi {provider}.",
+  "mobile.server.providers.disconnectBlocked": "{agents} non potranno funzionare finché non accedi di nuovo.",
 } as const satisfies PartialTranslation<typeof source>;

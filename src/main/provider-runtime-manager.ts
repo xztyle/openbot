@@ -256,6 +256,8 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
       antigravity: emptyStatus(unsupportedMessage),
       cursor: emptyStatus(unsupportedMessage),
       cline: emptyStatus(unsupportedMessage),
+      kimi: emptyStatus(unsupportedMessage),
+      devin: emptyStatus(unsupportedMessage),
       pi: emptyStatus(unsupportedMessage),
       muse: emptyStatus(unsupportedMessage),
       bun: emptyStatus(unsupportedMessage),

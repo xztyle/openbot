@@ -206,4 +206,19 @@ export const messages = {
   "provider.settings.promptCacheHour": "1 saat",
   "provider.settings.promptCacheDefault": "Claude Code varsayılanı",
   "provider.settings.promptCacheLoadFailed": "Bu sunucunun istem önbelleği süresi yüklenemedi.",
+  "provider.action.signInMainlandChina": "{site} ile oturum aç (Çin)",
+  "provider.aria.addressFallback": "{name} için oturum açma adresini yapıştır",
+  "provider.codeLogin.addressDescription":
+    "Oturum açmayı tarayıcınızda tamamlayın. Oturum açma bitince bu pencere kapanır.",
+  "provider.codeLogin.thisComputerDescription":
+    "Bu bağlantıyı bu bilgisayardaki bir tarayıcıda açın. Atelier burada bekler.",
+  "provider.codeLogin.copyLink": "Bağlantıyı kopyala",
+  "provider.account.disconnect": "Bağlantıyı kes",
+  "provider.settings.disconnectTitle": "{name} bağlantısı kesilsin mi?",
+  "provider.settings.disconnectOthers": "Diğer {provider} hesapları, {provider} yeniden bağlanana kadar bekler.",
+  "provider.settings.disconnectLocal":
+    "Atelier bu bilgisayarda {provider} oturumunu kapatır. Terminalinizdeki {provider} CLI oturumu da kapanır.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier bu bilgisayarda {provider} oturumunu kapatır. Terminalindeki {provider} CLI kendi oturumunu korur.",
+  "provider.settings.disconnectHost": "Atelier sunucuda {provider} oturumunu kapatır.",
 } as const satisfies PartialTranslation<typeof source>;

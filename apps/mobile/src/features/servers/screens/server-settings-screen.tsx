@@ -278,6 +278,7 @@ export function ServerSettingsScreen() {
           </SettingsRow>
         ) : null}
       </SettingsSection>
+      <ServerVisibilitySection server={server} />
       {server.role !== "owner" ? (
         <SettingsSection>
           <SettingsRow
@@ -343,6 +344,54 @@ export function ServerSettingsScreen() {
         </SettingsSection>
       ) : null}
     </SettingsContent>
+  );
+}
+
+/** Hides or shows this server in the account directory. Keeps at least one visible server. */
+function ServerVisibilitySection({ server }: { server: MobileServer }) {
+  const { t, errorMessage } = useText();
+  const otherVisible = useMobileWorkspaceSelector((workspace) =>
+    workspace.servers.some((item) => item.id !== server.id && !item.hidden),
+  );
+  const { setServerHidden } = useMobileWorkspaceActions();
+  const locked = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hidden = server.hidden === true;
+  if (!hidden && !otherVisible) return null;
+
+  async function toggleHidden() {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await setServerHidden(server.id, !hidden);
+      void haptics.notification("success");
+    } catch (caught) {
+      setError(
+        errorMessage(
+          caught,
+          hidden
+            ? t("mobile.server.drawer.showFailed", { name: server.name })
+            : t("mobile.server.drawer.hideFailed", { name: server.name }),
+        ),
+      );
+      void haptics.notification("error");
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsSection footer={error ?? undefined}>
+      <SettingsRow disclosure={false} disabled={busy} onPress={() => void toggleHidden()}>
+        <Typography.Paragraph className="text-accent">
+          {hidden ? t("mobile.server.settings.show") : t("mobile.server.settings.hide")}
+        </Typography.Paragraph>
+      </SettingsRow>
+    </SettingsSection>
   );
 }
 

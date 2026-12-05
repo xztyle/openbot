@@ -614,4 +614,9 @@ export const messages = {
   "server.settings.remoteChatContent": "Charger le contenu distant dans les discussions",
   "server.settings.remoteChatContentDescription":
     "Afficher dans les discussions les images, icônes de sites, diagrammes et pages qui chargent du contenu d'autres sites. Si cette option est désactivée, ce contenu ne se charge qu'après un clic, et les autres sites ne savent donc pas quand une discussion s'ouvre. Cela s'applique à tous sur ce serveur.",
+  "server.rail.hide": "Masquer le serveur",
+  "server.rail.showLocal": "Afficher {name}",
+  "server.rail.hiddenServers": "Serveurs masqués",
+  "server.rail.hideFailed": "Impossible de masquer {name}",
+  "server.rail.showFailed": "Impossible d’afficher {name}",
 } as const satisfies PartialTranslation<typeof source>;

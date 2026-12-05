@@ -148,6 +148,7 @@ import {
   type SteerQueuedMessageInput,
   sameCustomProviderOrigin,
   type TeamPresenceSnapshot,
+  type TerminalOutput,
   type UpdateAgentInput,
   type UpdatePreference,
   type UpdateQueuedMessageInput,
@@ -477,6 +478,8 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
   let serverAudit: ServerAuditEntry[] = clone(STORY_SERVER_AUDIT_ENTRIES);
   let remoteChatContent: RemoteChatContentPreference = { ...DEFAULT_REMOTE_CHAT_CONTENT_PREFERENCE };
   const remoteChatContentListeners = new Set<(change: RemoteChatContentChange) => void>();
+  const terminalOutputListeners = new Set<Listener<TerminalOutput>>();
+  let terminalSeq = 0;
   let machineAlerts: MachineAlertSettings = clone(DEFAULT_MACHINE_ALERT_SETTINGS);
   const notificationModes: NotificationModesSettings = clone(DEFAULT_NOTIFICATION_MODES_SETTINGS);
   let notificationModesKey: string | null = null;
@@ -1194,6 +1197,26 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       onAction: () => () => undefined,
       setInteractive: async () => undefined,
     },
+    terminal: {
+      open: async ({ agentId }) => ({
+        agentId,
+        cwd: "~/OpenBot/Agents/preview",
+        data: "$ ",
+        seq: terminalSeq,
+        running: true,
+      }),
+      write: async ({ agentId, data }) => {
+        terminalSeq += 1;
+        const output = { agentId, data: data.replaceAll("\r", "\r\n$ "), seq: terminalSeq };
+        for (const listener of terminalOutputListeners) listener(output);
+      },
+      resize: async () => undefined,
+      onOutput: (listener) => {
+        terminalOutputListeners.add(listener);
+        return () => terminalOutputListeners.delete(listener);
+      },
+      onExit: () => () => undefined,
+    },
     computerUse: {
       getState: async () => computerUseState(),
       // The preview grants the permission the pane was opened for, because the panel's whole job is
@@ -1216,6 +1239,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
     },
     openExternal: async () => undefined,
     connectProvider: async () => clone(agentStatus),
+    connectProviderInMainlandChina: async () => clone(agentStatus),
     updateProviderCli: async () => clone(agentStatus),
     refreshAgentProviders: async () => clone(agentStatus),
     // The preview runs no provider process, so a restart has nothing to wait for.
@@ -3514,6 +3538,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       messageSentListeners.clear();
       promptResponseListeners.clear();
       remoteChatContentListeners.clear();
+      terminalOutputListeners.clear();
       void appInfo;
     },
   };

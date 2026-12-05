@@ -182,4 +182,8 @@ export const messages = {
   "conversation.direct.olderFailed": "Ältere Nachrichten konnten nicht geladen werden.",
   "conversation.direct.unreadFailed": "Die ungelesene Nachricht konnte nicht geladen werden.",
   "conversation.direct.noPerson": "Wähle zuerst eine Person aus.",
+  "conversation.sidePanel.closePanel": "Bereich schließen",
+  "conversation.sidePanel.pane.terminal": "Terminal",
+  "conversation.terminal.exited": "Die Shell wurde mit Code {code} beendet.",
+  "conversation.terminal.restart": "Neu starten",
 } as const satisfies PartialTranslation<typeof source>;

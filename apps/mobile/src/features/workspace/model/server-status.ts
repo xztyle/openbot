@@ -117,5 +117,16 @@ export function serverFromHost(
     role: host.role,
     ...(host.memberLimit === undefined ? {} : { memberLimit: host.memberLimit }),
     ...(host.hosted === undefined ? {} : { hosted: host.hosted }),
+    ...(host.hidden ? { hidden: host.hidden } : {}),
   };
+}
+
+export function hostWithHidden(host: RemoteTeamHost, hidden: boolean): RemoteTeamHost {
+  const { hidden: _hidden, ...shown } = host;
+  return hidden ? { ...shown, hidden: true } : shown;
+}
+
+export function serverWithHidden(server: MobileServer, hidden: boolean): MobileServer {
+  const { hidden: _hidden, ...shown } = server;
+  return hidden ? { ...shown, hidden: true } : shown;
 }

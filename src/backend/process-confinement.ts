@@ -209,6 +209,51 @@ export function clineStatePaths(env: NodeJS.ProcessEnv = process.env, home = hom
   };
 }
 
+export function kimiHomeDirectory(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  return env.KIMI_SHARE_DIR?.trim() || join(home, ".kimi");
+}
+
+export function kimiStatePaths(env: NodeJS.ProcessEnv = process.env, home = homedir()): ProviderStatePaths {
+  const kimiHome = kimiHomeDirectory(env, home);
+  return {
+    writable: unique([kimiHome, join(home, ".kimi", "plans")]),
+    protected: ["config.toml", "config.json", "mcp.json", "plugins", "skills", "bin"].map((name) =>
+      join(kimiHome, name),
+    ),
+  };
+}
+
+export function kimiCodeHomeDirectory(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  return env.KIMI_CODE_HOME?.trim() || join(home, ".kimi-code");
+}
+
+export function kimiCodeStatePaths(env: NodeJS.ProcessEnv = process.env, home = homedir()): ProviderStatePaths {
+  const kimiCodeHome = kimiCodeHomeDirectory(env, home);
+  return {
+    writable: [kimiCodeHome],
+    protected: ["config.toml", "mcp.json", "AGENTS.md", "agents", "plugins", "skills", "bin", "tui.toml", "themes"].map(
+      (name) => join(kimiCodeHome, name),
+    ),
+  };
+}
+
+export function devinDataDirectory(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  return join(env.XDG_DATA_HOME?.trim() || join(home, ".local", "share"), "devin");
+}
+
+export function devinStatePaths(env: NodeJS.ProcessEnv = process.env, home = homedir()): ProviderStatePaths {
+  const data = devinDataDirectory(env, home);
+  return {
+    writable: [
+      join(data, "cli"),
+      join(data, "mcp"),
+      join(env.XDG_CACHE_HOME?.trim() || join(home, ".cache"), "devin"),
+      join(home, ".devin", "plans"),
+    ],
+    protected: [join(data, "cli", "plugins")],
+  };
+}
+
 /**
  * A custom agent keeps its state where it wants, and OpenBot cannot know where. A Workspace only
  * custom agent gets no state folder: an agent that must write in its home folder to run needs Full
@@ -264,6 +309,9 @@ const PROJECT_SETTINGS = [
   // Cline reads its project rules, workflows, hooks, skills and agents from these two.
   ".cline",
   ".clinerules",
+  ".kimi",
+  ".kimi-code",
+  ".devin",
   ".pi",
   ".muse",
   // Antigravity reads project skills from `.gemini` and its customizations from these four.

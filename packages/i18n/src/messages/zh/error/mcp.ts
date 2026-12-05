@@ -18,4 +18,7 @@ export const messages = {
   "error.mcp.relayEnded": "本次登录已结束，请重新开始。",
   "error.mcp.relayNoState": "该服务器的登录页面未保护其返回地址，因此 Atelier 不会在这台电脑上打开它。",
   "error.mcp.relayAddressInvalid": "这不是本次登录流程末尾的地址，请从浏览器复制完整地址。",
+  "error.mcp.redirectNotWaiting":
+    "这台电脑上的 Atelier 没有在等待此登录。如果你是在 Atelier 网页版、手机应用或另一台电脑上开始的，请从地址栏复制此页面的完整地址，并粘贴到那里的登录窗口中。如果你是在这台电脑上开始的，请返回 Atelier，重新开始登录。",
+  "error.mcp.redirectNotSaved": "登录未完成。请返回 Atelier 查看原因。",
 } as const satisfies PartialTranslation<typeof source>;

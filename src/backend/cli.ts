@@ -3,11 +3,12 @@ import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, posix, resolve, win32 } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { type AgentProviderId, agentProviderName } from "@openbot/contracts/ipc";
 import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
 import { Deferred, Effect, Result } from "effect";
+import type { SignInRegion } from "./kimi-region";
 import { type ProviderClientOperationError, providerCall, providerFailure } from "./provider-client-effects";
 
 const execFileAsync = promisify(execFile);
@@ -19,6 +20,7 @@ const MINIMUM_GROK_VERSION = [1, 0, 5] as const;
 // The first Cline CLI that OpenBot was checked with: its sessions run in-process and it answers a lost
 // session with the ACP resource-not-found error.
 const MINIMUM_CLINE_VERSION = [3, 0, 68] as const;
+const MINIMUM_KIMI_VERSION = [1, 52, 0] as const;
 
 /** What every resolved provider CLI carries. */
 interface ResolvedCli {
@@ -59,6 +61,10 @@ export interface ClineCliInfo extends ResolvedCli {
   source?: "system" | "managed";
 }
 
+export interface KimiCliInfo extends ResolvedCli {
+  source?: "system" | "managed";
+}
+
 export type AgentCliInfo =
   | CodexCliInfo
   | ClaudeCliInfo
@@ -66,7 +72,8 @@ export type AgentCliInfo =
   | OpencodeCliInfo
   | AntigravityCliInfo
   | CursorCliInfo
-  | ClineCliInfo;
+  | ClineCliInfo
+  | KimiCliInfo;
 
 export class CodexCliError extends Error {
   constructor(
@@ -484,6 +491,84 @@ export const resolveClineCli: (input?: {
   Effect.catchDefect((cause) => Effect.fail(providerFailure(cause))),
 );
 
+export const resolveKimiCli: (input?: {
+  systemCandidates?: string[];
+  bundledExecutable?: string | null | undefined;
+}) => Effect.Effect<KimiCliInfo, ProviderClientOperationError> = Effect.fn("Cli.resolveKimiCli")(
+  function* (
+    input: { systemCandidates?: string[]; bundledExecutable?: string | null | undefined } = {},
+  ): Effect.fn.Return<KimiCliInfo, ProviderClientOperationError> {
+    const candidates = yield* cliCandidates("kimi", input.systemCandidates, input.bundledExecutable ?? null);
+    const failures: CodexCliError[] = [];
+    for (const candidate of candidates) {
+      if (!(yield* isExecutable(candidate.executable))) continue;
+      const attempt = yield* Effect.result(
+        Effect.gen(function* () {
+          const { stdout, launch } = yield* readCliVersion(candidate, "kimi");
+          const version = parseKimiVersion(stdout);
+          if (!isMinimumVersion(version, MINIMUM_KIMI_VERSION)) {
+            throw new CodexCliError(sourceText("error.provider.kimiOutdated", { version }), "outdated");
+          }
+          return { executable: candidate.executable, version, source: candidate.source, ...launch };
+        }).pipe(Effect.catchDefect((cause) => Effect.fail(providerFailure(cause)))),
+      );
+      if (Result.isSuccess(attempt)) return attempt.success;
+      const error = attempt.failure.cause;
+
+      if (isCliTimeout(error)) throw error;
+      failures.push(
+        error instanceof CodexCliError
+          ? error
+          : new CodexCliError(sourceText("error.provider.kimiNotStarted"), "invalid"),
+      );
+    }
+    throw (
+      failures.find((failure) => failure.code === "outdated") ??
+      failures[0] ??
+      new CodexCliError(sourceText("error.provider.kimiMissing"), "missing")
+    );
+  },
+  Effect.catchDefect((cause) => Effect.fail(providerFailure(cause))),
+);
+
+export const kimiLoginArgs = Effect.fn("Cli.kimiLoginArgs")(function* (
+  cli: { executable: string; launchPath?: string },
+  env: Readonly<Record<string, string>>,
+  options: { code: boolean; region: SignInRegion },
+): Effect.fn.Return<readonly string[], ProviderClientOperationError> {
+  const target = cliSpawnTarget(cli.executable, ["login", "--help"]);
+  const probe = Effect.tryPromise({
+    try: () =>
+      execFileAsync(target.command, target.args, {
+        encoding: "utf8",
+        timeout: 15_000,
+        windowsHide: process.platform === "win32",
+        env: { ...process.env, ...cliPathEnvironment(cli), ...env },
+      }),
+    catch: (cause) => {
+      const timedOut = isDynamicRecord(cause) && cause.killed === true;
+      return providerFailure(
+        new CodexCliError(
+          timedOut
+            ? sourceText("error.provider.cliTimedOutRefresh", { provider: agentProviderName("kimi") })
+            : sourceText("error.provider.noCodeSignIn", { provider: agentProviderName("kimi") }),
+          timedOut ? "timeout" : "invalid",
+        ),
+      );
+    },
+  });
+  const output = options.code ? yield* probe : yield* Effect.orElseSucceed(probe, () => ({ stdout: "", stderr: "" }));
+  const help = stripVTControlCharacters(`${output.stdout}\n${output.stderr}`);
+  if (/\bkimi\b/i.test(help)) {
+    if (/--json(?:\s|[,=]|$)/u.test(help)) return options.code ? ["login", "--json"] : ["login"];
+    if (/--region\b/u.test(help) && /device-code/u.test(help)) return ["login", "--region", options.region];
+  }
+  if (!options.code) return ["login"];
+  return yield* providerFailure(
+    new CodexCliError(sourceText("error.provider.noCodeSignIn", { provider: agentProviderName("kimi") }), "invalid"),
+  );
+});
+
 function bundledOpencodeExecutable(
   platform = process.platform,
   architecture = process.arch,
@@ -557,6 +642,12 @@ export function parseClineVersion(output: string): string {
   return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
 }
 
+export function parseKimiVersion(output: string): string {
+  const match = output.trim().match(/^(?:kimi,?\s+version\s+)?v?(\d+)\.(\d+)\.(\d+)(?:[-+.][\w.-]+)?$/i);
+  if (!match) throw new CodexCliError(sourceText("error.provider.kimiVersionUnreadable"), "invalid");
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
+}
+
 /**
  * Bun prints a bare `1.4.2` and nothing else. It is not a provider CLI, so no discovery step reads
  * this; only `verifyInstalledRuntime` does, to confirm the binary in the store is the pinned one.
@@ -604,7 +695,7 @@ function isMinimumVersion(version: string, minimum: readonly number[]): boolean 
 
 /** Resolves native RPC providers through the same explicit/managed/system precedence. */
 const resolveNativeCli = Effect.fn("Cli.resolveNativeCli")(function* (
-  provider: "pi" | "muse",
+  provider: "pi" | "muse" | "devin",
   input: { systemCandidates?: string[]; bundledExecutable?: string | null | undefined } = {},
 ): Effect.fn.Return<AgentCliInfo, ProviderClientOperationError> {
   const candidates = yield* cliCandidates(provider, input.systemCandidates, input.bundledExecutable ?? null);
@@ -616,7 +707,12 @@ const resolveNativeCli = Effect.fn("Cli.resolveNativeCli")(function* (
     const attempt = yield* Effect.result(
       Effect.gen(function* () {
         const { stdout, launch } = yield* readCliVersion(candidate, provider);
-        const version = provider === "pi" ? parsePiVersion(stdout) : parseMuseVersion(stdout);
+        const version =
+          provider === "pi"
+            ? parsePiVersion(stdout)
+            : provider === "muse"
+              ? parseMuseVersion(stdout)
+              : parseDevinVersion(stdout);
         if (provider === "pi" && !isMinimumVersion(version, [1, 1, 0]))
           throw new CodexCliError(sourceText("error.provider.piOutdated", { version }), "outdated");
         return { executable: candidate.executable, version, source: candidate.source, ...launch };
@@ -646,6 +742,10 @@ export const resolveMuseCli = (input?: {
   systemCandidates?: string[];
   bundledExecutable?: string | null | undefined;
 }) => resolveNativeCli("muse", input);
+export const resolveDevinCli = (input?: {
+  systemCandidates?: string[];
+  bundledExecutable?: string | null | undefined;
+}) => resolveNativeCli("devin", input);
 
 export function parsePiVersion(output: string): string {
   const match = output.trim().match(/(?:^|\s)v?(\d+\.\d+\.\d+)(?:[-+][\w.-]+)?(?:\s|$)/u);
@@ -658,6 +758,12 @@ export function parseMuseVersion(output: string): string {
   if (!match)
     throw new CodexCliError(sourceText("error.provider.nativeVersionUnreadable", { provider: "Muse" }), "invalid");
   return match[0];
+}
+export function parseDevinVersion(output: string): string {
+  const match = output.match(/\bdevin[ \t]+v?(\d+\.\d+\.\d+)\b/iu) ?? output.match(/\b\d+\.\d+\.\d+\b/u);
+  if (!match)
+    throw new CodexCliError(sourceText("error.provider.nativeVersionUnreadable", { provider: "Devin" }), "invalid");
+  return match[1] ?? match[0];
 }
 
 /** The command name of a provider's CLI on `PATH`. */
@@ -764,6 +870,7 @@ function windowsFallbackPaths(
     paths.push(win32.join(userHome, ".opencode", "bin", "opencode.exe"));
     if (localAppData) paths.push(win32.join(localAppData, "Microsoft", "WinGet", "Links", "opencode.exe"));
   }
+  if (command === "kimi") paths.push(win32.join(userHome, ".kimi-code", "bin", "kimi.exe"));
   if (appData) paths.push(win32.join(appData, "npm", `${command}.cmd`));
   paths.push(
     win32.join(userHome, ".local", "bin", `${command}.exe`),
@@ -969,6 +1076,7 @@ function posixFallbackPaths(
   if (command === "claude") paths.push(posix.join(userHome, ".claude", "local", "claude"));
   if (command === "opencode") paths.push(posix.join(userHome, ".opencode", "bin", "opencode"));
   if (command === "grok") paths.push(posix.join(userHome, ".grok", "bin", "grok"));
+  if (command === "kimi") paths.push(posix.join(userHome, ".kimi-code", "bin", "kimi"));
   paths.push(
     posix.join(userHome, ".npm-global", "bin", command),
     posix.join(userHome, ".volta", "bin", command),

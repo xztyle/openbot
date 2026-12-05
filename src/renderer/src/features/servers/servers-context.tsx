@@ -18,6 +18,16 @@ import {
 import { checkServerUpdate, offerServerUpdate, type ServerUpdateTarget } from "./server-update-flow";
 import { serversPort } from "./servers-port";
 
+const LOCAL_SERVER_HIDDEN_STORAGE_KEY = "openbot:local-server-hidden";
+
+function readLocalServerHidden(): boolean {
+  try {
+    return window.localStorage.getItem(LOCAL_SERVER_HIDDEN_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The workspaces the user can switch between - the local one this computer
  * hosts and every remote team server joined - plus the status of the host this
@@ -67,6 +77,7 @@ const Servers = createSimpleContext({
     const [hostedServerIds, setHostedServerIds] = createSignal<ReadonlySet<string>>(new Set());
     /** True after the hosted servers were read once. Until then, an owned server can be a hosted one. */
     const [hostedServersLoaded, setHostedServersLoaded] = createSignal(false);
+    const [localServerHidden, setLocalServerHiddenSignal] = createSignal(readLocalServerHidden());
     const [serverLoadRequest, setServerLoadRequest] = createSignal<{ serverId: string; nonce: number } | null>(null);
     let loadRequestNonce = 0;
     let pendingCompatibilityRetryServerId: string | null = null;
@@ -216,6 +227,7 @@ const Servers = createSimpleContext({
         }
       }
       setServers(value);
+      moveLocalServerHiddenToAccount(value.find((server) => server.kind === "local"));
       const retryTarget = value.find(
         (server) => server.id === pendingCompatibilityRetryServerId && server.active && server.state === "online",
       );
@@ -245,6 +257,32 @@ const Servers = createSimpleContext({
         loadRequestNonce += 1;
         setServerLoadRequest({ serverId: loadTarget.id, nonce: loadRequestNonce });
       }
+    }
+
+    function setLocalServerHidden(hidden: boolean): void {
+      setLocalServerHiddenSignal(hidden);
+      try {
+        if (hidden) window.localStorage.setItem(LOCAL_SERVER_HIDDEN_STORAGE_KEY, "true");
+        else window.localStorage.removeItem(LOCAL_SERVER_HIDDEN_STORAGE_KEY);
+      } catch {
+        // Storage can be unavailable; keep the in-memory toggle working.
+      }
+    }
+
+    let localServerHiddenMoveStarted = false;
+    function moveLocalServerHiddenToAccount(local: ServerSummary | undefined): void {
+      if (!local || local.hidden === undefined || !untrack(localServerHidden)) return;
+      if (local.hidden) {
+        setLocalServerHidden(false);
+        return;
+      }
+      if (localServerHiddenMoveStarted) return;
+      localServerHiddenMoveStarted = true;
+      void setServerHidden(local.id, true).catch(() => undefined);
+    }
+
+    async function setServerHidden(serverId: string, hidden: boolean): Promise<void> {
+      applyServerSummaries(await serversPort().servers.setHidden({ serverId, hidden }));
     }
 
     async function refreshServers(): Promise<void> {
@@ -412,6 +450,9 @@ const Servers = createSimpleContext({
       hostedServerIds,
       hostedServersLoaded,
       refreshHostedServersAvailable,
+      localServerHidden,
+      setLocalServerHidden,
+      setServerHidden,
       setServerMuted,
       setServerNotificationLevel,
       retryServerConnection,

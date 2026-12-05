@@ -400,4 +400,25 @@ export const messages = {
     "Installazione dell'agente non riuscita. L'installazione precedente è invariata.",
   "error.provider.registryRemoveBusy":
     "Attendi che l'installazione dell'agente e il lavoro ACP attivo finiscano prima di rimuoverlo.",
+  "error.provider.noMainlandChinaSignIn": "{provider} non ha un accesso per la Cina continentale.",
+  "error.provider.cliBusySignOut": "La CLI {provider} sta elaborando un turno. Attendi che finisca, poi disconnetti.",
+  "error.provider.kimiArchivePath": "L'archivio di Kimi ha un percorso inatteso.",
+  "error.provider.kimiChecksum": "Checksum del runtime di Kimi non corrispondente.",
+  "error.provider.kimiLicenseChecksum": "Checksum della licenza di Kimi non corrispondente.",
+  "error.provider.kimiMissing": "Kimi non è scaricato. Scaricalo in Atelier per continuare.",
+  "error.provider.kimiOutdated":
+    "La CLI di Kimi {version} è troppo vecchia. Atelier richiede la versione 1.52.0 o successiva.",
+  "error.provider.kimiNotStarted": "Impossibile avviare Kimi. Esegui `kimi --version` in un terminale.",
+  "error.provider.kimiVersionUnreadable": "Impossibile leggere la versione della CLI di Kimi.",
+  "error.provider.kimiSignIn": "Accedi con Kimi Code per usare Kimi.",
+  "error.provider.devinSignIn": "Accedi con Devin per usare Devin.",
+  "error.provider.acpSignInNoStart":
+    "Il provider non si è avviato, quindi l’accesso non è potuto iniziare. Riprova o riavvia Atelier.",
+  "error.provider.acpSignInNetwork":
+    "L'accesso non è riuscito a raggiungere il server del provider. Controlla la connessione di rete e le impostazioni DNS del computer che esegue Atelier, poi riprova.",
+  "error.provider.acpSignOutFailed": "La disconnessione non è stata completata.",
+  "error.provider.acpSignOutFailedReason": "La disconnessione non è stata completata: {reason}",
+  "error.provider.signOutUnsupported": "Atelier non può disconnettere l'accesso a {provider}.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} non si è avviato sul computer che esegue questo server. Riavvia Atelier su quel computer. Se ancora non si avvia, scegli Aiuto > Segnala un problema.",
 } as const satisfies PartialTranslation<typeof source>;

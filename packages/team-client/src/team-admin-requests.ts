@@ -240,6 +240,10 @@ import {
 } from "@openbot/contracts/team-protocol/provider-accounts-events-v1";
 import { PROVIDER_ACCOUNTS_ROUTES } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import { PROVIDER_HOST_SIGN_IN_ROUTES } from "@openbot/contracts/team-protocol/provider-host-sign-in-v1";
+import type {
+  ProviderSignInRelay,
+  ProviderSignInRelayProvider,
+} from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { PROVIDER_USAGE_RESET_ROUTES } from "@openbot/contracts/team-protocol/provider-usage-reset-v1";
 import { PROVIDERS_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/providers-v1";
 import type { PROVIDERS_RUNTIMES_V2_ROUTES } from "@openbot/contracts/team-protocol/providers-v2";
@@ -248,7 +252,7 @@ import type { PROVIDERS_V4_ROUTES } from "@openbot/contracts/team-protocol/provi
 import { ROUTINE_RECOVERY_ROUTES } from "@openbot/contracts/team-protocol/routine-recovery-v1";
 import { ROUTINE_RESULTS_ROUTES } from "@openbot/contracts/team-protocol/routine-results-v1";
 import { SHARED_TABLES_ROUTES } from "@openbot/contracts/team-protocol/shared-tables-v1";
-import { type SIGN_IN_RELAY_PROVIDERS, SIGN_IN_RELAY_ROUTES } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
+import { SIGN_IN_RELAY_ROUTES } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { SKILLS_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/skills-admin-v1";
 import { STORAGE_ROUTES } from "@openbot/contracts/team-protocol/storage-v1";
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
@@ -775,12 +779,13 @@ export function startMcpSignInRelay(
   );
 }
 
-/** A relayed sign-in of a provider's CLI on the host (`sign-in-relay-v1`). */
+/** A relayed sign-in of a provider's CLI on the host (`sign-in-relay-v1` or `provider-sign-in-relay-v2`). */
 export function startProviderSignInRelay(
   request: TeamApiRequest,
-  provider: (typeof SIGN_IN_RELAY_PROVIDERS)[number],
+  relay: ProviderSignInRelay,
+  provider: ProviderSignInRelayProvider,
 ): Effect.Effect<{ flowId: string }, TeamAdminRequestError> {
-  return adminCall(() => request("POST", SIGN_IN_RELAY_ROUTES.providerStart, decodeSignInRelayFlow, { provider }));
+  return adminCall(() => request("POST", relay.start, decodeSignInRelayFlow, { provider }));
 }
 
 /** A relayed sign-in of an account after the first (`provider-account-relay-v1`). */

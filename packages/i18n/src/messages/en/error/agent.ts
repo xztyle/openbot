@@ -157,4 +157,6 @@ export const messages = defineMessages("error.agent", {
   "error.agent.untrustedApprover": "An agent that approves for a restricted agent must have restricted access itself.",
   "error.agent.untrustedApproverInUse":
     "This agent approves for a restricted agent. Remove it from that agent's approvers first.",
+  "error.agent.terminalNoAgent": "The folder of this agent is not on this computer.",
+  "error.agent.terminalFailed": "The terminal could not start.",
 });

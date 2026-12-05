@@ -98,4 +98,6 @@ export const messages = {
   "onboarding.server.label": "このサーバーの AI プロバイダーを選択",
   "onboarding.server.hint": "サインイン情報はサーバーに保存されます。各エージェントのプロバイダーは後で変更できます。",
   "onboarding.server.continue": "続行",
+  "onboarding.provider.kimiAccount": "Kimi Code アカウントで Kimi モデル",
+  "onboarding.provider.devinAccount": "Devin アカウントで使える多数のモデル",
 } as const satisfies PartialTranslation<typeof source>;

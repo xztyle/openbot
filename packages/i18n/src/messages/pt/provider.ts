@@ -199,4 +199,19 @@ export const messages = {
   "provider.settings.promptCacheHour": "1 hora",
   "provider.settings.promptCacheDefault": "Padrão do Claude Code",
   "provider.settings.promptCacheLoadFailed": "Não foi possível carregar a duração do cache de prompts deste servidor.",
+  "provider.action.signInMainlandChina": "Entrar com {site} (China)",
+  "provider.aria.addressFallback": "Colar o endereço de login de {name}",
+  "provider.codeLogin.addressDescription": "Conclua o login no navegador. Esta janela fecha quando o login termina.",
+  "provider.codeLogin.thisComputerDescription":
+    "Abra este link em um navegador neste computador. O Atelier espera aqui.",
+  "provider.codeLogin.copyLink": "Copiar link",
+  "provider.account.disconnect": "Desconectar",
+  "provider.settings.disconnectTitle": "Desconectar {name}?",
+  "provider.settings.disconnectOthers":
+    "As outras contas do {provider} esperam até você conectar o {provider} de novo.",
+  "provider.settings.disconnectLocal":
+    "O Atelier sai do {provider} neste computador. A CLI do {provider} no seu terminal também sai.",
+  "provider.settings.disconnectLocalOnly":
+    "O Atelier desconecta o {provider} neste computador. A CLI do {provider} no seu terminal mantém o próprio login.",
+  "provider.settings.disconnectHost": "O Atelier sai do {provider} no servidor.",
 } as const satisfies PartialTranslation<typeof source>;

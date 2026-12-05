@@ -51,6 +51,8 @@ import {
   PROVIDER_ACCOUNT_RELAY_PROVIDERS,
 } from "@openbot/contracts/team-protocol/provider-account-relay-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
+import { PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY } from "@openbot/contracts/team-protocol/provider-sign-in-relay-v2";
+import { providerSignInRelay } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { PROVIDER_USAGE_RESET_CAPABILITY } from "@openbot/contracts/team-protocol/provider-usage-reset-v1";
 import {
   PROVIDERS_ADMIN_CODE_SIGN_IN_PROVIDERS,
@@ -77,7 +79,7 @@ import {
   PROVIDERS_V5_RUNTIME_PROVIDERS,
 } from "@openbot/contracts/team-protocol/providers-v5";
 import { PROVIDERS_V8_CAPABILITY, PROVIDERS_V8_ROUTES } from "@openbot/contracts/team-protocol/providers-v8";
-import { SIGN_IN_RELAY_CAPABILITY, SIGN_IN_RELAY_PROVIDERS } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
+import { SIGN_IN_RELAY_CAPABILITY } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { sourceText } from "@openbot/i18n/source";
 import { Effect } from "effect";
 import { runTeamEffect } from "./effect-boundary";
@@ -288,7 +290,7 @@ export function createHostProviderAdmin(
       accounts: () => hasCapability(PROVIDER_ACCOUNTS_CAPABILITY),
       accountPools: () => hasCapability(PROVIDER_ACCOUNT_POOL_CAPABILITY),
       accountRelay: () => hasCapability(PROVIDER_ACCOUNT_RELAY_CAPABILITY),
-      signInRelay: () => hasCapability(SIGN_IN_RELAY_CAPABILITY),
+      signInRelay: () => hasCapability(SIGN_IN_RELAY_CAPABILITY) || hasCapability(PROVIDER_SIGN_IN_RELAY_V2_CAPABILITY),
       usageReset: () => hasCapability(PROVIDER_USAGE_RESET_CAPABILITY),
       claudeApiKey: () => hasCapability(CLAUDE_API_KEY_CAPABILITY),
       acpRegistry: () => hasCapability(ACP_REGISTRY_CAPABILITY),
@@ -310,8 +312,9 @@ export function createHostProviderAdmin(
     hostSignInStatus: (provider) => runAdmin(providerHostSignInStatus(request(), provider)),
     cancelHostSignIn: (provider) => runAdmin(cancelProviderHostSignIn(request(), provider)),
     startSignInRelay: async (provider) => {
-      if (!isOneOf(SIGN_IN_RELAY_PROVIDERS, provider)) throw new Error(sourceText("error.team.providersUnsupported"));
-      return runAdmin(startProviderSignInRelay(request(), provider));
+      const match = providerSignInRelay(provider, hasCapability);
+      if (!match) throw new Error(sourceText("error.team.providersUnsupported"));
+      return runAdmin(startProviderSignInRelay(request(), match.relay, match.provider));
     },
     startAccountSignInRelay: async ({ provider, accountId }) => {
       if (!isOneOf(PROVIDER_ACCOUNT_RELAY_PROVIDERS, provider))

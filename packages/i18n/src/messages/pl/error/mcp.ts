@@ -18,4 +18,7 @@ export const messages = {
   "error.mcp.relayNoState":
     "Strona logowania serwera nie chroni swojego adresu powrotu, więc Atelier nie otworzy jej na tym komputerze.",
   "error.mcp.relayAddressInvalid": "To nie jest adres z końca tego logowania. Skopiuj pełny adres z przeglądarki.",
+  "error.mcp.redirectNotWaiting":
+    "Atelier na tym komputerze nie czeka na to logowanie. Jeśli rozpoczęto je w aplikacji webowej Atelier, w aplikacji na telefon lub na innym komputerze, skopiuj pełny adres tej strony z paska adresu i wklej go tam w oknie logowania. Jeśli rozpoczęto je na tym komputerze, wróć do Atelier i rozpocznij logowanie ponownie.",
+  "error.mcp.redirectNotSaved": "Logowanie nie zostało zakończone. Wróć do Atelier, aby zobaczyć powód.",
 } as const satisfies PartialTranslation<typeof source>;

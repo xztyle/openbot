@@ -144,4 +144,6 @@ export const messages = {
     "{provider} ha compattato il contesto più e più volte, e ogni volta è rimasto troppo pieno per continuare, quindi Atelier ha fermato questo turno. Disattiva i server MCP o l'uso del computer che questo agente non usa, poi invia un messaggio. Se tu o l'agente avete cambiato quando {provider} compatta, annulla la modifica.",
   "error.agent.compactionConnectionLost":
     "La connessione si è interrotta mentre l'agente compattava il contesto, quindi l’attività si è fermata. Controlla la connessione a internet, poi invia un messaggio per continuare.",
+  "error.agent.terminalNoAgent": "La cartella di questo agente non è su questo computer.",
+  "error.agent.terminalFailed": "Impossibile avviare il terminale.",
 } as const satisfies PartialTranslation<typeof source>;

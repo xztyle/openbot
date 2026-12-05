@@ -1,4 +1,4 @@
-import type { ClientSideConnection, SessionConfigOption } from "@agentclientprotocol/sdk";
+import { type ClientSideConnection, RequestError, type SessionConfigOption } from "@agentclientprotocol/sdk";
 import type {
   AgentSessionSettingOption,
   AgentSessionSettingsSnapshot,
@@ -81,6 +81,7 @@ export interface AcpConfigurationOptions {
   provider: AgentProvider;
   requestTimeoutMs: number;
   discoveryCwd?: (() => string) | undefined;
+  modelSetUnsaved?: ((error: RequestError) => boolean) | undefined;
 }
 
 /** Owns ACP model discovery and setting translation. The client owns sessions and their state. */
@@ -298,6 +299,16 @@ export class AcpConfiguration {
             this.options.connection().request("session/set_model", {
               sessionId: thread.id,
               modelId: value,
+            }),
+          ).pipe(
+            Effect.asVoid,
+            Effect.catch((failure) => {
+              const unsaved = this.options.modelSetUnsaved;
+              if (!(failure.cause instanceof RequestError && unsaved?.(failure.cause))) return Effect.fail(failure);
+              logger.warn("An agent changed the session model but did not save it as its default.", {
+                provider: this.options.provider,
+              });
+              return Effect.void;
             }),
           );
           thread.currentModelId = value;

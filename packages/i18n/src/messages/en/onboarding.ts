@@ -94,4 +94,6 @@ export const messages = defineMessages("onboarding", {
   "onboarding.server.label": "Choose the AI provider of this server",
   "onboarding.server.hint": "The sign-in stays on the server. You can change the provider of each agent later.",
   "onboarding.server.continue": "Continue",
+  "onboarding.provider.kimiAccount": "Kimi models with a Kimi Code account",
+  "onboarding.provider.devinAccount": "Many models with a Devin account",
 });

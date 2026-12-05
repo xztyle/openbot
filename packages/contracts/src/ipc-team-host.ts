@@ -65,6 +65,11 @@ export interface SetServerMutedInput {
   durationMs?: number;
 }
 
+export interface SetServerHiddenInput {
+  serverId: string;
+  hidden: boolean;
+}
+
 export interface SetServerNotificationLevelInput {
   serverId: string;
   level: ServerNotificationLevel;
@@ -88,6 +93,7 @@ export interface ServerSummary {
   memberLimit?: number;
   /** A hosted server, which its owner and its admins can restart. Absent when the account server did not say. */
   hosted?: boolean;
+  hidden?: boolean;
   compatibility?: ServerCompatibility | null;
   issue?: ServerConnectionIssue | null;
   connectionSequence?: number;

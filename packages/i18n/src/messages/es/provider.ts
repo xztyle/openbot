@@ -308,4 +308,20 @@ export const messages = {
   "provider.settings.endpoints": "Puntos de conexión",
   "provider.settings.noEndpoints": "Sin puntos de conexión.",
   "provider.settings.endpointModels": { one: "{url} · 1 modelo", other: "{url} · {count} modelos" },
+  "provider.action.signInMainlandChina": "Entrar con {site} (China)",
+  "provider.aria.addressFallback": "Pegar la dirección de inicio de sesión de {name}",
+  "provider.codeLogin.addressDescription":
+    "Termina el inicio de sesión en el navegador. Esta ventana se cierra cuando el inicio de sesión termina.",
+  "provider.codeLogin.thisComputerDescription":
+    "Abre este enlace en un navegador de este ordenador. Atelier espera aquí.",
+  "provider.codeLogin.copyLink": "Copiar enlace",
+  "provider.account.disconnect": "Desconectar",
+  "provider.settings.disconnectTitle": "¿Desconectar {name}?",
+  "provider.settings.disconnectOthers":
+    "Las otras cuentas de {provider} esperan hasta que vuelvas a conectar {provider}.",
+  "provider.settings.disconnectLocal":
+    "Atelier cierra la sesión de {provider} en este ordenador. La CLI de {provider} de tu terminal también cierra la sesión.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier cierra la sesión de {provider} en este ordenador. La CLI de {provider} en tu terminal mantiene su propia sesión.",
+  "provider.settings.disconnectHost": "Atelier cierra la sesión de {provider} en el servidor.",
 } as const satisfies PartialTranslation<typeof source>;

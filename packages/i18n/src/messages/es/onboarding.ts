@@ -97,4 +97,6 @@ export const messages = {
   "onboarding.server.hint":
     "El inicio de sesión permanece en el servidor. Puedes cambiar el proveedor de cada agente más adelante.",
   "onboarding.server.continue": "Continuar",
+  "onboarding.provider.kimiAccount": "Modelos de Kimi con una cuenta de Kimi Code",
+  "onboarding.provider.devinAccount": "Muchos modelos con una cuenta de Devin",
 } as const satisfies PartialTranslation<typeof source>;

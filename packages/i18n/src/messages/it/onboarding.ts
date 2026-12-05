@@ -95,4 +95,6 @@ export const messages = {
   "onboarding.server.label": "Scegli il provider di IA di questo server",
   "onboarding.server.hint": "L'accesso resta sul server. Potrai cambiare il provider di ogni agente più tardi.",
   "onboarding.server.continue": "Continua",
+  "onboarding.provider.kimiAccount": "Modelli Kimi con un account Kimi Code",
+  "onboarding.provider.devinAccount": "Molti modelli con un account Devin",
 } as const satisfies PartialTranslation<typeof source>;

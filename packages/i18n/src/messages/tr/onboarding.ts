@@ -96,4 +96,6 @@ export const messages = {
   "onboarding.server.label": "Bu sunucunun yapay zeka sağlayıcısını seçin",
   "onboarding.server.hint": "Oturum bilgileri sunucuda kalır. Her ajanın sağlayıcısını daha sonra değiştirebilirsiniz.",
   "onboarding.server.continue": "Devam et",
+  "onboarding.provider.kimiAccount": "Kimi Code hesabıyla Kimi modelleri",
+  "onboarding.provider.devinAccount": "Devin hesabıyla birçok model",
 } as const satisfies PartialTranslation<typeof source>;

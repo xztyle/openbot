@@ -415,4 +415,25 @@ export const messages = {
   "error.provider.registryInstallFailed": "Falló la instalación del agente. La instalación anterior no cambió.",
   "error.provider.registryRemoveBusy":
     "Espera a que terminen la instalación del agente y el trabajo ACP activo antes de quitarlo.",
+  "error.provider.noMainlandChinaSignIn": "{provider} no tiene inicio de sesión para China continental.",
+  "error.provider.cliBusySignOut":
+    "La CLI de {provider} está procesando un turno. Espera a que termine y luego desconecta.",
+  "error.provider.kimiArchivePath": "El archivo de Kimi tiene una ruta inesperada.",
+  "error.provider.kimiChecksum": "La suma de comprobación del entorno de ejecución de Kimi no coincide.",
+  "error.provider.kimiLicenseChecksum": "La suma de comprobación de la licencia de Kimi no coincide.",
+  "error.provider.kimiMissing": "Kimi no está descargado. Descárgalo en Atelier para continuar.",
+  "error.provider.kimiOutdated": "Kimi CLI {version} es demasiado antiguo. Atelier requiere 1.52.0 o posterior.",
+  "error.provider.kimiNotStarted": "Kimi no pudo iniciarse. Ejecuta `kimi --version` en una terminal.",
+  "error.provider.kimiVersionUnreadable": "No se pudo leer la versión de Kimi CLI.",
+  "error.provider.kimiSignIn": "Inicia sesión con Kimi Code para usar Kimi.",
+  "error.provider.devinSignIn": "Inicia sesión con Devin para usar Devin.",
+  "error.provider.acpSignInNoStart":
+    "El proveedor no se inició, así que el inicio de sesión no pudo empezar. Vuelve a intentarlo o reinicia Atelier.",
+  "error.provider.acpSignInNetwork":
+    "El inicio de sesión no pudo llegar al servidor del proveedor. Revisa la conexión de red y la configuración DNS del equipo que ejecuta Atelier y vuelve a intentarlo.",
+  "error.provider.acpSignOutFailed": "El cierre de sesión no se completó.",
+  "error.provider.acpSignOutFailedReason": "El cierre de sesión no se completó: {reason}",
+  "error.provider.signOutUnsupported": "Atelier no puede desconectar la sesión de {provider}.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} no se inició en el equipo que ejecuta este servidor. Reinicia Atelier en ese equipo. Si sigue sin iniciarse, elige Ayuda > Informar de un problema.",
 } as const satisfies PartialTranslation<typeof source>;

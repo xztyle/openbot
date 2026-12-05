@@ -179,4 +179,8 @@ export const messages = {
   "conversation.direct.olderFailed": "以前のメッセージを読み込めませんでした。",
   "conversation.direct.unreadFailed": "未読メッセージを読み込めませんでした。",
   "conversation.direct.noPerson": "先に相手を選択してください。",
+  "conversation.sidePanel.closePanel": "パネルを閉じる",
+  "conversation.sidePanel.pane.terminal": "ターミナル",
+  "conversation.terminal.exited": "シェルがコード {code} で終了しました。",
+  "conversation.terminal.restart": "再起動",
 } as const satisfies PartialTranslation<typeof source>;

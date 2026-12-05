@@ -178,4 +178,8 @@ export const messages = {
   "conversation.direct.olderFailed": "更早的消息加载失败。",
   "conversation.direct.unreadFailed": "未读消息加载失败。",
   "conversation.direct.noPerson": "请先选择一位成员。",
+  "conversation.sidePanel.closePanel": "关闭面板",
+  "conversation.sidePanel.pane.terminal": "终端",
+  "conversation.terminal.exited": "Shell 已退出，代码为 {code}。",
+  "conversation.terminal.restart": "重新启动",
 } as const satisfies PartialTranslation<typeof source>;

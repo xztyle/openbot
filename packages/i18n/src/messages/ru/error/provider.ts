@@ -393,4 +393,24 @@ export const messages = {
   "error.provider.registryInstallFailed": "Не удалось установить агента. Предыдущая установка не изменена.",
   "error.provider.registryRemoveBusy":
     "Дождитесь окончания установки агента и активной работы ACP, прежде чем удалять его.",
+  "error.provider.noMainlandChinaSignIn": "У {provider} нет входа для материкового Китая.",
+  "error.provider.cliBusySignOut": "CLI {provider} обрабатывает ход. Дождитесь окончания, затем отключите.",
+  "error.provider.kimiArchivePath": "В архиве Kimi неожиданный путь.",
+  "error.provider.kimiChecksum": "Контрольная сумма среды выполнения Kimi не совпадает.",
+  "error.provider.kimiLicenseChecksum": "Контрольная сумма лицензии Kimi не совпадает.",
+  "error.provider.kimiMissing": "Kimi не загружен. Загрузите его в Atelier, чтобы продолжить.",
+  "error.provider.kimiOutdated": "Kimi CLI {version} слишком старый. Atelier требует версию 1.52.0 или новее.",
+  "error.provider.kimiNotStarted": "Kimi не удалось запустить. Выполните `kimi --version` в терминале.",
+  "error.provider.kimiVersionUnreadable": "Не удалось прочитать версию Kimi CLI.",
+  "error.provider.kimiSignIn": "Войдите через Kimi Code, чтобы использовать Kimi.",
+  "error.provider.devinSignIn": "Войдите через Devin, чтобы использовать Devin.",
+  "error.provider.acpSignInNoStart":
+    "Провайдер не запустился, поэтому вход не смог начаться. Повторите попытку или перезапустите Atelier.",
+  "error.provider.acpSignInNetwork":
+    "Не удалось связаться с сервером провайдера при входе. Проверьте подключение к сети и настройки DNS компьютера, на котором работает Atelier, и повторите попытку.",
+  "error.provider.acpSignOutFailed": "Выход не завершён.",
+  "error.provider.acpSignOutFailedReason": "Выход не завершён: {reason}",
+  "error.provider.signOutUnsupported": "Atelier не может отключить вход в {provider}.",
+  "error.provider.nativeManagedNotStarted":
+    "{provider} не запустился на компьютере, на котором работает этот сервер. Перезапустите Atelier на этом компьютере. Если он всё ещё не запускается, выберите Справка > Сообщить о проблеме.",
 } as const satisfies PartialTranslation<typeof source>;

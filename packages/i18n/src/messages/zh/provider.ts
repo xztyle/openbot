@@ -262,4 +262,16 @@ export const messages = {
   "provider.settings.endpoints": "端点",
   "provider.settings.noEndpoints": "没有端点。",
   "provider.settings.endpointModels": { other: "{url} · {count} 个模型" },
+  "provider.action.signInMainlandChina": "用 {site} 登录（中国大陆）",
+  "provider.aria.addressFallback": "粘贴 {name} 的登录地址",
+  "provider.codeLogin.addressDescription": "请在浏览器中完成登录。登录完成后，此窗口会自动关闭。",
+  "provider.codeLogin.thisComputerDescription": "请在这台电脑的浏览器中打开此链接。Atelier 会在这里等待。",
+  "provider.codeLogin.copyLink": "复制链接",
+  "provider.account.disconnect": "断开连接",
+  "provider.settings.disconnectTitle": "断开 {name}？",
+  "provider.settings.disconnectOthers": "在你重新连接 {provider} 之前，其他 {provider} 账号会等待。",
+  "provider.settings.disconnectLocal": "Atelier 会在这台电脑上退出 {provider}。终端中的 {provider} CLI 也会退出。",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier 会在这台电脑上退出 {provider}。终端中的 {provider} CLI 保持自己的登录。",
+  "provider.settings.disconnectHost": "Atelier 会在服务器上退出 {provider}。",
 } as const satisfies PartialTranslation<typeof source>;

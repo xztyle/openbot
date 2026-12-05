@@ -227,4 +227,18 @@ export const messages = {
   "provider.settings.promptCacheHour": "1 час",
   "provider.settings.promptCacheDefault": "По умолчанию Claude Code",
   "provider.settings.promptCacheLoadFailed": "Не удалось загрузить время кэша промптов этого сервера.",
+  "provider.action.signInMainlandChina": "Войти через {site} (Китай)",
+  "provider.aria.addressFallback": "Вставить адрес входа для {name}",
+  "provider.codeLogin.addressDescription": "Завершите вход в браузере. Это окно закроется, когда вход будет выполнен.",
+  "provider.codeLogin.thisComputerDescription":
+    "Откройте эту ссылку в браузере на этом компьютере. Atelier ждёт здесь.",
+  "provider.codeLogin.copyLink": "Копировать ссылку",
+  "provider.account.disconnect": "Отключить",
+  "provider.settings.disconnectTitle": "Отключить {name}?",
+  "provider.settings.disconnectOthers": "Другие аккаунты {provider} ждут, пока вы снова не подключите {provider}.",
+  "provider.settings.disconnectLocal":
+    "Atelier выйдет из {provider} на этом компьютере. CLI {provider} в терминале тоже выйдет из аккаунта.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier выходит из {provider} на этом компьютере. {provider} CLI в терминале остаётся в своём аккаунте.",
+  "provider.settings.disconnectHost": "Atelier выйдет из {provider} на сервере.",
 } as const satisfies PartialTranslation<typeof source>;

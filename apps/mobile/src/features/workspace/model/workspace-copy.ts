@@ -152,7 +152,8 @@ function decodeHost(value: unknown): RemoteTeamHost {
     !isString(value.membershipId) ||
     (value.role !== "owner" && value.role !== "admin" && value.role !== "member") ||
     (value.memberLimit !== undefined && !isNumber(value.memberLimit)) ||
-    (value.hosted !== undefined && !isBoolean(value.hosted))
+    (value.hosted !== undefined && !isBoolean(value.hosted)) ||
+    (value.hidden !== undefined && !isBoolean(value.hidden))
   )
     throw new Error("The saved server is invalid.");
   return {
@@ -164,6 +165,7 @@ function decodeHost(value: unknown): RemoteTeamHost {
     role: value.role,
     ...(value.memberLimit === undefined ? {} : { memberLimit: value.memberLimit }),
     ...(value.hosted === undefined ? {} : { hosted: value.hosted }),
+    ...(value.hidden === true ? { hidden: true as const } : {}),
   };
 }
 

@@ -96,4 +96,6 @@ export const messages = {
   "onboarding.server.hint":
     "La connexion reste sur le serveur. Vous pourrez changer le fournisseur de chaque agent plus tard.",
   "onboarding.server.continue": "Continuer",
+  "onboarding.provider.kimiAccount": "Modèles Kimi avec un compte Kimi Code",
+  "onboarding.provider.devinAccount": "De nombreux modèles avec un compte Devin",
 } as const satisfies PartialTranslation<typeof source>;

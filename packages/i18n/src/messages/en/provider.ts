@@ -319,4 +319,18 @@ export const messages = defineMessages("provider", {
   "provider.settings.endpoints": "Endpoints",
   "provider.settings.noEndpoints": "No endpoints.",
   "provider.settings.endpointModels": { one: "{url} · 1 model", other: "{url} · {count} models" },
+  "provider.action.signInMainlandChina": "Sign in with {site} (China)",
+  "provider.aria.addressFallback": "Paste the sign-in address for {name}",
+  "provider.codeLogin.addressDescription":
+    "Finish the sign-in in your browser. This window closes when the sign-in is complete.",
+  "provider.codeLogin.thisComputerDescription": "Open this link in a browser on this computer. Atelier waits here.",
+  "provider.codeLogin.copyLink": "Copy link",
+  "provider.account.disconnect": "Disconnect",
+  "provider.settings.disconnectTitle": "Disconnect {name}?",
+  "provider.settings.disconnectOthers": "The other {provider} accounts wait until you connect {provider} again.",
+  "provider.settings.disconnectLocal":
+    "Atelier signs {provider} out on this computer. The {provider} CLI in your terminal also signs out.",
+  "provider.settings.disconnectLocalOnly":
+    "Atelier signs {provider} out on this computer. The {provider} CLI in your terminal keeps its own sign-in.",
+  "provider.settings.disconnectHost": "Atelier signs {provider} out on the server.",
 });

@@ -10,6 +10,7 @@ import {
   agentQuickAcknowledgementEnabled,
   COMPUTER_USE_MCP_SERVER_ID,
   GENERAL_SPACE_ID,
+  GITHUB_CONNECTOR_MCP_SERVER_ID,
   type McpServerConfig,
   workspaceAccessEnforced,
 } from "@openbot/contracts/ipc";
@@ -484,10 +485,10 @@ export class ThreadLifecycle {
         });
         return replacement;
       }
-      // A Codex tool/config change replaces only the provider session, never the public thread.
+      // A Codex or fixed-MCP-start (Kimi) tool/config change replaces only the provider session, never the public thread.
       if (
-        client.provider === "codex" &&
-        !(yield* this.hasCurrentToolsEffect(
+        (client.provider === "codex" || client.mcpToolsFixedAtStart?.(session.externalSessionId)) &&
+        !(yield* this.#hasCurrentSessionTools(
           this.#sessionAgent(currentAgent, publicThreadId),
           client,
           session.externalSessionId,
@@ -733,6 +734,8 @@ export class ThreadLifecycle {
             this.toolFingerprint(agent, mcpServers, own, approvals, toolRuntimes, environment, section, proxy),
             approvals,
           );
+        } else if (client.mcpToolsFixedAtStart?.(externalThreadId)) {
+          yield* this.#writeToolManifest(externalThreadId, this.#mcpSetFingerprint(mcpServers, toolRuntimes), []);
         }
         yield* this.#writeTrustMarker(externalThreadId, trustFingerprint);
         // The handoff reads the store synchronously. A failure there must also clean up this session.
@@ -1112,6 +1115,35 @@ export class ThreadLifecycle {
   /** Claude and the ACP clients read the servers themselves, so they are told to leave Computer Use out. */
   #computerUseParam(agent: AgentSummary, client: AgentClient): { computerUse?: false } {
     return client.provider === "codex" || agentComputerUseEnabled(agent) ? {} : { computerUse: false };
+  }
+
+  readonly #hasCurrentSessionTools = Effect.fn("ThreadLifecycle.hasCurrentSessionTools")(function* (
+    this: ThreadLifecycle,
+    agent: AgentSummary,
+    client: AgentClient,
+    sessionId: string,
+  ) {
+    if (client.provider === "codex") return yield* this.hasCurrentToolsEffect(agent, client, sessionId);
+    if (!client.mcpToolsFixedAtStart?.(sessionId) || this.#conversation.loadedClientFor(sessionId) === client)
+      return true;
+    const fingerprint = yield* threadStep(() =>
+      this.#mcpSetFingerprint(this.#agentMcpServers(agent, this.#publicThread(agent, sessionId)), this.#toolRuntimes()),
+    );
+    const stored = yield* Effect.result(threadIo(() => readFile(this.toolManifestPath(sessionId), "utf8")));
+    if (Result.isSuccess(stored)) return stored.success.split("\n", 1)[0] === fingerprint;
+    if (!missingSessionFile(stored.failure.cause)) return yield* stored.failure;
+    yield* this.#writeToolManifest(sessionId, fingerprint, []);
+    return true;
+  });
+
+  #mcpSetFingerprint(configs: readonly McpServerConfig[], toolRuntimes: McpToolRuntimes): string {
+    const rows = configs.filter(
+      (config) => config.id !== COMPUTER_USE_MCP_SERVER_ID && config.id !== GITHUB_CONNECTOR_MCP_SERVER_ID,
+    );
+    const { binDirectories, commandAliases } = toolRuntimes;
+    return createHash("sha256")
+      .update(JSON.stringify([mcpFingerprintValues(rows), [binDirectories, commandAliases]]))
+      .digest("hex");
   }
 
   private readonly hasCurrentToolsEffect = Effect.fn("ThreadLifecycle.hasCurrentTools")(function* (

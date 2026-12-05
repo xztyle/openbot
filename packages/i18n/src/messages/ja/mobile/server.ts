@@ -960,4 +960,16 @@ export const messages = {
   "mobile.server.audit.roleMemberAdded": "{member} を {role} に追加しました",
   "mobile.server.audit.roleMemberRemoved": "{member} を {role} から削除しました",
   "mobile.server.audit.agentLevel": "{role} の {agent}：{change}",
+  "mobile.server.drawer.hide": "サーバーを非表示",
+  "mobile.server.drawer.show": "サーバーを表示",
+  "mobile.server.drawer.hiddenServers": "非表示のサーバー",
+  "mobile.server.drawer.hideFailed": "{name} を非表示にできませんでした",
+  "mobile.server.drawer.showFailed": "{name} を表示できませんでした",
+  "mobile.server.settings.hide": "サーバーを非表示",
+  "mobile.server.settings.show": "サーバーを表示",
+  "mobile.server.providers.disconnect": "接続を解除",
+  "mobile.server.providers.disconnectTitle": "{name} の接続を解除しますか？",
+  "mobile.server.providers.disconnectBody":
+    "Atelier はサーバー上で {provider} からサインアウトします。エージェントは {provider} を再接続するまで待機します。",
+  "mobile.server.providers.disconnectBlocked": "再びサインインするまで、{agents} は動作できません。",
 } as const satisfies PartialTranslation<typeof source>;

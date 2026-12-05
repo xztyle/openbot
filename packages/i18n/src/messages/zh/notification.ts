@@ -43,4 +43,8 @@ export const messages = {
   "notification.digest.fromMany": { other: "来自 {agent} 和另外 {count} 个。" },
   "notification.homeAssistant.backupAlert": "备份警报。",
   "notification.homeAssistant.opsAlert": "服务器警报。",
+  "notification.machineAlert.disk": "{server}：磁盘已用 {percent}",
+  "notification.machineAlert.memory": "{server}：内存已用 {percent}",
+  "notification.machineAlert.cpu": "{server}：CPU 占用 {percent}",
+  "notification.machineAlert.body": "已超过 {level} 的警报阈值。请查看“服务器设置 > 存储”。",
 } as const satisfies PartialTranslation<typeof source>;

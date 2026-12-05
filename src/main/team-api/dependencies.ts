@@ -21,19 +21,23 @@ import type { ClaudeContextPreferenceStore } from "../claude-context-preference-
 import type { CloudBackups } from "../cloud-backups";
 import type { ConnectorAccess } from "../connector-access";
 import type { PeerCustomProviderChanges } from "../custom-provider-changes";
+import type { DashboardService } from "../dashboard-service";
 import type { HostBackups } from "../host-backups";
 import type { HostEventsApi } from "../host-events-api";
 import type { HostEventsService } from "../host-events-service";
 import type { HostReleaseService } from "../host-release-service";
 import type { HostService } from "../host-service";
 import type { HostTurnLimitsPreferenceStore } from "../host-turn-limits-preference-store";
+import type { MachineAlertMonitor } from "../machine-alerts";
 import type { PromptCacheTtlPreferenceStore } from "../prompt-cache-ttl-preference-store";
 import type { ProviderCredentialStore } from "../provider-credential-store";
 import type { ProviderEnvironmentControl } from "../provider-environment-store";
 import type { ProviderRuntimeManager } from "../provider-runtime-manager";
+import type { RemoteChatContentPreferenceStore } from "../remote-chat-content-preference-store";
 import type { RemoteMcpSignIn } from "../remote-mcp-sign-in";
 import type { RemoteWorkflowError } from "../remote-service-effects";
 import type { RequestedUpdate } from "../requested-update";
+import type { ServerAuditStore } from "../server-audit-store";
 import type { ServerTimezonePreferenceStore } from "../server-timezone-preference-store";
 import type { SkillMarketplaceService } from "../skill-marketplace-service";
 import type { StorageHygieneSettingsStore } from "../storage-hygiene-settings-store";
@@ -434,6 +438,8 @@ export interface TeamApiAdmin {
   turnLimits?: Pick<HostTurnLimitsPreferenceStore, "get" | "set">;
   /** `agent-memory-limit-v1`: how many memories each agent of this computer can keep. */
   memoryLimit?: AgentMemoryLimitSetting;
+  /** `remote-chat-content-v1`: whether chats on this host may load remote images/content. */
+  remoteChatContent?: RemoteChatContentPreferenceStore;
   /** `prompt-cache-ttl-v1`: how long the provider keeps the prompt cache of this computer's agents. */
   promptCacheTtl?: Pick<PromptCacheTtlPreferenceStore, "get" | "set">;
   /** `claude-context-v1`: the user's Claude Code setup and the compaction size of this computer's Claude agents. */
@@ -575,6 +581,12 @@ export type TeamApiGoogleFlowConnector = Pick<
 >;
 
 export type TeamApiAgentAccess = Pick<AgentAccessStore, "copyAgent" | "get" | "levels" | "set" | "subscribe">;
+export type TeamApiServerAudit = Pick<ServerAuditStore, "read">;
+export type TeamApiDashboard = Pick<DashboardService, "snapshot" | "cardCount" | "change" | "removeAgent">;
+export type TeamApiMachine = Pick<
+  MachineAlertMonitor,
+  "metrics" | "alerts" | "setAlerts" | "canBeResponsible" | "pending" | "subscribe"
+>;
 
 /** `notification-modes-v1` (`fork-host-v1`): per-surface notification delivery modes and PushWard testing. */
 export interface TeamApiNotificationModes {
@@ -652,6 +664,8 @@ export interface TeamApiOptions {
   mcpToolRuntimePreparation?: McpToolRuntimePreparation;
   storage?: TeamApiStorage;
   storageHygiene?: TeamApiStorageHygiene;
+  dashboard?: TeamApiDashboard;
+  machine?: TeamApiMachine;
   hostedSites?: TeamApiHostedSites;
   agentImport?: TeamApiAgentImport;
   instanceTransfer?: TeamApiInstanceTransfer;
@@ -660,6 +674,8 @@ export interface TeamApiOptions {
   hiddenAgents?: TeamApiHiddenAgents;
   /** `agent-access-v1`: the roles that limit what a member can do with each agent. */
   agentAccess?: TeamApiAgentAccess;
+  /** `server-audit-v1`: admin-only read of the server membership and role audit log. */
+  serverAudit?: TeamApiServerAudit;
   agentTasks?: TeamApiAgentTasks;
   browserProfiles?: TeamApiBrowserProfiles;
   admin?: TeamApiAdmin;

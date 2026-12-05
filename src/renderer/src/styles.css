@@ -40,6 +40,7 @@
 @import "@openbot/ui/features/servers/hosted-server-upsell.css";
 @import "@openbot/ui/features/servers/restart-server-dialog.css";
 @import "@openbot/ui/features/servers/server-roles.css";
+@import "@openbot/ui/features/servers/server-audit-log.css";
 @import "@openbot/ui/features/servers/server-update-dialog.css";
 @import "@openbot/ui/styles/settings-panel.css";
 @import "@openbot/ui/styles/provider-code-login.css";
@@ -51,6 +52,7 @@
 @import "@openbot/ui/features/workflows/workflow-nodes.css";
 @import "@openbot/ui/features/workflows/workflows.css";
 @import "@openbot/ui/features/usage/agent-usage-report.css";
+@import "@openbot/ui/features/usage/usage-machine-meter.css";
 @import "./features/usage/usage.css";
 @import "./features/schedule/schedule.css";
 @import "@openbot/ui/features/tasks/tasks.css";
@@ -64,7 +66,10 @@
 @import "@openbot/ui/features/transfer/instance-transfer.css";
 @import "@openbot/ui/features/settings/settings-modal.css";
 @import "./features/settings/settings-modal.css";
+@import "@openbot/ui/features/window/page-header.css";
 @import "@openbot/ui/features/window/page-rail.css";
+@import "@openbot/ui/features/dashboard/dashboard.css";
+@import "./features/dashboard/dashboard-page.css";
 @import "./features/window/window.css";
 @import "@openbot/ui/features/settings/opencode-key-dialog.css";
 @import "./features/settings/settings-mobile-connect.css";

@@ -5,7 +5,7 @@ import { MOBILE_ATTACHMENT_BYTES } from "@openbot/team-client/remote-peer";
 import { requireOptionalNativeModule } from "expo";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
-import { Skeleton, Typography } from "heroui-native";
+import { Button, Skeleton, Typography } from "heroui-native";
 import { useThemeColor } from "heroui-native/hooks";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import ExternalLink from "lucide-react-native/icons/external-link";
@@ -13,6 +13,7 @@ import ImageOff from "lucide-react-native/icons/image-off";
 import { memo, useEffect, useState } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
+import { useRemoteChatContent } from "@/features/servers/model/use-remote-chat-content";
 import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -92,6 +93,9 @@ function ChatVisualAttachment(props: ChatAttachmentProps) {
   const settled = useListSettled();
   // A web view starts only once the chat shows its history, so it does not slow the chat that opens.
   const historyShown = useHistoryShown();
+  const remoteContent = useRemoteChatContent(serverId);
+  const [pageRun, setPageRun] = useState(false);
+  const scripts = remoteContent || pageRun;
   const pageHeight = chatVisualFrameHeight(undefined, props.visual?.height);
   const file = useMediaFile(serverId, attachment, true);
   const [page, setPage] = useState<{ uri: string; source: string } | null>(null);
@@ -132,14 +136,36 @@ function ChatVisualAttachment(props: ChatAttachmentProps) {
         onPress={() => {
           void haptics.impact("soft");
           const local = { uri: page.uri, name: attachment.name, mimeType: attachment.mimeType };
-          const previewId = storeCodePreview({ kind: "html", source: page.source, language: "html", file: local });
+          const previewId = storeCodePreview({
+            kind: "html",
+            source: page.source,
+            language: "html",
+            file: local,
+            remoteContent: scripts,
+          });
           pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
         }}
       >
         {/* The page takes no touches, so the chat scrolls over it and a tap opens it. */}
         <View pointerEvents="none" style={FILL}>
-          {settled && historyShown ? <HtmlPage source={page.source} title={attachment.name} mode="chat" /> : null}
+          {settled && historyShown ? (
+            <HtmlPage source={page.source} title={attachment.name} mode="chat" scripts={scripts} />
+          ) : null}
         </View>
+        {scripts ? null : (
+          <View pointerEvents="box-none" className="absolute inset-x-0 top-2.5 items-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                void haptics.selection();
+                setPageRun(true);
+              }}
+            >
+              <Button.Label>{t("mobile.chat.preview.runPage")}</Button.Label>
+            </Button>
+          </View>
+        )}
       </Pressable>
     );
   return (
@@ -147,6 +173,7 @@ function ChatVisualAttachment(props: ChatAttachmentProps) {
       kind="html"
       text={page.source}
       language="html"
+      remoteContent={remoteContent}
       file={{ uri: page.uri, name: attachment.name, mimeType: attachment.mimeType }}
     />
   );

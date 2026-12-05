@@ -415,4 +415,14 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent}에게 메일이 왔습니다",
   "chat.marker.notice.inboundMailUnnamed": "에이전트에게 메일이 왔습니다",
   "chat.send.waitingForConnection": "연결을 기다리고 있어요. 에이전트가 준비되면 보내요.",
+  "chat.preview.chartTitle": "차트",
+  "chat.preview.chartInvalid": "차트를 그릴 수 없어요.",
+  "chat.remoteContent.pictureNotLoaded":
+    "{host}의 그림입니다. 이 서버에서 원격 콘텐츠가 꺼져 있어 불러오지 않았습니다.",
+  "chat.remoteContent.loadPicture": "그림 불러오기",
+  "chat.remoteContent.diagramNotDrawn":
+    "이 다이어그램은 다른 웹사이트의 그림을 불러올 수 있습니다. 이 서버에서 원격 콘텐츠가 꺼져 있어 그리지 않았습니다.",
+  "chat.remoteContent.loadDiagram": "다이어그램 불러오기",
+  "chat.remoteContent.pageStatic": "이 서버에서 원격 콘텐츠가 꺼져 있어 스크립트와 원격 콘텐츠 없이 표시합니다.",
+  "chat.remoteContent.runPage": "페이지 실행",
 } as const satisfies PartialTranslation<typeof source>;

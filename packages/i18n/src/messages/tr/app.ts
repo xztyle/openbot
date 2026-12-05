@@ -81,4 +81,5 @@ export const messages = {
     "{name} Tam erişime geçer. Onu çalıştıran bilgisayarda tekrar sormadan komut ve araç çalıştıracak, dosyaları değiştirecek, site yayımlayacak ve kendi dosya sistemi ile ağ erişimini genişletecektir. Bunu ajanın İzinler ayarlarından değiştirebilirsiniz.",
   "app.standingApproval.descriptionUnnamed":
     "Bu ajan Tam erişime geçer. Onu çalıştıran bilgisayarda tekrar sormadan komut ve araç çalıştıracak, dosyaları değiştirecek, site yayımlayacak ve kendi dosya sistemi ile ağ erişimini genişletecektir. Bunu ajanın İzinler ayarlarından değiştirebilirsiniz.",
+  "app.rail.dashboard": "Pano",
 } as const satisfies PartialTranslation<typeof source>;

@@ -7,8 +7,11 @@ import {
   type DiscordChannelList,
   type DiscordRoleList,
   decodeAgentAccessSnapshot,
+  decodeHostRemoteChatContent,
+  decodeServerAuditLog,
   type HiddenAgentsSnapshot,
   type HostDiscordAccessInput,
+  type HostRemoteChatContent,
   type HostSetDiscordAccessInput,
   isAgentSessionSettings,
   isDiscordAccess,
@@ -23,6 +26,7 @@ import {
   type ProviderEnvironmentUpdate,
   type RemoveNotificationExceptionInput,
   type ResetAgentSessionSettingInput,
+  type ServerAuditLog,
   type SetAgentHiddenInput,
   type SetAgentSessionSettingInput,
   type SetDiscordChannelConfigInput,
@@ -48,6 +52,8 @@ import {
 } from "@openbot/contracts/team-protocol/provider-environment-v1";
 import type { PROVIDERS_V5_ROUTES } from "@openbot/contracts/team-protocol/providers-v5";
 import { PROVIDERS_V8_ROUTES } from "@openbot/contracts/team-protocol/providers-v8";
+import { REMOTE_CHAT_CONTENT_ROUTES } from "@openbot/contracts/team-protocol/remote-chat-content-v1";
+import { SERVER_AUDIT_ROUTES } from "@openbot/contracts/team-protocol/server-audit-v1";
 // Admin requests to one host: agent settings and skills, shared tables, agent share links, the server name and logo,
 // the server timezone, the agent memory limit, the prompt cache time, the Discord roles that can use OpenBot, the app update, MCP servers, storage, hosted sites and providers.
 //
@@ -605,9 +611,26 @@ export function setHostAgentMemoryLimit(
   return adminCall(() => request("POST", AGENT_MEMORY_LIMIT_ROUTES.update, decodeHostAgentMemoryLimit, { limit }));
 }
 
+export function getHostRemoteChatContent(
+  request: TeamApiRequest,
+): Effect.Effect<HostRemoteChatContent, TeamAdminRequestError> {
+  return adminCall(() => request("POST", REMOTE_CHAT_CONTENT_ROUTES.settings, decodeHostRemoteChatContent, {}));
+}
+
+export function setHostRemoteChatContent(
+  request: TeamApiRequest,
+  enabled: boolean,
+): Effect.Effect<HostRemoteChatContent, TeamAdminRequestError> {
+  return adminCall(() => request("POST", REMOTE_CHAT_CONTENT_ROUTES.update, decodeHostRemoteChatContent, { enabled }));
+}
+
 /** The roles of the host (`agent-access-v1`). A member reads only `mine`. */
 export function getHostAgentAccess(request: TeamApiRequest): Effect.Effect<AgentAccessSnapshot, TeamAdminRequestError> {
   return adminCall(() => request("POST", AGENT_ACCESS_ROUTES.read, decodeAgentAccessSnapshot, {}));
+}
+
+export function getHostAuditLog(request: TeamApiRequest): Effect.Effect<ServerAuditLog, TeamAdminRequestError> {
+  return adminCall(() => request("POST", SERVER_AUDIT_ROUTES.read, decodeServerAuditLog, {}));
 }
 
 /** Replaces the roles. The host answers 409 when another admin saved after `change.revision`. */

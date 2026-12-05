@@ -44,6 +44,7 @@ import type {
   HostMessagingWorkspaceInput,
   HostProviderAccounts,
   HostReleaseStatus,
+  HostRemoteChatContent,
   HostSetMessagingEnabledInput,
   HostTimezoneSettings,
   HostUpdateSettingsChange,
@@ -52,6 +53,7 @@ import type {
   InstalledSkill,
   InstallMarketplaceAgentInput,
   InstallSkillInput,
+  MachineMetrics,
   McpServerConfig,
   McpSignInState,
   McpTestResult,
@@ -73,6 +75,7 @@ import type {
   RoutineResultConnectionOption,
   RoutineResultDestination,
   RoutineResultRoutineInput,
+  ServerAuditLog,
   SetAgentMemoryInclusionInput,
   SetAgentProviderAccountInput,
   SetAgentSessionSettingInput,
@@ -338,8 +341,19 @@ export interface MobileWorkspaceContextValue {
   /** How many memories each agent of the server can keep, and the values that the host permits. */
   loadAgentMemoryLimit: (serverId: string) => Promise<HostAgentMemoryLimit>;
   setAgentMemoryLimit: (limit: number, serverId: string) => Promise<HostAgentMemoryLimit>;
+  /** An owner or admin of an online host that serves `remote-chat-content-v1`. The host checks the role again. */
+  canManageRemoteChatContent: (serverId: string) => boolean;
+  /** An online host that serves `remote-chat-content-v1`. Every member reads its remote chat content setting. */
+  canReadRemoteChatContent: (serverId: string) => boolean;
+  /** An online host whose advertised capabilities do not include `remote-chat-content-v1`. */
+  predatesRemoteChatContent: (serverId: string) => boolean;
+  loadRemoteChatContent: (serverId: string) => Promise<HostRemoteChatContent>;
+  setRemoteChatContent: (enabled: boolean, serverId: string) => Promise<HostRemoteChatContent>;
   /** An owner or admin of an online host that serves `agent-access-v1`. The host checks the role again. */
   canManageServerRoles: (serverId: string) => boolean;
+  /** An owner or admin of an online host that serves `server-audit-v1`. The host checks the role again. */
+  canReadServerAudit: (serverId: string) => boolean;
+  loadServerAudit: (serverId: string) => Promise<ServerAuditLog>;
   /**
    * A member, not an owner or admin, of an online host that serves `agent-access-v1`: the roles can
    * limit their agents, and `loadServerRoles` gives only their own levels.
@@ -522,6 +536,9 @@ export interface MobileWorkspaceContextValue {
   canReadServerStorage: (serverId: string) => boolean;
   /** Every location on the host, its agents, its largest chats and its stored files. */
   loadServerStorage: (serverId: string, force?: boolean) => Promise<StorageUsage>;
+  /** An owner or admin of an online host that serves `machine-resources-v1`. */
+  canReadMachineMetrics: (serverId: string) => boolean;
+  loadMachineMetrics: (serverId: string) => Promise<MachineMetrics>;
   /** Owners and admins only; the host refuses a member. */
   clearServerStorage: (category: ClearableStorageCategory, serverId: string) => Promise<void>;
   /** Null when the host does not advertise `agent-admin-v1`. Owners and admins only; the host refuses a member. */
@@ -742,7 +759,12 @@ type MobileWorkspaceStateKey =
   | "canEditServerIdentity"
   | "canManageServerTimezone"
   | "canManageAgentMemoryLimit"
+  | "canManageRemoteChatContent"
+  | "canReadRemoteChatContent"
+  | "predatesRemoteChatContent"
   | "canManageServerRoles"
+  | "canReadServerAudit"
+  | "canReadMachineMetrics"
   | "hasAgentAccessLimits"
   | "canManageConnectors"
   | "canManageOnePasswordConnector"

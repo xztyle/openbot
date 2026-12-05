@@ -9,6 +9,7 @@ import {
   type AppSetupState,
   type AppVariant,
   type ChatWindowTarget,
+  type DashboardWindowTarget,
   type ExternalDestination,
   type ExternalLinkBrowser,
   externalLinkAppName,
@@ -50,6 +51,7 @@ import {
   parseAppLogoColorPreference,
   parseBusyMessageModePreference,
   parseChatWindowTarget,
+  parseDashboardWindowTarget,
   parseExternalDestination,
   parseExternalLinkPreference,
   parseRemoteNetworkRoutePreference,
@@ -123,6 +125,7 @@ export interface AppIpcDependencies {
   analyticsCaptureUrl: string | null;
   getMainWindow: () => BrowserWindow | null;
   openChatWindow: (target: ChatWindowTarget) => void;
+  openDashboardWindow: (target: DashboardWindowTarget) => void;
   chatWindowTargets: () => ChatWindowTarget[];
   setAnalyticsTrackingEnabled: (enabled: boolean) => void;
   trace: TraceFile;
@@ -158,6 +161,7 @@ export function appIpcHandlers({
   analyticsCaptureUrl,
   getMainWindow,
   openChatWindow,
+  openDashboardWindow,
   chatWindowTargets,
   setAnalyticsTrackingEnabled,
   trace,
@@ -288,6 +292,7 @@ export function appIpcHandlers({
       }),
       openChatWindow: payloadHandler(parseChatWindowTarget, openChatWindow),
       getChatWindows: handler(chatWindowTargets),
+      openDashboardWindow: payloadHandler(parseDashboardWindowTarget, openDashboardWindow),
     },
     maintenance: {
       exportData: handler(() =>

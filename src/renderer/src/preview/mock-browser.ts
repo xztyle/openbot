@@ -6,6 +6,8 @@ import type {
   BrowserPictureInPictureEvent,
   BrowserPreview,
   BrowserTab,
+  BrowserWindowEvent,
+  BrowserWindowModel,
   OpenBotDesktopApi,
 } from "@openbot/contracts/ipc";
 import browserTakeoverPreviewUrl from "../../stories/assets/browser-takeover-preview.svg";
@@ -35,6 +37,9 @@ export function createMockBrowser(
   const browserDisplayListeners = new Set<Listener<{ tabs: BrowserTab[]; activeTabId: string | null }>>();
   const browserLiveViewListeners = new Set<Listener<BrowserLiveViewEvent>>();
   const browserPictureInPictureListeners = new Set<Listener<BrowserPictureInPictureEvent>>();
+  const browserWindowModelListeners = new Set<Listener<BrowserWindowModel>>();
+  const browserWindowListeners = new Set<Listener<BrowserWindowEvent>>();
+  let browserWindowModel: BrowserWindowModel | null = null;
 
   // The preview has no agent to wait, so a take only marks the tab, as the host's list does.
   const setUserControl = (tabId: string, held: boolean) => {
@@ -146,6 +151,28 @@ export function createMockBrowser(
       browserPictureInPictureListeners.add(listener);
       return () => browserPictureInPictureListeners.delete(listener);
     },
+    openWindow: async (bounds) => bounds ?? { x: 0, y: 0, width: 1200, height: 820 },
+    closeWindow: async () => undefined,
+    focusWindow: async () => undefined,
+    dockWindow: async () => {
+      emit(browserWindowListeners, { type: "dock" });
+    },
+    publishWindowModel: async (model) => {
+      browserWindowModel = clone(model);
+      emit(browserWindowModelListeners, clone(model));
+    },
+    getWindowModel: async () => (browserWindowModel ? clone(browserWindowModel) : null),
+    sendWindowAction: async (action) => {
+      emit(browserWindowListeners, { type: "action", action });
+    },
+    onWindowModel: (listener) => {
+      browserWindowModelListeners.add(listener);
+      return () => browserWindowModelListeners.delete(listener);
+    },
+    onWindowEvent: (listener) => {
+      browserWindowListeners.add(listener);
+      return () => browserWindowListeners.delete(listener);
+    },
   };
 
   return {
@@ -154,6 +181,8 @@ export function createMockBrowser(
       browserDisplayListeners.clear();
       browserLiveViewListeners.clear();
       browserPictureInPictureListeners.clear();
+      browserWindowModelListeners.clear();
+      browserWindowListeners.clear();
     },
   };
 }

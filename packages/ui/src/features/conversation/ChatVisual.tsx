@@ -1,3 +1,4 @@
+import { CHAT_HTML_PREVIEW_POLICY } from "@openbot/contracts/chat-preview";
 import {
   CHAT_VISUAL_FRAME_SANDBOX,
   type ChatVisualKey,
@@ -13,7 +14,7 @@ import {
 } from "@openbot/contracts/chat-visual";
 import type { AttachmentSummary } from "@openbot/contracts/ipc";
 import { Button, Maximize2 } from "@openbot/ui";
-import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { documentColorScheme } from "../../document-color-scheme";
 import { useText } from "../../text";
 import { CloseIcon } from "./ConversationIcons";
@@ -85,6 +86,22 @@ interface ChatVisualProps {
    * accepted chord to the app as a key press on the frame element. Without it, no key leaves the page.
    */
   isAppShortcut?: ((key: ChatVisualKey) => boolean) | undefined;
+  /** True when the host allows remote content and scripts in visual pages. */
+  remoteContent?: boolean | undefined;
+}
+
+const CHAT_VISUAL_STATIC_SANDBOX = "";
+const RESOURCE_HINT =
+  /<link\b[^>]*\brel\s*=\s*["']?[^"'>]*\b(?:dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)\b[^>]*>/giu;
+const CHAT_VISUAL_NO_DNS_PREFETCH = '<meta http-equiv="x-dns-prefetch-control" content="off">';
+
+function chatVisualStaticFrameUrl(src: string, appearance: "light" | "dark"): string {
+  const base = src.split("#", 1)[0] ?? src;
+  return `${base}${base.includes("?") ? "&" : "?"}static=1&appearance=${appearance}`;
+}
+
+function chatVisualStaticDocument(html: string, theme: ChatVisualTheme): string {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${CHAT_HTML_PREVIEW_POLICY}">${CHAT_VISUAL_NO_DNS_PREFETCH}${chatVisualDocument(html.replace(RESOURCE_HINT, ""), { theme })}`;
 }
 
 /**
@@ -126,21 +143,45 @@ function VisualFrame(props: ChatVisualProps) {
   const [reported, setReported] = createSignal<number>();
   const [fullscreen, setFullscreen] = createSignal(false);
   const [image, setImage] = createSignal<ImageLightboxOpening | null>(null);
+  const [running, setRunning] = createSignal(false);
   let frame: HTMLIFrameElement | undefined;
   let box: HTMLDivElement | undefined;
   let expandButton: HTMLButtonElement | undefined;
+  const staticPage = createMemo(() => props.remoteContent !== true && !running());
   // The page waits for the theme, which the frame reads at its place once it is mounted.
   const url = () => {
     const current = theme();
-    return current && props.html === undefined && props.src !== undefined
-      ? chatVisualFrameUrl(props.src, current)
-      : undefined;
+    if (!current || props.html !== undefined || props.src === undefined) return undefined;
+    return staticPage()
+      ? chatVisualStaticFrameUrl(props.src, documentColorScheme())
+      : chatVisualFrameUrl(props.src, current);
   };
   const pageDocument = () => {
     const current = theme();
-    return current && props.html !== undefined ? chatVisualDocument(props.html, { theme: current }) : undefined;
+    if (!current || props.html === undefined) return undefined;
+    return staticPage()
+      ? chatVisualStaticDocument(props.html, current)
+      : chatVisualDocument(props.html, { theme: current });
   };
   const filled = () => props.fill === true || fullscreen();
+  const pageFrame = (isStatic: boolean) => (
+    <iframe
+      ref={(element) => (frame = element)}
+      class={{ "chat-visual-frame": true, "chat-visual-frame-fill": filled() }}
+      title={props.title}
+      sandbox={isStatic ? CHAT_VISUAL_STATIC_SANDBOX : CHAT_VISUAL_FRAME_SANDBOX}
+      referrerpolicy="no-referrer"
+      loading={props.fill ? undefined : "lazy"}
+      src={url()}
+      srcdoc={pageDocument()}
+      style={filled() ? undefined : `height: ${chatVisualFrameHeight(reported(), props.height)}px`}
+      // The frame loads `about:blank` while it is inserted, which runs this handler inside a render.
+      onLoad={() => {
+        // The colors at this time, which can be the other palette since the URL was made.
+        if (frame && untrack(theme)) frame.contentWindow?.postMessage(chatVisualThemeMessage(visualTheme(frame)), "*");
+      }}
+    />
+  );
 
   /** The user clicked or pressed a key in this frame just now. */
   const userActed = () => document.activeElement === frame && navigator.userActivation.isActive;
@@ -282,23 +323,19 @@ function VisualFrame(props: ChatVisualProps) {
             </Button>
           </header>
         </Show>
-        <iframe
-          ref={(element) => (frame = element)}
-          class={{ "chat-visual-frame": true, "chat-visual-frame-fill": filled() }}
-          title={props.title}
-          sandbox={CHAT_VISUAL_FRAME_SANDBOX}
-          referrerpolicy="no-referrer"
-          loading={props.fill ? undefined : "lazy"}
-          src={url()}
-          srcdoc={pageDocument()}
-          style={filled() ? undefined : `height: ${chatVisualFrameHeight(reported(), props.height)}px`}
-          // The frame loads `about:blank` while it is inserted, which runs this handler inside a render.
-          onLoad={() => {
-            // The colors at this time, which can be the other palette since the URL was made.
-            if (frame && untrack(theme))
-              frame.contentWindow?.postMessage(chatVisualThemeMessage(visualTheme(frame)), "*");
-          }}
-        />
+        <div class="chat-visual-stage" data-fill={filled() ? "" : undefined}>
+          <Show when={staticPage()} fallback={pageFrame(false)}>
+            {pageFrame(true)}
+          </Show>
+          <Show when={staticPage()}>
+            <div class="chat-visual-static-bar">
+              <span>{t("chat.remoteContent.pageStatic")}</span>
+              <Button variant="outline" size="sm" type="button" onClick={() => setRunning(true)}>
+                {t("chat.remoteContent.runPage")}
+              </Button>
+            </div>
+          </Show>
+        </div>
       </section>
       {/* It stays in the document in full screen, so it can take the focus back when the page returns. */}
       <Show when={!props.fill}>

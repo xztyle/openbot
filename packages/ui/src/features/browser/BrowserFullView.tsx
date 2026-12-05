@@ -177,8 +177,8 @@ export default function BrowserFullView(props: BrowserFullViewProps) {
       size="icon-sm"
       ref={(element) => (hideButton = element)}
       class="no-drag browser-hide"
-      aria-label={t("browser.hide")}
-      title={t("browser.hide")}
+      aria-label={props.detached ? t("browser.pip.reattachTitle") : t("browser.hide")}
+      title={props.detached ? t("browser.pip.reattachTitle") : t("browser.hide")}
       data-cuelume-tap="close"
       onClick={props.onBack}
     >

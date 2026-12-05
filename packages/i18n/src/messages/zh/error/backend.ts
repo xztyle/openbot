@@ -319,4 +319,10 @@ export const messages = {
   "error.backend.taskOpenLimitReached": "该助手有 {count} 个未关闭的任务。请关闭一个任务，再启动或打开其他任务。",
   "error.backend.taskRemoteUnsupported": "任务仅适用于本电脑上的助手。",
   "error.backend.taskStartFailed": "Atelier 无法启动该任务，请改为在本轮对话中完成。",
+  "error.backend.dashboardCardLimit": "仪表板最多只能有 {limit} 张卡片。",
+  "error.backend.dashboardCardGone": "卡片不存在或已被移除。",
+  "error.backend.dashboardCardSize": "卡片不能使用这个尺寸。",
+  "error.backend.dashboardChart": "卡片上的图表无效。",
+  "error.backend.dashboardContent": "卡片标题或内容为空或过长。",
+  "error.backend.dashboardRefresh": "自动更新需要一个命令，以及 10 秒到 1 天之间的间隔。",
 } as const satisfies PartialTranslation<typeof source>;

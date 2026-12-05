@@ -2,6 +2,7 @@ import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type { AvatarImageInput, ServerNotificationLevel } from "@openbot/contracts/ipc";
 import { SERVER_NOTIFICATION_LEVELS } from "@openbot/contracts/ipc";
 import { NOTIFICATION_MODES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-modes-v1";
+import { REMOTE_CHAT_CONTENT_CAPABILITY } from "@openbot/contracts/team-protocol/remote-chat-content-v1";
 import {
   Button,
   ConfirmDialog,
@@ -36,6 +37,7 @@ import { type Accessor, createStore, Show, snapshot, useContext } from "solid-js
 import { actionToast } from "../../action-toast";
 import { ServerMemoryLimitSetting } from "./ServerMemoryLimitSetting";
 import { NotificationModesCallsContext, ServerNotificationModesSetting } from "./ServerNotificationModesSetting";
+import { ServerRemoteChatContentSetting } from "./ServerRemoteChatContentSetting";
 import { ServerTimezoneSetting } from "./ServerTimezoneSetting";
 import { ServerTurnLimitsSetting } from "./ServerTurnLimitsSetting";
 import { serverCanAdminister } from "./server-capabilities";
@@ -120,6 +122,8 @@ export function createServerGeneralSection(host: ServerSettingsSectionHost): Ser
   const canSetTurnLimits = () => serverCanAdminister(props.server, "host-turn-limits-v1") && actionsAvailable();
   const canManageNotificationModes = () =>
     serverCanAdminister(props.server, NOTIFICATION_MODES_CAPABILITY) && actionsAvailable();
+  const canSetRemoteChatContent = () =>
+    serverCanAdminister(props.server, REMOTE_CHAT_CONTENT_CAPABILITY) && actionsAvailable();
   const notificationModesCalls = () => props.hostNotificationModes?.calls ?? defaultNotificationModesCalls;
   const trimmedName = () => panels.identity.name.trim();
   const nameError = () => {
@@ -513,6 +517,9 @@ export function createServerGeneralSection(host: ServerSettingsSectionHost): Ser
               run={run}
             />
           )}
+        </Show>
+        <Show when={canSetRemoteChatContent()}>
+          <ServerRemoteChatContentSetting serverId={props.server.id} disabled={Boolean(busy())} run={run} />
         </Show>
         <Show when={canRotateKey()}>
           <SettingsSection title={t("server.settings.hostKeyTitle")}>

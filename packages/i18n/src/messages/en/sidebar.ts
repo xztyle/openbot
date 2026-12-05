@@ -136,4 +136,13 @@ export const messages = defineMessages("sidebar", {
   "sidebar.community.joinDiscord": "Join the Discord",
   "sidebar.community.followX": "Follow Atelier on X",
   "sidebar.community.dismiss": "Dismiss the community invitation",
+  "sidebar.machine.diskTitle": "Disk above {level}",
+  "sidebar.machine.memoryTitle": "Memory above {level}",
+  "sidebar.machine.cpuTitle": "CPU above {level}",
+  "sidebar.machine.freeBody": "{server} · {free} free",
+  "sidebar.machine.cpuBody": "{server} · {percent} busy",
+  "sidebar.machine.meterLabel": "Machine use on {server}",
+  "sidebar.machine.alertTo": "The alert goes to {name}",
+  "sidebar.machine.details": "View details",
+  "sidebar.machine.dismiss": "Hide until the next alert",
 });

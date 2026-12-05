@@ -169,4 +169,8 @@ export const messages = {
   "browser.profiles.loadFailed": "Atelier はブラウザープロファイルを読み込めませんでした。",
   "browser.profiles.tabLabel": "プロファイル: {name}",
   "browser.profiles.agentTabLabel": "エージェント専用のプロファイル",
+  "browser.window.open": "ブラウザーを新しいウィンドウで開く",
+  "browser.window.openFailed": "Atelier はブラウザーのウィンドウを開けませんでした。",
+  "browser.fullView.open": "全体表示で開く",
+  "browser.backToChat": "チャットに戻る",
 } as const satisfies PartialTranslation<typeof source>;

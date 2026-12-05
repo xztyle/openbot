@@ -50,4 +50,5 @@ export const messages = {
     "Agent zatrzymał się przed ukończeniem prośby. Nie może ponownie kontynuować sam. Wyślij wiadomość, aby kontynuować.",
   "status.agent.compactionContinues": "Połączenie przerwało się, gdy agent kompaktował kontekst. Agent kontynuuje.",
   "status.agent.providerExitContinues": "Agent zatrzymał się, zanim skończył odpowiedź. Agent kontynuuje.",
+  "status.agent.dashboardUpdating": "Aktualizowanie Pulpitu…",
 } as const satisfies PartialTranslation<typeof source>;

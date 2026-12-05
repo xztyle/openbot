@@ -12,7 +12,7 @@ const GB = 1024 ** 3;
 const FREE_BYTES = 182 * GB;
 
 /** The Files fixtures as one server's storage, so a delete or clear in the preview shows at once. */
-export function createMockStorage(): StorageDesktopApi {
+export function createMockStorage(): Omit<StorageDesktopApi, "getDashboard" | "changeDashboard"> {
   let files = structuredClone(FILES_ROWS);
   let breakdown = structuredClone(FILES_BREAKDOWN);
   let oldRuntimeBytes = FILES_OLD_RUNTIME_BYTES;
@@ -40,6 +40,16 @@ export function createMockStorage(): StorageDesktopApi {
   return {
     getUsage: async (input) => usage(input),
     getDisk: async () => ({ freeBytes: FREE_BYTES, totalBytes: 994 * GB }),
+    getMachineMetrics: async () => ({
+      diskUsedBytes: 812 * GB,
+      diskFreeBytes: FREE_BYTES,
+      diskTotalBytes: 994 * GB,
+      memoryAvailableBytes: Math.round(4.8 * GB),
+      memoryTotalBytes: 16 * GB,
+      cpuPercent: 42,
+      cpuMillicores: 10_000,
+      checkedAt: new Date().toISOString(),
+    }),
     deleteFile: async ({ fileId }) => {
       if (!files.some((file) => file.id === fileId)) throw new Error("The file does not exist or is already deleted.");
       files = files.filter((file) => file.id !== fileId);

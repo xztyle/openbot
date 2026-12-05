@@ -442,4 +442,7 @@ export const messages = {
   "mobile.chat.browserSecret.serverFallback": "o servidor",
   "mobile.chat.keepWorking": "Continuar trabalhando",
   "mobile.chat.keepWorkingMessage": "Continue trabalhando no meu pedido de onde você parou.",
+  "mobile.chat.preview.diagramRemoteContent": "Este diagrama carrega uma imagem de outro site.",
+  "mobile.chat.preview.loadDiagram": "Carregar diagrama",
+  "mobile.chat.preview.runPage": "Executar página",
 } as const satisfies PartialTranslation<typeof source>;

@@ -434,4 +434,7 @@ export const messages = {
   "mobile.chat.browserSecret.serverFallback": "サーバー",
   "mobile.chat.keepWorking": "作業を続ける",
   "mobile.chat.keepWorkingMessage": "止まったところから依頼の作業を続けてください。",
+  "mobile.chat.preview.diagramRemoteContent": "この図は他のウェブサイトから画像を読み込みます。",
+  "mobile.chat.preview.loadDiagram": "図を読み込む",
+  "mobile.chat.preview.runPage": "ページを実行",
 } as const satisfies PartialTranslation<typeof source>;

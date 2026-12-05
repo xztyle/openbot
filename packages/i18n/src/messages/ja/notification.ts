@@ -32,4 +32,9 @@ export const messages = {
   "notification.digest.fromMany": { other: "{agent} ほか {count} 件から。" },
   "notification.homeAssistant.backupAlert": "バックアップの警告。",
   "notification.homeAssistant.opsAlert": "サーバーの警告。",
+  "notification.machineAlert.disk": "{server}: ディスク使用率 {percent}",
+  "notification.machineAlert.memory": "{server}: メモリ使用率 {percent}",
+  "notification.machineAlert.cpu": "{server}: CPU 使用率 {percent}",
+  "notification.machineAlert.body":
+    "アラートのしきい値 {level} を超えました。「サーバーの設定」→「ストレージ」を確認してください。",
 } as const satisfies PartialTranslation<typeof source>;

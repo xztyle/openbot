@@ -187,4 +187,8 @@ export const messages = {
   "browser.profiles.loadFailed": "Atelier nie mógł wczytać profili przeglądarki.",
   "browser.profiles.tabLabel": "Profil: {name}",
   "browser.profiles.agentTabLabel": "Własny profil agenta",
+  "browser.window.open": "Otwórz przeglądarkę w nowym oknie",
+  "browser.window.openFailed": "Nie udało się otworzyć okna przeglądarki.",
+  "browser.fullView.open": "Otwórz w pełnym widoku",
+  "browser.backToChat": "Wróć do czatu",
 } as const satisfies PartialTranslation<typeof source>;

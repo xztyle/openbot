@@ -43,6 +43,7 @@ export function FilePreviewDialog(props: {
   onBack?: (() => void) | undefined;
   /** The other files of the message. Arrows and a sideways swipe step through them. */
   siblings?: { index: number; count: number; previous: () => void; next: () => void } | undefined;
+  remoteContent?: boolean | undefined;
 }) {
   const { t } = useText();
   let swipe: { x: number; y: number; id: number; down: boolean; sideways: boolean } | null = null;
@@ -129,6 +130,7 @@ export function FilePreviewDialog(props: {
                     onOpenArchiveEntry={props.onOpenArchiveEntry}
                     onBack={props.onBack}
                     siblings={props.siblings}
+                    remoteContent={props.remoteContent}
                   />
                 </Loading>
               )}

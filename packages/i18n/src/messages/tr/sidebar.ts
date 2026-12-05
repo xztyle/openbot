@@ -138,4 +138,13 @@ export const messages = {
   "sidebar.community.joinDiscord": "Discord’a katıl",
   "sidebar.community.followX": "X’te Atelier’yi takip et",
   "sidebar.community.dismiss": "Topluluk davetini kapat",
+  "sidebar.machine.diskTitle": "Disk {level} üzerinde",
+  "sidebar.machine.memoryTitle": "Bellek {level} üzerinde",
+  "sidebar.machine.cpuTitle": "CPU {level} üzerinde",
+  "sidebar.machine.freeBody": "{server} · {free} boş",
+  "sidebar.machine.cpuBody": "{server} · {percent} kullanımda",
+  "sidebar.machine.meterLabel": "{server} üzerinde makine kullanımı",
+  "sidebar.machine.alertTo": "Uyarı alıcısı: {name}",
+  "sidebar.machine.details": "Ayrıntıları gör",
+  "sidebar.machine.dismiss": "Sonraki uyarıya kadar gizle",
 } as const satisfies PartialTranslation<typeof source>;

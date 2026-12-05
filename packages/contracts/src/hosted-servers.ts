@@ -9,6 +9,8 @@ import {
   isStripeCheckoutUrl,
 } from "./billing";
 import { INPUT_LIMITS } from "./input-limits";
+import type { MachineMetrics } from "./ipc-machine-resources";
+import type { StorageDisk } from "./ipc-storage";
 import { isBoolean, isDynamicRecord, isNumber, isOneOf, isString } from "./runtime-values";
 import { slugifyTeamServerName } from "./validation";
 
@@ -29,6 +31,31 @@ export const HOSTED_PLAN_SIZE: Readonly<Record<BillingPlanId, HostedServerSize>>
   standard: "default",
   pro: "large",
 };
+
+export const HOSTED_SERVER_BASE_IMAGE_GB = 22;
+
+const GB = 1024 ** 3;
+
+export function hostedPlanDisk(disk: StorageDisk & { userBytes?: number | null }, storageGb: number): StorageDisk {
+  const { freeBytes, totalBytes } = disk;
+  if (freeBytes === null || totalBytes === null) return disk;
+  const planBytes = storageGb * GB;
+  const userBytes = disk.userBytes ?? Math.max(0, totalBytes - freeBytes - HOSTED_SERVER_BASE_IMAGE_GB * GB);
+  return { freeBytes: Math.max(0, Math.min(freeBytes, planBytes - userBytes)), totalBytes: planBytes };
+}
+
+export function hostedPlanMachineMetrics(
+  metrics: MachineMetrics,
+  storageGb: number,
+  userBytes: number | null,
+): MachineMetrics {
+  const { freeBytes, totalBytes } = hostedPlanDisk(
+    { freeBytes: metrics.diskFreeBytes, totalBytes: metrics.diskTotalBytes, userBytes },
+    storageGb,
+  );
+  if (freeBytes === null || totalBytes === null) return metrics;
+  return { ...metrics, diskUsedBytes: totalBytes - freeBytes, diskFreeBytes: freeBytes, diskTotalBytes: totalBytes };
+}
 
 export const HOSTED_SERVER_STATES = [
   /** The row exists, and the account server waits for Stripe to confirm the first payment. */

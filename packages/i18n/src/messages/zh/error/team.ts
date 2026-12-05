@@ -142,4 +142,10 @@ export const messages = {
   "error.team.mailboxGone": "此地址已不存在，请刷新列表。",
   "error.team.mailboxLimit": "最多只能有 {limit} 个地址，请先删除一个。",
   "error.team.mailboxWorkerUrlInvalid": "请粘贴 Worker 的 https 地址，例如 https://atelier-mail.example.workers.dev。",
+  "error.team.dashboardUnsupported": "当前连接不支持仪表板。",
+  "error.team.serverAuditUnsupported": "此连接不支持审计日志。",
+  "error.team.machineResourcesUnsupported": "当前连接不支持机器使用情况。",
+  "error.team.machineAlertMemberInvalid": "只有该服务器的所有者或管理员可以接收机器警报。",
+  "error.team.remoteChatContentUnsupported": "此连接不支持远程内容设置。请更新服务器上的 Atelier。",
+  "error.team.remoteChatContentRequired": "远程内容设置必须为开启或关闭。",
 } as const satisfies PartialTranslation<typeof source>;

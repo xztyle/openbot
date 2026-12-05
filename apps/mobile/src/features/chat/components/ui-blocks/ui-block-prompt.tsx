@@ -19,6 +19,7 @@ import { useThemeColor } from "heroui-native";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
+import { useRemoteChatContent } from "@/features/servers/model/use-remote-chat-content";
 import { type MobileAgent, useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import { createLockedKeychainPort } from "@/features/workspace/model/workspace-sidebar-store";
 import { haptics } from "@/shared/lib/haptics";
@@ -192,10 +193,21 @@ export function UiBlockPrompt({
   }, [block.spec, sendAnswers]);
 
   const foreground = useThemeColor("foreground");
+  const remoteContent = useRemoteChatContent(serverId);
 
   const renderPreview = useCallback(
-    (markdown: string) => <ChatMarkdown body={markdown} color={foreground} finished compact agents={agents} />,
-    [agents, foreground],
+    (markdown: string) => (
+      <ChatMarkdown
+        body={markdown}
+        color={foreground}
+        finished
+        compact
+        agents={agents}
+        serverId={serverId}
+        remoteContent={remoteContent}
+      />
+    ),
+    [agents, foreground, remoteContent, serverId],
   );
 
   if (decision && block.spec.type === "confirm") {

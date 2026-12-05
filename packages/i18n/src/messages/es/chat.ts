@@ -514,4 +514,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} recibió un correo",
   "chat.marker.notice.inboundMailUnnamed": "El agente recibió un correo",
   "chat.send.waitingForConnection": "Esperando la conexión. Se enviará cuando el agente esté listo.",
+  "chat.preview.chartTitle": "Gráfico",
+  "chat.preview.chartInvalid": "No se puede dibujar el gráfico.",
+  "chat.remoteContent.pictureNotLoaded":
+    "Imagen de {host}. No se cargó porque el contenido remoto está desactivado en este servidor.",
+  "chat.remoteContent.loadPicture": "Cargar imagen",
+  "chat.remoteContent.diagramNotDrawn":
+    "Este diagrama puede cargar una imagen de otro sitio web. No se dibujó porque el contenido remoto está desactivado en este servidor.",
+  "chat.remoteContent.loadDiagram": "Cargar diagrama",
+  "chat.remoteContent.pageStatic":
+    "Se muestra sin scripts ni contenido remoto porque el contenido remoto está desactivado en este servidor.",
+  "chat.remoteContent.runPage": "Ejecutar página",
 } as const satisfies PartialTranslation<typeof source>;

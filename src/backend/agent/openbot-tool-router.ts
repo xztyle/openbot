@@ -147,6 +147,7 @@ import type { BrowserUploads } from "./browser-uploads";
 import { handleChannelAdminTool } from "./channel-admin-tools";
 import type { ChatVisualPreviewHost } from "./chat-visual-preview";
 import type { ConversationRuntime } from "./conversation-runtime";
+import { type AgentDashboard, dashboardToolSchema, runDashboardTool } from "./dashboard-tools";
 import { handleDataTool } from "./data-tools";
 import type { DelegationFollowUp } from "./delegation-follow-up";
 import { responseAttachmentMessageId, visualReplyFileName, visualReplyMessageId } from "./delivery-content";
@@ -432,6 +433,7 @@ export interface OpenBotToolRouterOptions {
   followUp: DelegationFollowUp;
   tables: SpaceAgentTables | null;
   sidebarLayout: AgentSidebar | null;
+  dashboard?: AgentDashboard | null | undefined;
   localSkillTools?: (() => LocalSkillTools) | undefined;
   routineFlowTools?: (() => RoutineFlowTools) | undefined;
   /** The loops of the spaces, for the loop tools. */
@@ -559,6 +561,7 @@ export class OpenBotToolRouter {
   readonly #drain: DrainScheduler;
   readonly #tables: SpaceAgentTables | null;
   readonly #sidebarLayout: AgentSidebar | null;
+  readonly #dashboard: AgentDashboard | null;
   readonly #localSkillTools: (() => LocalSkillTools) | undefined;
   readonly #routineFlowTools: (() => RoutineFlowTools) | undefined;
   readonly #loops: (() => LoopService | null) | undefined;
@@ -614,6 +617,7 @@ export class OpenBotToolRouter {
     this.#drain = options.drain;
     this.#tables = options.tables;
     this.#sidebarLayout = options.sidebarLayout;
+    this.#dashboard = options.dashboard ?? null;
     this.#localSkillTools = options.localSkillTools;
     this.#routineFlowTools = options.routineFlowTools;
     this.#loops = options.loops;
@@ -2071,6 +2075,13 @@ export class OpenBotToolRouter {
 
       const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
       return yield* this.#attachments.attachFiles(senderAgentId, params, args.paths, messageId);
+    }
+
+    if (params.tool === "dashboard") {
+      const args = dashboardToolSchema.parse(params.arguments ?? {}, { reportInput: true });
+      const dashboard = this.#dashboard;
+      if (!dashboard) return openBotToolFailure("The Dashboard is not available on this OpenBot.");
+      return yield* runDashboardTool(dashboard, senderAgentId, args, randomUUID);
     }
 
     if (params.tool === "list_agents") {

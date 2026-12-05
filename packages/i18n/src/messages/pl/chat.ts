@@ -517,4 +517,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} otrzymał e-mail",
   "chat.marker.notice.inboundMailUnnamed": "Agent otrzymał e-mail",
   "chat.send.waitingForConnection": "Czeka na połączenie. Zostanie wysłana, gdy agent będzie gotowy.",
+  "chat.preview.chartTitle": "Wykres",
+  "chat.preview.chartInvalid": "Nie można narysować wykresu.",
+  "chat.remoteContent.pictureNotLoaded":
+    "Obraz z {host}. Nie został wczytany, bo treści zdalne są wyłączone na tym serwerze.",
+  "chat.remoteContent.loadPicture": "Wczytaj obraz",
+  "chat.remoteContent.diagramNotDrawn":
+    "Ten diagram może wczytać obraz z innej witryny. Nie został narysowany, bo treści zdalne są wyłączone na tym serwerze.",
+  "chat.remoteContent.loadDiagram": "Wczytaj diagram",
+  "chat.remoteContent.pageStatic":
+    "Pokazano bez skryptów i treści zdalnych, bo treści zdalne są wyłączone na tym serwerze.",
+  "chat.remoteContent.runPage": "Uruchom stronę",
 } as const satisfies PartialTranslation<typeof source>;

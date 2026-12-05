@@ -1,5 +1,10 @@
 import { chatVisualReply } from "@openbot/contracts/chat-visual";
-import type { AttachmentSummary, ConversationMessageSender, MessageReaction } from "@openbot/contracts/ipc";
+import {
+  type AttachmentSummary,
+  type ConversationMessageSender,
+  LOCAL_SERVER_ID,
+  type MessageReaction,
+} from "@openbot/contracts/ipc";
 import { markdownPlainText } from "@openbot/contracts/markdown-preview-text";
 import type { ConversationUiBlock } from "@openbot/contracts/ui-blocks";
 import {
@@ -65,6 +70,7 @@ import { planItems, planTitle } from "../../app-message-projection";
 import { attachmentImageSource, openImageAnnotator } from "../../image-annotator";
 import { currentDevicePlatform, deviceSendShortcut } from "../../send-shortcut-preference";
 import { type ChatCardCalls, chatCardOf, desktopChatCardCalls, HostChatCard } from "../portfolio/WorkspaceChatCard";
+import { useRemoteChatContent } from "../servers/remote-chat-content";
 import { remoteRoutineRecovery, serverSupportsCapability } from "../servers/server-capabilities";
 import { speechModelReady } from "../speech/speech-model";
 import { recordingGone, speechReading, spokenReply } from "../speech/speech-playback";
@@ -251,6 +257,8 @@ export function ConversationTimeline() {
     toggleSubagentPanel,
   } = useConversationViewScope();
   const { t, format, sourceText } = useText();
+  const remoteChatContent = useRemoteChatContent();
+  const remoteContentShown = () => remoteChatContent.enabled(props.server?.id ?? LOCAL_SERVER_ID);
   // The agent-to-agent message whose full text is open, and the marker to give focus back to.
   const [openedAgentMessage, setOpenedAgentMessage] = createSignal<{ messageId: string; trigger: HTMLElement } | null>(
     null,
@@ -539,6 +547,7 @@ export function ConversationTimeline() {
             onPreview={(attachment) => void previewAttachment(attachment)}
             onAttachmentAction={attachmentAction}
             onOpenQuote={openQuote}
+            remoteContent={remoteContentShown()}
           />
         )}
       </Show>
@@ -1359,6 +1368,7 @@ export function ConversationTimeline() {
                             onMessage={addPageText}
                             onContext={(text) => setPageContext(message() ?? initialMessage, text)}
                             isAppShortcut={isChatVisualAppShortcut}
+                            remoteContent={remoteContentShown()}
                           />
                         </article>
                       </ChatRowBoundary>
@@ -1551,6 +1561,7 @@ export function ConversationTimeline() {
                         onDownload={(attachment) => attachmentAction(attachment, "download")}
                         onAnnotateImage={annotateImage}
                         mediaSource={runtime.attachmentMedia}
+                        remoteContent={remoteContentShown()}
                       >
                         {voice()}
                         <div class="ws-chat-row-state">{sendState()}</div>
@@ -1620,6 +1631,7 @@ export function ConversationTimeline() {
                               onDownload={(attachment) => attachmentAction(attachment, "download")}
                               onAnnotateImage={annotateImage}
                               mediaSource={runtime.attachmentMedia}
+                              remoteContent={remoteContentShown()}
                               class={!pending() && message()?.cancelled ? "message-entry-cancelled" : undefined}
                               actions={
                                 <>

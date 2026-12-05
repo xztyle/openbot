@@ -161,4 +161,12 @@ export const messages = {
   "error.team.mailboxLimit": "Es können höchstens {limit} Adressen bestehen. Entferne zuerst eine.",
   "error.team.mailboxWorkerUrlInvalid":
     "Füge die https-Adresse des Workers ein, etwa https://atelier-mail.example.workers.dev.",
+  "error.team.dashboardUnsupported": "Diese Verbindung unterstützt das Dashboard nicht.",
+  "error.team.serverAuditUnsupported": "Diese Verbindung unterstützt das Audit-Log nicht.",
+  "error.team.machineResourcesUnsupported": "Diese Verbindung unterstützt keine Maschinennutzung.",
+  "error.team.machineAlertMemberInvalid":
+    "Nur Eigentümer oder Administratoren dieses Servers können Maschinenwarnungen erhalten.",
+  "error.team.remoteChatContentUnsupported":
+    "Diese Verbindung unterstützt die Einstellung für externe Inhalte nicht. Aktualisiere Atelier auf dem Server.",
+  "error.team.remoteChatContentRequired": "Die Einstellung für externe Inhalte muss an oder aus sein.",
 } as const satisfies PartialTranslation<typeof source>;

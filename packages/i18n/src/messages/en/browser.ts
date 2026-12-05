@@ -186,4 +186,8 @@ export const messages = defineMessages("browser", {
   "browser.address.notSecure": "Not secure",
   "browser.loadingPage": "Loading the page",
   "browser.dock.handBack": "Hand back",
+  "browser.window.open": "Open browser in new window",
+  "browser.window.openFailed": "Atelier could not open the browser window.",
+  "browser.fullView.open": "Open in full view",
+  "browser.backToChat": "Back to chat",
 });

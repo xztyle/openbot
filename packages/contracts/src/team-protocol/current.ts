@@ -39,6 +39,7 @@ import { COMPUTER_ACTIVITY_CAPABILITY } from "./computer-activity-v1";
 import { CONNECTORS_CAPABILITY } from "./connectors-v1";
 import { CONTEXT_RESET_CAPABILITY } from "./context-reset-v1";
 import { CONVERSATION_FILE_SEARCH_CAPABILITY } from "./conversation-file-search-v1";
+import { DASHBOARD_CAPABILITY } from "./dashboard-v1";
 import { DISCORD_ACCESS_CAPABILITY } from "./discord-access-v1";
 import { EVENT_CHECKS_CAPABILITY } from "./event-checks-v1";
 import { EVENTS_CAPABILITY } from "./events-v1";
@@ -55,6 +56,7 @@ import { HOST_UPDATE_CAPABILITY } from "./host-update-v1";
 import { HOSTED_SITES_CAPABILITY } from "./hosted-sites-v1";
 import { INSTANCE_TRANSFER_CAPABILITY } from "./instance-transfer-v1";
 import { LIVE_ACTIVITY_PUSH_CAPABILITY } from "./live-activity-push-v1";
+import { MACHINE_RESOURCES_CAPABILITY } from "./machine-resources-v1";
 import { MCP_SIGN_IN_APP_CAPABILITY } from "./mcp-sign-in-app-v1";
 import { MCP_SIGN_IN_CAPABILITY } from "./mcp-sign-in-v1";
 import { TEAM_MESSAGE_CLIENT_ID_CAPABILITY } from "./message-client-id-v1";
@@ -80,9 +82,11 @@ import { PUSH_NOTIFICATIONS_CAPABILITY } from "./push-notifications-v1";
 import { PUSH_SILENT_CLEAR_CAPABILITY } from "./push-silent-clear-v1";
 import { TEAM_QUEUE_EDIT_CAPABILITY } from "./queue-edit-v1";
 import { QUIET_TURN_CAPABILITY } from "./quiet-turn-v1";
+import { REMOTE_CHAT_CONTENT_CAPABILITY } from "./remote-chat-content-v1";
 import { ROUTINE_FLOWS_CAPABILITY } from "./routine-flows-v1";
 import { ROUTINE_RECOVERY_CAPABILITY } from "./routine-recovery-v1";
 import { ROUTINE_RESULTS_CAPABILITY } from "./routine-results-v1";
+import { SERVER_AUDIT_CAPABILITY } from "./server-audit-v1";
 import { SHARED_TABLES_CAPABILITY } from "./shared-tables-v1";
 import { SIDE_QUESTION_CAPABILITY } from "./side-question-v1";
 import { SIGN_IN_RELAY_CAPABILITY } from "./sign-in-relay-v1";
@@ -163,6 +167,7 @@ export {
   CONNECTORS_CAPABILITY,
   CONTEXT_RESET_CAPABILITY,
   CONVERSATION_FILE_SEARCH_CAPABILITY,
+  DASHBOARD_CAPABILITY,
   DISCORD_ACCESS_CAPABILITY,
   EVENTS_CAPABILITY,
   FOCUS_USE_CAPABILITY,
@@ -176,6 +181,7 @@ export {
   HOSTED_SITES_CAPABILITY,
   INSTANCE_TRANSFER_CAPABILITY,
   LIVE_ACTIVITY_PUSH_CAPABILITY,
+  MACHINE_RESOURCES_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   MCP_SIGN_IN_APP_CAPABILITY,
   MCP_SIGN_IN_CAPABILITY,
@@ -196,9 +202,11 @@ export {
   PUSH_NOTIFICATIONS_CAPABILITY,
   PUSH_SILENT_CLEAR_CAPABILITY,
   QUIET_TURN_CAPABILITY,
+  REMOTE_CHAT_CONTENT_CAPABILITY,
   ROUTINE_FLOWS_CAPABILITY,
   ROUTINE_RECOVERY_CAPABILITY,
   ROUTINE_RESULTS_CAPABILITY,
+  SERVER_AUDIT_CAPABILITY,
   SHARED_TABLES_CAPABILITY,
   SIDE_QUESTION_CAPABILITY,
   SIGN_IN_RELAY_CAPABILITY,
@@ -336,6 +344,10 @@ export const TEAM_CURRENT_CAPABILITIES = [
   PROVIDER_ACCOUNTS_EVENTS_CAPABILITY,
   COMPUTER_ACTIVITY_CAPABILITY,
   NOTIFICATION_RULES_CAPABILITY,
+  DASHBOARD_CAPABILITY,
+  MACHINE_RESOURCES_CAPABILITY,
+  REMOTE_CHAT_CONTENT_CAPABILITY,
+  SERVER_AUDIT_CAPABILITY,
 ] as const;
 
 export type TeamCurrentCapability = (typeof TEAM_CURRENT_CAPABILITIES)[number];
@@ -543,6 +555,10 @@ export function legacyTeamCapabilities(capabilities: readonly string[]): string[
       capability !== PUSH_SILENT_CLEAR_CAPABILITY &&
       capability !== PROVIDER_ACCOUNTS_EVENTS_CAPABILITY &&
       capability !== COMPUTER_ACTIVITY_CAPABILITY &&
-      capability !== NOTIFICATION_RULES_CAPABILITY,
+      capability !== NOTIFICATION_RULES_CAPABILITY &&
+      capability !== DASHBOARD_CAPABILITY &&
+      capability !== MACHINE_RESOURCES_CAPABILITY &&
+      capability !== REMOTE_CHAT_CONTENT_CAPABILITY &&
+      capability !== SERVER_AUDIT_CAPABILITY,
   );
 }

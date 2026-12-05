@@ -147,4 +147,11 @@ export const messages = {
   "error.team.mailboxLimit": "주소는 최대 {limit}개까지 있을 수 있습니다. 먼저 하나를 지우세요.",
   "error.team.mailboxWorkerUrlInvalid":
     "https://atelier-mail.example.workers.dev 같은 Worker의 https 주소를 붙여 넣으세요.",
+  "error.team.dashboardUnsupported": "이 연결에서는 대시보드를 지원하지 않아요.",
+  "error.team.serverAuditUnsupported": "이 연결은 감사 로그를 지원하지 않아요.",
+  "error.team.machineResourcesUnsupported": "이 연결에서는 머신 사용량을 지원하지 않아요.",
+  "error.team.machineAlertMemberInvalid": "이 서버의 소유자나 관리자만 머신 알림을 받을 수 있어요.",
+  "error.team.remoteChatContentUnsupported":
+    "이 연결은 원격 콘텐츠 설정을 지원하지 않습니다. 서버의 Atelier를 업데이트하세요.",
+  "error.team.remoteChatContentRequired": "원격 콘텐츠 설정은 켜짐 또는 꺼짐이어야 합니다.",
 } as const satisfies PartialTranslation<typeof source>;

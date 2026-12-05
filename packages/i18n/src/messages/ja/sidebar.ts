@@ -136,4 +136,13 @@ export const messages = {
   "sidebar.community.joinDiscord": "Discord に参加",
   "sidebar.community.followX": "X で Atelier をフォロー",
   "sidebar.community.dismiss": "コミュニティへの招待を閉じる",
+  "sidebar.machine.diskTitle": "ディスク使用率 {level} 超",
+  "sidebar.machine.memoryTitle": "メモリ使用率 {level} 超",
+  "sidebar.machine.cpuTitle": "CPU 使用率 {level} 超",
+  "sidebar.machine.freeBody": "{server} · 空き {free}",
+  "sidebar.machine.cpuBody": "{server} · {percent} 使用中",
+  "sidebar.machine.meterLabel": "{server} のマシン使用状況",
+  "sidebar.machine.alertTo": "アラートは {name} に送信されます",
+  "sidebar.machine.details": "詳細を表示",
+  "sidebar.machine.dismiss": "次のアラートまで非表示",
 } as const satisfies PartialTranslation<typeof source>;

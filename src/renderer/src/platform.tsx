@@ -66,6 +66,10 @@ const Platform = createSimpleContext({
       peopleEnabled: props.peopleEnabled === true,
       /** The one chat of a window that main opened for it, or null in the main window. */
       chatWindow: props.chatWindow ?? null,
+      /** The dashboard of a window that main opened for it, or null in the main window. */
+      dashboardWindow: props.dashboardWindow ?? null,
+      /** True in any popout window opened by main (chat or dashboard). */
+      secondaryWindow: Boolean(props.chatWindow || props.dashboardWindow),
       /** The element the remote-desktop workspace makes inert while it is up. */
       appFrame: () => appFrame,
       setAppFrameElement: (element: HTMLDivElement) => {

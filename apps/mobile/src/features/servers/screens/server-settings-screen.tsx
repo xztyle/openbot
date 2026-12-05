@@ -29,7 +29,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/features/settings/components/settings-content";
-import { SettingsPicker } from "@/features/settings/components/settings-controls";
+import { SettingsPicker, SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import {
   useIsForkHost,
@@ -58,6 +58,10 @@ export function ServerSettingsScreen() {
   const canManageMcp = useMobileWorkspaceSelector((current) => current.canManageMcpServers(serverId));
   const canViewSites = useMobileWorkspaceSelector((current) => current.canViewHostedSites(serverId));
   const canManageRoles = useMobileWorkspaceSelector((current) => current.canManageServerRoles(serverId));
+  const canReadAudit = useMobileWorkspaceSelector((current) => current.canReadServerAudit(serverId));
+  const canManageRemoteChatContent = useMobileWorkspaceSelector((current) =>
+    current.canManageRemoteChatContent(serverId),
+  );
   const forkHost = useIsForkHost(serverId);
   const { leaveServer, removeServer, refreshServer, hostedServerStarting } = useMobileWorkspaceActions();
   const server = useLiveServerRecovery(rawServer);
@@ -149,8 +153,14 @@ export function ServerSettingsScreen() {
             <Typography.Paragraph>{t("mobile.server.route.roles")}</Typography.Paragraph>
           </SettingsRow>
         ) : null}
+        {canReadAudit ? (
+          <SettingsRow onPress={() => router.push({ pathname: "/server-settings/audit", params: { serverId } })}>
+            <Typography.Paragraph>{t("mobile.server.route.audit")}</Typography.Paragraph>
+          </SettingsRow>
+        ) : null}
       </SettingsSection>
       <ServerGeneralSettings serverId={serverId} />
+      {canManageRemoteChatContent ? <ServerRemoteChatContentSection serverId={serverId} /> : null}
       {forkHost && canAdministerServer(server.role) ? (
         <SettingsSection title={t("workspace.sidebar.label")}>
           <SettingsRow
@@ -444,6 +454,61 @@ function ServerGeneralSettings({ serverId }: { serverId: string }) {
           <Typography.Paragraph>{t("mobile.server.settings.memoryLimit")}</Typography.Paragraph>
         </SettingsRow>
       ) : null}
+    </SettingsSection>
+  );
+}
+
+/** Lets an owner or admin control whether chats load remote images, favicons and page scripts. */
+function ServerRemoteChatContentSection({ serverId }: { serverId: string }) {
+  const { t, errorMessage } = useText();
+  const { theme } = useUniwind();
+  const queryScope = useQueryScope();
+  const queryClient = useQueryClient();
+  const { loadRemoteChatContent, setRemoteChatContent } = useMobileWorkspaceActions();
+  const queryKey = queryKeys.remoteChatContent(queryScope, serverId);
+  const query = useQuery({
+    queryKey,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    queryFn: () => loadRemoteChatContent(serverId),
+  });
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const current = query.data;
+
+  function toggle(enabled: boolean) {
+    if (saving || !current || enabled === current.enabled) return;
+    void haptics.selection();
+    setSaving(true);
+    setSaveError(null);
+    setRemoteChatContent(enabled, serverId)
+      .then(async (saved) => {
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        queryClient.setQueryData(queryKey, saved);
+        void haptics.notification("success");
+      })
+      .catch((cause: unknown) => {
+        void haptics.notification("error");
+        setSaveError(errorMessage(cause, t("mobile.server.settings.learningSaveFailed")));
+      })
+      .finally(() => setSaving(false));
+  }
+
+  const error =
+    saveError ??
+    (query.isError ? errorMessage(query.error, t("mobile.server.settings.remoteChatContentLoadFailed")) : null);
+  return (
+    <SettingsSection footer={error ?? t("mobile.server.settings.remoteChatContentDescription")}>
+      <SettingsRow disclosure={false}>
+        <SettingsSwitch
+          value={current?.enabled ?? false}
+          disabled={!current || saving}
+          label={t("mobile.server.settings.remoteChatContent")}
+          dark={isDarkTheme(theme)}
+          onValueChange={toggle}
+        />
+      </SettingsRow>
     </SettingsSection>
   );
 }

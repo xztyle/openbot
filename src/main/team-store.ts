@@ -899,6 +899,10 @@ export class TeamStore {
     Effect.uninterruptible,
   ).bind(this);
 
+  listStoredMembers(): TeamMemberSummary[] {
+    return this.#state?.members.map(publicMember) ?? [];
+  }
+
   listMembers(): TeamMemberSummary[] {
     const members = this.#requireState().members.map(publicMember);
     const known = new Set(members.map((member) => member.id));

@@ -39,6 +39,7 @@ import {
   type AgentAccessLevel,
   conversationMessageSender,
   DEFAULT_REMOTE_CONTROL_POLICY,
+  type ServerAuditName,
   SIGNED_OUT_CHANNEL_MEMBER_ID,
 } from "@openbot/contracts/ipc";
 import type { LiveActivityRelayPush } from "@openbot/contracts/live-activity-relay";
@@ -70,6 +71,7 @@ import type { RemoteDesktopRuntimePaths } from "./remote-desktop-runtime-artifac
 import { appendRemoteDiagnosticLog } from "./remote-diagnostics";
 import { RemoteScreenGateway, type RemoteScreenGatewayCreateRuntime } from "./remote-screen-gateway";
 import { RemoteWorkflowError, remoteDecode } from "./remote-service-effects";
+import { memberAuditChanges, memberAuditName, type ServerAuditStore } from "./server-audit-store";
 import type { TeamApiNotificationRules } from "./team-api/dependencies";
 import { emailLocalPart, teamPersonName } from "./team-api/person-name";
 import { TeamApiServer } from "./team-api-server";
@@ -88,6 +90,11 @@ interface HostEvents {
   presence: [snapshot: TeamPresenceSnapshot];
   directMessage: [event: DirectMessageRealtimeEvent];
   directTyping: [event: DirectTypingRealtimeEvent];
+}
+
+interface MemberAuditActor {
+  actor: ServerAuditName | null;
+  memberId: string;
 }
 
 /**
@@ -135,6 +142,8 @@ interface HostServiceOptions {
   mcpToolRuntimePreparation?: ForwardedApiOptions["mcpToolRuntimePreparation"];
   storage?: ForwardedApiOptions["storage"];
   storageHygiene?: ForwardedApiOptions["storageHygiene"];
+  dashboard?: ForwardedApiOptions["dashboard"];
+  machine?: ForwardedApiOptions["machine"];
   hostedSites?: ForwardedApiOptions["hostedSites"];
   events?: ForwardedApiOptions["events"];
   agentImport?: ForwardedApiOptions["agentImport"];
@@ -143,6 +152,7 @@ interface HostServiceOptions {
   workflows?: ForwardedApiOptions["workflows"];
   hiddenAgents?: ForwardedApiOptions["hiddenAgents"];
   agentAccess?: AgentAccessStore;
+  serverAudit?: Pick<ServerAuditStore, "read" | "record">;
   agentTasks?: ForwardedApiOptions["agentTasks"];
   browserProfiles?: ForwardedApiOptions["browserProfiles"];
   admin?: ForwardedApiOptions["admin"];
@@ -538,6 +548,8 @@ export class HostService extends EventEmitter<HostEvents> {
         : { mcpToolRuntimePreparation: options.mcpToolRuntimePreparation }),
       ...(options.storage === undefined ? {} : { storage: options.storage }),
       ...(options.storageHygiene === undefined ? {} : { storageHygiene: options.storageHygiene }),
+      ...(options.dashboard === undefined ? {} : { dashboard: options.dashboard }),
+      ...(options.machine === undefined ? {} : { machine: options.machine }),
       ...(options.hostedSites === undefined ? {} : { hostedSites: options.hostedSites }),
       ...(options.events === undefined ? {} : { events: options.events }),
       ...(options.agentImport === undefined ? {} : { agentImport: options.agentImport }),
@@ -546,6 +558,7 @@ export class HostService extends EventEmitter<HostEvents> {
       ...(options.workflows === undefined ? {} : { workflows: options.workflows }),
       ...(options.hiddenAgents === undefined ? {} : { hiddenAgents: options.hiddenAgents }),
       ...(options.agentAccess === undefined ? {} : { agentAccess: options.agentAccess }),
+      ...(options.serverAudit === undefined ? {} : { serverAudit: options.serverAudit }),
       ...(options.agentTasks === undefined ? {} : { agentTasks: options.agentTasks }),
       ...(options.browserProfiles === undefined ? {} : { browserProfiles: options.browserProfiles }),
       // The identity route changes this host's name and logo through `updateIdentity`, so a change
@@ -1412,7 +1425,9 @@ export class HostService extends EventEmitter<HostEvents> {
     function* (
       this: HostService,
       input: UpdateTeamMemberInput,
+      requestedBy?: ServerAuditName,
     ): Effect.fn.Return<TeamMemberSummary, RemoteWorkflowError> {
+      const actor = requestedBy ?? this.#ownerActor();
       const optionalListRemoteMembers = this.#options.listRemoteMembers;
       const optionalUpdateRemoteMember = this.#options.updateRemoteMember;
       const optionalRemoveRemoteMember = this.#options.removeRemoteMember;
@@ -1441,7 +1456,7 @@ export class HostService extends EventEmitter<HostEvents> {
         const updated = members.find((member) => member.membershipId === input.memberId);
         if (!updated)
           return yield* new RemoteWorkflowError({ cause: new Error(sourceText("error.host.memberNotFound")) });
-        yield* this.#syncRemoteDirectory(hostId, members);
+        yield* this.#syncRemoteDirectory(hostId, members, { actor, memberId: input.memberId });
         // Recording the directory is a write too, so the switch can land inside it and the
         // member below would be the previous account's.
         yield* remoteDecode(() => this.#assertStillActiveHost(hostId));
@@ -1458,10 +1473,12 @@ export class HostService extends EventEmitter<HostEvents> {
           disabled: updated.status !== "active",
         };
       }
+      const before = this.#options.store.listStoredMembers();
       const member = yield* this.#options.store.updateMember(input.memberId, {
         ...(input.role ? { role: input.role } : {}),
         ...(input.disabled === undefined ? {} : { disabled: input.disabled }),
       });
+      if (hostId) yield* this.#auditMembers(hostId, before, { actor, memberId: input.memberId });
       if (member.disabled) {
         yield* this.#remoteScreen.revokeMember(member.id);
         this.#options.browser.releaseUserControlHeldBy({ kind: "member", memberId: member.id });
@@ -1475,7 +1492,12 @@ export class HostService extends EventEmitter<HostEvents> {
   ).bind(this);
 
   readonly removeMember = Effect.fn("HostService.removeMember")(
-    function* (this: HostService, memberId: string): Effect.fn.Return<void, RemoteWorkflowError> {
+    function* (
+      this: HostService,
+      memberId: string,
+      requestedBy?: ServerAuditName,
+    ): Effect.fn.Return<void, RemoteWorkflowError> {
+      const actor = requestedBy ?? this.#ownerActor();
       const optionalListRemoteMembers = this.#options.listRemoteMembers;
       const optionalRemoveRemoteMember = this.#options.removeRemoteMember;
       const hostId = this.#options.store.getIdentity()?.serverId;
@@ -1483,14 +1505,16 @@ export class HostService extends EventEmitter<HostEvents> {
         yield* optionalRemoveRemoteMember(hostId, memberId);
         if (optionalListRemoteMembers) {
           const members = yield* optionalListRemoteMembers(hostId);
-          yield* this.#syncRemoteDirectory(hostId, members);
+          yield* this.#syncRemoteDirectory(hostId, members, { actor, memberId });
         }
         yield* this.#revokeMemberSessions(memberId);
         yield* this.#forgetMemberRoles(hostId, memberId);
         yield* this.#forgetMemberNotificationRules(memberId);
         return;
       }
+      const before = this.#options.store.listStoredMembers();
       yield* this.#options.store.removeMember(memberId);
+      if (hostId) yield* this.#auditMembers(hostId, before, { actor, memberId });
       if (hostId) yield* this.#forgetMemberRoles(hostId, memberId);
       yield* this.#forgetMemberNotificationRules(memberId);
       yield* this.#remoteScreen.revokeMember(memberId);
@@ -1560,13 +1584,34 @@ export class HostService extends EventEmitter<HostEvents> {
     (operation) => this.#provide(operation),
   ).bind(this);
 
+  #ownerActor(): ServerAuditName | null {
+    const owner = this.#options.store.listStoredMembers().find((member) => member.role === "owner");
+    return owner ? memberAuditName(owner) : null;
+  }
+
+  #auditMembers(hostId: string, before: readonly TeamMemberSummary[], by?: MemberAuditActor): Effect.Effect<void> {
+    const audit = this.#options.serverAudit;
+    if (!audit) return Effect.void;
+    return Effect.suspend(() => {
+      const changes = memberAuditChanges(before, this.#options.store.listStoredMembers());
+      const isTheirs = ({ change }: (typeof changes)[number]) =>
+        "member" in change && change.member.id === by?.memberId;
+      const theirs = changes.filter(isTheirs);
+      const others = changes.filter((change) => !isTheirs(change));
+      return Effect.andThen(audit.record(hostId, null, others), audit.record(hostId, by?.actor ?? null, theirs));
+    });
+  }
+
   /** Records the directory, and closes the sessions that it no longer allows. */
   readonly #syncRemoteDirectory = Effect.fn("HostService.syncRemoteDirectory")(function* (
     this: HostService,
     hostId: string,
     members: RemoteDirectoryMember[],
+    by?: MemberAuditActor,
   ): Effect.fn.Return<void, RemoteWorkflowError> {
+    const before = this.#options.store.listStoredMembers();
     const closed = yield* this.#options.store.syncRemoteDirectory(hostId, members);
+    yield* this.#auditMembers(hostId, before, by);
     if (closed.length === 0) return;
     for (const sessionId of closed) yield* this.#closeLocalSession(sessionId);
     this.#api.refreshPresence();

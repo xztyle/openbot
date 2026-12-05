@@ -1,5 +1,4 @@
 import { withoutAttachmentReferences } from "@openbot/contracts/attachment-references";
-import { chatPreviewKind } from "@openbot/contracts/chat-preview";
 import type { AttachmentSummary, InstalledSkill, MessageReaction } from "@openbot/contracts/ipc";
 import { canPreviewAttachment, MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "@openbot/contracts/ipc";
 import { parseSelectionInstruction } from "@openbot/contracts/selection-instruction";
@@ -34,6 +33,7 @@ import { CodeBlock } from "./CodeBlock";
 import { CodePreview } from "./CodePreview";
 import { ComparisonTable } from "./ComparisonTable";
 import { CheckIcon, CopyIcon, PlusIcon, ReactionIcon, ReplyIcon, StopIcon } from "./ConversationIcons";
+import { useCodePreviewKind } from "./chat-chart-view";
 import { createContentBlockCache } from "./contentBlockCache";
 import { DataTable, type MessageContentBlock, messageContentBlocks, reuseUnchangedBlocks } from "./DataTable";
 import { ImageGeneration } from "./ImageGeneration";
@@ -288,8 +288,11 @@ export function MessageBody(props: {
   onAnnotateImage?: ((attachment: AttachmentSummary, url: string) => void) | undefined;
   /** Wraps the text, not the images and files under it: a channel folds a long text this way. */
   foldText?: ((text: JSX.Element) => JSX.Element) | undefined;
+  /** True when the host allows remote content in chats. */
+  remoteContent?: boolean | undefined;
 }) {
   const { t } = useText();
+  const codePreviewKind = useCodePreviewKind();
   /* A file shows under the text, never in it: the markers of a paste in older messages stay stored, not shown. */
   const message = createMemo(() => {
     const body = withoutAttachmentReferences(props.message.body);
@@ -460,6 +463,7 @@ export function MessageBody(props: {
       onOpenSharedFile={props.onOpenSharedFile}
       onOpenWorkspaceFile={props.onOpenWorkspaceFile}
       onOpenQuote={props.onOpenQuote}
+      remoteContent={props.remoteContent}
     />
   );
 
@@ -541,7 +545,7 @@ export function MessageBody(props: {
                       <Match when={codeContent(block())}>
                         {(code) => (
                           <Show
-                            when={chatPreviewKind(code().language)}
+                            when={codePreviewKind(code().language)}
                             fallback={
                               <CodeBlock
                                 block={code()}
@@ -555,6 +559,7 @@ export function MessageBody(props: {
                                 kind={preview()}
                                 streaming={streamingBody.revealing() && index === contentBlocks().length - 1}
                                 onOpenLink={props.onOpenLink}
+                                remoteContent={props.remoteContent}
                               />
                             )}
                           </Show>
@@ -582,6 +587,7 @@ export function MessageBody(props: {
                               showCitationFooter={index === lastTextBlockIndex()}
                               streaming={streamingBody.revealing() && index === contentBlocks().length - 1}
                               streamingTailAfter={textTailAfter()[index]}
+                              remoteContent={props.remoteContent}
                             />
                           </div>
                         )}

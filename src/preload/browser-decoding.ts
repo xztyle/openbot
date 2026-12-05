@@ -3,21 +3,29 @@
 // Each decoder checks every field the contract type requires and keeps each optional field it
 // carries, so a value the renderer reads always has the shape its type says.
 
-import type {
-  BrowserBounds,
-  BrowserControlAction,
-  BrowserControlDetailAction,
-  BrowserControlSession,
-  BrowserControlState,
-  BrowserDisplayState,
-  BrowserEnvironment,
-  BrowserLiveViewEvent,
-  BrowserLocalSignInEnd,
-  BrowserLocalSignInResult,
-  BrowserPictureInPictureEvent,
-  BrowserPreview,
-  BrowserTab,
-  BrowserViewport,
+import {
+  AVATAR_HUES,
+  type AvatarHue,
+  type BrowserBounds,
+  type BrowserControlAction,
+  type BrowserControlDetailAction,
+  type BrowserControlSession,
+  type BrowserControlState,
+  type BrowserDisplayState,
+  type BrowserEnvironment,
+  type BrowserLiveViewEvent,
+  type BrowserLocalSignInEnd,
+  type BrowserLocalSignInResult,
+  type BrowserPictureInPictureEvent,
+  type BrowserPreview,
+  type BrowserTab,
+  type BrowserTabAgent,
+  type BrowserTabLabel,
+  type BrowserViewport,
+  type BrowserWindowAction,
+  type BrowserWindowEvent,
+  type BrowserWindowModel,
+  type BrowserWindowTabDetails,
 } from "@openbot/contracts/ipc";
 import {
   decodeList,
@@ -139,6 +147,123 @@ export function decodeBrowserPictureInPictureEvent(value: unknown): BrowserPictu
     default:
       throw new Error("Invalid picture-in-picture event type.");
   }
+}
+
+export function decodeBrowserWindowModel(value: unknown): BrowserWindowModel | null {
+  if (value === null) return null;
+  const model = decodeRecord(value, "browser window model");
+  const { shortcuts } = model;
+  if (shortcuts !== null && shortcuts !== "mac" && shortcuts !== "pc") throw new Error("Invalid shortcuts.");
+  return {
+    tabs: decodeBrowserTabs(model.tabs),
+    activeTabId: nullableString(model, "activeTabId"),
+    details: decodeList(model.details, "browser tab details", windowTabDetails),
+    history: decodeList(model.history, "browser history", (entry) => ({
+      url: requiredString(entry, "url"),
+      title: requiredString(entry, "title"),
+      visits: requiredNumber(entry, "visits"),
+    })),
+    canReopen: requiredBoolean(model, "canReopen"),
+    canCloseTabs: requiredBoolean(model, "canCloseTabs"),
+    liveViewTabId: nullableString(model, "liveViewTabId"),
+    liveViewClipboard: requiredBoolean(model, "liveViewClipboard"),
+    shortcuts,
+  };
+}
+
+export function decodeBrowserWindowModelUpdate(value: unknown): BrowserWindowModel {
+  const model = decodeBrowserWindowModel(value);
+  if (!model) throw new Error("Invalid browser window model.");
+  return model;
+}
+
+export function decodeBrowserWindowEvent(value: unknown): BrowserWindowEvent {
+  const event = decodeRecord(value, "browser window event");
+  switch (event.type) {
+    case "bounds-changed":
+      return { type: "bounds-changed", bounds: decodeBrowserBounds(event.bounds) };
+    case "dock":
+    case "hide":
+      return { type: event.type };
+    case "action":
+      return { type: "action", action: windowAction(decodeRecord(event.action, "browser window action")) };
+    default:
+      throw new Error("Invalid browser window event type.");
+  }
+}
+
+function windowAction(action: DynamicRecord): BrowserWindowAction {
+  switch (action.type) {
+    case "activate":
+    case "duplicate":
+    case "reload":
+    case "stop":
+      return { type: action.type, tabId: requiredString(action, "tabId") };
+    case "close":
+      if (!Array.isArray(action.tabIds) || !action.tabIds.every(isString)) throw new Error("Invalid tabIds.");
+      return { type: "close", tabIds: action.tabIds };
+    case "new-tab":
+      return action.afterId === undefined
+        ? { type: "new-tab" }
+        : { type: "new-tab", afterId: requiredString(action, "afterId") };
+    case "move":
+      return { type: "move", tabId: requiredString(action, "tabId"), index: requiredNumber(action, "index") };
+    case "reopen":
+      return { type: "reopen" };
+    case "navigate": {
+      const { direction } = action;
+      if (direction !== "back" && direction !== "forward") throw new Error("Invalid direction.");
+      return { type: "navigate", tabId: requiredString(action, "tabId"), direction };
+    }
+    case "open-address": {
+      const url = requiredString(action, "url");
+      return action.tabId === undefined
+        ? { type: "open-address", url }
+        : { type: "open-address", url, tabId: requiredString(action, "tabId") };
+    }
+    default:
+      throw new Error("Invalid browser window action.");
+  }
+}
+
+function windowTabDetails(details: DynamicRecord): BrowserWindowTabDetails {
+  return {
+    tabId: requiredString(details, "tabId"),
+    ...(details.control === undefined
+      ? {}
+      : { control: controlSession(decodeRecord(details.control, "browser control session")) }),
+    ...(details.controller === undefined
+      ? {}
+      : { controller: tabAgent(decodeRecord(details.controller, "browser tab agent")) }),
+    ...(details.owner === undefined ? {} : { owner: tabAgent(decodeRecord(details.owner, "browser tab agent")) }),
+    ...(details.profile === undefined
+      ? {}
+      : { profile: tabLabel(decodeRecord(details.profile, "browser tab profile")) }),
+  };
+}
+
+function tabAgent(agent: DynamicRecord): BrowserTabAgent {
+  return {
+    id: requiredString(agent, "id"),
+    name: requiredString(agent, "name"),
+    avatarSeed: requiredString(agent, "avatarSeed"),
+    avatarHue: avatarHue(agent.avatarHue),
+    avatarUrl: nullableString(agent, "avatarUrl"),
+  };
+}
+
+function tabLabel(profile: DynamicRecord): BrowserTabLabel {
+  return {
+    tabId: requiredString(profile, "tabId"),
+    name: nullableString(profile, "name"),
+    hue: avatarHue(profile.hue),
+    ...(profile.proxy === undefined ? {} : { proxy: requiredString(profile, "proxy") }),
+  };
+}
+
+function avatarHue(value: unknown): AvatarHue | null {
+  if (value === null || isOneOf(AVATAR_HUES, value)) return value;
+  throw new Error("Invalid avatar hue.");
 }
 
 function browserTab(tab: DynamicRecord): BrowserTab {

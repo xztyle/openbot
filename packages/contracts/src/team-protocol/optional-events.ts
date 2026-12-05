@@ -9,11 +9,14 @@ import { type BrowserUserControlEvent, browserUserControlEvent } from "./browser
 // Events that optional capabilities add outside the frozen base event vocabularies. The base event
 // adapters reject them, so each transport asks here first and sends or decodes them as they are.
 import { type ChannelEvent, channelEvent } from "./channels-v1";
+import { type DashboardEvent, dashboardEvent } from "./dashboard-v1";
 import { type HostRestartEvent, hostRestartEvent } from "./host-update-v1";
 import { type InputEscalationsEvent, inputEscalationsEvent } from "./input-escalations-v1";
+import { type MachineAlertEvent, machineAlertEvent } from "./machine-resources-v1";
 import { type NotificationRulesEvent, notificationRulesEvent } from "./notification-rules-v1";
 import { type ProviderAccountsEvent, providerAccountsEvent } from "./provider-accounts-events-v1";
 import { type QuietTurnCompletedEvent, quietTurnEvent } from "./quiet-turn-v1";
+import { type RemoteChatContentEvent, remoteChatContentEvent } from "./remote-chat-content-v1";
 import { type RoutineFlowsEvent, routineFlowsEvent } from "./routine-flows-v1";
 import { type SkillsEvent, skillsEvent } from "./skills-events-v1";
 import { type WorkflowsEvent, workflowsEvent } from "./workflows-v1";
@@ -34,12 +37,15 @@ export type OptionalTeamEvent =
   | BrowserUserControlEvent
   | AgentTasksEvent
   | ChannelEvent
+  | DashboardEvent
   | HostRestartEvent
   | InputEscalationsEvent
+  | MachineAlertEvent
   | NotificationRulesEvent
   | ProviderAccountsEvent
   | SkillsEvent
   | QuietTurnCompletedEvent
+  | RemoteChatContentEvent
   | RoutineFlowsEvent
   | WorkflowsEvent
   | WorkspaceChannelEvent
@@ -61,12 +67,15 @@ export function optionalTeamEvent(value: unknown): OptionalTeamEvent | null {
     browserUserControlEvent(value) ??
     agentTasksEvent(value) ??
     channelEvent(value) ??
+    dashboardEvent(value) ??
     hostRestartEvent(value) ??
     inputEscalationsEvent(value) ??
+    machineAlertEvent(value) ??
     notificationRulesEvent(value) ??
     providerAccountsEvent(value) ??
     skillsEvent(value) ??
     quietTurnEvent(value) ??
+    remoteChatContentEvent(value) ??
     routineFlowsEvent(value) ??
     workflowsEvent(value) ??
     workspaceChannelEvent(value) ??

@@ -8,7 +8,13 @@ export interface FilesPort {
   agent: Pick<OpenBotDesktopApi["agent"], "listAgents">;
   /** The old provider CLI versions are optional: a client with no store of its own, such as the web client, has none. */
   storage: Pick<OpenBotDesktopApi["storage"], "clear" | "deleteFile" | "getUsage" | "openFile"> &
-    Partial<Pick<OpenBotDesktopApi["storage"], "getOldRuntimeVersions" | "removeOldRuntimeVersions">>;
+    Partial<
+      Pick<
+        OpenBotDesktopApi["storage"],
+        "getOldRuntimeVersions" | "removeOldRuntimeVersions" | "getMachineMetrics" | "getDisk"
+      >
+    >;
+  hostAdmin?: Pick<OpenBotDesktopApi["hostAdmin"], "getMachineAlerts" | "setMachineAlerts">;
 }
 
 /** Read on each call: tests and stories replace `window.openbot` per case. */

@@ -138,7 +138,7 @@ export function AppAccessGate() {
       </Show>
       <WhatsNewOverlay
         ready={
-          !platform.chatWindow &&
+          !platform.secondaryWindow &&
           !splashShown() &&
           !!auth.visibleSignedInAccount() &&
           (setup.setupState()?.completed === true || !scope.connection.hasContent)

@@ -141,6 +141,9 @@ import { AgentStore } from "../backend/agent-store";
 import { BrowserHost } from "../backend/browser-host";
 import { BrowserProfileStore } from "../backend/browser-profiles/browser-profile-store";
 import { ChannelBridge } from "../backend/channel-bridge";
+import { agentLaunchPath } from "../backend/cli";
+import { DashboardRefresher, dashboardCommandEnvironment } from "../backend/dashboard-refresher";
+import { DASHBOARD_FILE, DashboardStore } from "../backend/dashboard-store";
 import { runCauseEffect } from "../backend/effect-boundary";
 import { InsightService } from "../backend/insight/insight-service";
 import { InsightStore } from "../backend/insight/insight-store";
@@ -217,8 +220,10 @@ import { type CustomAgentChanges, createCustomAgentChanges } from "./custom-agen
 import { CUSTOM_AGENTS_FILE, CustomAgentStore } from "./custom-agent-store";
 import { type CustomProviderChanges, createCustomProviderChanges } from "./custom-provider-changes";
 import { CustomProviderStore } from "./custom-provider-store";
+import { DashboardService } from "./dashboard-service";
 import { MCP_OAUTH_REDIRECT_URL } from "./deep-link-router";
 import { desktopRulesAgentEventLevel, desktopShowsAgentEvent } from "./desktop-notifications";
+import { DetachedBrowserWindow } from "./detached-browser-window";
 import {
   applyDevelopmentRemoteAccount,
   type DevelopmentRemoteRole,
@@ -265,6 +270,8 @@ import { localRoutineFeedDocument } from "./local-routine-calendar";
 import { createLoginItem } from "./login-item";
 import { LogoColorService } from "./logo-color-service";
 import type { MacHapticFeedback } from "./mac-haptic-feedback";
+import { MACHINE_ALERTS_PREFERENCE_FILE, MachineAlertMonitor, MachineAlertPreferenceStore } from "./machine-alerts";
+import { MachineMetricsSampler } from "./machine-metrics";
 import {
   computerUseCoveringWindowIds,
   computerUseDesktopPoint,
@@ -320,6 +327,7 @@ import { ProviderRuntimeManager, providerRuntimeRoot, runtimeTarget } from "./pr
 import { ProviderUseSettingsStore } from "./provider-use-settings-store";
 import { RelayedMessagingInstalls } from "./relayed-messaging-installs";
 import { decodeQueuedMessageReceipt } from "./remote-agent-decoding";
+import { RemoteChatContentPreferenceStore } from "./remote-chat-content-preference-store";
 import { RemoteConnectTrace } from "./remote-connect-trace";
 import { createRemoteControlPolicyStore } from "./remote-control-policy-store";
 import { RemoteDesktopManager } from "./remote-desktop-manager";
@@ -346,6 +354,7 @@ import { clearRoutineHold, ROUTINE_HOLD_FILE, takeRoutineHold, writeRoutineHold 
 import { RunMarker } from "./run-marker";
 import { ScreenCapturer } from "./screen-capture";
 import { createServerAgentOperations } from "./server-agent-operations";
+import { SERVER_AUDIT_FILE, ServerAuditStore, serverAuditNames } from "./server-audit-store";
 import { createServerDebugRoutes } from "./server-debug-profiler";
 import { agentProcessEnvironment, ServerMemory } from "./server-memory";
 import { ServerMode, type ServerModeEnvironment } from "./server-mode";
@@ -459,6 +468,7 @@ const REMOTE_SESSION_REUSE_PREFERENCE_FILE = "openbot-remote-session-reuse-prefe
 const EXTERNAL_LINK_PREFERENCE_FILE = "openbot-external-link-preference-v1.json";
 const REMOTE_NETWORK_ROUTE_PREFERENCE_FILE = "openbot-remote-network-route-v1.json";
 const REMOTE_CONTROL_POLICY_FILE = "openbot-remote-control-policy-v1.json";
+const REMOTE_CHAT_CONTENT_PREFERENCE_FILE = "openbot-remote-chat-content-v1.json";
 const APP_BEHAVIOR_PREFERENCE_FILE = "openbot-app-behavior-preference-v1.json";
 const DYNAMIC_ISLAND_PREFERENCE_FILE = "openbot-dynamic-island-preference-v1.json";
 const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
@@ -518,11 +528,13 @@ const TEARDOWN_ORDER = {
   computerUseHighlight: 18,
   computerUsePermissionHelp: 19,
   dynamicIsland: 20,
+  machineAlerts: 21,
   // Before the browser, so no sign-in opens a tab while it stops.
   providerAccountsHost: 27,
   providerHostSignIns: 28,
   mcpHostSignIns: 29,
   browserPictureInPicture: 40,
+  detachedBrowserWindow: 40.5,
   localSignIn: 41,
   browserDock: 42,
   browserView: 45,
@@ -551,6 +563,7 @@ const TEARDOWN_ORDER = {
   teamWebRtcBridge: 100,
   // Before the agent service, so no handoff is sent to an agent while the service stops.
   routineFlows: 103,
+  dashboardRefresh: 103.9,
   // Before the agent service, so no calendar read finds it stopping.
   routineFeed: 104,
   mcpOAuthRedirect: 105,
@@ -653,8 +666,11 @@ export interface ApplicationServices {
   /** The scan and cleanup of the agents' projects, and its automatic rules. */
   storageHygiene: StorageHygieneService;
   storageHygieneSettings: StorageHygieneSettingsStore;
+  dashboardService: DashboardService;
+  machineAlerts: MachineAlertMonitor;
   browser: BrowserHost;
   browserPictureInPicture: BrowserPictureInPicture;
+  detachedBrowserWindow: DetachedBrowserWindow;
   localSignIn: LocalSignInWindows;
   browserDock: BrowserDockOverlay;
   browserView: BrowserViewClient;
@@ -684,7 +700,9 @@ export interface ApplicationServices {
   busyMessageMode: BusyMessageModePreferenceStore;
   agentDefaults: AgentDefaultsPreferenceStore;
   agentMemoryLimit: AgentMemoryLimitSetting;
+  remoteChatContent: RemoteChatContentPreferenceStore;
   agentAccess: AgentAccessStore;
+  serverAudit: ServerAuditStore;
   serverTimezone: ServerTimezonePreferenceStore;
   hostTurnLimits: HostTurnLimitsPreferenceStore;
   promptCacheTtl: PromptCacheTtlPreferenceStore;
@@ -1165,8 +1183,22 @@ export async function createApplicationServices({
     (serverId, server) => remoteServers.hostedServerStarting(serverId, server),
   );
   const sidebarLayout = new SidebarLayoutStore(join(app.getPath("userData"), SIDEBAR_LAYOUT_FILE));
+  const dashboard = new DashboardStore(join(app.getPath("userData"), DASHBOARD_FILE));
   const mailbox = new MailboxStore(app.getPath("userData"), store.sharedRoot, store.database, store.spaces);
-  await Promise.all([runCauseEffect(sidebarLayout.initialize()), runCauseEffect(mailbox.initialize())]);
+  await Promise.all([
+    runCauseEffect(sidebarLayout.initialize()),
+    runCauseEffect(dashboard.initialize()),
+    runCauseEffect(mailbox.initialize()),
+  ]);
+  const dashboardRefresher = new DashboardRefresher({
+    store: dashboard,
+    context: (agentId) =>
+      agentLaunchPath().pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.map((path) => ({ cwd: store.get(agentId)?.workspacePath, env: dashboardCommandEnvironment(path) })),
+      ),
+  });
+  const dashboardService = new DashboardService({ store: dashboard, refresher: dashboardRefresher });
   configureApplicationProtocol();
   const developmentUrl = process.env.ELECTRON_RENDERER_URL;
   const teamWebRtcBridge = new TeamWebRtcBridge({
@@ -1270,6 +1302,23 @@ export async function createApplicationServices({
     },
   });
   teardown.push(TEARDOWN_ORDER.browserPictureInPicture, "picture in picture", () => browserPictureInPicture.destroy());
+  const detachedBrowserWindow = new DetachedBrowserWindow({
+    mainWindow,
+    browser,
+    preloadPath: join(__dirname, "../preload/index.cjs"),
+    iconPath: appIconPath,
+    title: () => language.translate("browser.panel.label"),
+    ...(developmentUrl === undefined ? {} : { developmentUrl }),
+    onEvent: (event) => {
+      const window = windows.getMainWindow();
+      if (!window || window.isDestroyed()) return;
+      sendToRenderer(window, IPC_ENDPOINTS.browser.windowEvent, event);
+    },
+    onModel: (window, model) => {
+      sendToRenderer(window, IPC_ENDPOINTS.browser.windowModel, model);
+    },
+  });
+  teardown.push(TEARDOWN_ORDER.detachedBrowserWindow, "the browser window", () => detachedBrowserWindow.destroy());
   const localSignIn = new LocalSignInWindows();
   teardown.push(TEARDOWN_ORDER.localSignIn, "the local sign-in window", () => Effect.runPromise(localSignIn.discard()));
   // A value, as for Picture in Picture: the overlay is a view in the window that the browser shows its pages in.
@@ -1319,7 +1368,16 @@ export async function createApplicationServices({
   const agentCreationLimit = new AgentCreationLimitPreferenceStore(
     join(app.getPath("userData"), AGENT_CREATION_LIMIT_PREFERENCE_FILE),
   );
-  const agentAccess = new AgentAccessStore(join(app.getPath("userData"), AGENT_ACCESS_FILE));
+  const remoteChatContent = new RemoteChatContentPreferenceStore(
+    join(app.getPath("userData"), REMOTE_CHAT_CONTENT_PREFERENCE_FILE),
+  );
+  const serverAudit = new ServerAuditStore(join(app.getPath("userData"), SERVER_AUDIT_FILE));
+  const agentAccess = new AgentAccessStore(join(app.getPath("userData"), AGENT_ACCESS_FILE), {
+    audit: (serverId, before, after, actor) =>
+      serverAudit.recordAgentAccess(serverId, actor, before, after, () =>
+        serverAuditNames(teamStore.configured ? teamStore.listMembers() : [], service.listAgents()),
+      ),
+  });
   const serverTimezone = new ServerTimezonePreferenceStore(
     join(app.getPath("userData"), SERVER_TIMEZONE_PREFERENCE_FILE),
   );
@@ -1372,6 +1430,8 @@ export async function createApplicationServices({
       runCauseEffect(notificationRules.load()),
       runCauseEffect(busyMessageMode.load()),
       runCauseEffect(agentMemoryLimit.load()),
+      runCauseEffect(remoteChatContent.load()),
+      runCauseEffect(serverAudit.load()),
       runCauseEffect(agentCreationLimit.load()),
       runCauseEffect(serverTimezone.load()),
       runCauseEffect(hostTurnLimits.load()),
@@ -1999,6 +2059,7 @@ export async function createApplicationServices({
       delete: (siteId) => hostedSites.delete(siteId).pipe(toHostedSiteOperationFailed),
     },
     sidebarLayout,
+    dashboard: dashboardService.forAgents(),
     preferredModel: setupState.preferredModel,
     // Only a dev build leads with the OpenCode development model; a packaged app keeps the
     // built-in default.
@@ -2395,6 +2456,12 @@ export async function createApplicationServices({
   // reconciling against the agents alone would read every channel as gone and drop where it sits.
   performance.mark("openbot:services.messaging");
   await runCauseEffect(sidebarLayout.reconcileAgents(service.sidebarChatIds()));
+  dashboard.onChanged(() => service.notifyDashboardChanged(dashboard.cardCount()));
+  await runCauseEffect(dashboard.reconcileAgents(new Set(service.listAgents().map((agent) => agent.id))));
+  dashboardRefresher.start();
+  teardown.push(TEARDOWN_ORDER.dashboardRefresh, "the Dashboard updates", () =>
+    Effect.runPromise(dashboardRefresher.dispose()),
+  );
   // A member's other sessions read their sidebar again after a save.
   workspaceSidebar.onChanged((memberId) => service.emit("event", { type: "workspace-sidebar-changed", memberId }));
 
@@ -2502,6 +2569,20 @@ export async function createApplicationServices({
   );
   await runCauseEffect(teamStore.initialize());
   performance.mark("openbot:services.team");
+  const machineAlertStore = new MachineAlertPreferenceStore(
+    join(app.getPath("userData"), MACHINE_ALERTS_PREFERENCE_FILE),
+  );
+  await runCauseEffect(machineAlertStore.load());
+  const machineMetrics = new MachineMetricsSampler(storageSources.roots.data);
+  const machineAlertMetrics = new MachineMetricsSampler(storageSources.roots.data);
+  const machineAlerts = new MachineAlertMonitor({
+    read: () => machineAlertMetrics.read(),
+    display: () => machineMetrics.read(),
+    store: machineAlertStore,
+    members: () => (teamStore.configured ? teamStore.listMembers() : []),
+    onError: (message, error) => logger.warn(message, toLogValue(error)),
+  });
+  teardown.push(TEARDOWN_ORDER.machineAlerts, "the machine alert check", () => machineAlerts.close());
   ingressHostId = () => teamStore.getIdentity()?.serverId ?? null;
   // After the channels and messaging: a workspace channel bridged with a Discord channel.
   const channelBridge = new ChannelBridge({
@@ -3112,6 +3193,8 @@ export async function createApplicationServices({
     storage: storageUsage,
     // storage-hygiene-v1 under `fork-host-v1`. Every route is admin-only.
     storageHygiene: { service: storageHygiene, settings: storageHygieneSettings },
+    dashboard: dashboardService,
+    machine: machineAlerts,
     // Present, so the host advertises `hosted-sites-v1`. Members list; only admins delete.
     hostedSites,
     // Present, so the host advertises `agent-import-v1`. Any member can import.
@@ -3126,6 +3209,7 @@ export async function createApplicationServices({
     hiddenAgents: service,
     // Present, so the host advertises `agent-access-v1`. Only owners and admins change the roles.
     agentAccess,
+    serverAudit,
     // Present, so the host advertises `agent-tasks-v1`. Any member who can send a message to the agent.
     agentTasks: service,
     // Present, so the host advertises `browser-profiles-v1`. Only owners and admins change profiles;
@@ -3162,6 +3246,7 @@ export async function createApplicationServices({
       timezone: serverTimezone,
       turnLimits: hostTurnLimits,
       memoryLimit: agentMemoryLimitSetting,
+      remoteChatContent,
       promptCacheTtl,
       claudeContext,
       workspaceSettings,
@@ -4145,8 +4230,11 @@ export async function createApplicationServices({
     storageUsage,
     storageHygiene,
     storageHygieneSettings,
+    dashboardService,
+    machineAlerts,
     browser,
     browserPictureInPicture,
+    detachedBrowserWindow,
     localSignIn,
     browserDock,
     browserView,
@@ -4169,7 +4257,9 @@ export async function createApplicationServices({
     busyMessageMode,
     agentDefaults,
     agentMemoryLimit: agentMemoryLimitSetting,
+    remoteChatContent,
     agentAccess,
+    serverAudit,
     serverTimezone,
     hostTurnLimits,
     promptCacheTtl,

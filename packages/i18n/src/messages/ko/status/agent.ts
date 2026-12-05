@@ -55,4 +55,5 @@ export const messages = {
     "요청이 끝나기 전에 에이전트가 멈췄어요. 에이전트가 더 이상 스스로 계속할 수 없어요. 계속하려면 메시지를 보내세요.",
   "status.agent.compactionContinues": "에이전트가 컨텍스트를 압축하는 동안 연결이 끊겼어요. 에이전트가 계속해요.",
   "status.agent.providerExitContinues": "에이전트가 답변을 끝내기 전에 멈췄어요. 에이전트가 계속해요.",
+  "status.agent.dashboardUpdating": "대시보드를 업데이트하는 중…",
 } as const satisfies PartialTranslation<typeof source>;

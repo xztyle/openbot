@@ -28,4 +28,8 @@ export const messages = {
   "notification.digest.fromMany": { other: "{agent} 외 {count}개에서 보냄." },
   "notification.homeAssistant.backupAlert": "백업 알림.",
   "notification.homeAssistant.opsAlert": "서버 알림.",
+  "notification.machineAlert.disk": "{server}: 디스크 사용량 {percent}",
+  "notification.machineAlert.memory": "{server}: 메모리 사용량 {percent}",
+  "notification.machineAlert.cpu": "{server}: CPU 사용량 {percent}",
+  "notification.machineAlert.body": "알림 기준치({level})를 넘었어요. 서버 설정 > 저장 공간을 확인해 보세요.",
 } as const satisfies PartialTranslation<typeof source>;

@@ -185,4 +185,13 @@ export const messages = {
   "sidebar.community.joinDiscord": "Войти в Discord",
   "sidebar.community.followX": "Читать Atelier в X",
   "sidebar.community.dismiss": "Закрыть приглашение в сообщество",
+  "sidebar.machine.diskTitle": "Диск: больше {level}",
+  "sidebar.machine.memoryTitle": "Память: больше {level}",
+  "sidebar.machine.cpuTitle": "CPU: больше {level}",
+  "sidebar.machine.freeBody": "{server} · свободно {free}",
+  "sidebar.machine.cpuBody": "{server} · загрузка {percent}",
+  "sidebar.machine.meterLabel": "Использование машины на {server}",
+  "sidebar.machine.alertTo": "Оповещение получит {name}",
+  "sidebar.machine.details": "Подробнее",
+  "sidebar.machine.dismiss": "Скрыть до следующего оповещения",
 } as const satisfies PartialTranslation<typeof source>;

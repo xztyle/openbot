@@ -146,4 +146,12 @@ export const messages = {
   "error.team.mailboxGone": "Tego adresu już nie ma. Odśwież listę.",
   "error.team.mailboxLimit": "Może istnieć najwyżej {limit} adresów. Najpierw usuń jeden.",
   "error.team.mailboxWorkerUrlInvalid": "Wklej adres https Workera, np. https://atelier-mail.example.workers.dev.",
+  "error.team.dashboardUnsupported": "To połączenie nie obsługuje Pulpitu.",
+  "error.team.serverAuditUnsupported": "To połączenie nie obsługuje dziennika zmian.",
+  "error.team.machineResourcesUnsupported": "To połączenie nie obsługuje użycia maszyny.",
+  "error.team.machineAlertMemberInvalid":
+    "Alerty maszyny może otrzymywać tylko właściciel lub administrator tego serwera.",
+  "error.team.remoteChatContentUnsupported":
+    "To połączenie nie obsługuje ustawienia treści zdalnych. Zaktualizuj Atelier na serwerze.",
+  "error.team.remoteChatContentRequired": "Ustawienie treści zdalnych musi być włączone lub wyłączone.",
 } as const satisfies PartialTranslation<typeof source>;

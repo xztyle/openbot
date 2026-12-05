@@ -32,6 +32,7 @@ import { CONNECTOR_ACCESS_CODECS } from "./connector-access-v1";
 import { CONNECTORS_CODECS } from "./connectors-v1";
 import { CONTEXT_RESET_CODECS } from "./context-reset-v1";
 import { CONVERSATION_FILE_SEARCH_CODECS } from "./conversation-file-search-v1";
+import { DASHBOARD_CODECS } from "./dashboard-v1";
 import { DISCORD_ACCESS_CODECS } from "./discord-access-v1";
 import { DISCORD_CHANNELS_CODECS } from "./discord-channels-v1";
 import { EVENT_CHECK_API_CODECS } from "./event-check-api-v1";
@@ -54,6 +55,7 @@ import { HOST_UPDATE_CODECS } from "./host-update-v1";
 import { HOSTED_SITES_CODECS } from "./hosted-sites-v1";
 import { INSTANCE_TRANSFER_CODECS } from "./instance-transfer-v1";
 import { LIVE_ACTIVITY_PUSH_CODECS } from "./live-activity-push-v1";
+import { MACHINE_RESOURCES_CODECS } from "./machine-resources-v1";
 import { MCP_CHAT_CODECS } from "./mcp-chat-v1";
 import { MCP_OAUTH_CODECS } from "./mcp-oauth-v1";
 import { MCP_SIGN_IN_APP_CODECS } from "./mcp-sign-in-app-v1";
@@ -79,10 +81,12 @@ import { PROVIDERS_V5_CODECS } from "./providers-v5";
 import { PROVIDERS_V8_CODECS } from "./providers-v8";
 import { ANDROID_PUSH_NOTIFICATIONS_CODECS } from "./push-notifications-android-v1";
 import { PUSH_NOTIFICATIONS_CODECS } from "./push-notifications-v1";
+import { REMOTE_CHAT_CONTENT_CODECS } from "./remote-chat-content-v1";
 import { ROUTINE_FLOWS_CODECS } from "./routine-flows-v1";
 import { ROUTINE_RECOVERY_CODECS } from "./routine-recovery-v1";
 import { ROUTINE_RESULTS_CODECS } from "./routine-results-v1";
 import { SECURITY_AUDIT_CODECS } from "./security-audit-v1";
+import { SERVER_AUDIT_CODECS } from "./server-audit-v1";
 import { SHARED_TABLES_CODECS } from "./shared-tables-v1";
 import { SIDE_QUESTION_CODECS } from "./side-question-v1";
 import { SIGN_IN_RELAY_CODECS } from "./sign-in-relay-v1";
@@ -210,6 +214,10 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...NOTIFICATION_MODES_CODECS,
   ...NOTIFICATION_RULES_CODECS,
   ...COMPUTER_ACTIVITY_CODECS,
+  ...DASHBOARD_CODECS,
+  ...MACHINE_RESOURCES_CODECS,
+  ...REMOTE_CHAT_CONTENT_CODECS,
+  ...SERVER_AUDIT_CODECS,
 ]);
 
 export function optionalRouteCodec(path: string): OptionalRouteCodec | undefined {

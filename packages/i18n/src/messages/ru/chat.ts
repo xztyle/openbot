@@ -512,4 +512,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} получил письмо",
   "chat.marker.notice.inboundMailUnnamed": "Агент получил письмо",
   "chat.send.waitingForConnection": "Ждёт подключения. Отправится, когда агент будет готов.",
+  "chat.preview.chartTitle": "График",
+  "chat.preview.chartInvalid": "Не удалось нарисовать график.",
+  "chat.remoteContent.pictureNotLoaded":
+    "Изображение с {host}. Оно не загружено, потому что внешний контент на этом сервере выключен.",
+  "chat.remoteContent.loadPicture": "Загрузить",
+  "chat.remoteContent.diagramNotDrawn":
+    "Эта диаграмма может загрузить изображение с другого сайта. Она не нарисована, потому что внешний контент на этом сервере выключен.",
+  "chat.remoteContent.loadDiagram": "Загрузить",
+  "chat.remoteContent.pageStatic":
+    "Показано без скриптов и внешнего контента, потому что внешний контент на этом сервере выключен.",
+  "chat.remoteContent.runPage": "Запустить",
 } as const satisfies PartialTranslation<typeof source>;

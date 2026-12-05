@@ -360,4 +360,10 @@ export const messages = {
     "У этого агента открыто задач: {count}. Закройте задачу, затем начните или откройте другую.",
   "error.backend.taskRemoteUnsupported": "Задачи доступны только для агентов на этом компьютере.",
   "error.backend.taskStartFailed": "Atelier не удалось запустить задачу. Выполните работу в этом ходе.",
+  "error.backend.dashboardCardLimit": "На Панели может быть только {limit} карточек.",
+  "error.backend.dashboardCardGone": "Карточка не существует или уже удалена.",
+  "error.backend.dashboardCardSize": "Карточка не может быть такого размера.",
+  "error.backend.dashboardChart": "Диаграмма на карточке недопустима.",
+  "error.backend.dashboardContent": "Заголовок или содержимое карточки пустые или слишком длинные.",
+  "error.backend.dashboardRefresh": "Для автоматического обновления нужны команда и интервал от 10 секунд до 1 дня.",
 } as const satisfies PartialTranslation<typeof source>;

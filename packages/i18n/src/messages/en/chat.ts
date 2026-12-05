@@ -491,4 +491,15 @@ export const messages = defineMessages("chat", {
   "chat.marker.notice.inboundMail": "{agent} got a mail",
   "chat.marker.notice.inboundMailUnnamed": "The agent got a mail",
   "chat.send.waitingForConnection": "Waiting to connect. It sends when the agent is ready.",
+  "chat.preview.chartTitle": "Chart",
+  "chat.preview.chartInvalid": "Cannot draw the chart.",
+  "chat.remoteContent.pictureNotLoaded":
+    "Picture from {host}. It was not loaded, because remote content is off on this server.",
+  "chat.remoteContent.loadPicture": "Load picture",
+  "chat.remoteContent.diagramNotDrawn":
+    "This diagram can load a picture from another web site. It was not drawn, because remote content is off on this server.",
+  "chat.remoteContent.loadDiagram": "Load diagram",
+  "chat.remoteContent.pageStatic":
+    "Shown without scripts and remote content, because remote content is off on this server.",
+  "chat.remoteContent.runPage": "Run page",
 });

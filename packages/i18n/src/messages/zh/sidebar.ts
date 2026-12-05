@@ -132,4 +132,13 @@ export const messages = {
   "sidebar.community.joinDiscord": "加入 Discord",
   "sidebar.community.followX": "在 X 上关注 Atelier",
   "sidebar.community.dismiss": "关闭社区邀请",
+  "sidebar.machine.diskTitle": "磁盘超过 {level}",
+  "sidebar.machine.memoryTitle": "内存超过 {level}",
+  "sidebar.machine.cpuTitle": "CPU 超过 {level}",
+  "sidebar.machine.freeBody": "{server} · 剩余 {free}",
+  "sidebar.machine.cpuBody": "{server} · 使用率 {percent}",
+  "sidebar.machine.meterLabel": "{server} 的机器使用情况",
+  "sidebar.machine.alertTo": "警报将发送给 {name}",
+  "sidebar.machine.details": "查看详情",
+  "sidebar.machine.dismiss": "隐藏，直到下次警报",
 } as const satisfies PartialTranslation<typeof source>;

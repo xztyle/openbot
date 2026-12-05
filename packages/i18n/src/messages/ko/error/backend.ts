@@ -345,4 +345,10 @@ export const messages = {
     "이 에이전트에는 열린 작업이 {count}개 있어요. 작업 하나를 닫은 후 다른 작업을 시작하거나 여세요.",
   "error.backend.taskRemoteUnsupported": "작업은 이 컴퓨터의 에이전트에서만 사용할 수 있어요.",
   "error.backend.taskStartFailed": "Atelier가 작업을 시작할 수 없었어요. 대신 이 턴에서 작업을 처리하세요.",
+  "error.backend.dashboardCardLimit": "대시보드에는 카드를 {limit}개까지만 둘 수 있어요.",
+  "error.backend.dashboardCardGone": "카드가 없거나 이미 삭제되었어요.",
+  "error.backend.dashboardCardSize": "카드를 이 크기로 할 수 없어요.",
+  "error.backend.dashboardChart": "카드의 차트가 올바르지 않아요.",
+  "error.backend.dashboardContent": "카드 제목이나 내용이 비어 있거나 너무 길어요.",
+  "error.backend.dashboardRefresh": "자동 업데이트에는 명령과 10초에서 1일 사이의 간격이 필요해요.",
 } as const satisfies PartialTranslation<typeof source>;

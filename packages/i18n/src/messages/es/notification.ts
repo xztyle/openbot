@@ -85,4 +85,9 @@ export const messages = {
   "notification.liveActivity.needs.doneBadge": "Resuelto",
   "notification.liveActivity.minutes": { other: "{count} min" },
   "notification.liveActivity.hours": "{hours} h {minutes} min",
+  "notification.machineAlert.disk": "{server}: disco lleno al {percent}",
+  "notification.machineAlert.memory": "{server}: memoria usada al {percent}",
+  "notification.machineAlert.cpu": "{server}: CPU ocupada al {percent}",
+  "notification.machineAlert.body":
+    "Superó el nivel de alerta del {level}. Consulta Ajustes del servidor > Almacenamiento.",
 } as const satisfies PartialTranslation<typeof source>;

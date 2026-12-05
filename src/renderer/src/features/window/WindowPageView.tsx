@@ -1,12 +1,17 @@
 import { useText } from "@openbot/ui/text";
-import { Loading, Match, Show, Switch } from "solid-js";
+import { Loading, lazy, Match, Show, Switch } from "solid-js";
 import { AgentUsagePanel, WorkflowsPage } from "../../lazy-views";
 import { SkillsMarketplace } from "../../WorkspaceOverlays";
 import { SchedulePanel } from "../schedule/SchedulePanel";
 import { useServers } from "../servers/servers-context";
+import { UsageMachine } from "../usage/UsageMachine";
 import { useUsage } from "../usage/usage-context";
 import { SettingsPage } from "./SettingsPage";
 import { useWindowPage } from "./window-page-context";
+
+const DashboardPage = lazy(() =>
+  import("../dashboard/DashboardPage").then((module) => ({ default: module.DashboardPage })),
+);
 
 /**
  * The page of the desktop window that covers the conversation: a settings page, usage, schedule,
@@ -39,10 +44,16 @@ export function WindowPageView() {
                 hostName={hostName(serverId())}
                 agentId={usage.state.agentId}
                 onBack={usage.closeUsage}
+                machine={<UsageMachine serverId={serverId()} />}
               />
             </Loading>
           }
         >
+          <Match when={usage.state.view === "dashboard"}>
+            <Loading>
+              <DashboardPage serverId={serverId()} />
+            </Loading>
+          </Match>
           <Match when={usage.state.view === "schedule"}>
             <SchedulePanel serverId={serverId()} hostName={hostName(serverId())} onBack={usage.closeUsage} />
           </Match>

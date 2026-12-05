@@ -444,4 +444,7 @@ export const messages = {
   "mobile.chat.browserSecret.serverFallback": "sunucu",
   "mobile.chat.keepWorking": "Çalışmaya devam et",
   "mobile.chat.keepWorkingMessage": "Talebim üzerinde kaldığın yerden çalışmaya devam et.",
+  "mobile.chat.preview.diagramRemoteContent": "Bu diyagram başka bir web sitesinden resim yükler.",
+  "mobile.chat.preview.loadDiagram": "Diyagramı yükle",
+  "mobile.chat.preview.runPage": "Sayfayı çalıştır",
 } as const satisfies PartialTranslation<typeof source>;

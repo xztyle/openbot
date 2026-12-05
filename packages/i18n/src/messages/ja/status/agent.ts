@@ -48,4 +48,5 @@ export const messages = {
   "status.agent.compactionContinues":
     "エージェントがコンテキストを圧縮している間に接続が切れました。エージェントは続行します。",
   "status.agent.providerExitContinues": "エージェントは回答を終える前に停止しました。エージェントは続行します。",
+  "status.agent.dashboardUpdating": "ダッシュボードを更新しています…",
 } as const satisfies PartialTranslation<typeof source>;

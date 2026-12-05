@@ -149,4 +149,11 @@ export const messages = {
   "error.team.mailboxLimit": "En fazla {limit} adres olabilir. Önce birini kaldırın.",
   "error.team.mailboxWorkerUrlInvalid":
     "Worker'ın https adresini yapıştırın, örneğin https://atelier-mail.example.workers.dev.",
+  "error.team.dashboardUnsupported": "Pano bu bağlantı tarafından desteklenmiyor.",
+  "error.team.serverAuditUnsupported": "Denetim günlüğü bu bağlantı tarafından desteklenmiyor.",
+  "error.team.machineResourcesUnsupported": "Makine kullanımı bu bağlantı tarafından desteklenmiyor.",
+  "error.team.machineAlertMemberInvalid": "Makine uyarılarını yalnızca bu sunucunun sahibi veya yöneticisi alabilir.",
+  "error.team.remoteChatContentUnsupported":
+    "Bu bağlantı uzak içerik ayarını desteklemiyor. Sunucudaki Atelier'yi güncelleyin.",
+  "error.team.remoteChatContentRequired": "Uzak içerik ayarı açık veya kapalı olmalıdır.",
 } as const satisfies PartialTranslation<typeof source>;

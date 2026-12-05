@@ -47,6 +47,8 @@ export default function BrowserFullViewAdapter() {
     setActiveRightPanel,
     setBrowserSurfaceElement,
     showBrowserPip,
+    browserCanDetach,
+    openBrowserWindow,
     showBrowserTabOf,
     localSignIn,
     takeBrowserControl,
@@ -188,6 +190,7 @@ export default function BrowserFullViewAdapter() {
       onNavigate={(tabId, direction) => void navigateBrowserTab(tabId, direction)}
       onOpenAddress={(url, tabId) => void openBrowserAddress(url, tabId === undefined)}
       canEnterPip={!props.runtime}
+      canOpenWindow={browserCanDetach()}
       onSurface={setBrowserSurfaceElement}
       liveViewTabId={
         props.server?.kind === "remote" && serverSupportsCapability(props.server, "browser-view")
@@ -203,6 +206,7 @@ export default function BrowserFullViewAdapter() {
       }
       onBack={() => setActiveRightPanel("browser")}
       onEnterPip={props.runtime ? () => undefined : showBrowserPip}
+      onOpenWindow={browserCanDetach() ? openBrowserWindow : undefined}
       onSignInLocally={localSignIn.canStart(activeBrowserTab()) ? localSignIn.start : undefined}
       // A local tab is a native view above this window, so its dock goes in the overlay above the page.
       dock={<BrowserDockAdapter tab={activeBrowserTab()} overlay={!props.runtime && props.server?.kind === "local"} />}

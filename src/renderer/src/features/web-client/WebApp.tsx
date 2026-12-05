@@ -16,6 +16,7 @@ import { createEffect, createSignal, createStore, onCleanup, onSettled, Show } f
 import type { DesktopAnalyticsProperties } from "../../analytics";
 import { configureWebReports, reportNotification } from "../../error-reports";
 import { StaticI18nProvider } from "../../i18n-context";
+import { ChatChartProvider } from "../conversation/chat-chart";
 import type { WebWorkspace } from "./WebWorkspace";
 import { createWebAppearancePreference } from "./web-appearance-preference";
 import { WEB_APP_BILLING_PARAM } from "./web-billing";
@@ -484,107 +485,109 @@ export function WebApp(props: { createRuntime?: WebRuntimeFactory } = {}) {
       locale={resolveLocale(languagePreference.language(), navigator.language)}
       formatLocale={formatLocale(languagePreference.language(), navigator.language)}
     >
-      <NotificationObserver onShown={reportNotification}>
-        <div class="web-app">
-          <Toaster onToastShown={reportNotification} offset={WEB_TOAST_OFFSET} />
-          <Show when={state.loaded}>
-            <Show
-              keyed
-              when={state.account?.id}
-              fallback={
-                <AccountLogin
-                  variant={variant}
-                  state={state.login}
-                  onRetry={checkSession}
-                  onRequestEmailCode={start}
-                  onVerifyEmailCode={verify}
-                  onReset={async () => {
-                    clearSession();
-                    setState((draft) => {
-                      draft.resendAt = 0;
-                    });
-                  }}
-                />
-              }
-            >
-              {(accountId) => (
-                <Show
-                  when={workspace()}
-                  fallback={
-                    <Show when={workspaceError()}>
-                      {(message) => (
-                        <AppLoadingScreen
-                          ready={false}
-                          mood="worried"
-                          label={text.t("webClient.loading")}
-                          title={text.t("webClient.loading")}
-                          detail={message()}
-                          actions={
-                            <>
-                              <Button
-                                variant="outline"
-                                disabled={workspaceRetrying()}
-                                onClick={() => void retryWorkspaceLoad()}
-                              >
-                                {text.t("common.tryAgain")}
-                              </Button>
-                              <Button variant="ghost" onClick={() => window.location.reload()}>
-                                {text.t("webClient.notice.reload")}
-                              </Button>
-                            </>
-                          }
-                        />
-                      )}
-                    </Show>
-                  }
-                >
-                  {(view) => (
-                    <Dynamic
-                      component={view()}
-                      accountId={accountId}
-                      accountEmail={state.account?.email ?? ""}
-                      accountName={state.account?.name ?? null}
-                      accountAvatarUrl={state.account?.avatarUrl ?? null}
-                      accountFetch={accountFetch}
-                      onSessionCheck={checkSession}
-                      accountSessionEnded={() => sessionEnded}
-                      onLogout={logout}
-                      createRuntime={props.createRuntime}
-                      agentTemplateId={agentTemplateId()}
-                      onAgentTemplateClose={() => setAgentTemplateId(null)}
-                      inviteUrl={inviteUrl()}
-                      onInviteClose={() => setInviteUrl(null)}
-                      pluginSlug={pluginSlug()}
-                      onPluginSlugConsumed={() => setPluginSlug(null)}
-                      chatLink={chatLink()}
-                      onChatLinkConsumed={() => setChatLink(null)}
-                      billingReturn={billingReturn()}
-                      onBillingReturnConsumed={() => setBillingReturn(false)}
-                      hostingReturn={hostingReturn()}
-                      onHostingReturnConsumed={() => setHostingReturn(null)}
-                      language={languagePreference.language()}
-                      onChangeLanguage={languagePreference.setLanguage}
-                      appearance={appearancePreference.appearance()}
-                      onChangeAppearance={appearancePreference.setAppearance}
-                    />
-                  )}
-                </Show>
-              )}
+      <ChatChartProvider>
+        <NotificationObserver onShown={reportNotification}>
+          <div class="web-app">
+            <Toaster onToastShown={reportNotification} offset={WEB_TOAST_OFFSET} />
+            <Show when={state.loaded}>
+              <Show
+                keyed
+                when={state.account?.id}
+                fallback={
+                  <AccountLogin
+                    variant={variant}
+                    state={state.login}
+                    onRetry={checkSession}
+                    onRequestEmailCode={start}
+                    onVerifyEmailCode={verify}
+                    onReset={async () => {
+                      clearSession();
+                      setState((draft) => {
+                        draft.resendAt = 0;
+                      });
+                    }}
+                  />
+                }
+              >
+                {(accountId) => (
+                  <Show
+                    when={workspace()}
+                    fallback={
+                      <Show when={workspaceError()}>
+                        {(message) => (
+                          <AppLoadingScreen
+                            ready={false}
+                            mood="worried"
+                            label={text.t("webClient.loading")}
+                            title={text.t("webClient.loading")}
+                            detail={message()}
+                            actions={
+                              <>
+                                <Button
+                                  variant="outline"
+                                  disabled={workspaceRetrying()}
+                                  onClick={() => void retryWorkspaceLoad()}
+                                >
+                                  {text.t("common.tryAgain")}
+                                </Button>
+                                <Button variant="ghost" onClick={() => window.location.reload()}>
+                                  {text.t("webClient.notice.reload")}
+                                </Button>
+                              </>
+                            }
+                          />
+                        )}
+                      </Show>
+                    }
+                  >
+                    {(view) => (
+                      <Dynamic
+                        component={view()}
+                        accountId={accountId}
+                        accountEmail={state.account?.email ?? ""}
+                        accountName={state.account?.name ?? null}
+                        accountAvatarUrl={state.account?.avatarUrl ?? null}
+                        accountFetch={accountFetch}
+                        onSessionCheck={checkSession}
+                        accountSessionEnded={() => sessionEnded}
+                        onLogout={logout}
+                        createRuntime={props.createRuntime}
+                        agentTemplateId={agentTemplateId()}
+                        onAgentTemplateClose={() => setAgentTemplateId(null)}
+                        inviteUrl={inviteUrl()}
+                        onInviteClose={() => setInviteUrl(null)}
+                        pluginSlug={pluginSlug()}
+                        onPluginSlugConsumed={() => setPluginSlug(null)}
+                        chatLink={chatLink()}
+                        onChatLinkConsumed={() => setChatLink(null)}
+                        billingReturn={billingReturn()}
+                        onBillingReturnConsumed={() => setBillingReturn(false)}
+                        hostingReturn={hostingReturn()}
+                        onHostingReturnConsumed={() => setHostingReturn(null)}
+                        language={languagePreference.language()}
+                        onChangeLanguage={languagePreference.setLanguage}
+                        appearance={appearancePreference.appearance()}
+                        onChangeAppearance={appearancePreference.setAppearance}
+                      />
+                    )}
+                  </Show>
+                )}
+              </Show>
             </Show>
-          </Show>
-          <Show when={loadingShown()}>
-            <AppLoadingScreen
-              ready={state.loaded}
-              // The workspace under it shows its own wait, or the saved copy of the chats: no jump-out over it.
-              quickExit={Boolean(state.account)}
-              onExited={() => {
-                setLoadingShown(false);
-                void loadWorkspace().catch(() => undefined);
-              }}
-            />
-          </Show>
-        </div>
-      </NotificationObserver>
+            <Show when={loadingShown()}>
+              <AppLoadingScreen
+                ready={state.loaded}
+                // The workspace under it shows its own wait, or the saved copy of the chats: no jump-out over it.
+                quickExit={Boolean(state.account)}
+                onExited={() => {
+                  setLoadingShown(false);
+                  void loadWorkspace().catch(() => undefined);
+                }}
+              />
+            </Show>
+          </div>
+        </NotificationObserver>
+      </ChatChartProvider>
     </StaticI18nProvider>
   );
 }

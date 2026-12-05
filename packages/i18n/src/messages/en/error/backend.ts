@@ -447,4 +447,10 @@ export const messages = defineMessages("error.backend", {
     "Several spaces have a table with this name. Delete it in the desktop app, or ask an agent of that space to remove it.",
   "error.backend.spaceChannelMember":
     "{agent} is in another space than this channel. A channel can have only agents of its own space.",
+  "error.backend.dashboardCardLimit": "The Dashboard can hold only {limit} cards.",
+  "error.backend.dashboardCardGone": "The card does not exist or is already removed.",
+  "error.backend.dashboardCardSize": "The card cannot have this size.",
+  "error.backend.dashboardChart": "The chart on the card is not valid.",
+  "error.backend.dashboardContent": "The card title or content is empty or too long.",
+  "error.backend.dashboardRefresh": "The automatic update needs a command and an interval from 10 seconds to 1 day.",
 });

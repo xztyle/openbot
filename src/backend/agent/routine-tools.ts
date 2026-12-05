@@ -114,9 +114,9 @@ export function openBotToolResult(value: unknown): OpenBotToolResponse {
  * give up on. `claude-client.ts` maps `success: false` onto `isError: true`, so both provider paths
  * show this as a failed tool call with the reason attached.
  */
-export function openBotToolFailure(message: string): OpenBotToolResponse {
+export function openBotToolFailure(message: string, details?: Readonly<Record<string, number>>): OpenBotToolResponse {
   return {
     success: false,
-    contentItems: [{ type: "inputText", text: JSON.stringify({ error: message }) }],
+    contentItems: [{ type: "inputText", text: JSON.stringify({ ...details, error: message }) }],
   };
 }

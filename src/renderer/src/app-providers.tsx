@@ -1,4 +1,4 @@
-import type { ChatWindowTarget } from "@openbot/contracts/ipc";
+import type { ChatWindowTarget, DashboardWindowTarget } from "@openbot/contracts/ipc";
 import type { JSX } from "@solidjs/web";
 import { type ParentProps, Show } from "solid-js";
 import { AnsweredPromptsProvider } from "./answered-prompts";
@@ -10,7 +10,9 @@ import { AgentEventBridge } from "./features/agents/agent-event-bridge";
 import { AgentReadTrackingProvider } from "./features/agents/agent-read-tracking";
 import { AgentsProvider } from "./features/agents/agents-context";
 import { BrowserTabsProvider } from "./features/browser/browser-context";
+import { ServerBrowserWindowBridge } from "./features/browser/ServerBrowserWindowBridge";
 import { ChannelsProvider } from "./features/channels/channels-context";
+import { ChatChartProvider } from "./features/conversation/chat-chart";
 import { readStoredComposerDrafts } from "./features/conversation/composer-draft-storage";
 import { ConversationProvider } from "./features/conversation/conversation-context";
 import {
@@ -57,6 +59,7 @@ export interface AppProps {
   landingPreview?: boolean | undefined;
   peopleEnabled?: boolean | undefined;
   chatWindow?: ChatWindowTarget | null | undefined;
+  dashboardWindow?: DashboardWindowTarget | null | undefined;
 }
 
 /**
@@ -91,9 +94,10 @@ export function AppProviders(props: ParentProps<AppProps>): JSX.Element {
   // drafts that it read at its start, over the drafts that the main window saved after that.
   // It sends no typing state either: main sends typing to the main window's server, which can be
   // another server than the chat window's.
+  const secondaryWindow = Boolean(props.chatWindow || props.dashboardWindow);
   const stableConversation = createStableConversationState(
-    { onTypingChange: props.chatWindow ? () => undefined : notifyTeamTyping },
-    !props.chatWindow,
+    { onTypingChange: secondaryWindow ? () => undefined : notifyTeamTyping },
+    !secondaryWindow,
     readStoredComposerDrafts(),
   );
   return (
@@ -101,6 +105,7 @@ export function AppProviders(props: ParentProps<AppProps>): JSX.Element {
       landingPreview={props.landingPreview}
       peopleEnabled={props.peopleEnabled}
       chatWindow={props.chatWindow}
+      dashboardWindow={props.dashboardWindow}
     >
       <I18nProvider>
         <AuthProvider>
@@ -123,12 +128,14 @@ export function AppProviders(props: ParentProps<AppProps>): JSX.Element {
                                           <WindowPageProvider>
                                             <AgentReadTrackingProvider>
                                               {/* Links and invitations open in the main window. */}
-                                              <Show when={!props.chatWindow}>
+                                              <Show when={!secondaryWindow}>
                                                 <AppBootstrap />
                                               </Show>
-                                              <ServerScopeBoundary stableConversation={stableConversation}>
-                                                {props.children}
-                                              </ServerScopeBoundary>
+                                              <ChatChartProvider>
+                                                <ServerScopeBoundary stableConversation={stableConversation}>
+                                                  {props.children}
+                                                </ServerScopeBoundary>
+                                              </ChatChartProvider>
                                             </AgentReadTrackingProvider>
                                           </WindowPageProvider>
                                         </UsageProvider>
@@ -195,8 +202,9 @@ function ScopedProviders(props: ParentProps<ScopedConversationProps>): JSX.Eleme
                                 <ServerScopeProvider>
                                   <AgentEventBridge />
                                   {/* The Dynamic Island follows the main window only. */}
-                                  <Show when={!platform.chatWindow}>
+                                  <Show when={!platform.secondaryWindow}>
                                     <DynamicIslandBridge />
+                                    <ServerBrowserWindowBridge />
                                   </Show>
                                   {props.children}
                                 </ServerScopeProvider>

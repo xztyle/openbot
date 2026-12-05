@@ -481,4 +481,11 @@ export const messages = {
     "Varios espacios tienen una tabla con este nombre. Elimínala en la app de escritorio o pide a un agente de ese espacio que la quite.",
   "error.backend.spaceChannelMember":
     "{agent} está en un espacio distinto al de este canal. Un canal solo puede tener agentes de su propio espacio.",
+  "error.backend.dashboardCardLimit": "El Panel solo puede tener {limit} tarjetas.",
+  "error.backend.dashboardCardGone": "La tarjeta no existe o ya se quitó.",
+  "error.backend.dashboardCardSize": "La tarjeta no puede tener este tamaño.",
+  "error.backend.dashboardChart": "El gráfico de la tarjeta no es válido.",
+  "error.backend.dashboardContent": "El título o el contenido de la tarjeta está vacío o es demasiado largo.",
+  "error.backend.dashboardRefresh":
+    "La actualización automática necesita un comando y un intervalo de 10 segundos a 1 día.",
 } as const satisfies PartialTranslation<typeof source>;

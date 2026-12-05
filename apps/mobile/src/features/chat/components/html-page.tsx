@@ -9,6 +9,8 @@ export interface HtmlPageProps {
    * is part of a reply: the caller makes it take no touches.
    */
   mode: "screen" | "chat";
+  /** True runs page scripts and remote resources; false renders a static CSP-locked page. */
+  scripts?: boolean;
   /** The space that the floating header and the home indicator cover on the preview screen. */
   insets?: { top: number; bottom: number };
 }

@@ -161,4 +161,8 @@ export const messages = {
   "browser.profiles.loadFailed": "Atelier 无法加载浏览器配置文件。",
   "browser.profiles.tabLabel": "配置文件：{name}",
   "browser.profiles.agentTabLabel": "助手的专用配置文件",
+  "browser.window.open": "在新窗口中打开浏览器",
+  "browser.window.openFailed": "Atelier 无法打开浏览器窗口。",
+  "browser.fullView.open": "在完整视图中打开",
+  "browser.backToChat": "返回聊天",
 } as const satisfies PartialTranslation<typeof source>;

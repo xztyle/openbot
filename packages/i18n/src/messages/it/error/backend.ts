@@ -388,4 +388,11 @@ export const messages = {
   "error.backend.taskRemoteUnsupported": "Le attività sono disponibili solo per gli agenti su questo computer.",
   "error.backend.taskStartFailed":
     "Atelier non è riuscito ad avviare l'attività. Esegui invece il lavoro in questo turno.",
+  "error.backend.dashboardCardLimit": "La Dashboard può contenere solo {limit} schede.",
+  "error.backend.dashboardCardGone": "La scheda non esiste o è già stata rimossa.",
+  "error.backend.dashboardCardSize": "La scheda non può avere questa dimensione.",
+  "error.backend.dashboardChart": "Il grafico della scheda non è valido.",
+  "error.backend.dashboardContent": "Il titolo o il contenuto della scheda è vuoto o troppo lungo.",
+  "error.backend.dashboardRefresh":
+    "L'aggiornamento automatico richiede un comando e un intervallo da 10 secondi a 1 giorno.",
 } as const satisfies PartialTranslation<typeof source>;

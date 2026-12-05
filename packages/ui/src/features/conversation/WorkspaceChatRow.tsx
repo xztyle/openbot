@@ -61,6 +61,8 @@ export interface WorkspaceChatRowProps {
   mediaSource?: AttachmentMediaSource | undefined;
   /** Quotes text selected in the message in the composer, from the right-click menu. */
   onQuote?: ((text: string) => void) | undefined;
+  /** True when the host allows remote content in chats. */
+  remoteContent?: boolean | undefined;
 }
 
 /**
@@ -158,6 +160,7 @@ export function WorkspaceChatRow(props: WorkspaceChatRowProps): JSX.Element {
           onDownload={props.onDownload}
           onAnnotateImage={props.onAnnotateImage}
           mediaSource={props.mediaSource}
+          remoteContent={props.remoteContent}
           // Only the text folds: the images and files under it always show.
           foldText={(text) => (
             <LongMessageFold

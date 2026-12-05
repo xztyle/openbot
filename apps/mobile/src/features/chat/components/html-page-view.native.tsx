@@ -1,4 +1,5 @@
-import { chatVisualAppTheme, chatVisualDocument } from "@openbot/contracts/chat-visual";
+import { CHAT_HTML_PREVIEW_POLICY } from "@openbot/contracts/chat-preview";
+import { type ChatVisualDocumentOptions, chatVisualAppTheme, chatVisualDocument } from "@openbot/contracts/chat-visual";
 import * as Linking from "expo-linking";
 import { useMemo, useRef } from "react";
 import { Platform, View } from "react-native";
@@ -19,6 +20,13 @@ const TAP_WINDOW_MS = 1_000;
 const FORM_POLICY = `<meta http-equiv="Content-Security-Policy" content="form-action 'none'">`;
 const PAGE_ADDRESS = "about:blank";
 const ANDROID = Platform.OS === "android";
+const RESOURCE_HINT =
+  /<link\b[^>]*\brel\s*=\s*["']?[^"'>]*\b(?:dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)\b[^>]*>/giu;
+const NO_DNS_PREFETCH = '<meta http-equiv="x-dns-prefetch-control" content="off">';
+
+function staticVisualDocument(html: string, options: ChatVisualDocumentOptions): string {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${CHAT_HTML_PREVIEW_POLICY}">${NO_DNS_PREFETCH}${chatVisualDocument(html.replace(RESOURCE_HINT, ""), { ...options, bootstrap: false })}`;
+}
 
 function openWebLink(url: string): void {
   if (/^https?:/iu.test(url)) void Linking.openURL(url);
@@ -36,20 +44,21 @@ function openWebLink(url: string): void {
  * On the screen, the margin and the header space are padding of the page root: the page's own
  * background fills the space under the glass header and the home indicator.
  */
-export function HtmlPageView({ source, title, mode, insets = { top: 0, bottom: 0 } }: HtmlPageProps) {
+export function HtmlPageView({ source, title, mode, scripts = false, insets = { top: 0, bottom: 0 } }: HtmlPageProps) {
   const { theme } = useUniwind();
   const appearance = isDarkTheme(theme) ? "dark" : "light";
   const screen = mode === "screen";
   const lastTouch = useRef(0);
   const html = useMemo(() => {
     const padding = `${insets.top + PAGE_MARGIN_Y}px ${PAGE_MARGIN_X}px ${insets.bottom + PAGE_MARGIN_Y}px`;
-    return chatVisualDocument(source, {
+    const options: ChatVisualDocumentOptions = {
       theme: { ...chatVisualAppTheme(appearance), "--background": "transparent" },
       appearance,
       bootstrap: false,
       head: `${FORM_POLICY}${screen ? `<style>:root{padding:${padding}}</style>` : ""}`,
-    });
-  }, [source, appearance, screen, insets.top, insets.bottom]);
+    };
+    return scripts ? chatVisualDocument(source, options) : staticVisualDocument(source, options);
+  }, [source, appearance, screen, scripts, insets.top, insets.bottom]);
   // Android gives no cause for a load, and WebKit calls a script `click()` on a link a click too. So
   // the touch time decides, and a page script cannot open the browser by itself.
   const tapped = () => screen && Date.now() - lastTouch.current < TAP_WINDOW_MS;
@@ -61,6 +70,7 @@ export function HtmlPageView({ source, title, mode, insets = { top: 0, bottom: 0
       }}
     >
       <WebView
+        key={scripts ? "scripts" : "static"}
         source={{ html, baseUrl: PAGE_ADDRESS }}
         // This handler decides every load: the default list opens any other link, of any scheme, itself.
         originWhitelist={["*"]}
@@ -70,6 +80,7 @@ export function HtmlPageView({ source, title, mode, insets = { top: 0, bottom: 0
         allowsLinkPreview={false}
         contentInsetAdjustmentBehavior="never"
         scrollEnabled={screen}
+        javaScriptEnabled={scripts}
         onShouldStartLoadWithRequest={(request) => {
           // The page itself and a link to a place in it.
           if (request.url === PAGE_ADDRESS || request.url.startsWith(`${PAGE_ADDRESS}#`)) return true;

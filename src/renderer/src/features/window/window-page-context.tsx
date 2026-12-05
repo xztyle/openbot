@@ -9,6 +9,7 @@ import { useUsage } from "../usage/usage-context";
 /** The pages of the window rail. Each one fills the card below the top row. */
 export type WindowPage =
   | "agents"
+  | "dashboard"
   | "tasks"
   | "schedule"
   | "workflows"
@@ -147,6 +148,10 @@ const context = createSimpleContext({
       openUsage(source: HTMLElement | null) {
         const serverId = activeServerId();
         if (serverId) usage.openUsage(serverId, source);
+      },
+      openDashboard(source: HTMLElement | null) {
+        const serverId = activeServerId();
+        if (serverId) usage.openDashboard(serverId, source);
       },
       openSettings(source: HTMLElement | null) {
         settings.openAppSettings(source);

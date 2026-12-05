@@ -10,7 +10,7 @@ import { Pressable, useWindowDimensions, View } from "react-native";
 import Animated, { cubicBezier } from "react-native-reanimated";
 import { useUniwind } from "uniwind";
 import { type CodePreviewEntry, storeCodePreview } from "@/features/chat/model/code-preview-store";
-import { useMermaidDiagram } from "@/features/chat/model/mermaid-diagrams";
+import { loadMermaidDiagram, useMermaidDiagram, useMermaidHeld } from "@/features/chat/model/mermaid-diagrams";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { pushGuarded } from "@/shared/lib/app-navigation";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
@@ -18,6 +18,7 @@ import { haptics } from "@/shared/lib/haptics";
 import { useReducedMotion } from "@/shared/lib/motion";
 import { useText } from "@/shared/lib/text";
 import HtmlPreview from "./html-preview.dom";
+import { RemoteContentHold } from "./remote-content-hold";
 import { useHistoryShown } from "./use-history-shown";
 import { useListSettled } from "./use-list-settled";
 
@@ -87,12 +88,14 @@ export const ChatCodePreview = memo(function ChatCodePreview({
   language,
   streaming = false,
   file,
+  remoteContent = false,
 }: {
   kind: ChatPreviewKind;
   text: string;
   language?: string;
   streaming?: boolean;
   file?: CodePreviewEntry["file"];
+  remoteContent?: boolean;
 }) {
   const { t } = useText();
   const reducedMotion = useReducedMotion();
@@ -108,6 +111,7 @@ export const ChatCodePreview = memo(function ChatCodePreview({
   const title = kind === "html" ? t("mobile.chat.preview.htmlTitle") : t("mobile.chat.preview.mermaidTitle");
   const lineCount = text.split("\n").length;
   const Icon = kind === "html" ? CodeXml : Workflow;
+  const held = useMermaidHeld(text, remoteContent) && kind === "mermaid" && !streaming;
   return (
     <Pressable
       accessibilityRole="button"
@@ -123,7 +127,7 @@ export const ChatCodePreview = memo(function ChatCodePreview({
       }}
       onPress={() => {
         void haptics.impact("soft");
-        const previewId = storeCodePreview({ kind, source: text, language, ...(file ? { file } : {}) });
+        const previewId = storeCodePreview({ kind, source: text, language, remoteContent, ...(file ? { file } : {}) });
         pushGuarded({ pathname: "/code-preview/[previewId]", params: { previewId } });
       }}
     >
@@ -150,15 +154,29 @@ export const ChatCodePreview = memo(function ChatCodePreview({
           </View>
           <ChevronRight size={18} color={String(muted)} />
         </View>
+        {held ? (
+          <RemoteContentHold
+            message={t("mobile.chat.preview.diagramRemoteContent")}
+            action={t("mobile.chat.preview.loadDiagram")}
+            onPress={() => loadMermaidDiagram(text)}
+          />
+        ) : null}
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          {streaming ? (
+          {held ? null : streaming ? (
             <CodeExcerpt text={text} />
           ) : width <= 0 ? null : !settled || (kind === "html" && !historyShown) ? (
             <View style={{ height: previewHeight }} />
           ) : kind === "html" ? (
             <HtmlCardPreview text={text} title={title} height={previewHeight} />
           ) : (
-            <DiagramCardPreview text={text} title={title} width={width} height={previewHeight} draw={historyShown} />
+            <DiagramCardPreview
+              text={text}
+              title={title}
+              width={width}
+              height={previewHeight}
+              draw={historyShown}
+              remoteContent={remoteContent}
+            />
           )}
         </View>
       </Animated.View>
@@ -239,17 +257,19 @@ function DiagramCardPreview({
   width,
   height,
   draw,
+  remoteContent,
 }: {
   text: string;
   title: string;
   width: number;
   height: number;
   draw: boolean;
+  remoteContent: boolean;
 }) {
   const { t } = useText();
   const { theme } = useUniwind();
-  const diagram = useMermaidDiagram(text, isDarkTheme(theme), draw);
-  if (diagram?.status === "failed") return <CodeExcerpt text={text} />;
+  const diagram = useMermaidDiagram(text, isDarkTheme(theme), remoteContent, draw);
+  if (diagram?.status === "failed" || diagram?.status === "held") return <CodeExcerpt text={text} />;
   if (!diagram || diagram.status === "drawing")
     return (
       <Skeleton

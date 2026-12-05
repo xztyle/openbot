@@ -10,12 +10,14 @@ import { messages as backups } from "./backups";
 import { messages as billing } from "./billing";
 import { messages as browser } from "./browser";
 import { messages as channel } from "./channel";
+import { messages as chart } from "./chart";
 import { messages as chat } from "./chat";
 import { messages as composer } from "./composer";
 import { messages as computerUse } from "./computerUse";
 import { messages as connector } from "./connector";
 import { messages as conversation } from "./conversation";
 import { messages as customProvider } from "./customProvider";
+import { messages as dashboard } from "./dashboard";
 import { messages as diagram } from "./diagram";
 import { messages as dialog } from "./dialog";
 import { messages as efficiency } from "./efficiency";
@@ -100,6 +102,7 @@ export const zh = {
   ...marketplace,
   ...plugin,
   ...customProvider,
+  ...dashboard,
   ...update,
   ...server,
   ...team,
@@ -112,6 +115,7 @@ export const zh = {
   ...usage,
   ...sidebar,
   ...channel,
+  ...chart,
   ...diagram,
   ...workflow,
   ...agent,

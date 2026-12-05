@@ -1,4 +1,4 @@
-import { type AttachmentSummary, type ChannelMessage, channelKind } from "@openbot/contracts/ipc";
+import { type AttachmentSummary, type ChannelMessage, channelKind, LOCAL_SERVER_ID } from "@openbot/contracts/ipc";
 import { CHAT_CARD_MARKER } from "@openbot/contracts/portfolio";
 import {
   Bell,
@@ -34,6 +34,7 @@ import { writeClipboardText } from "../../clipboard";
 import { attachmentImageSource, openImageAnnotator } from "../../image-annotator";
 import { loadAttachmentPreview } from "../conversation/attachment-preview";
 import { WorkspaceChatCard } from "../portfolio/WorkspaceChatCard";
+import { useRemoteChatContent } from "../servers/remote-chat-content";
 import { attachFilesToComposer } from "./WorkspaceComposer";
 import { WorkspaceMessageEditor } from "./WorkspaceMessageEditor";
 import { MemberProfile } from "./WorkspaceProfile";
@@ -85,6 +86,7 @@ export function WorkspaceMessageBody(props: {
   annotate?: ((attachment: AttachmentSummary, url?: string) => void) | undefined;
 }) {
   const ws = useWorkspace();
+  const remoteChatContent = useRemoteChatContent();
   const message = createMemo((): AgentMessage => {
     const row = toAgentMessage(
       props.entry.message,
@@ -123,6 +125,7 @@ export function WorkspaceMessageBody(props: {
       <MessageBody
         message={message()}
         agents={ws.env.agents()}
+        remoteContent={remoteChatContent.enabled(ws.env.hostId?.() ?? LOCAL_SERVER_ID)}
         onSelectAgent={(agentId) => ws.openAgent(agentId)}
         onOpenLink={(url) => {
           if (!ws.openLink(url)) void port().openUrl(url);

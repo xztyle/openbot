@@ -20,6 +20,8 @@ export interface MarkdownFilePreviewProps {
   onOpenSharedFile: (path: string) => void;
   /** Absent when no agent workspace can resolve a path, so a path stays text. */
   onOpenWorkspaceFile?: ((path: string) => void) | undefined;
+  /** True when the host allows remote content in chats. */
+  remoteContent?: boolean | undefined;
 }
 
 /** The text limit of the callers that set `truncated`. */
@@ -50,6 +52,7 @@ export function MarkdownFilePreview(props: MarkdownFilePreviewProps) {
             onOpenLink={props.onOpenLink}
             onOpenSharedFile={props.onOpenSharedFile}
             onOpenWorkspaceFile={props.onOpenWorkspaceFile}
+            remoteContent={props.remoteContent}
           />
         </article>
         <Show when={props.truncated}>

@@ -173,4 +173,11 @@ export const messages = defineMessages("error.team", {
   "error.team.mailboxLimit": "At most {limit} addresses can exist. Remove one first.",
   "error.team.mailboxWorkerUrlInvalid":
     "Paste the Worker's https address, such as https://atelier-mail.example.workers.dev.",
+  "error.team.dashboardUnsupported": "The Dashboard is not supported by this connection.",
+  "error.team.serverAuditUnsupported": "The audit log is not supported by this connection.",
+  "error.team.machineResourcesUnsupported": "Machine use is not supported by this connection.",
+  "error.team.machineAlertMemberInvalid": "Only an owner or admin of this server can get machine alerts.",
+  "error.team.remoteChatContentUnsupported":
+    "The remote content setting is not supported by this connection. Update Atelier on the server.",
+  "error.team.remoteChatContentRequired": "The remote content setting must be on or off.",
 });

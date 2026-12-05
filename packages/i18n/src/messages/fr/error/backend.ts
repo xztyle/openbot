@@ -396,4 +396,11 @@ export const messages = {
     "Cet agent a {count} tâches ouvertes. Fermez une tâche, puis lancez-en ou ouvrez-en une autre.",
   "error.backend.taskRemoteUnsupported": "Les tâches sont disponibles uniquement pour les agents de cet ordinateur.",
   "error.backend.taskStartFailed": "Atelier n’a pas pu lancer la tâche. Faites plutôt le travail dans ce tour.",
+  "error.backend.dashboardCardLimit": "Le Tableau de bord ne peut contenir que {limit} cartes.",
+  "error.backend.dashboardCardGone": "La carte n’existe pas ou a déjà été retirée.",
+  "error.backend.dashboardCardSize": "La carte ne peut pas avoir cette taille.",
+  "error.backend.dashboardChart": "Le graphique de la carte n’est pas valide.",
+  "error.backend.dashboardContent": "Le titre ou le contenu de la carte est vide ou trop long.",
+  "error.backend.dashboardRefresh":
+    "La mise à jour automatique nécessite une commande et un intervalle de 10 secondes à 1 jour.",
 } as const satisfies PartialTranslation<typeof source>;

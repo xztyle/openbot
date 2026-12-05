@@ -434,4 +434,7 @@ export const messages = {
   "mobile.chat.browserSecret.serverFallback": "서버",
   "mobile.chat.keepWorking": "계속 작업",
   "mobile.chat.keepWorkingMessage": "멈춘 곳부터 요청 작업을 계속해 주세요.",
+  "mobile.chat.preview.diagramRemoteContent": "이 다이어그램은 다른 웹사이트에서 사진을 불러옵니다.",
+  "mobile.chat.preview.loadDiagram": "다이어그램 불러오기",
+  "mobile.chat.preview.runPage": "페이지 실행",
 } as const satisfies PartialTranslation<typeof source>;

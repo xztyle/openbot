@@ -176,6 +176,22 @@
   --openbot-chart-storage-downloads: #9085e9;
   --openbot-chart-storage-runtimes: #c98500;
   --openbot-chart-storage-app: var(--openbot-text-dim);
+  --openbot-chart-1: #3987e5;
+  --openbot-chart-2: #d95926;
+  --openbot-chart-3: #199e70;
+  --openbot-chart-4: #9085e9;
+  --openbot-chart-5: #c98500;
+  --openbot-chart-6: #d55181;
+  --openbot-chart-7: #2aa3bd;
+  --openbot-chart-8: #e0524f;
+  --openbot-chart-other: var(--openbot-text-dim);
+  --openbot-chart-grid: rgba(255, 255, 255, 0.07);
+  --openbot-chart-baseline: rgba(255, 255, 255, 0.16);
+  --openbot-chart-crosshair: rgba(255, 255, 255, 0.32);
+  --openbot-chart-band-hover: rgba(255, 255, 255, 0.04);
+  --openbot-chart-area-blend: screen;
+  --openbot-chart-area-opacity: 0.28;
+  --openbot-chart-focus-fill-opacity: 0.24;
   --openbot-logo-production: #d6adf2;
   --openbot-logo-eye: #040007;
   /* The eyes of the release logo. The logo color setting changes it with `--openbot-logo-production`;
@@ -275,12 +291,14 @@
    * sixteen sizes and eight line-heights, four of them a single call site, which is how
    * an 11px size ended up paired with a 26px line-height. scripts/ui-foundation-check.ts
    * holds "untokenized font-size" at zero, so a size that is not here has nowhere to go. */
+  --openbot-text-xs: 12px;
   --openbot-text-sm: 12px;
   --openbot-text-md: 13px;
   --openbot-text-lg: 14px;
   --openbot-text-xl: 16px;
   --openbot-text-2xl: 18px;
   --openbot-text-3xl: 24px;
+  --openbot-leading-xs: 16px;
   --openbot-leading-sm: 16px;
   --openbot-leading-md: 18px;
   --openbot-leading-lg: 20px;

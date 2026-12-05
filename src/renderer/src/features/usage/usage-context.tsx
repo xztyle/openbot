@@ -1,23 +1,26 @@
 import { createEffect, createStore, untrack } from "solid-js";
+import { usePlatform } from "../../platform";
 import { createSimpleContext } from "../../simple-context";
 import { useServers } from "../servers/servers-context";
 
 /**
- * The host pane over the middle of the workspace: the usage report, the routine schedule, the
+ * The host pane over the middle of the workspace: the usage report, the dashboard, the routine schedule, the
  * tasks or the workflows. One state holds them, so each path that uncovers the conversation closes any of them.
  */
-type HostPaneView = "usage" | "schedule" | "tasks" | "workflows";
+type HostPaneView = "usage" | "dashboard" | "schedule" | "tasks" | "workflows";
 
 const context = createSimpleContext({
   name: "UsageProvider",
   init: () => {
+    const platform = usePlatform();
+    const dashboardWindow = platform.dashboardWindow;
     const [state, setState] = createStore<{
       serverId: string | null;
       agentId?: string | undefined;
       view: HostPaneView;
     }>({
-      serverId: null,
-      view: "usage",
+      serverId: dashboardWindow?.serverId ?? null,
+      view: dashboardWindow ? "dashboard" : "usage",
     });
     const { activeServerId } = useServers();
     let trigger: HTMLElement | null = null;
@@ -34,6 +37,10 @@ const context = createSimpleContext({
 
     function openUsage(serverId: string, source: HTMLElement | null, agentId?: string) {
       open("usage", serverId, source, agentId);
+    }
+
+    function openDashboard(serverId: string, source: HTMLElement | null) {
+      open("dashboard", serverId, source);
     }
 
     function openSchedule(serverId: string, source: HTMLElement | null) {
@@ -82,6 +89,7 @@ const context = createSimpleContext({
     return {
       state,
       openUsage,
+      openDashboard,
       openSchedule,
       openTasks,
       openWorkflows,

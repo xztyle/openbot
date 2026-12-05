@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { expoGoDomOptions } from "@/shared/lib/expo-go-dom";
 import { type MermaidJob, receiveMermaidResult, useMermaidJobs } from "../model/mermaid-diagrams";
 import MermaidRenderer from "./mermaid-renderer.dom";
@@ -18,8 +18,7 @@ function failMermaidJob(id: string): void {
  * Starts the Mermaid web view when a diagram needs it, recovers from WebView process termination or
  * hung jobs, and unmounts the hidden web view after an idle period when no jobs remain.
  */
-export function MermaidRendererHost() {
-  const jobs = useMermaidJobs();
+function MermaidRendererInstance({ jobs, strict }: { jobs: readonly MermaidJob[]; strict: boolean }) {
   const [mounted, setMounted] = useState(false);
   const [generation, setGeneration] = useState(0);
   const jobsRef = useRef<readonly MermaidJob[]>(jobs);
@@ -98,6 +97,7 @@ export function MermaidRendererHost() {
     <MermaidRenderer
       key={generation}
       jobs={jobs}
+      strict={strict}
       onResult={async (result) => receiveMermaidResult(result)}
       dom={{
         ...expoGoDomOptions,
@@ -109,5 +109,17 @@ export function MermaidRendererHost() {
         onRenderProcessGone: handleProcessTerminated,
       }}
     />
+  );
+}
+
+export function MermaidRendererHost() {
+  const jobs = useMermaidJobs();
+  const strictJobs = useMemo(() => jobs.filter((job) => !job.open), [jobs]);
+  const openJobs = useMemo(() => jobs.filter((job) => job.open), [jobs]);
+  return (
+    <>
+      <MermaidRendererInstance jobs={strictJobs} strict />
+      <MermaidRendererInstance jobs={openJobs} strict={false} />
+    </>
   );
 }

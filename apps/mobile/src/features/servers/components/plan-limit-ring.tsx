@@ -2,8 +2,9 @@ import { providerLogoShape } from "@openbot/brand/provider-logo-shape";
 import type { AgentProviderId } from "@openbot/contracts/ipc";
 import type { PlanLimitRow, PlanLimitTone } from "@openbot/team-client/plan-limits";
 import { useThemeColor } from "heroui-native/hooks";
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { View } from "react-native";
+import Animated, { Easing, ReduceMotion, useAnimatedProps, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Circle, Defs, G, Mask, Path, Rect } from "react-native-svg";
 import { useCSSVariable } from "uniwind";
 import { planLimitWindowKey } from "@/features/servers/model/plan-limits";
@@ -12,6 +13,47 @@ import { planLimitWindowKey } from "@/features/servers/model/plan-limits";
 const STROKE_RATIO = 2.25 / 34;
 const SPACING_RATIO = 4.5 / 34;
 const LOGO_RATIO = 12 / 34;
+
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const FILL_DURATION_MS = 600;
+
+export function RingArc({
+  center,
+  radius,
+  stroke,
+  color,
+  percent,
+}: {
+  center: number;
+  radius: number;
+  stroke: number;
+  color: string;
+  percent: number;
+}) {
+  const circumference = 2 * Math.PI * radius;
+  const filled = useSharedValue(percent);
+  useEffect(() => {
+    filled.set(
+      withTiming(percent, { duration: FILL_DURATION_MS, easing: EASE_OUT, reduceMotion: ReduceMotion.System }),
+    );
+  }, [filled, percent]);
+  const props = useAnimatedProps(() => ({
+    strokeDashoffset: (circumference * (100 - filled.get())) / 100,
+  }));
+  return (
+    <AnimatedCircle
+      cx={center}
+      cy={center}
+      r={radius}
+      stroke={color}
+      strokeWidth={stroke}
+      strokeDasharray={`${circumference} ${circumference}`}
+      fill="none"
+      animatedProps={props}
+    />
+  );
+}
 
 /** The colour of a provider mark. Codex, Grok and the others draw in the text colour. */
 function useProviderColor(provider: AgentProviderId): string {

@@ -1,4 +1,4 @@
-import type { ServerSummary } from "@openbot/contracts/ipc";
+import { LOCAL_SERVER_ID, type ServerSummary } from "@openbot/contracts/ipc";
 import { BROWSER_PROFILES_CAPABILITY } from "@openbot/contracts/team-protocol/browser-profiles-v1";
 import {
   EVENT_CHECK_API_CAPABILITY,
@@ -26,6 +26,7 @@ import { type EfficiencyCalls, hostEfficiencyCalls } from "../efficiency/efficie
 import type { AgentFilesOptions } from "../files/AgentFilesSettings";
 import { canManageStorage, serverHasStorage } from "../files/storage-usage";
 import { desktopForkRequest, serverHasForkOwnerRoutes } from "../servers/desktop-fork-request";
+import { useRemoteChatContent } from "../servers/remote-chat-content";
 import { serverCanAdminister, serverSupportsCapability } from "../servers/server-capabilities";
 import type { AgentChannelDefaultsApi } from "./AgentChannelDefaults";
 import { htmlAttachmentPageHtml, htmlAttachmentPageUrl } from "./chat-visual-url";
@@ -83,6 +84,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
     agentActivity,
     browserSidebarOpen,
     browserExpandedOpen,
+    browserWindowShown,
     hideBrowserPanel,
     browserTabs,
     closeSidebarFilePreview,
@@ -142,6 +144,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
     channel,
   } = useConversationViewScope();
   const { t, errorMessage } = useText();
+  const remoteChatContent = useRemoteChatContent();
   const publishAgent = createPublishAgent(
     (url) => void conversationRuntime(props).openUrl(url),
     () => props.runtime?.admin?.agentTemplates ?? agentTemplatesPort().agentTemplates,
@@ -387,6 +390,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
                 /* A browser cannot show a file in the file manager. */
                 onReveal={props.runtime ? undefined : revealSidebarFile}
                 onClose={closeSidebarFilePreview}
+                remoteContent={remoteChatContent.enabled(props.server?.id ?? LOCAL_SERVER_ID)}
               />
             </Loading>
           );
@@ -473,6 +477,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
             onAsk={askSideQuestion}
             onClosePanel={() => closeSidePanelPane("question")}
             onOpenLink={(url) => void openExternalMessageUrl(url)}
+            remoteContent={remoteChatContent.enabled(props.server?.id ?? LOCAL_SERVER_ID)}
           />
         )}
       </Show>
@@ -532,6 +537,12 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
           <div class="ui-dialog-overlay browser-expanded-backdrop" hidden={!browserExpandedOpen()} aria-hidden="true" />
           <BrowserFullViewAdapter />
         </Portal>
+      </Show>
+
+      <Show when={browserWindowShown()}>
+        <Loading>
+          <BrowserWindowBridge />
+        </Loading>
       </Show>
 
       {channel ? (
@@ -688,6 +699,7 @@ export function ConversationPanels(panelProps: { onOpenUsage?: ((trigger: HTMLBu
 
 const AgentSettingsPanel = lazy(loadAgentSettingsPanel);
 const BrowserFullViewAdapter = lazy(() => import("./BrowserFullViewAdapter"));
+const BrowserWindowBridge = lazy(() => import("./BrowserWindowBridge"));
 const FilePreviewPanel = lazy(() => import("./FilePreviewPanel"));
 const ChatFilesPanel = lazy(() => import("../files/ChatFilesPanel"));
 

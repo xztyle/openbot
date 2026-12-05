@@ -38,6 +38,7 @@ import {
   type AppSetupState,
   type AttachmentImportEvent,
   type AvatarHue,
+  agentAccessAuditChanges,
   agentAutoApprovalEnabled,
   agentAutomationAllowed,
   agentBrowserProfile,
@@ -60,6 +61,7 @@ import {
   type CustomProviderSummary,
   composedCustomModelId,
   createMcpServerId,
+  type DashboardSnapshot,
   DEFAULT_AGENT_ACCESS,
   DEFAULT_AGENT_CREATION_LIMIT,
   DEFAULT_AGENT_DEFAULTS,
@@ -72,10 +74,12 @@ import {
   DEFAULT_CLAUDE_CONTEXT,
   DEFAULT_DYNAMIC_ISLAND_PREFERENCE,
   DEFAULT_EXTERNAL_LINK_PREFERENCE,
+  DEFAULT_MACHINE_ALERT_SETTINGS,
   DEFAULT_NOTIFICATION_MODES_SETTINGS,
   DEFAULT_PROMPT_CACHE_TTL,
   DEFAULT_PROVIDER_ACCOUNT_ID,
   DEFAULT_PROVIDER_DETECTION_SETTINGS,
+  DEFAULT_REMOTE_CHAT_CONTENT_PREFERENCE,
   DEFAULT_REMOTE_NETWORK_ROUTE,
   DEFAULT_REMOTE_SESSION_REUSE_PREFERENCE,
   DEFAULT_TRANSPARENT_WINDOW,
@@ -86,6 +90,7 @@ import {
   type DynamicIslandPreference,
   type DynamicIslandPresentation,
   decodeClaudeContextSetting,
+  decodeMachineAlertSettings,
   decodeUpdateNotificationModesInput,
   decodeWorkspaceSettings,
   defaultProviderModel,
@@ -96,10 +101,13 @@ import {
   type HostedSiteSummary,
   type HostStatus,
   hostAgentMemoryLimit,
+  hostRemoteChatContent,
   isAgentMemoryLimit,
   isAgentSummary,
   isPromptCacheTtl,
   isReleasedRoutineSchedule,
+  LOCAL_SERVER_ID,
+  type MachineAlertSettings,
   type MacPermissionId,
   maskPushWardApiKey,
   type NotificationModesSettings,
@@ -117,6 +125,8 @@ import {
   type QueueDelivery,
   type QueuedMessageReceipt,
   type QueueSnapshot,
+  type RemoteChatContentChange,
+  type RemoteChatContentPreference,
   type RemoteDesktopSession,
   type RemoteNetworkRouteState,
   type RemoteSessionReusePreference,
@@ -128,6 +138,7 @@ import {
   type RoutineRun,
   type RoutineSchedule,
   type SendMessageInput,
+  type ServerAuditEntry,
   type SetAgentAvatarInput,
   type SetMessageReactionInput,
   type SharedTable,
@@ -179,7 +190,9 @@ import {
   STORY_MARKETPLACE_AGENTS,
   STORY_MCP_SERVERS,
   STORY_MODELS,
+  STORY_PRESENCE,
   STORY_QUEUES,
+  STORY_SERVER_AUDIT_ENTRIES,
   STORY_SHARED_TABLES,
   STORY_SNAPSHOTS,
   STORY_UPDATE_STATUS,
@@ -192,6 +205,7 @@ import { createMockBilling, previewBillingServers } from "./mock-billing";
 import { createMockBitwardenConnector } from "./mock-bitwarden-connector";
 import { createMockBrowser, type MockBrowserOptions } from "./mock-browser";
 import { createMockChannels, type MockChannelSeed, PREVIEW_CHANNEL_MEMBER_ID } from "./mock-channels";
+import { createMockDashboard, MOCK_DASHBOARD } from "./mock-dashboard";
 import { createMockEventCheckTemplates } from "./mock-event-check-templates";
 import { createMockEventChecks } from "./mock-event-checks";
 import { createMockEvents } from "./mock-events";
@@ -239,6 +253,7 @@ export interface MockOpenBotOptions
     MockHostUpdateOptions,
     MockRoutineResultsOptions {
   appInfo?: AppInfo;
+  dashboard?: DashboardSnapshot;
   /** The look of the preview's workspace, as the owner chose it in Server settings. */
   workspaceAppearance?: WorkspaceAppearance;
   analyticsPreference?: AnalyticsPreference;
@@ -459,6 +474,10 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
     ...(options.workspaceAppearance ? { appearance: { ...options.workspaceAppearance } } : {}),
   };
   let agentAccess: AgentAccessChange = { revision: 0, everyone: {}, roles: [] };
+  let serverAudit: ServerAuditEntry[] = clone(STORY_SERVER_AUDIT_ENTRIES);
+  let remoteChatContent: RemoteChatContentPreference = { ...DEFAULT_REMOTE_CHAT_CONTENT_PREFERENCE };
+  const remoteChatContentListeners = new Set<(change: RemoteChatContentChange) => void>();
+  let machineAlerts: MachineAlertSettings = clone(DEFAULT_MACHINE_ALERT_SETTINGS);
   const notificationModes: NotificationModesSettings = clone(DEFAULT_NOTIFICATION_MODES_SETTINGS);
   let notificationModesKey: string | null = null;
   const agentMemoryLimitListeners = new Set<(preference: AgentMemoryLimitPreference) => void>();
@@ -1143,6 +1162,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
     onOpenSettings: () => () => undefined,
     // The preview is one page, so a chat cannot open in a window of its own.
     openChatWindow: async () => undefined,
+    openDashboardWindow: async () => undefined,
     getChatWindows: async () => [],
     onChatWindows: () => () => undefined,
     // The preview has no native page, so the overlay is never on screen and the DOM dock stays.
@@ -3268,11 +3288,39 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       setAgentAccess: async (input) => {
         const change = parseAgentAccessChange(input);
         if (change.revision !== agentAccess.revision) throw new Error(sourceText("error.team.agentAccessStale"));
+        const names = {
+          member: (id: string) => STORY_PRESENCE.members.find((member) => member.id === id)?.name ?? id,
+          agent: (id: string) => agents.find((agent) => agent.id === id)?.name ?? id,
+        };
+        const at = new Date().toISOString();
+        const actor = { id: "member-self", name: "Norbert" };
+        serverAudit = [
+          ...agentAccessAuditChanges(agentAccess, change, names)
+            .reverse()
+            .map((auditChange) => ({ id: crypto.randomUUID(), at, actor, change: auditChange })),
+          ...serverAudit,
+        ];
         agentAccess = { ...change, revision: change.revision + 1 };
         return {
           ...clone(agentAccess),
           mine: Object.fromEntries(agents.map((agent) => [agent.id, "manage" as const])),
         };
+      },
+      getAuditLog: async () => ({ entries: clone(serverAudit) }),
+      getRemoteChatContent: async () => hostRemoteChatContent(remoteChatContent),
+      setRemoteChatContent: async (enabled, serverId) => {
+        remoteChatContent = { enabled };
+        for (const listener of remoteChatContentListeners) listener({ serverId: serverId ?? LOCAL_SERVER_ID, enabled });
+        return hostRemoteChatContent(remoteChatContent);
+      },
+      onRemoteChatContent: (listener) => {
+        remoteChatContentListeners.add(listener);
+        return () => remoteChatContentListeners.delete(listener);
+      },
+      getMachineAlerts: async () => clone(machineAlerts),
+      setMachineAlerts: async (settings) => {
+        machineAlerts = decodeMachineAlertSettings(settings);
+        return clone(machineAlerts);
       },
       getNotificationModes: async () => clone(notificationModes),
       setNotificationModes: async (rawInput) => {
@@ -3298,7 +3346,12 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       testPushward: async () =>
         notificationModesKey ? { ok: true } : { ok: false, detail: "Add your PushWard integration key first." },
     },
-    storage: createMockStorage(),
+    storage: {
+      ...createMockStorage(),
+      ...createMockDashboard(options.dashboard ?? MOCK_DASHBOARD, (cards) =>
+        emitAgentEvent({ type: "dashboard-changed", cards }),
+      ),
+    },
     storageHygiene: createMockStorageHygiene(),
     // The preview has no agents that post cards: a card stays its message's text.
     chatCards: {
@@ -3460,6 +3513,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       latestConversationListeners.clear();
       messageSentListeners.clear();
       promptResponseListeners.clear();
+      remoteChatContentListeners.clear();
       void appInfo;
     },
   };

@@ -432,4 +432,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} hat eine Mail bekommen",
   "chat.marker.notice.inboundMailUnnamed": "Der Agent hat eine Mail bekommen",
   "chat.send.waitingForConnection": "Wartet auf die Verbindung. Wird gesendet, sobald der Agent bereit ist.",
+  "chat.preview.chartTitle": "Chart",
+  "chat.preview.chartInvalid": "Das Chart kann nicht gezeichnet werden.",
+  "chat.remoteContent.pictureNotLoaded":
+    "Bild von {host}. Es wurde nicht geladen, weil externe Inhalte auf diesem Server aus sind.",
+  "chat.remoteContent.loadPicture": "Bild laden",
+  "chat.remoteContent.diagramNotDrawn":
+    "Dieses Diagramm kann ein Bild von einer anderen Website laden. Es wurde nicht gezeichnet, weil externe Inhalte auf diesem Server aus sind.",
+  "chat.remoteContent.loadDiagram": "Diagramm laden",
+  "chat.remoteContent.pageStatic":
+    "Ohne Skripte und externe Inhalte angezeigt, weil externe Inhalte auf diesem Server aus sind.",
+  "chat.remoteContent.runPage": "Seite starten",
 } as const satisfies PartialTranslation<typeof source>;

@@ -101,6 +101,7 @@ import {
   type UnreadDividerMessage,
   withUnreadDivider,
 } from "@/features/chat/model/chat-messages";
+import { useRemoteChatContent } from "@/features/servers/model/use-remote-chat-content";
 import { isDarkTheme } from "@/features/settings/model/appearance";
 import { useAgentColorMessages } from "@/features/settings/model/message-color";
 import { useConnectionAppearance } from "@/features/workspace/components/use-connection-appearance";
@@ -506,6 +507,7 @@ interface MessageRowShared {
   agents: MobileAgent[];
   agentsById: ReadonlyMap<string, MobileAgent>;
   serverId: string;
+  remoteContent: boolean;
   channelId: string | undefined;
   isThread: boolean;
   isDirectConversation: boolean;
@@ -1254,6 +1256,7 @@ const MessageRow = memo(function MessageRow({
               playback={playback}
               animationEnabled={shared.animationActive && arriving && !showOriginal}
               nativeSelection={nativeSelection}
+              remoteContent={shared.remoteContent}
             />
           </View>
           {overlaySelecting ? (
@@ -2379,11 +2382,13 @@ export const ChatMessageList = memo(function ChatMessageList({
   const canSendMessage = Boolean(onSendMessage);
   const listWidth = screen.width - LIST_PADDING * 2;
   const isThread = target.kind === "channel" && Boolean(target.threadRootId);
+  const remoteContent = useRemoteChatContent(target.serverId);
   const shared = useMemo<MessageRowShared>(
     () => ({
       agents,
       agentsById,
       serverId: target.serverId,
+      remoteContent,
       channelId: target.kind === "channel" ? target.id : undefined,
       isThread,
       isDirectConversation,
@@ -2437,6 +2442,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       target.id,
       target.name,
       target.serverId,
+      remoteContent,
       isThread,
       isDirectConversation,
       showChannelSteps,

@@ -53,4 +53,5 @@ export const messages = {
     "Die Verbindung brach ab, während der Agent seinen Kontext komprimierte. Der Agent macht weiter.",
   "status.agent.providerExitContinues":
     "Der Agent hat aufgehört, bevor seine Antwort fertig war. Der Agent macht weiter.",
+  "status.agent.dashboardUpdating": "Dashboard wird aktualisiert…",
 } as const satisfies PartialTranslation<typeof source>;

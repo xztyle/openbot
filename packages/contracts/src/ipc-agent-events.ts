@@ -85,6 +85,7 @@ export type AgentEvent =
   | { type: "usage-changed"; usage: AccountUsage }
   | { type: "agents-changed"; agents: ClientAgentSummary[] }
   | { type: "provider-accounts-changed"; parts: ProviderAccountsReload }
+  | { type: "dashboard-changed"; cards: number }
   | { type: "memories-changed"; agentId: string }
   | { type: "routines-changed"; agentId: string }
   | { type: "skills-changed"; agentId: string }
@@ -264,6 +265,8 @@ export function isAgentEvent(value: unknown): value is AgentEvent {
       return true;
     case "provider-accounts-changed":
       return isProviderAccountsReload(value.parts);
+    case "dashboard-changed":
+      return isNumber(value.cards) && Number.isSafeInteger(value.cards) && value.cards >= 0;
     case "status":
       return isDynamicRecord(value.status);
     case "usage-changed":

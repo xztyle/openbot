@@ -143,4 +143,13 @@ export const messages = {
   "sidebar.community.joinDiscord": "Rejoindre Discord",
   "sidebar.community.followX": "Suivre Atelier sur X",
   "sidebar.community.dismiss": "Masquer l’invitation à la communauté",
+  "sidebar.machine.diskTitle": "Disque à plus de {level}",
+  "sidebar.machine.memoryTitle": "Mémoire à plus de {level}",
+  "sidebar.machine.cpuTitle": "CPU à plus de {level}",
+  "sidebar.machine.freeBody": "{server} · {free} libres",
+  "sidebar.machine.cpuBody": "{server} · {percent} d’utilisation",
+  "sidebar.machine.meterLabel": "Utilisation de la machine sur {server}",
+  "sidebar.machine.alertTo": "L’alerte est envoyée à {name}",
+  "sidebar.machine.details": "Voir les détails",
+  "sidebar.machine.dismiss": "Masquer jusqu’à la prochaine alerte",
 } as const satisfies PartialTranslation<typeof source>;

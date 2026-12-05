@@ -114,6 +114,7 @@ import {
   WEBHOOK_TESTS_CAPABILITY,
   WORKFLOWS_CAPABILITY,
 } from "@openbot/contracts/team-protocol/current";
+import { DASHBOARD_CAPABILITY } from "@openbot/contracts/team-protocol/dashboard-v1";
 import { EVENT_CHECKS_CAPABILITY } from "@openbot/contracts/team-protocol/event-checks-v1";
 import { FOCUS_USE_INTERVAL_MS } from "@openbot/contracts/team-protocol/focus-use-v1";
 import { FORK_HOST_CAPABILITY } from "@openbot/contracts/team-protocol/fork-host-v1";
@@ -128,11 +129,21 @@ import {
   INPUT_ESCALATIONS_EVENT,
   visibleInputEscalations,
 } from "@openbot/contracts/team-protocol/input-escalations-v1";
+import {
+  MACHINE_RESOURCES_CAPABILITY,
+  type MachineAlertEvent,
+} from "@openbot/contracts/team-protocol/machine-resources-v1";
 import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import { type OptionalTeamEvent, optionalTeamEvent } from "@openbot/contracts/team-protocol/optional-events";
 import { PROVIDER_ACCOUNT_POOL_CAPABILITY } from "@openbot/contracts/team-protocol/provider-account-pool-v1";
 import { PROVIDER_ENVIRONMENT_CAPABILITY } from "@openbot/contracts/team-protocol/provider-environment-v1";
 import { PROVIDERS_V8_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v8";
+import {
+  REMOTE_CHAT_CONTENT_CAPABILITY,
+  REMOTE_CHAT_CONTENT_EVENT,
+  type RemoteChatContentEvent,
+} from "@openbot/contracts/team-protocol/remote-chat-content-v1";
+import { SERVER_AUDIT_CAPABILITY } from "@openbot/contracts/team-protocol/server-audit-v1";
 import { STORAGE_DISK_CAPABILITY } from "@openbot/contracts/team-protocol/storage-disk-v1";
 import {
   TEAM_APP_VERSION_HEADER,
@@ -233,6 +244,7 @@ import { routeConnectorAccess } from "./team-api/route-connector-access";
 import { routeConnectors } from "./team-api/route-connectors";
 import { routeContextReset } from "./team-api/route-context-reset";
 import { routeConversationFiles } from "./team-api/route-conversation-files";
+import { dashboardAgentShown, routeDashboard } from "./team-api/route-dashboard";
 import { routeDirect } from "./team-api/route-direct";
 import { routeDiscordAccess } from "./team-api/route-discord-access";
 import { routeDiscordChannels } from "./team-api/route-discord-channels";
@@ -252,6 +264,7 @@ import { routeHostUpdate } from "./team-api/route-host-update";
 import { routeHostedSites } from "./team-api/route-hosted-sites";
 import { routeInstanceTransfer } from "./team-api/route-instance-transfer";
 import { routeLiveActivityPush } from "./team-api/route-live-activity-push";
+import { routeMachineResources } from "./team-api/route-machine-resources";
 import { routeMcpServers } from "./team-api/route-mcp";
 import { routeMcpChat } from "./team-api/route-mcp-chat";
 import { routeMcpOAuth } from "./team-api/route-mcp-oauth";
@@ -274,10 +287,12 @@ import { routeProviderHostSignIn } from "./team-api/route-provider-host-sign-in"
 import { routeProviderUsageReset } from "./team-api/route-provider-usage-reset";
 import { routeProviders } from "./team-api/route-providers";
 import { routePushNotifications } from "./team-api/route-push-notifications";
+import { routeRemoteChatContent } from "./team-api/route-remote-chat-content";
 import { routeRemoteScreen } from "./team-api/route-remote-screen";
 import { routeRoutineFlows } from "./team-api/route-routine-flows";
 import { routeRoutineResults } from "./team-api/route-routine-results";
 import { routeSecurityAudit } from "./team-api/route-security-audit";
+import { routeServerAudit } from "./team-api/route-server-audit";
 import { routeSharedTables } from "./team-api/route-shared-tables";
 import { routeSideQuestion } from "./team-api/route-side-question";
 import { routeSignInRelay } from "./team-api/route-sign-in-relay";
@@ -415,6 +430,7 @@ export class TeamApiServer {
   #agentListener: ((event: AgentEvent) => void) | null = null;
   #sidebarLayoutListener: ((layout: SidebarLayoutSnapshot) => void) | null = null;
   #stopAgentAccessListener: (() => void) | null = null;
+  #stopMachineAlertListener: (() => void) | null = null;
   #stopNotificationRulesListener: (() => void) | null = null;
   #localTypingAgentId: string | null = null;
   readonly #reportedUnrepresentableAgents = new Set<string>();
@@ -427,6 +443,7 @@ export class TeamApiServer {
     this.#options = { ...options, sidebarLayout: options.sidebarLayout ?? unavailableSidebarLayout() };
     this.#rateLimitCapacity = options.rateLimitCapacity ?? RATE_LIMIT_CAPACITY;
     this.#now = options.now ?? Date.now;
+    options.admin?.remoteChatContent?.onChange(() => this.refreshRemoteChatContent());
   }
 
   get port(): number | null {
@@ -514,6 +531,10 @@ export class TeamApiServer {
     this.#options.sidebarLayout.on("changed", this.#sidebarLayoutListener);
     // A change from Settings on this computer and one from a joined admin both arrive here.
     this.#stopAgentAccessListener = this.#options.agentAccess?.subscribe(() => this.agentAccessChanged()) ?? null;
+    this.#stopMachineAlertListener =
+      this.#options.machine?.subscribe((memberId, event) => {
+        if (memberId) this.#sendMachineAlert(memberId, event);
+      }) ?? null;
     this.#stopNotificationRulesListener =
       this.#options.notificationRules?.subscribe((memberId) => this.#sendNotificationRules(memberId)) ?? null;
     this.#heartbeat = setInterval(() => {
@@ -537,6 +558,8 @@ export class TeamApiServer {
     this.#sidebarLayoutListener = null;
     this.#stopAgentAccessListener?.();
     this.#stopAgentAccessListener = null;
+    this.#stopMachineAlertListener?.();
+    this.#stopMachineAlertListener = null;
     this.#stopNotificationRulesListener?.();
     this.#stopNotificationRulesListener = null;
     yield* Scope.close(this.#legacyConversationScope, Exit.void);
@@ -689,6 +712,41 @@ export class TeamApiServer {
   announceHostRestart(state: HostRestartState, version: string | null): void {
     this.#hostRestart = { type: HOST_RESTART_EVENT, state, version };
     for (const [client, connection] of this.#eventClients) this.#sendHostRestart(client, connection);
+  }
+
+  refreshRemoteChatContent(): void {
+    for (const [client, connection] of this.#eventClients) this.#sendRemoteChatContent(client, connection);
+  }
+
+  #sendRemoteChatContent(client: Ws.WebSocket, connection: EventClientState): void {
+    const setting = this.#options.admin?.remoteChatContent;
+    if (!setting || !connection.capabilities.has(REMOTE_CHAT_CONTENT_CAPABILITY)) return;
+    const identity = this.#options.store.getIdentity();
+    if (!identity || client.readyState !== webSockets.WebSocket.OPEN) return;
+    const event: RemoteChatContentEvent = {
+      type: REMOTE_CHAT_CONTENT_EVENT,
+      serverId: identity.serverId,
+      enabled: setting.get().enabled,
+    };
+    client.send(JSON.stringify(event));
+  }
+
+  #sendMachineAlert(memberId: string, event: MachineAlertEvent): void {
+    for (const [client, connection] of this.#eventClients) {
+      if (
+        connection.memberId === memberId &&
+        connection.capabilities.has(MACHINE_RESOURCES_CAPABILITY) &&
+        client.readyState === webSockets.WebSocket.OPEN
+      )
+        client.send(JSON.stringify(event));
+    }
+  }
+
+  #sendPendingMachineAlerts(client: Ws.WebSocket, connection: EventClientState): void {
+    const machine = this.#options.machine;
+    if (!machine || !connection.capabilities.has(MACHINE_RESOURCES_CAPABILITY)) return;
+    if (client.readyState !== webSockets.WebSocket.OPEN) return;
+    for (const event of machine.pending(connection.memberId)) client.send(JSON.stringify(event));
   }
 
   #sendHostRestart(client: Ws.WebSocket, connection: EventClientState): void {
@@ -1062,6 +1120,16 @@ export class TeamApiServer {
       if ((await routeProviderUsageReset(context, this.#options.providerUsageResets)) === "handled") return;
       if ((await routeStorage(context, this.#options.storage, hidden)) === "handled") return;
       if ((await routeStorageHygiene(context, this.#options.storageHygiene)) === "handled") return;
+      if ((await routeMachineResources(context, this.#options.machine)) === "handled") return;
+      if (
+        (await routeDashboard(
+          context,
+          this.#options.dashboard,
+          hidden,
+          () => new Set(this.#options.agents.listAgents().map((agent) => agent.id)),
+        )) === "handled"
+      )
+        return;
       if ((await routeHostedSites(context, this.#options.hostedSites)) === "handled") return;
       if ((await routeAgentAdmin(context, this.#options.admin, hidden)) === "handled") return;
       if ((await routeAgentHostSettings(context, this.#options.admin, hidden)) === "handled") return;
@@ -1088,6 +1156,7 @@ export class TeamApiServer {
       if ((await routeHostTurnLimits(context, this.#options.admin)) === "handled") return;
       if ((await routeAgentMemoryLimit(context, this.#options.admin)) === "handled") return;
       if ((await routePromptCacheTtl(context, this.#options.admin)) === "handled") return;
+      if ((await routeRemoteChatContent(context, this.#options.admin)) === "handled") return;
       if ((await routeProviderEnvironment(context, this.#options.admin)) === "handled") return;
       if ((await routeClaudeContext(context, this.#options.admin)) === "handled") return;
       if (
@@ -1098,6 +1167,11 @@ export class TeamApiServer {
           this.#options.store.getIdentity()?.serverId,
           hidden,
         )) === "handled"
+      )
+        return;
+      if (
+        (await routeServerAudit(context, this.#options.serverAudit, this.#options.store.getIdentity()?.serverId)) ===
+        "handled"
       )
         return;
       if ((await routeContextReset(context, this.#options.agents, hidden)) === "handled") return;
@@ -1255,6 +1329,7 @@ export class TeamApiServer {
       agents: this.#options.agents,
       skills: this.#options.skills,
       sidebarLayout: this.#options.sidebarLayout,
+      ...(this.#options.dashboard === undefined ? {} : { dashboard: this.#options.dashboard }),
       duplicateAgent: (agentId, operationId) => this.#duplicateAgent(agentId, operationId),
     });
   }
@@ -1604,7 +1679,17 @@ export class TeamApiServer {
                       this.hiddenAgentIds(eventProtocol(connection.capabilities), connection.capabilities, member),
                     ),
                   }
-                : optional,
+                : optional.type === "dashboard-changed"
+                  ? {
+                      type: optional.type,
+                      cards: this.#memberDashboardCards(
+                        this.#options.agents.listAgents(),
+                        protocol,
+                        connection.capabilities,
+                        member,
+                      ),
+                    }
+                  : optional,
         );
       } else if (event.type === "conversation" && supportsRuntimeSnapshots) {
         conversationInvalidation ??=
@@ -1914,6 +1999,8 @@ export class TeamApiServer {
             const userControlWasSent = connection.capabilities.has(BROWSER_USER_CONTROL_CAPABILITY);
             const pageStateWasSent = connection.capabilities.has(BROWSER_PAGE_STATE_CAPABILITY);
             const typingWasSent = connection.capabilities.has(WORKSPACE_CAPABILITY);
+            const machineAlertsWereSent = connection.capabilities.has(MACHINE_RESOURCES_CAPABILITY);
+            const remoteChatContentWasSent = connection.capabilities.has(REMOTE_CHAT_CONTENT_CAPABILITY);
             connection.capabilities = new Set(event.capabilities.filter(isTeamCurrentCapability));
             if (connection.capabilities.has("agent-runtime-snapshots") && !snapshotsWereEnabled) {
               this.#sendRuntimeSnapshot(client, connection, false);
@@ -1926,6 +2013,8 @@ export class TeamApiServer {
             if (!pageStateWasSent && connection.capabilities.has(BROWSER_PAGE_STATE_CAPABILITY))
               this.#sendBrowserPageState(client, connection);
             if (!typingWasSent) this.#sendChannelTyping(client, connection);
+            if (!machineAlertsWereSent) this.#sendPendingMachineAlerts(client, connection);
+            if (!remoteChatContentWasSent) this.#sendRemoteChatContent(client, connection);
           }
           connection.includeConversationEvents = event.includeConversations;
           return;
@@ -2358,6 +2447,20 @@ export class TeamApiServer {
     return agentAccessLevel(access.levels(serverId), this.#accessMember(member), agentId);
   }
 
+  #memberDashboardCards(
+    agents: readonly AgentSummary[],
+    protocol: number,
+    capabilities: ReadonlySet<string>,
+    member: AccessMember,
+  ): number {
+    const dashboard = this.#options.dashboard;
+    if (!dashboard) return 0;
+    const hidden = this.#hiddenAgentIdsOf(agents, protocol, capabilities, member);
+    return dashboard.cardCount(
+      dashboardAgentShown(member.role, hidden, () => new Set(agents.map((agent) => agent.id))),
+    );
+  }
+
   /** The agents at `none` for `member`. */
   #blockedAgentIds(member: AccessMember | string): Set<string> {
     const blocked = new Set<string>();
@@ -2483,6 +2586,8 @@ export class TeamApiServer {
         if (capability === PROVIDER_USAGE_RESET_CAPABILITY) return this.#options.providerUsageResets !== undefined;
         if (capability === STORAGE_CAPABILITY) return this.#options.storage !== undefined;
         if (capability === STORAGE_DISK_CAPABILITY) return this.#options.storage !== undefined;
+        if (capability === DASHBOARD_CAPABILITY) return this.#options.dashboard !== undefined;
+        if (capability === MACHINE_RESOURCES_CAPABILITY) return this.#options.machine !== undefined;
         if (capability === HOSTED_SITES_CAPABILITY) return this.#options.hostedSites !== undefined;
         if (capability === AGENT_ADMIN_CAPABILITY) return this.#options.admin?.agents !== undefined;
         if (capability === ACP_REGISTRY_CAPABILITY) return this.#options.admin?.acpRegistry !== undefined;
@@ -2517,9 +2622,11 @@ export class TeamApiServer {
         if (capability === HOST_TIMEZONE_CAPABILITY) return this.#options.admin?.timezone !== undefined;
         if (capability === HOST_TURN_LIMITS_CAPABILITY) return this.#options.admin?.turnLimits !== undefined;
         if (capability === AGENT_MEMORY_LIMIT_CAPABILITY) return this.#options.admin?.memoryLimit !== undefined;
+        if (capability === REMOTE_CHAT_CONTENT_CAPABILITY) return this.#options.admin?.remoteChatContent !== undefined;
         if (capability === PROMPT_CACHE_TTL_CAPABILITY) return this.#options.admin?.promptCacheTtl !== undefined;
         if (capability === CLAUDE_CONTEXT_CAPABILITY) return this.#options.admin?.claudeContext !== undefined;
         if (capability === AGENT_ACCESS_CAPABILITY) return this.#options.agentAccess !== undefined;
+        if (capability === SERVER_AUDIT_CAPABILITY) return this.#options.serverAudit !== undefined;
         if (capability === HOST_UPDATE_CAPABILITY || capability === HOST_MEMBER_UPDATE_CAPABILITY)
           return this.#options.admin?.update !== undefined;
         if (capability === EVENTS_CAPABILITY) return this.#options.events !== undefined;
@@ -2711,6 +2818,7 @@ function eventCapability(event: AgentEvent): TeamCurrentCapability | null {
     return AGENT_TASKS_CAPABILITY;
   if (event.type === "skills-changed") return SKILLS_EVENTS_CAPABILITY;
   if (event.type === "provider-accounts-changed") return PROVIDER_ACCOUNTS_EVENTS_CAPABILITY;
+  if (event.type === "dashboard-changed") return DASHBOARD_CAPABILITY;
   if (event.type === "routine-flows-changed") return ROUTINE_FLOWS_CAPABILITY;
   if (event.type === "workflows-changed") return WORKFLOWS_CAPABILITY;
   if (event.type === "turn-progress") return TEAM_AGENT_ACTIVITY_CAPABILITY;

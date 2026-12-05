@@ -1,4 +1,4 @@
-import type { BrowserControlSession, BrowserTab, BrowserTabProfile } from "@openbot/contracts/ipc";
+import type { BrowserControlSession, BrowserTab, BrowserTabAgent, BrowserTabProfile } from "@openbot/contracts/ipc";
 import type { AppTranslate } from "@openbot/i18n";
 import type { AgentProfile } from "@openbot/ui/data";
 import type { JSX } from "@solidjs/web";
@@ -17,9 +17,9 @@ export interface BrowserFullViewProps {
   canReopen: boolean;
   controlForTab: (tab: BrowserTab) => BrowserControlSession | undefined;
   /** The agent that controls the tab now. */
-  controllerForTab: (tab: BrowserTab) => AgentProfile | undefined;
+  controllerForTab: (tab: BrowserTab) => BrowserTabAgent | AgentProfile | undefined;
   /** The agent that opened the tab, or undefined for a tab of the user. */
-  ownerForTab: (tab: BrowserTab) => AgentProfile | undefined;
+  ownerForTab: (tab: BrowserTab) => BrowserTabAgent | AgentProfile | undefined;
   /** The browser profile of the tab. Undefined for a tab in the shared profile, which shows no label. */
   profileForTab?: ((tab: BrowserTab) => BrowserTabProfile | undefined) | undefined;
   onActivateTab: (tabId: string) => void;
@@ -58,8 +58,13 @@ export interface BrowserFullViewProps {
   onCloseInactiveTabs?: (() => void) | undefined;
   /** False where the page cannot leave the window, such as the web app. */
   canEnterPip?: boolean;
+  /** True where the browser can open in its own detached window. */
+  canOpenWindow?: boolean;
+  /** True when rendered inside the detached browser window. */
+  detached?: boolean;
   onBack: () => void;
   onEnterPip: () => void;
+  onOpenWindow?: (() => void) | undefined;
   /**
    * Opens a sign-in for the tab on this computer, for a server whose address a site refuses. Absent where
    * the host cannot take one, or where this app cannot open a window.

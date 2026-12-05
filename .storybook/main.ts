@@ -10,6 +10,7 @@ const config = {
   // global rules to different values and cannot all be loaded for every story.
   stories: [
     "../src/renderer/**/*.stories.@(ts|tsx)",
+    "../packages/charts/stories/**/*.stories.@(ts|tsx)",
     "../apps/auth-api/src/**/*.stories.@(ts|tsx)",
     "../apps/status/src/**/*.stories.@(ts|tsx)",
   ],

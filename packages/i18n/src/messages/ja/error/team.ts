@@ -149,4 +149,12 @@ export const messages = {
   "error.team.mailboxLimit": "アドレスは最大 {limit} 件です。先に 1 件削除してください。",
   "error.team.mailboxWorkerUrlInvalid":
     "https://atelier-mail.example.workers.dev のような Worker の https アドレスを貼り付けてください。",
+  "error.team.dashboardUnsupported": "この接続ではダッシュボードを使用できません。",
+  "error.team.serverAuditUnsupported": "この接続では監査ログを使用できません。",
+  "error.team.machineResourcesUnsupported": "この接続ではマシンの使用状況を利用できません。",
+  "error.team.machineAlertMemberInvalid":
+    "マシンのアラートを受け取れるのは、このサーバーのオーナーまたは管理者のみです。",
+  "error.team.remoteChatContentUnsupported":
+    "この接続はリモートコンテンツの設定に対応していません。サーバーの Atelier を更新してください。",
+  "error.team.remoteChatContentRequired": "リモートコンテンツの設定はオンかオフである必要があります。",
 } as const satisfies PartialTranslation<typeof source>;

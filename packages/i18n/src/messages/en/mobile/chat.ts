@@ -443,4 +443,7 @@ export const messages = defineMessages("mobile.chat", {
   "mobile.chat.browserSecret.serverFallback": "the server",
   "mobile.chat.keepWorking": "Keep working",
   "mobile.chat.keepWorkingMessage": "Keep working on my request from where you stopped.",
+  "mobile.chat.preview.diagramRemoteContent": "This diagram loads a picture from another website.",
+  "mobile.chat.preview.loadDiagram": "Load diagram",
+  "mobile.chat.preview.runPage": "Run page",
 });

@@ -1,11 +1,13 @@
-import { LOCAL_SERVER_ID } from "@openbot/contracts/ipc";
+import { LOCAL_SERVER_ID, type TeamMemberSummary } from "@openbot/contracts/ipc";
 import type { AgentProfile } from "@openbot/ui/data";
+import { MachineResources } from "@openbot/ui/features/files/MachineResources";
 import { StorageOverview } from "@openbot/ui/features/files/StorageOverview";
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { toAgentProfile } from "../../app-message-projection";
 import { StorageHygieneRules } from "../storage-hygiene/StorageHygieneRules";
 import type { StorageHygieneCalls } from "../storage-hygiene/storage-hygiene-port";
 import { type FilesPort, filesPort } from "./files-port";
+import { createMachineResources } from "./machine-resources";
 import { createStorageUsage } from "./storage-usage";
 
 export interface ServerStorageOptions {
@@ -19,6 +21,8 @@ export interface ServerStorageOptions {
   calls?: FilesPort;
   /** The cleanup rules of the agents' projects, for an owner or admin of a host that has them. */
   hygiene?: StorageHygieneCalls | undefined;
+  /** Server members eligible for machine alert notifications. */
+  members?: readonly TeamMemberSummary[];
 }
 
 /**
@@ -29,6 +33,7 @@ export interface ServerStorageOptions {
 export function ServerStoragePanel(props: ServerStorageOptions & { serverId: string }) {
   const calls = () => props.calls ?? filesPort();
   const storage = createStorageUsage(() => ({ serverId: props.serverId, input: { scope: "host" } }), calls);
+  const machine = createMachineResources(() => ({ serverId: props.serverId, canManage: props.canManage }), calls);
   const [agents, setAgents] = createSignal<AgentProfile[]>([]);
   createEffect(
     () => props.serverId,
@@ -121,6 +126,15 @@ export function ServerStoragePanel(props: ServerStorageOptions & { serverId: str
           })
         }
       />
+      <Show when={machine.state.available}>
+        <MachineResources
+          metrics={machine.state.metrics}
+          error={machine.state.error}
+          alerts={machine.state.alerts}
+          members={props.members ?? []}
+          onChangeAlerts={machine.saveAlerts}
+        />
+      </Show>
       <Show when={props.canManage && props.hygiene}>{(hygiene) => <StorageHygieneRules calls={hygiene()} />}</Show>
     </>
   );

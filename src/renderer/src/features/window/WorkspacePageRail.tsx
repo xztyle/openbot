@@ -3,11 +3,15 @@ import { AGENT_TASKS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-t
 import type { SidebarView } from "@openbot/ui/features/sidebar/sidebar-types";
 import { PageRail, type PageRailPage } from "@openbot/ui/features/window/PageRail";
 import { useText } from "@openbot/ui/text";
+import { createMemo } from "solid-js";
 import { appPort } from "../../app-port";
 import { useLayout } from "../../layout";
 import { usePlatform } from "../../platform";
 import { useChannels } from "../channels/channels-context";
 import { useCustomAgents } from "../custom-agents/custom-agents-context";
+import { serverHasDashboard } from "../dashboard/dashboard-access";
+import { createDashboardCardCount } from "../dashboard/dashboard-card-count";
+import { dashboardPort } from "../dashboard/dashboard-port";
 import { serverSupportsCapability } from "../servers/server-capabilities";
 import { useServers } from "../servers/servers-context";
 import { useSettings } from "../settings/settings-context";
@@ -58,21 +62,38 @@ export function WorkspacePageRail(props: { hidden: boolean }) {
     const server = activeServer();
     return !server || server.kind === "local" || serverSupportsCapability(server, AGENT_TASKS_CAPABILITY);
   };
+  function dashboardRailAction(): ((button: HTMLElement) => void) | undefined {
+    return serverHasDashboard(activeServer()) ? windowPage.openDashboard : undefined;
+  }
+  function dashboardWindowAction(): (() => void) | undefined {
+    const server = activeServer();
+    if (!server || !dashboardRailAction() || !platform.appInfo() || platform.secondaryWindow) return undefined;
+    return () => void appPort().openDashboardWindow({ serverId: server.id });
+  }
+  const dashboardCards = createDashboardCardCount(() => {
+    const server = activeServer();
+    return serverHasDashboard(server) ? server.id : null;
+  }, dashboardPort);
   const current = (): PageRailPage | null => {
     const page = windowPage.page();
     if (page === "agents") return layout.sidebarView();
     // The server's sections are part of the one Settings page.
     return page === "server-settings" ? "settings" : page;
   };
+  const railPinned = createMemo(() =>
+    layout.railPinnedWithContent(dashboardCards() > 0 || current() === "dashboard" ? ["dashboard"] : []),
+  );
   return (
     <PageRail
       hidden={props.hidden}
       current={current()}
-      pinned={layout.railPinned()}
+      pinned={railPinned()}
       onPinChange={layout.setRailPinned}
       usageRows={usageRows()}
       customAgentUsage={localAgentUsage()}
       onAgents={() => showSidebarView("agents")}
+      onDashboard={dashboardRailAction()}
+      onDashboardWindow={dashboardWindowAction()}
       onRoutines={() => showSidebarView("routines")}
       // A joined server without workflows shows its notice on the page.
       onWorkflows={() => windowPage.openWorkflows(null)}

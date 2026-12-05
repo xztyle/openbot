@@ -146,4 +146,12 @@ export const messages = {
   "error.team.mailboxLimit": "Может быть не больше {limit} адресов. Сначала удалите один.",
   "error.team.mailboxWorkerUrlInvalid":
     "Вставьте https-адрес Worker, например https://atelier-mail.example.workers.dev.",
+  "error.team.dashboardUnsupported": "Это подключение не поддерживает Панель.",
+  "error.team.serverAuditUnsupported": "Это подключение не поддерживает журнал аудита.",
+  "error.team.machineResourcesUnsupported": "Это подключение не поддерживает данные о машине.",
+  "error.team.machineAlertMemberInvalid":
+    "Оповещения о машине может получать только владелец или администратор этого сервера.",
+  "error.team.remoteChatContentUnsupported":
+    "Это подключение не поддерживает настройку внешнего контента. Обновите Atelier на сервере.",
+  "error.team.remoteChatContentRequired": "Настройка внешнего контента должна быть включена или выключена.",
 } as const satisfies PartialTranslation<typeof source>;

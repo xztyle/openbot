@@ -48,4 +48,5 @@ export const messages = {
     "O agente parou antes de terminar o pedido. Ele não pode continuar sozinho outra vez. Envie uma mensagem para continuar.",
   "status.agent.compactionContinues": "A conexão parou enquanto o agente compactava o contexto. O agente continua.",
   "status.agent.providerExitContinues": "O agente parou antes de terminar a resposta. O agente continua.",
+  "status.agent.dashboardUpdating": "Atualizando o Painel…",
 } as const satisfies PartialTranslation<typeof source>;

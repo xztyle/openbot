@@ -31,6 +31,7 @@ export interface SideQuestionPanelProps {
   onAsk: (question: string) => void;
   onClosePanel: () => void;
   onOpenLink: (url: string) => void;
+  remoteContent?: boolean | undefined;
 }
 
 function exchangeMessages(exchange: SideQuestionExchange): AgentMessage[] {
@@ -122,6 +123,7 @@ export function SideQuestionPanel(props: SideQuestionPanelProps) {
                     onOpenLink={props.onOpenLink}
                     onPreview={() => undefined}
                     onAttachmentAction={() => undefined}
+                    remoteContent={props.remoteContent}
                   />
                 </div>
               )}

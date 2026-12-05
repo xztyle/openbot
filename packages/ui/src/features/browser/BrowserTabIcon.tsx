@@ -1,4 +1,4 @@
-import type { BrowserTab } from "@openbot/contracts/ipc";
+import type { BrowserTab, BrowserTabAgent } from "@openbot/contracts/ipc";
 import { Globe2, LoaderCircle } from "@openbot/ui";
 import type { AgentProfile } from "@openbot/ui/data";
 import { AgentAvatar } from "@openbot/ui/features/agents/AgentAvatar";
@@ -10,7 +10,7 @@ import { browserDisplayUrl } from "./browser-suggestions";
 import { type BrowserShortcutName, browserShortcutGlyph } from "./browser-view-shortcuts";
 
 /** The agent of a tab, or a globe for a tab of the user. A ring shows that the agent acts on the page now. */
-export function BrowserOwnerIcon(props: { agent: AgentProfile | undefined; acting?: boolean }) {
+export function BrowserOwnerIcon(props: { agent: AgentProfile | BrowserTabAgent | undefined; acting?: boolean }) {
   return (
     <Show when={props.agent} fallback={<Globe2 class="browser-full-owner-globe" aria-hidden="true" />}>
       {(agent) => (

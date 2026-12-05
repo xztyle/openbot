@@ -41,4 +41,9 @@ export const messages = {
   "notification.digest.fromMany": { one: "Da {agent} e {count} altro.", other: "Da {agent} e altri {count}." },
   "notification.homeAssistant.backupAlert": "Avviso di backup.",
   "notification.homeAssistant.opsAlert": "Avviso del server.",
+  "notification.machineAlert.disk": "{server}: disco pieno ({percent})",
+  "notification.machineAlert.memory": "{server}: memoria in uso ({percent})",
+  "notification.machineAlert.cpu": "{server}: CPU occupata ({percent})",
+  "notification.machineAlert.body":
+    "Ha superato la soglia di avviso di {level}. Vedi Impostazioni server > Archiviazione.",
 } as const satisfies PartialTranslation<typeof source>;

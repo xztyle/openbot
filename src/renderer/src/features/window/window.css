@@ -261,21 +261,22 @@
     -webkit-app-region: drag;
   }
 
+  .app-window > .app-frame-edge .page-header > *,
   .app-window
     > .app-frame-edge
     > .window-page
     :is(.agent-usage-header, .routine-planner-title)
-    > :is(.agent-usage-identity, .agent-usage-controls, .routine-planner-identity, p) {
+    > :is(.agent-usage-controls, .routine-planner-identity, p) {
     flex-wrap: nowrap;
     gap: var(--openbot-space-2);
     -webkit-app-region: no-drag;
   }
 
-  .app-window > .app-frame-edge > .window-page :is(.agent-usage-identity, .routine-planner-identity) .ui-icon-button {
+  .app-window > .app-frame-edge > .window-page .routine-planner-identity .ui-icon-button {
     margin-left: 0;
   }
 
-  .app-window > .app-frame-edge > .window-page :is(.agent-usage-identity, .routine-planner-title) h2 {
+  .app-window > .app-frame-edge > .window-page .routine-planner-title h2 {
     gap: var(--openbot-space-2);
     font-size: var(--openbot-text-md);
     font-weight: var(--openbot-weight-medium);
@@ -284,10 +285,12 @@
   }
 
   /* In a narrow window, the title gets shorter and the controls keep their size. */
-  .app-window > .app-frame-edge > .window-page :is(.agent-usage-identity, .routine-planner-identity) {
+  .app-window > .app-frame-edge .page-header-identity,
+  .app-window > .app-frame-edge > .window-page .routine-planner-identity {
     overflow: hidden;
   }
 
+  .app-window > .app-frame-edge .page-header > :not(.page-header-identity),
   .app-window > .app-frame-edge > .window-page :is(.agent-usage-controls, .routine-planner-title > p) {
     flex: none;
   }
@@ -538,12 +541,12 @@
     white-space: nowrap;
   }
 
-  .app-window > .app-frame-edge > .window-page :is(.agent-usage-identity, .routine-planner-identity) > .ui-icon-button,
-  .app-window > .app-frame-edge > .window-page :is(.agent-usage-identity, .routine-planner-identity) > h2 > span {
+  .app-window > .app-frame-edge > .window-page .routine-planner-identity > .ui-icon-button,
+  .app-window > .app-frame-edge > .window-page .routine-planner-identity > h2 > span {
     display: none;
   }
 
-  .app-frame-edge > .window-page :is(.agent-usage-identity, .routine-planner-identity) h2:focus {
+  .app-frame-edge > .window-page .routine-planner-identity h2:focus {
     outline: none;
   }
 }
@@ -613,7 +616,7 @@
 /* The heading takes the focus when the page opens, only so a screen reader reads it. The usage,
  * schedule and tasks pages do the same, also on the web, where no window rule hides the ring. */
 .settings-page-title:focus,
-:is(.agent-usage-identity, .routine-planner-identity, .tasks-page) h2[tabindex="-1"]:focus {
+:is(.routine-planner-identity, .tasks-page) h2[tabindex="-1"]:focus {
   outline: none;
 }
 

@@ -401,4 +401,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} にメールが届きました",
   "chat.marker.notice.inboundMailUnnamed": "エージェントにメールが届きました",
   "chat.send.waitingForConnection": "接続を待っています。エージェントの準備ができると送信されます。",
+  "chat.preview.chartTitle": "グラフ",
+  "chat.preview.chartInvalid": "グラフを描画できません。",
+  "chat.remoteContent.pictureNotLoaded":
+    "{host} の画像です。このサーバーではリモートコンテンツがオフのため、読み込んでいません。",
+  "chat.remoteContent.loadPicture": "画像を読み込む",
+  "chat.remoteContent.diagramNotDrawn":
+    "この図は別のサイトから画像を読み込む可能性があります。このサーバーではリモートコンテンツがオフのため、描画していません。",
+  "chat.remoteContent.loadDiagram": "図を読み込む",
+  "chat.remoteContent.pageStatic":
+    "このサーバーではリモートコンテンツがオフのため、スクリプトとリモートコンテンツなしで表示しています。",
+  "chat.remoteContent.runPage": "ページを実行",
 } as const satisfies PartialTranslation<typeof source>;

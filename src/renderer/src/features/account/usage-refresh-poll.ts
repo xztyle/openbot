@@ -14,6 +14,10 @@ export interface UsageRefreshPollOptions {
    * so its age starts now.
    */
   refreshAtStart: boolean;
+  /** Override how old a reading may get before refreshing. */
+  refreshMs?: number | undefined;
+  /** Override how often the timer checks whether a refresh is due. */
+  checkMs?: number | undefined;
 }
 
 /**
@@ -34,11 +38,13 @@ export function createUsageRefreshPoll(options: UsageRefreshPollOptions) {
     const targetKey = target;
     if (options.refreshAtStart) untrack(() => refresh(targetKey));
     else lastRefreshAt = Date.now();
+    const refreshMs = options.refreshMs ?? USAGE_AUTO_REFRESH_MS;
+    const checkMs = options.checkMs ?? USAGE_AUTO_REFRESH_CHECK_MS;
     function refreshWhenDue() {
-      if (document.hidden || Date.now() - lastRefreshAt < USAGE_AUTO_REFRESH_MS) return;
+      if (document.hidden || Date.now() - lastRefreshAt < refreshMs) return;
       refresh(targetKey);
     }
-    const timer = window.setInterval(refreshWhenDue, USAGE_AUTO_REFRESH_CHECK_MS);
+    const timer = window.setInterval(refreshWhenDue, checkMs);
     document.addEventListener("visibilitychange", refreshWhenDue);
     return () => {
       window.clearInterval(timer);

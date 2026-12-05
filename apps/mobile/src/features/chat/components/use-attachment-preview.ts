@@ -4,6 +4,7 @@ import { File } from "expo-file-system";
 import { router } from "expo-router";
 import { useState } from "react";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
+import { useRemoteChatContent } from "@/features/servers/model/use-remote-chat-content";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 import { attachmentCodeLanguage, attachmentPreviewKind, PREVIEW_TEXT_LIMIT } from "../model/attachment-file-preview";
@@ -17,6 +18,7 @@ import { useMediaFile } from "./use-media-file";
  */
 export function useAttachmentPreview(serverId: string, attachment: AttachmentSummary) {
   const { t, sourceText } = useText();
+  const remoteContent = useRemoteChatContent(serverId);
   const kind = attachment.size > MOBILE_ATTACHMENT_BYTES ? null : attachmentPreviewKind(attachment);
   const file = useMediaFile(serverId, attachment, false);
   const [opening, setOpening] = useState(false);
@@ -29,7 +31,7 @@ export function useAttachmentPreview(serverId: string, attachment: AttachmentSum
       if (result.error) throw result.error;
       if (!result.data) throw new Error(t("mobile.chat.attachment.unavailable"));
       const local = { uri: result.data, name: attachment.name, mimeType: attachment.mimeType };
-      const entry: CodePreviewEntry = { kind, source: "", file: local };
+      const entry: CodePreviewEntry = { kind, source: "", file: local, remoteContent };
       if (kind === "html") {
         entry.source = await new File(result.data).text();
         entry.language = "html";

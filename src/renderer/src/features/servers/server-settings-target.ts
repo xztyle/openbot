@@ -8,6 +8,7 @@ export type ServerSettingsSection =
   | "vault"
   | "members"
   | "roles"
+  | "audit"
   | "workspace"
   | "desktop"
   | "mcp"
@@ -36,7 +37,7 @@ export const SERVER_SETTINGS_GROUPS = [
   {
     id: "agents",
     title: "server.settings.group.agents",
-    sections: ["providers", "workspace", "roles", "routines", "import"],
+    sections: ["providers", "workspace", "roles", "audit", "routines", "import"],
   },
   {
     id: "connections",

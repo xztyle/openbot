@@ -1,4 +1,9 @@
-import { type AttachmentSummary, canPreviewAttachment, type FileReferenceTarget } from "@openbot/contracts/ipc";
+import {
+  type AttachmentSummary,
+  canPreviewAttachment,
+  type FileReferenceTarget,
+  LOCAL_SERVER_ID,
+} from "@openbot/contracts/ipc";
 import type { ArchiveListing } from "@openbot/contracts/team-protocol/attachment-renditions-v1";
 import { toast } from "@openbot/ui";
 import type { AgentProfile } from "@openbot/ui/data";
@@ -8,6 +13,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import type { ChannelsPort } from "../channels/channels-port";
 import { loadArchiveEntryPreview, loadAttachmentPreview } from "../conversation/attachment-preview";
+import { useRemoteChatContent } from "../servers/remote-chat-content";
 import { useWorkspace } from "./workspace-context";
 
 export interface WorkspaceFileViewer {
@@ -55,6 +61,7 @@ export interface FileViewerOptions {
   openLink: (url: string) => void;
   annotate?: ((attachment: AttachmentSummary) => void) | undefined;
   context?: (() => WorkspaceFileContext) | undefined;
+  serverId?: (() => string | null | undefined) | undefined;
 }
 
 /** A folder that a message names, shown as the listing of an archive. */
@@ -98,6 +105,7 @@ function folderListing(target: Extract<FileReferenceTarget, { kind: "folder" }>)
  */
 export function createFileViewer(options: FileViewerOptions): WorkspaceFileViewer {
   const { t, errorMessage } = useText();
+  const remoteChatContent = useRemoteChatContent();
   const port = options.port;
   const [viewer, setViewer] = createSignal<OpenFile | null>(null);
   let viewing = 0;
@@ -259,6 +267,7 @@ export function createFileViewer(options: FileViewerOptions): WorkspaceFileViewe
         <FilePreviewDialog
           state={open().state}
           agents={options.agents()}
+          remoteContent={remoteChatContent.enabled(options.serverId?.() ?? LOCAL_SERVER_ID)}
           meta={{ sender: options.context?.().sender, sentAt: options.context?.().sentAt }}
           siblings={siblings(open())}
           onCopyLink={link() ? () => copyText(link() ?? "") : undefined}
@@ -322,6 +331,7 @@ export function createWorkspaceFileViewer(
     ...options,
     port: () => ws.channels.port(),
     agents: () => ws.env.agents(),
+    serverId: () => ws.env.hostId?.(),
     openLink: (url) => {
       if (!ws.openLink(url)) void ws.channels.port().openUrl(url);
     },

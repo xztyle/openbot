@@ -11,6 +11,7 @@ import type { AgentActivityLabel } from "@openbot/ui/features/conversation/Agent
 import { currentText } from "@openbot/ui/text";
 import type { UserErrorDetails } from "@openbot/user-errors";
 import { createEffect, createSignal, createStore, onCleanup } from "solid-js";
+import { BROWSER_PIP_STORAGE_KEY, BROWSER_WINDOW_STORAGE_KEY, readStoredBounds } from "./browser-bounds-storage";
 import type { ChatSearchMatch } from "./chat-search";
 import {
   appendPluginPrompt,
@@ -39,15 +40,6 @@ import type { SideQuestionState } from "./stores/side-question-store";
 import type { VoiceCloudStream } from "./stores/voice-store";
 
 const BROWSER_PANEL_DEFAULT = 380;
-const BROWSER_PIP_STORAGE_KEY = "openbot:browser-pip-native-bounds";
-
-function readBrowserPipBounds(): BrowserBounds | null {
-  const values = (window.localStorage.getItem(BROWSER_PIP_STORAGE_KEY) ?? "")
-    .split(",")
-    .map((value) => Number.parseFloat(value));
-  const [x = Number.NaN, y = Number.NaN, width = Number.NaN, height = Number.NaN] = values;
-  return values.length === 4 && [x, y, width, height].every(Number.isFinite) ? { x, y, width, height } : null;
-}
 
 interface ConversationResources {
   agentActivityLabels: Map<string, { activityId: string; label: AgentActivityLabel }>;
@@ -226,7 +218,13 @@ export function createStableConversationState(
   const [voiceLevels, setVoiceLevels] = createSignal<number[]>([]);
   /** The conversation whose last recording stopped at the time limit. */
   const [voiceLimitReached, setVoiceLimitReached] = createSignal<ConversationTarget | null>(null);
-  const [browserPipBounds, setBrowserPipBounds] = createSignal<BrowserBounds | null>(readBrowserPipBounds());
+  const [browserPipBounds, setBrowserPipBounds] = createSignal<BrowserBounds | null>(
+    readStoredBounds(BROWSER_PIP_STORAGE_KEY),
+  );
+  const [browserWindowOpen, setBrowserWindowOpen] = createSignal(false);
+  const [browserWindowBounds, setBrowserWindowBounds] = createSignal<BrowserBounds | null>(
+    readStoredBounds(BROWSER_WINDOW_STORAGE_KEY),
+  );
   const [settingsPanelWidth, setSettingsPanelWidth] = createSignal(SETTINGS_PANEL_DEFAULT);
   const [browserPanelWidth, setBrowserPanelWidth] = createSignal(BROWSER_PANEL_DEFAULT);
   const resources: ConversationResources = {
@@ -347,6 +345,10 @@ export function createStableConversationState(
     setVoiceLimitReached,
     browserPipBounds,
     setBrowserPipBounds,
+    browserWindowOpen,
+    setBrowserWindowOpen,
+    browserWindowBounds,
+    setBrowserWindowBounds,
     settingsPanelWidth,
     setSettingsPanelWidth,
     browserPanelWidth,
@@ -413,6 +415,7 @@ export function createServerConversationState() {
   const [hiddenAwaitingReplyIds, setHiddenAwaitingReplyIds] = createSignal<ReadonlySet<string>>(new Set());
   // Keyed by agent id, as `rightPanels` is: a side question lives as long as its pane, not its view.
   const [sideQuestions, setSideQuestions] = createStore<Record<string, SideQuestionState>>({});
+  const [chatBrowserWindowBridges, setChatBrowserWindowBridges] = createSignal(0);
 
   return {
     showComposerActions,
@@ -461,6 +464,8 @@ export function createServerConversationState() {
     setHiddenAwaitingReplyIds,
     sideQuestions,
     setSideQuestions,
+    chatBrowserWindowBridges,
+    setChatBrowserWindowBridges,
   };
 }
 

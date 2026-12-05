@@ -91,6 +91,8 @@ export interface ChatMessageRowProps {
   onAnnotateImage?: ((attachment: AttachmentSummary, url: string) => void) | undefined;
   /** Loads the images and media of a client that gets no `previewUrl`. */
   mediaSource?: AttachmentMediaSource | undefined;
+  /** True when the host allows remote content in chats. */
+  remoteContent?: boolean | undefined;
 }
 
 /**
@@ -271,6 +273,7 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                 onDownload={props.onDownload}
                 onAnnotateImage={props.onAnnotateImage}
                 mediaSource={props.mediaSource}
+                remoteContent={props.remoteContent}
               />
               {props.children}
             </BubbleContent>

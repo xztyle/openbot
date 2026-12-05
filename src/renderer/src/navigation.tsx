@@ -68,8 +68,10 @@ const Navigation = createSimpleContext({
       // A chat window shows its one chat, and main marks that chat in the sidebar. Another agent
       // opens in its own chat window, from search, a schedule or the Dynamic Island.
       const chatWindow = platform.chatWindow;
-      if (chatWindow && agentId !== chatWindow.agentId) {
-        void appPort().openChatWindow({ serverId: chatWindow.serverId, agentId });
+      const openInChatServerId =
+        chatWindow && agentId !== chatWindow.agentId ? chatWindow.serverId : platform.dashboardWindow?.serverId;
+      if (openInChatServerId) {
+        void appPort().openChatWindow({ serverId: openInChatServerId, agentId });
         return false;
       }
       // The rail and the sidebar sit outside the markup the report covers, so a
@@ -155,7 +157,7 @@ const Navigation = createSimpleContext({
 
     function selectGlobalSearchMessage(agentId: string, messageId: string): void {
       // The other window reads the chat when it opens. This one does not mark its messages read.
-      if (!selectAgent(agentId) && platform.chatWindow) return;
+      if (!selectAgent(agentId) && platform.secondaryWindow) return;
       void openAgentMessage(agentId, messageId);
     }
 

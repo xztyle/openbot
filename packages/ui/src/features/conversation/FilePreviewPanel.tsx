@@ -98,6 +98,8 @@ interface FilePreviewPanelProps {
   onClose: () => void;
   /** `dialog`: the panel fills a viewer over the app, with no resize handle. */
   presentation?: "panel" | "dialog" | undefined;
+  /** True when the host allows remote content in chats. */
+  remoteContent?: boolean | undefined;
   /** The sender and time under the name, in the viewer. */
   meta?: FilePreviewMeta | undefined;
   /** Copies a link to the file. */
@@ -468,6 +470,7 @@ export default function FilePreviewPanel(props: FilePreviewPanelProps) {
             onOpenLink={props.onOpenLink}
             onOpenSharedFile={props.onOpenSharedFile}
             onOpenWorkspaceFile={props.onOpenWorkspaceFile}
+            remoteContent={props.remoteContent}
           />
         </Show>
         <Show when={!rawSource() && hasPage()}>
@@ -477,6 +480,7 @@ export default function FilePreviewPanel(props: FilePreviewPanelProps) {
             html={pageHtml() ?? undefined}
             title={title()}
             onOpenLink={props.onOpenLink}
+            remoteContent={props.remoteContent}
           />
         </Show>
         <Show when={showsSourceText()}>

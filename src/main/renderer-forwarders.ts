@@ -14,6 +14,7 @@
  * without pulling in `main-window.ts` and, through it, the whole window and menu surface.
  */
 
+import { hostname } from "node:os";
 import {
   type AgentEvent,
   type AgentInputEscalation,
@@ -37,6 +38,7 @@ import { OWNER_MESSAGE_ITEM_TYPE } from "@openbot/contracts/owner-conversation";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { TEAM_CHANNEL_ATTENTION_CAPABILITY } from "@openbot/contracts/team-protocol/current";
+import type { MachineAlertEvent } from "@openbot/contracts/team-protocol/machine-resources-v1";
 import { NOTIFICATION_RULES_CAPABILITY } from "@openbot/contracts/team-protocol/notification-rules-v1";
 import {
   WORKSPACE_SIDEBAR_CAPABILITY,
@@ -589,6 +591,43 @@ export function createRendererForwarders({
     showRetainedNotification(notification);
   }
 
+  const shownMachineAlerts = new Set<string>();
+
+  function forwardMachineAlert(serverId: string, event: MachineAlertEvent): void {
+    const key = `${serverId}\n${event.alertId}`;
+    if (shownMachineAlerts.has(key)) return;
+    shownMachineAlerts.add(key);
+    for (const oldest of shownMachineAlerts) {
+      if (shownMachineAlerts.size <= RETAINED_NOTIFICATION_LIMIT) break;
+      shownMachineAlerts.delete(oldest);
+    }
+    if (!desktopNotificationsEnabled() || !Notification.isSupported()) return;
+    const remote = getRemoteServerManager()
+      ?.list()
+      .find((server) => server.id === serverId);
+    if (remote?.notificationsMuted || remote?.notificationLevel === "nothing") return;
+    const name =
+      serverId === LOCAL_SERVER_ID
+        ? (getHostService()?.getStatus().serverName ?? remote?.name ?? hostname())
+        : remote?.name;
+    if (!name) return;
+    const translate = getTranslate();
+    const { percent } = getFormat();
+    const params = { server: name, percent: percent(event.percent / 100), level: percent(event.level / 100) };
+    const title =
+      event.metric === "disk"
+        ? translate("notification.machineAlert.disk", params)
+        : event.metric === "memory"
+          ? translate("notification.machineAlert.memory", params)
+          : translate("notification.machineAlert.cpu", params);
+    const notification = new Notification({ title, body: translate("notification.machineAlert.body", params) });
+    notification.on("click", () => {
+      const current = getMainWindow();
+      if (current && !current.isDestroyed()) showMainWindow(current);
+    });
+    showRetainedNotification(notification);
+  }
+
   function forwardBrowserDisplayState(state: BrowserDisplayState): void {
     for (const window of BrowserWindow.getAllWindows()) {
       sendToRenderer(window, IPC_ENDPOINTS.browser.displayState, state);
@@ -688,6 +727,7 @@ export function createRendererForwarders({
   return {
     forwardAgentEvent,
     forwardWorkflowNotice,
+    forwardMachineAlert,
     forwardBrowserDisplayState,
     forwardUpdateStatus,
     forwardUpdatePreference,

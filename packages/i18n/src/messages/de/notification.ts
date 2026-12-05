@@ -41,4 +41,9 @@ export const messages = {
   },
   "notification.homeAssistant.backupAlert": "Backup-Warnung.",
   "notification.homeAssistant.opsAlert": "Server-Warnung.",
+  "notification.machineAlert.disk": "{server}: Datenträger zu {percent} voll",
+  "notification.machineAlert.memory": "{server}: Arbeitsspeicher zu {percent} belegt",
+  "notification.machineAlert.cpu": "{server}: CPU zu {percent} ausgelastet",
+  "notification.machineAlert.body":
+    "Der Warnwert von {level} wurde überschritten. Siehe Servereinstellungen → Speicher.",
 } as const satisfies PartialTranslation<typeof source>;

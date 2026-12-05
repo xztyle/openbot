@@ -416,4 +416,12 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} 收到一封邮件",
   "chat.marker.notice.inboundMailUnnamed": "智能体收到一封邮件",
   "chat.send.waitingForConnection": "正在等待连接，助手就绪后发送。",
+  "chat.preview.chartTitle": "图表",
+  "chat.preview.chartInvalid": "无法绘制图表。",
+  "chat.remoteContent.pictureNotLoaded": "来自 {host} 的图片。此服务器关闭了远程内容，因此未加载。",
+  "chat.remoteContent.loadPicture": "加载图片",
+  "chat.remoteContent.diagramNotDrawn": "此图表可能会从其他网站加载图片。此服务器关闭了远程内容，因此未绘制。",
+  "chat.remoteContent.loadDiagram": "加载图表",
+  "chat.remoteContent.pageStatic": "此服务器关闭了远程内容，因此在不运行脚本和远程内容的情况下显示。",
+  "chat.remoteContent.runPage": "运行页面",
 } as const satisfies PartialTranslation<typeof source>;

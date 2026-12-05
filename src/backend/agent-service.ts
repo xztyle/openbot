@@ -198,6 +198,7 @@ import { ContextCompaction, IDLE_PRECOMPACT_STATE_FILE } from "./agent/context-c
 import { ConversationReader } from "./agent/conversation-reader";
 import { ConversationRuntime } from "./agent/conversation-runtime";
 import { CustomEndpoints, toEndpointChangeFailed } from "./agent/custom-endpoints";
+import type { AgentDashboard } from "./agent/dashboard-tools";
 import { DelegationFollowUp } from "./agent/delegation-follow-up";
 import { agentNamesById, displayMessageReferences } from "./agent/delivery-content";
 import { DeltaBuffer } from "./agent/delta-buffer";
@@ -448,6 +449,7 @@ export interface AgentServiceOptions {
    */
   prepareMcpTest?: (config: McpServerConfig) => Effect.Effect<void, unknown>;
   sidebarLayout?: AgentSidebar | null;
+  dashboard?: AgentDashboard | null;
   /**
    * What a spawned CLI is given beyond its own binary: the stored keys, and the user's own model
    * endpoints. The main process owns both, because they carry secrets that must not reach the
@@ -737,6 +739,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #removal: AgentRemoval;
   readonly #tools: OpenBotToolRouter;
   readonly #sidebarLayout: AgentSidebar | null;
+  readonly #dashboard: AgentDashboard | null;
   readonly #localSkillTools: (() => LocalSkillTools) | undefined;
   readonly #routineFlowTools: (() => RoutineFlowTools) | undefined;
   readonly #developmentDefaults: boolean;
@@ -780,6 +783,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       prepareAgentWorkspace = () => Effect.void,
       hostedSites = null,
       sidebarLayout = null,
+      dashboard = null,
       credentials = NO_PROVIDER_CREDENTIALS,
       localSkillTools,
       routineFlowTools,
@@ -818,6 +822,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
     });
     this.#sidebarLayout = sidebarLayout;
+    this.#dashboard = dashboard;
     this.#profileSave = new ProfileSave(store, {
       create: (input, configure, sender) =>
         this.createAgent(
@@ -2209,6 +2214,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       followUp: this.#followUp,
       tables: this.#tables,
       sidebarLayout: this.#sidebarLayout,
+      dashboard: this.#dashboard,
       ...(this.#localSkillTools === undefined ? {} : { localSkillTools: this.#localSkillTools }),
       ...(this.#routineFlowTools === undefined ? {} : { routineFlowTools: this.#routineFlowTools }),
       loops: () => this.loops,
@@ -3487,6 +3493,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** A workflow changed, so every view showing it reads it again. */
   notifyWorkflowsChanged(workflowId: string): void {
     this.#emit({ type: "workflows-changed", workflowId });
+  }
+
+  notifyDashboardChanged(cards: number): void {
+    this.#emit({ type: "dashboard-changed", cards });
   }
 
   notifyWorkflowRunEnded(end: WorkflowRunEnd): void {
@@ -5740,9 +5750,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   deleteAgent(agentId: string): Effect.Effect<void, AgentLifecycleFailed> {
-    return this.#removal
-      .delete(agentId)
-      .pipe(Effect.mapError((failure) => new AgentLifecycleFailed({ operation: "deleteAgent", cause: failure.cause })));
+    return this.#removal.delete(agentId).pipe(
+      Effect.andThen(() => {
+        const dashboard = this.#dashboard;
+        if (!dashboard) return Effect.void;
+        return dashboard.removeAgent(agentId).pipe(
+          Effect.asVoid,
+          Effect.catch((failure) =>
+            Effect.sync(() =>
+              logger.warn("Could not remove dashboard cards of a deleted agent.", { agentId, error: failure.cause }),
+            ),
+          ),
+        );
+      }),
+      Effect.mapError((failure) => new AgentLifecycleFailed({ operation: "deleteAgent", cause: failure.cause })),
+    );
   }
 
   deleteChannel(channelId: string): Effect.Effect<void, AgentLifecycleFailed> {

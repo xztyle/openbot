@@ -6,7 +6,6 @@ import { computeAgentAvatarMoods } from "@openbot/ui/features/agents/agent-avata
 import { Sidebar } from "@openbot/ui/features/sidebar/Sidebar";
 import { SidebarCommunityCard } from "@openbot/ui/features/sidebar/SidebarCommunityCard";
 import { SidebarMobileAppCard } from "@openbot/ui/features/sidebar/SidebarMobileAppCard";
-import { SidebarStorageCard } from "@openbot/ui/features/sidebar/SidebarStorageCard";
 import { computeSidebarAgentStates, sidebarChannelWaits } from "@openbot/ui/features/sidebar/sidebar-agent-states";
 import type { SidebarAgentState } from "@openbot/ui/features/sidebar/sidebar-types";
 import { teamMemberName } from "@openbot/ui/features/team/TeamPersonAvatar";
@@ -39,8 +38,9 @@ import { usePresence } from "../team/team-context";
 import { SidebarUpdateIsland } from "../updates/SidebarUpdateIsland";
 import { useWindowPage } from "../window/window-page-context";
 import { createCommunityCardVisibility } from "./community-card";
+import { createSidebarAlertCards, SidebarAlertCards } from "./SidebarAlertCards";
 import { useSidebar } from "./sidebar-context";
-import { createStorageCard } from "./storage-card";
+import { sidebarPort } from "./sidebar-port";
 
 /** Dismissing the mobile app card is a choice of this computer, like the sidebar width. The key is
  * new with the Android release, so a computer that dismissed the iPhone-only card sees it once more. */
@@ -178,7 +178,7 @@ export function WorkspaceSidebar(props: { peopleEnabled: boolean }) {
     attentionItems,
   } = useTurns();
   const { unreadReplies, recentReplies, markAllAgentMessagesRead, markAgentMessagesUnread } = useConversation();
-  const { directPeople } = usePresence();
+  const { directPeople, teamPresence } = usePresence();
   const { activeDirectMember, activeDirectMemberId, directThreads } = useDirectMessages();
   const { selectAgent, selectDirectMember, setGlobalSearchVisibility, chatHistory } = useNavigation();
   const agentNameById = createMemo(() => new Map(agentList().map((agent) => [agent.id, agent.name])));
@@ -207,10 +207,10 @@ export function WorkspaceSidebar(props: { peopleEnabled: boolean }) {
   } = useSidebar();
   const [mobileAppDismissed, setMobileAppDismissed] = createSignal(readMobileAppDismissed());
   const communityCard = createCommunityCardVisibility();
-  const storageCard = createStorageCard(activeServer);
+  const alertCards = createSidebarAlertCards(activeServer, sidebarPort);
   // A clear in Server settings frees space, so the card reads the disk again when settings close.
   createEffect(serverSettingsOpen, (open, wasOpen) => {
-    if (!open && wasOpen) storageCard.refresh();
+    if (!open && wasOpen) alertCards.refresh();
   });
 
   /* Channels reach the sidebar as data, not as a list of their own: they sit in the layout's
@@ -435,21 +435,15 @@ export function WorkspaceSidebar(props: { peopleEnabled: boolean }) {
       searchShortcut={globalSearchShortcutLabel(platform.appInfo()?.platform ?? currentDevicePlatform())}
       footer={
         <>
-          {/* One card at a time. A disk that is almost full comes first; the community card waits
+          {/* One card at a time. A machine or disk alert comes first; the community card waits
            * until the mobile app card is dismissed. */}
-          <Show when={storageCard.card()}>
-            {(card) => (
-              <SidebarStorageCard
-                level={card().level}
-                serverName={activeServer()?.name ?? ""}
-                freeBytes={card().freeBytes}
-                totalBytes={card().totalBytes}
-                onFreeUpSpace={() => openServerSettings(card().serverId, null, "storage")}
-                onDismiss={() => storageCard.dismiss(card().serverId)}
-              />
-            )}
-          </Show>
-          <Show when={!platform.landingPreview && !storageCard.card() && !mobileAppDismissed()}>
+          <SidebarAlertCards
+            cards={alertCards}
+            serverName={activeServer()?.name ?? ""}
+            members={teamPresence().members}
+            onOpenStorage={(serverId) => openServerSettings(serverId, null, "storage")}
+          />
+          <Show when={!platform.landingPreview && !alertCards.shown() && !mobileAppDismissed()}>
             <SidebarMobileAppCard
               onOpenInstall={() => openAppSettings(null, "mobile-connect")}
               onDismiss={() => {
@@ -459,7 +453,7 @@ export function WorkspaceSidebar(props: { peopleEnabled: boolean }) {
             />
           </Show>
           <Show
-            when={!platform.landingPreview && !storageCard.card() && mobileAppDismissed() && !communityCard.dismissed()}
+            when={!platform.landingPreview && !alertCards.shown() && mobileAppDismissed() && !communityCard.dismissed()}
           >
             <SidebarCommunityCard
               onJoinDiscord={() => void appPort().openExternal("discord")}

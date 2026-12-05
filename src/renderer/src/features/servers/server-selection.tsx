@@ -51,7 +51,7 @@ const ServerSelection = createSimpleContext({
     const { agentSetupOpen, creatingAgent } = useAgents();
     const { stopComposerTyping } = useConversationController();
     const { setDirectTyping } = useDirectMessages();
-    const { chatWindow } = usePlatform();
+    const { secondaryWindow } = usePlatform();
 
     async function selectServer(
       serverId: string,
@@ -61,7 +61,7 @@ const ServerSelection = createSimpleContext({
       if (agentSetupOpen() && creatingAgent()) return false;
       // Main has one active server for the app. A chat window stays on its own server, so a switch
       // from it would move the main window instead.
-      if (chatWindow) return false;
+      if (secondaryWindow) return false;
       const selectionIsCurrent = beginServerSelection();
       const analytics = desktopAnalytics.scope();
       const previousServerId = servers().find((server) => server.active)?.id;

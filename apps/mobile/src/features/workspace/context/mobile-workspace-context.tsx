@@ -6,6 +6,7 @@ import {
   type CreateAgentInput,
   canAdministerServer,
   decodeChannelPage,
+  type HostRemoteChatContent,
   isQueuedMessageReceipt,
   MCP_SERVERS_CAPABILITY,
   type RespondToApprovalInput,
@@ -38,13 +39,19 @@ import { HOST_TIMEZONE_CAPABILITY } from "@openbot/contracts/team-protocol/host-
 import { HOST_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/host-update-v1";
 import { HOSTED_SITES_CAPABILITY } from "@openbot/contracts/team-protocol/hosted-sites-v1";
 import { LIVE_ACTIVITY_PUSH_CAPABILITY } from "@openbot/contracts/team-protocol/live-activity-push-v1";
+import { MACHINE_RESOURCES_CAPABILITY } from "@openbot/contracts/team-protocol/machine-resources-v1";
 import { ONEPASSWORD_CONNECTOR_CAPABILITY } from "@openbot/contracts/team-protocol/onepassword-connector-v1";
 import { PROVIDER_ACCOUNTS_CAPABILITY } from "@openbot/contracts/team-protocol/provider-accounts-v1";
 import { PROVIDERS_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/providers-v1";
 import { ANDROID_PUSH_NOTIFICATIONS_CAPABILITY } from "@openbot/contracts/team-protocol/push-notifications-android-v1";
 import { PUSH_NOTIFICATIONS_CAPABILITY } from "@openbot/contracts/team-protocol/push-notifications-v1";
+import {
+  REMOTE_CHAT_CONTENT_CAPABILITY,
+  remoteChatContentEvent,
+} from "@openbot/contracts/team-protocol/remote-chat-content-v1";
 import { ROUTINE_RECOVERY_CAPABILITY } from "@openbot/contracts/team-protocol/routine-recovery-v1";
 import { ROUTINE_RESULTS_CAPABILITY } from "@openbot/contracts/team-protocol/routine-results-v1";
+import { SERVER_AUDIT_CAPABILITY } from "@openbot/contracts/team-protocol/server-audit-v1";
 import { SHARED_TABLES_CAPABILITY } from "@openbot/contracts/team-protocol/shared-tables-v1";
 import { SIGN_IN_RELAY_CAPABILITY } from "@openbot/contracts/team-protocol/sign-in-relay-v1";
 import { SKILLS_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/skills-admin-v1";
@@ -1881,6 +1888,13 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         applyHostHidden(serverId, event.agents);
         return;
       }
+      const chatContent = remoteChatContentEvent(event);
+      if (chatContent) {
+        queryClient.setQueryData<HostRemoteChatContent>(queryKeys.remoteChatContent(queryScope, serverId), {
+          enabled: chatContent.enabled,
+        });
+        return;
+      }
       if (event.type === "notification-rules-changed") {
         setNotificationRules(serverId, event.rules);
         return;
@@ -2697,7 +2711,27 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       canEditServerIdentity: (serverId) => administers(serverId, HOST_ADMIN_CAPABILITY),
       canManageServerTimezone: (serverId) => administers(serverId, HOST_TIMEZONE_CAPABILITY),
       canManageAgentMemoryLimit: (serverId) => administers(serverId, AGENT_MEMORY_LIMIT_CAPABILITY),
+      canManageRemoteChatContent: (serverId) => administers(serverId, REMOTE_CHAT_CONTENT_CAPABILITY),
+      canReadRemoteChatContent: (serverId) => {
+        const server = serverById.get(serverId);
+        return Boolean(
+          server &&
+            showsOnline(server) &&
+            hasCapability(serverCapabilities.current, serverId, REMOTE_CHAT_CONTENT_CAPABILITY),
+        );
+      },
+      predatesRemoteChatContent: (serverId) => {
+        const server = serverById.get(serverId);
+        return Boolean(
+          server &&
+            showsOnline(server) &&
+            serverCapabilities.current.has(serverId) &&
+            !hasCapability(serverCapabilities.current, serverId, REMOTE_CHAT_CONTENT_CAPABILITY),
+        );
+      },
       canManageServerRoles: (serverId) => administers(serverId, AGENT_ACCESS_CAPABILITY),
+      canReadServerAudit: (serverId) => administers(serverId, SERVER_AUDIT_CAPABILITY),
+      canReadMachineMetrics: (serverId) => administers(serverId, MACHINE_RESOURCES_CAPABILITY),
       hasAgentAccessLimits: (serverId) => {
         const server = serverById.get(serverId);
         return Boolean(

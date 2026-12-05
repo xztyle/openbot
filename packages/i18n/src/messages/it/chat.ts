@@ -423,4 +423,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} ha ricevuto un'email",
   "chat.marker.notice.inboundMailUnnamed": "L'agente ha ricevuto un'email",
   "chat.send.waitingForConnection": "In attesa della connessione. Partirà quando l’agente è pronto.",
+  "chat.preview.chartTitle": "Grafico",
+  "chat.preview.chartInvalid": "Impossibile disegnare il grafico.",
+  "chat.remoteContent.pictureNotLoaded":
+    "Immagine da {host}. Non è stata caricata perché i contenuti remoti sono disattivati su questo server.",
+  "chat.remoteContent.loadPicture": "Carica immagine",
+  "chat.remoteContent.diagramNotDrawn":
+    "Questo diagramma può caricare un'immagine da un altro sito. Non è stato disegnato perché i contenuti remoti sono disattivati su questo server.",
+  "chat.remoteContent.loadDiagram": "Carica diagramma",
+  "chat.remoteContent.pageStatic":
+    "Mostrata senza script e contenuti remoti, perché i contenuti remoti sono disattivati su questo server.",
+  "chat.remoteContent.runPage": "Avvia pagina",
 } as const satisfies PartialTranslation<typeof source>;

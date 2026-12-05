@@ -684,6 +684,7 @@ function ServerSettings(props: { connectors: ConnectorRegistry }) {
           hostPromptCacheTtl={{}}
           providerEnvironment={{}}
           agentAccess={{ listAgents: () => appPort().agent.listAgents(server().id) }}
+          serverAudit={{ calls: window.openbot.hostAdmin, listAgents: () => appPort().agent.listAgents(server().id) }}
           workspaceSettings={{}}
           initialSection={serverSettingsSection()}
           // Any member imports into this computer or a remote host with `agent-import-v1`.

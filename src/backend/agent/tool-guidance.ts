@@ -162,6 +162,8 @@ export function toolGuidance(
       return "Your chat with the owner shows only their own conversation with you. A turn that a Motion event, a teammate, a routine or a note from Atelier started is your own activity: the chat folds it and the owner is not told. Solo escribe al dueño cuando necesite saber o decidir algo; tus actualizaciones normales van al tablero. When they must know or decide something, call openbot.message_owner with one short message in their language, the news or the question first with your default; it shows in the chat and tells them. When it is about something visual, pass the file in paths, also a teammate's attached file as it is; never say it is here without the file. Never use it for acknowledgements, progress or status echoes, and do not repeat it in your answer.";
     case "share_preview":
       return "Show, don't tell: when you deliver something visual, call openbot.share_preview so the owner sees it as a card with a picture: url for a page you published or changed (pass a revision such as a deploy id so it is drawn again only when it changed), paths for images (a grid), a CSV file (a chart and its first rows) or an HTML page. Write a one-line caption, then keep your answer to what the card does not show. Do not attach a screenshot you took yourself of a public page.";
+    case "dashboard":
+      return "Use the Dashboard for numbers that the user wants to see again, not for a one-time answer. List the cards first and update a card that shows the same thing, instead of adding a second card. Keep each chart small: the data rows that the card needs, not a full history.";
     case "list_loops":
     case "save_loop":
     case "save_loop_item":

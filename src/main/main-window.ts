@@ -15,6 +15,7 @@ import {
   type AppVariant,
   type ChatWindowTarget,
   type ComputerUseHighlightPlacement,
+  type DashboardWindowTarget,
   IPC_ENDPOINTS,
   LOCAL_SERVER_ID,
   type MacPermissionId,
@@ -111,9 +112,12 @@ export interface MainWindowController {
   getMainWindow: () => BrowserWindow | null;
   /** The windows that each show one chat. They get the same live events as the main window. */
   getChatWindows: () => BrowserWindow[];
+  /** Every popped-out secondary window (chat and dashboard windows). */
+  getSecondaryWindows: () => BrowserWindow[];
   /** The chats that have a window, for the marks in the main window's sidebar. */
   chatWindowTargets: () => ChatWindowTarget[];
   openChatWindow: (target: ChatWindowTarget) => void;
+  openDashboardWindow: (target: DashboardWindowTarget) => void;
   openMainWindow: () => BrowserWindow;
   ensureMainWindow: () => Promise<BrowserWindow>;
   loadRenderer: (window: BrowserWindow) => Promise<void>;
@@ -211,8 +215,9 @@ export function createMainWindowController({
     onMainWindowCreated(window);
     window.on("closed", () => {
       if (holder.current === window) holder.current = null;
-      // A chat window is a second view of a chat in the main window, so it does not outlive it.
+      // Secondary windows are views of the main window, so they do not outlive it.
       for (const chat of chatWindows.values()) chat.window.close();
+      for (const dashboard of dashboardWindows.values()) dashboard.close();
     });
     window.on("move", () => rememberMainWindowBounds(window.getNormalBounds()));
     window.on("resize", () => rememberMainWindowBounds(window.getNormalBounds()));
@@ -244,6 +249,16 @@ export function createMainWindowController({
 
   /** Keyed by `chatWindowKey`. A chat has one window at most. */
   const chatWindows = new Map<string, { target: ChatWindowTarget; window: BrowserWindow }>();
+  /** Keyed by `serverId`. Each server's Dashboard has one popped-out window at most. */
+  const dashboardWindows = new Map<string, BrowserWindow>();
+
+  function chatWindowList(): BrowserWindow[] {
+    return [...chatWindows.values()].map((chat) => chat.window).filter((window) => !window.isDestroyed());
+  }
+
+  function secondaryWindowList(): BrowserWindow[] {
+    return [...chatWindowList(), ...[...dashboardWindows.values()].filter((window) => !window.isDestroyed())];
+  }
 
   function chatWindowTargets(): ChatWindowTarget[] {
     return [...chatWindows.values()].map(({ target }) => target);
@@ -317,6 +332,63 @@ export function createMainWindowController({
     });
   }
 
+  function openDashboardWindow(target: DashboardWindowTarget): void {
+    const key = target.serverId;
+    const existing = dashboardWindows.get(key);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return;
+    }
+    const window = new BrowserWindow({
+      width: 1180,
+      height: 780,
+      minWidth: 900,
+      minHeight: 480,
+      show: false,
+      backgroundColor: windowBackgroundColor(MAIN_WINDOW_DARK_BACKGROUND),
+      title: getTranslate()("window.localHostTitle"),
+      icon: appIconPath,
+      ...(process.platform === "darwin"
+        ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 12, y: 13 } }
+        : { autoHideMenuBar: true }),
+      webPreferences: {
+        preload: join(__dirname, "../preload/index.cjs"),
+        contextIsolation: true,
+        devTools: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    followWindowGlass(window, MAIN_WINDOW_DARK_BACKGROUND);
+    dashboardWindows.set(key, window);
+    window.once("ready-to-show", () => window.show());
+    window.on("closed", () => {
+      if (dashboardWindows.get(key) === window) dashboardWindows.delete(key);
+    });
+    window.webContents.on("render-process-gone", () => {
+      if (!window.isDestroyed()) window.destroy();
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event, targetUrl) => {
+      if (!isTrustedRendererUrl(targetUrl)) event.preventDefault();
+    });
+    window.webContents.on("did-navigate", () => {
+      const interfaceSize = getServices()?.interfaceSize;
+      if (interfaceSize) window.webContents.setZoomFactor(interfaceSize.zoomFactor);
+    });
+    attachAppInput(window, getServices, getTranslate, { closesBrowserTabs: false });
+    const url = appRendererUrl(process.env.ELECTRON_RENDERER_URL);
+    url.searchParams.set("window", "dashboard");
+    url.searchParams.set("server", target.serverId);
+    window.loadURL(url.toString()).catch((error: unknown) => {
+      reportError("Could not load the dashboard window", error);
+      if (!window.isDestroyed()) window.destroy();
+    });
+  }
+
   function openMainWindow(): BrowserWindow {
     const window = createWindow();
     holder.current = window;
@@ -348,10 +420,11 @@ export function createMainWindowController({
 
   return {
     getMainWindow: () => holder.current,
-    getChatWindows: () =>
-      [...chatWindows.values()].map((chat) => chat.window).filter((window) => !window.isDestroyed()),
+    getChatWindows: chatWindowList,
+    getSecondaryWindows: secondaryWindowList,
     chatWindowTargets,
     openChatWindow,
+    openDashboardWindow,
     openMainWindow,
     ensureMainWindow,
     loadRenderer,

@@ -13,6 +13,7 @@ import { z } from "zod";
 import { advertisedJsonSchema } from "./agent/advertised-json-schema";
 import { interruptAgentToolSchema } from "./agent/agent-interrupt-tool";
 import { CHANNEL_ADMIN_TOOL_DEFINITIONS } from "./agent/channel-admin-tools";
+import { dashboardToolSchema } from "./agent/dashboard-tools";
 import { DATA_TOOL_DEFINITIONS } from "./agent/data-tools";
 import { EVENT_CHECK_TOOL_DEFINITIONS } from "./agent/event-check-tools";
 import { HISTORY_TOOL_DEFINITIONS } from "./agent/history-tools";
@@ -708,6 +709,12 @@ export const OPENBOT_TOOL_DEFINITIONS: readonly OpenBotToolDefinition[] = [
     description:
       "Show the owner a deliverable instead of describing it: a page you published or updated (url), images, a CSV file as a chart, or an HTML page, as a preview card with your caption in this conversation. Use it whenever you deliver a landing page, a site, a design, images, a chart or a data file, then keep your text to what the card does not show. Each url and revision is drawn once. In a channel, each member who reads the channel sees it.",
     shape: sharePreviewToolSchema.shape,
+  },
+  {
+    name: "dashboard",
+    description:
+      "Keep cards on the user's Dashboard, a 4-column grid in its own tab. list gives the cardId, title, content and size of each card; with cardId, also its chart lines. add needs title and one of chart (the lines inside a ```chart block), number (optional caption) or text; give request, the user's words that the card answers. update changes title, request or content; move puts cardId before before, or last; resize sets cols and rows (1 to 4); remove deletes cardId. A size that does not fit the chart is refused with the nearest size that fits. refresh {command, everySeconds} keeps a card current with no model turn: OpenBot runs the shell command in your workspace at once and every everySeconds (10 to 86400), and puts its output in the card: chart lines, a number with an optional caption on line 2, or text. Use it for CPU use or an API call with curl and jq; use a routine for data that needs your judgment. refresh null stops it. Add or remove a card only when the user asks.",
+    shape: dashboardToolSchema.shape,
   },
   {
     name: "html_preview",

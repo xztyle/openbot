@@ -172,4 +172,8 @@ export const messages = {
   "browser.profiles.loadFailed": "Atelier n’a pas pu charger les profils de navigateur.",
   "browser.profiles.tabLabel": "Profil : {name}",
   "browser.profiles.agentTabLabel": "Profil propre à l’agent",
+  "browser.window.open": "Ouvrir le navigateur dans une nouvelle fenêtre",
+  "browser.window.openFailed": "Atelier n’a pas pu ouvrir la fenêtre du navigateur.",
+  "browser.fullView.open": "Ouvrir en plein écran",
+  "browser.backToChat": "Retour au chat",
 } as const satisfies PartialTranslation<typeof source>;

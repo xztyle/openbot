@@ -425,4 +425,15 @@ export const messages = {
   "chat.marker.notice.inboundMail": "{agent} bir e-posta aldı",
   "chat.marker.notice.inboundMailUnnamed": "Ajan bir e-posta aldı",
   "chat.send.waitingForConnection": "Bağlantı bekleniyor. Ajan hazır olunca gönderilecek.",
+  "chat.preview.chartTitle": "Grafik",
+  "chat.preview.chartInvalid": "Grafik çizilemiyor.",
+  "chat.remoteContent.pictureNotLoaded":
+    "{host} kaynağından görsel. Bu sunucuda uzak içerik kapalı olduğu için yüklenmedi.",
+  "chat.remoteContent.loadPicture": "Görseli yükle",
+  "chat.remoteContent.diagramNotDrawn":
+    "Bu diyagram başka bir siteden görsel yükleyebilir. Bu sunucuda uzak içerik kapalı olduğu için çizilmedi.",
+  "chat.remoteContent.loadDiagram": "Diyagramı yükle",
+  "chat.remoteContent.pageStatic":
+    "Bu sunucuda uzak içerik kapalı olduğu için betikler ve uzak içerik olmadan gösteriliyor.",
+  "chat.remoteContent.runPage": "Sayfayı çalıştır",
 } as const satisfies PartialTranslation<typeof source>;

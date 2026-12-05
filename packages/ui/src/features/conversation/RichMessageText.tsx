@@ -43,6 +43,8 @@ export interface RichMessageTextProps {
    * text that another person wrote, such as the instructions of a shared agent.
    */
   linkFavicons?: boolean | undefined;
+  /** True when the host allows remote content in chats (favicons, remote images, scripts). */
+  remoteContent?: boolean | undefined;
 }
 
 const UNAVAILABLE_TAG_LABELS = {
@@ -157,7 +159,7 @@ export function RichMessageText(props: RichMessageTextProps) {
               <MessageLink
                 url={part.url}
                 title={linkTitle(part.text, part.url)}
-                favicon={props.linkFavicons !== false}
+                favicon={props.linkFavicons !== false && props.remoteContent === true}
                 onOpenLink={props.onOpenLink}
               >
                 {part.text}

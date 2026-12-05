@@ -20,11 +20,13 @@ import {
 import { decodeBrowserViewInputValue } from "@openbot/contracts/team-protocol/browser-view-v1";
 import { TEAM_BROWSER_NAVIGATION_CAPABILITY } from "@openbot/contracts/team-protocol/current";
 import { sourceText } from "@openbot/i18n/source";
+import type { IpcMainInvokeEvent } from "electron";
 import type { BrowserHost } from "../../backend/browser-host";
 import { runCauseEffect } from "../../backend/effect-boundary";
 import type { BrowserPictureInPicture } from "../browser-picture-in-picture";
 import { isBrowserSignedInPage } from "../browser-sign-in-page";
 import type { BrowserViewClient } from "../browser-view-client";
+import type { DetachedBrowserWindow } from "../detached-browser-window";
 import type { LocalSignInWindows } from "../local-sign-in-window";
 import {
   decodeBrowserControlState,
@@ -39,11 +41,13 @@ import {
   parseBrowserBounds,
   parseBrowserNavigate,
   parseBrowserOpen,
+  parseBrowserWindowAction,
+  parseBrowserWindowModel,
   parseLocalSignIn,
   parseLocalSignInFinish,
   parseVisibility,
 } from "./browser-inputs";
-import { handler, type IpcGroupHandlers, payloadHandler } from "./define-ipc-group";
+import { authorizedHandler, eventHandler, handler, type IpcGroupHandlers, payloadHandler } from "./define-ipc-group";
 import { routeToServer } from "./route-to-server";
 import { optionalPayload, stringPayload } from "./validation";
 
@@ -53,6 +57,18 @@ import { optionalPayload, stringPayload } from "./validation";
  */
 export interface BrowserIpcDependencies {
   browserPictureInPicture: Pick<BrowserPictureInPicture, "open" | "close" | "dock" | "hide">;
+  detachedBrowserWindow: Pick<
+    DetachedBrowserWindow,
+    | "open"
+    | "close"
+    | "focus"
+    | "dock"
+    | "requireMainRenderer"
+    | "requireWindowRenderer"
+    | "publishModel"
+    | "model"
+    | "sendAction"
+  >;
   browser: Pick<
     BrowserHost,
     | "open"
@@ -77,11 +93,14 @@ export interface BrowserIpcDependencies {
 
 export function browserIpcHandlers({
   browserPictureInPicture,
+  detachedBrowserWindow,
   browser,
   remoteServers,
   browserView,
   localSignIn,
 }: BrowserIpcDependencies): Pick<IpcGroupHandlers, "browser" | "browserInput"> {
+  const fromMainRenderer = (event: IpcMainInvokeEvent) => detachedBrowserWindow.requireMainRenderer(event.sender.id);
+  const fromBrowserWindow = (event: IpcMainInvokeEvent) => detachedBrowserWindow.requireWindowRenderer(event.sender.id);
   // The frozen tab list has no field for a person's control or the history state, so a host that
   // can tell answers on its own routes, and its list marks the tabs here.
   const withUserControl = async (serverId: string, tabs: BrowserTab[]): Promise<BrowserTab[]> => {
@@ -350,12 +369,27 @@ export function browserIpcHandlers({
       // A local tab is a native view on this screen already; only a host's tab needs its pixels sent.
       startLiveView: payloadHandler(stringPayload("tabId"), (tabId) => runCauseEffect(browserView.start(tabId))),
       stopLiveView: handler(() => runCauseEffect(browserView.stop())),
-      openPictureInPicture: payloadHandler(optionalPayload(parseBrowserBounds), (bounds) =>
-        runCauseEffect(browserPictureInPicture.open(bounds)),
-      ),
+      openPictureInPicture: payloadHandler(optionalPayload(parseBrowserBounds), (bounds) => {
+        detachedBrowserWindow.close();
+        return runCauseEffect(browserPictureInPicture.open(bounds));
+      }),
       closePictureInPicture: handler(() => browserPictureInPicture.close()),
       dockPictureInPicture: handler(() => browserPictureInPicture.dock()),
       hidePictureInPicture: handler(() => browserPictureInPicture.hide()),
+      openWindow: payloadHandler(optionalPayload(parseBrowserBounds), (bounds) => {
+        browserPictureInPicture.close();
+        return runCauseEffect(detachedBrowserWindow.open(bounds));
+      }),
+      closeWindow: handler(() => detachedBrowserWindow.close()),
+      focusWindow: handler(() => detachedBrowserWindow.focus()),
+      dockWindow: eventHandler((event) => detachedBrowserWindow.dock(event.sender.id)),
+      publishWindowModel: authorizedHandler(fromMainRenderer, parseBrowserWindowModel, (_event, model) =>
+        detachedBrowserWindow.publishModel(model),
+      ),
+      getWindowModel: eventHandler((event) => detachedBrowserWindow.model(event.sender.id)),
+      sendWindowAction: authorizedHandler(fromBrowserWindow, parseBrowserWindowAction, (_event, action) =>
+        detachedBrowserWindow.sendAction(action),
+      ),
     },
     browserInput: {
       // The protocol's own decoder is the boundary check: what the renderer sends is dispatched on a

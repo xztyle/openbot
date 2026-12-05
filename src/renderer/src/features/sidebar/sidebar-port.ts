@@ -6,8 +6,11 @@ import type { OpenBotDesktopApi } from "@openbot/contracts/ipc";
  */
 export interface SidebarPort {
   agent: Pick<OpenBotDesktopApi["agent"], "getSidebarLayout" | "mutateSidebarLayout">;
-  storage: Pick<OpenBotDesktopApi["storage"], "getDisk">;
+  storage: Pick<OpenBotDesktopApi["storage"], "getDisk" | "getMachineMetrics">;
+  hostAdmin: Pick<OpenBotDesktopApi["hostAdmin"], "getMachineAlerts">;
 }
+
+export type SidebarCardsPort = Pick<SidebarPort, "storage" | "hostAdmin">;
 
 /** Read on each call: tests and stories replace `window.openbot` per case. */
 export function sidebarPort(): SidebarPort {

@@ -31,6 +31,7 @@ import {
   Globe2,
   HardDrive,
   Hash,
+  History,
   KeyRound,
   Monitor,
   Palette,
@@ -69,6 +70,7 @@ import type { HostPromptCacheTtlOptions, ProviderPromptCacheSource } from "../se
 import { type ServerVaultOptions, ServerVaultPanel } from "../vault/ServerVaultPanel";
 import { registerSettingsLeaveGuard } from "../window/settings-leave-guard";
 import type { McpServerConfig, McpTestResult } from "./mcp-servers";
+import { createServerAuditSection, type ServerAuditOptions } from "./ServerAuditSection";
 import { type ServerBackupsOptions, ServerBackupsPanel } from "./ServerBackupsPanel";
 import { ServerDesktopPanel } from "./ServerDesktopPanel";
 import { createServerGeneralSection } from "./ServerGeneralSection";
@@ -245,6 +247,8 @@ export interface ServerSettingsModalProps {
    * remote host with `agent-access-v1` that this member administers.
    */
   agentAccess?: ServerAgentAccessOptions | undefined;
+  /** The Audit log section appears for owners and admins of hosts with `server-audit-v1`. */
+  serverAudit?: ServerAuditOptions | undefined;
   /**
    * The Routines section appears only when a caller supplies this: the feed listens on this
    * computer, so a remote server passes nothing.
@@ -334,6 +338,7 @@ const SECTION_ICONS = {
   vault: KeyRound,
   members: UsersRound,
   roles: ShieldCheck,
+  audit: History,
   workspace: Hash,
   desktop: Monitor,
   mcp: Blocks,
@@ -354,6 +359,7 @@ const sections = {
   vault: { title: "server.settings.vaultTitle", description: "server.settings.vaultDescription" },
   members: { title: "server.settings.membersTitle", description: "server.settings.membersDescription" },
   roles: { title: "server.settings.rolesTitle", description: "server.settings.rolesDescription" },
+  audit: { title: "server.settings.auditTitle", description: "server.settings.auditDescription" },
   workspace: { title: "server.settings.workspaceTitle", description: "server.settings.workspaceDescription" },
   desktop: { title: "server.settings.desktopTitle", description: "server.settings.desktopDescription" },
   mcp: { title: "server.settings.mcpTitle", description: "server.settings.mcpDescription" },
@@ -427,6 +433,8 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
         return Boolean(props.vault);
       case "roles":
         return roles.available();
+      case "audit":
+        return audit.available();
       case "workspace":
         return workspaceSection.available();
       case "desktop":
@@ -508,6 +516,7 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
   };
   const general = createServerGeneralSection(host);
   const roles = createServerRolesSection(host, () => section() === "roles" || section() === "members");
+  const audit = createServerAuditSection(host, () => section() === "audit");
   const workspaceSection = createServerWorkspaceSection(host, () => section() === "workspace");
   const members = createServerMembersSection(
     host,
@@ -598,6 +607,7 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
         general.resetForServer();
         members.resetForServer();
         roles.resetForServer();
+        audit.resetForServer();
         workspaceSection.resetForServer();
       }
       if (!editing) general.syncFromServer(name, logoUrl);
@@ -607,6 +617,14 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
   /** Roles leaves with the access that gives it: a host that goes offline or a role that changes. */
   createEffect(
     () => section() === "roles" && !roles.available(),
+    (gone) => {
+      if (gone) setSection("members");
+    },
+  );
+
+  /** Audit leaves with the access that gives it: a host that goes offline or a role that changes. */
+  createEffect(
+    () => section() === "audit" && !audit.available(),
     (gone) => {
       if (gone) setSection("members");
     },
@@ -676,6 +694,7 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
         value === "vault" ||
         value === "members" ||
         value === "roles" ||
+        value === "audit" ||
         value === "workspace" ||
         value === "desktop" ||
         value === "mcp" ||
@@ -877,6 +896,11 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
             <roles.Panel />
           </Tabs.Content>
         </Show>
+        <Show when={audit.available()}>
+          <Tabs.Content value="audit" class="settings-modal-tab-panel server-settings-panel" data-tab="audit">
+            <audit.Panel />
+          </Tabs.Content>
+        </Show>
         <Show when={workspaceSection.available()}>
           <Tabs.Content value="workspace" class="settings-modal-tab-panel server-settings-panel" data-tab="workspace">
             <workspaceSection.Panel />
@@ -916,7 +940,7 @@ export function ServerSettingsModal(props: ServerSettingsModalProps) {
         <Show when={props.storage}>
           {(storage) => (
             <Tabs.Content value="storage" class="settings-modal-tab-panel server-settings-panel" data-tab="storage">
-              <ServerStoragePanel serverId={props.server.id} {...storage()} />
+              <ServerStoragePanel serverId={props.server.id} members={props.members} {...storage()} />
             </Tabs.Content>
           )}
         </Show>

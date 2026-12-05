@@ -17,19 +17,24 @@ import {
   decodeAgentAccessSnapshot,
   decodeClaudeContextSetting,
   decodeHostAgentMemoryLimit,
+  decodeHostRemoteChatContent,
   decodeHostTimezoneSettings,
   decodeHostTurnLimits,
   decodeHostUpdateStatus,
+  decodeMachineAlertSettings,
   decodePromptCacheTtlSetting,
+  decodeServerAuditLog,
   decodeUpdateNotificationModesInput,
   decodeWorkspaceSettings,
   type HostTurnLimitsInput,
   type HostUpdateSettingsChange,
   type HostUpdateStatus,
   hostAgentMemoryLimit,
+  hostRemoteChatContent,
   isPromptCacheTtl,
   isProviderEnvironmentProvider,
   LOCAL_SERVER_ID,
+  type MachineAlertSettings,
   type NotificationModesSettings,
   PROVIDER_ENVIRONMENT_LIMITS,
   type PromptCacheTtl,
@@ -39,6 +44,8 @@ import {
   type PushWardTestResult,
   parseAgentAccessChange,
   parseHostTurnLimitsInput,
+  type ServerAuditLog,
+  type ServerAuditName,
   type ServerSummary,
   UPDATE_RESTART_MODES,
   type UpdateHostIdentityInput,
@@ -63,6 +70,10 @@ import {
 } from "@openbot/contracts/team-protocol/host-turn-limits-v1";
 import { HOST_UPDATE_CAPABILITY, HOST_UPDATE_ROUTES } from "@openbot/contracts/team-protocol/host-update-v1";
 import {
+  MACHINE_RESOURCES_CAPABILITY,
+  MACHINE_RESOURCES_ROUTES,
+} from "@openbot/contracts/team-protocol/machine-resources-v1";
+import {
   PROMPT_CACHE_TTL_CAPABILITY,
   PROMPT_CACHE_TTL_ROUTES,
 } from "@openbot/contracts/team-protocol/prompt-cache-ttl-v1";
@@ -71,6 +82,11 @@ import {
   PROVIDER_ENVIRONMENT_CAPABILITY,
   PROVIDER_ENVIRONMENT_ROUTES,
 } from "@openbot/contracts/team-protocol/provider-environment-v1";
+import {
+  REMOTE_CHAT_CONTENT_CAPABILITY,
+  REMOTE_CHAT_CONTENT_ROUTES,
+} from "@openbot/contracts/team-protocol/remote-chat-content-v1";
+import { SERVER_AUDIT_CAPABILITY, SERVER_AUDIT_ROUTES } from "@openbot/contracts/team-protocol/server-audit-v1";
 import { WORKSPACE_CAPABILITY, WORKSPACE_ROUTES } from "@openbot/contracts/team-protocol/workspace-v1";
 import { sourceText } from "@openbot/i18n/source";
 import { runCauseEffect } from "../../backend/effect-boundary";
@@ -79,12 +95,16 @@ import type { AgentMemoryLimitSetting } from "../agent-memory-limit-preference-s
 import type { ClaudeContextPreferenceStore } from "../claude-context-preference-store";
 import type { HostService } from "../host-service";
 import type { HostTurnLimitsPreferenceStore } from "../host-turn-limits-preference-store";
+import type { MachineAlertMonitor } from "../machine-alerts";
 import type { NotificationModesStore } from "../notification-modes-store";
 import type { PromptCacheTtlPreferenceStore } from "../prompt-cache-ttl-preference-store";
 import type { ProviderEnvironmentControl } from "../provider-environment-store";
 import type { PushWardService } from "../pushward-service";
+import type { RemoteChatContentPreferenceStore } from "../remote-chat-content-preference-store";
 import { acceptEmpty, decodeHostReleaseStatusFromHost, type ResponseDecoder } from "../remote-host-decoding";
 import type { RemoteRequestInit } from "../remote-server-client";
+import { predatesRemoteChatContent } from "../remote-server-summaries";
+import type { ServerAuditStore } from "../server-audit-store";
 import { parseServerTimezone, type ServerTimezonePreferenceStore } from "../server-timezone-preference-store";
 import type { WorkspaceSettingsStore } from "../workspace-settings-store";
 import { parseAgentMemoryLimitPreference, parseHostUpdateSettings } from "./app-inputs";
@@ -118,16 +138,20 @@ interface HostAdminIpcDependencies {
   serverTimezone: Pick<ServerTimezonePreferenceStore, "get" | "set">;
   hostTurnLimits: Pick<HostTurnLimitsPreferenceStore, "get" | "set">;
   agentMemoryLimit: AgentMemoryLimitSetting;
+  remoteChatContent: Pick<RemoteChatContentPreferenceStore, "get" | "set">;
+  machineAlerts: Pick<MachineAlertMonitor, "alerts" | "setAlerts" | "canBeResponsible">;
   promptCacheTtl: Pick<PromptCacheTtlPreferenceStore, "get" | "set">;
   claudeContext: Pick<ClaudeContextPreferenceStore, "get" | "set">;
   workspaceSettings: WorkspaceSettingsStore;
   providerEnvironment: Pick<ProviderEnvironmentControl, "get" | "set">;
   agentAccess: Pick<AgentAccessStore, "levels" | "set">;
+  serverAudit: Pick<ServerAuditStore, "read">;
   notificationModes: Pick<NotificationModesStore, "getPublicSettings" | "update">;
   pushward: Pick<PushWardService, "testConnection">;
   /** The server ID of this computer's host, when it has one. Roles are stored by it. */
   localServerId: () => string | undefined;
   localAgentIds: () => string[];
+  localOwner: () => ServerAuditName | null;
 }
 
 // The user of this computer owns its server, so the roles give them every agent.
@@ -142,15 +166,19 @@ export function hostAdminIpcHandlers({
   serverTimezone,
   hostTurnLimits,
   agentMemoryLimit,
+  remoteChatContent,
+  machineAlerts,
   promptCacheTtl,
   claudeContext,
   workspaceSettings,
   providerEnvironment,
   agentAccess,
+  serverAudit,
   notificationModes,
   pushward,
   localServerId,
   localAgentIds,
+  localOwner,
 }: HostAdminIpcDependencies): Pick<IpcGroupHandlers, "hostAdmin"> {
   function remoteUpdate(serverId: string, route: string, body: HostUpdateBody): Promise<HostUpdateStatus> {
     const role = remoteServers.list().find((server) => server.id === serverId)?.role;
@@ -178,6 +206,21 @@ export function hostAdminIpcHandlers({
     if (!remoteServers.supportsCapability(serverId, AGENT_MEMORY_LIMIT_CAPABILITY))
       throw new Error(sourceText("error.team.agentMemoryLimitUnsupported"));
     return runCauseEffect(remoteServers.request(serverId, route, decodeHostAgentMemoryLimit, { method: "POST", body }));
+  }
+  function remoteChatContentRequest(serverId: string, route: string, body: { enabled?: boolean }) {
+    if (!remoteServers.supportsCapability(serverId, REMOTE_CHAT_CONTENT_CAPABILITY)) {
+      if (!predatesRemoteChatContent(remoteServers.list().find((server) => server.id === serverId)))
+        throw new Error(sourceText("error.remote.hostConnectionOffline"));
+      return Promise.resolve(hostRemoteChatContent({ enabled: true }));
+    }
+    return runCauseEffect(
+      remoteServers.request(serverId, route, decodeHostRemoteChatContent, { method: "POST", body }),
+    );
+  }
+  function remoteMachineAlerts(serverId: string, route: string, body: MachineAlertSettings | Record<string, never>) {
+    if (!remoteServers.supportsCapability(serverId, MACHINE_RESOURCES_CAPABILITY))
+      throw new Error(sourceText("error.team.machineResourcesUnsupported"));
+    return runCauseEffect(remoteServers.request(serverId, route, decodeMachineAlertSettings, { method: "POST", body }));
   }
   function remotePromptCacheTtl(serverId: string, route: string, body: { ttl?: PromptCacheTtl }) {
     if (!remoteServers.supportsCapability(serverId, PROMPT_CACHE_TTL_CAPABILITY))
@@ -319,6 +362,30 @@ export function hostAdminIpcHandlers({
           hostAgentMemoryLimit(await runCauseEffect(agentMemoryLimit.set(parseAgentMemoryLimitPreference({ limit })))),
         remote: (limit, serverId) => remoteMemoryLimit(serverId, AGENT_MEMORY_LIMIT_ROUTES.update, { limit }),
       }),
+      getRemoteChatContent: scopedQueryHandler({
+        local: () => hostRemoteChatContent(remoteChatContent.get()),
+        remote: (serverId) => remoteChatContentRequest(serverId, REMOTE_CHAT_CONTENT_ROUTES.settings, {}),
+      }),
+      setRemoteChatContent: scopedHandler(parseRemoteChatContentEnabled, {
+        local: async (enabled) => hostRemoteChatContent(await runCauseEffect(remoteChatContent.set({ enabled }))),
+        remote: (enabled, serverId) => {
+          if (!remoteServers.supportsCapability(serverId, REMOTE_CHAT_CONTENT_CAPABILITY))
+            throw new Error(sourceText("error.team.remoteChatContentUnsupported"));
+          return remoteChatContentRequest(serverId, REMOTE_CHAT_CONTENT_ROUTES.update, { enabled });
+        },
+      }),
+      getMachineAlerts: scopedQueryHandler({
+        local: () => machineAlerts.alerts(),
+        remote: (serverId) => remoteMachineAlerts(serverId, MACHINE_RESOURCES_ROUTES.alerts, {}),
+      }),
+      setMachineAlerts: scopedHandler(decodeMachineAlertSettings, {
+        local: (settings) => {
+          if (!machineAlerts.canBeResponsible(settings.responsibleMemberId))
+            throw new Error(sourceText("error.team.machineAlertMemberInvalid"));
+          return runCauseEffect(machineAlerts.setAlerts(settings));
+        },
+        remote: (settings, serverId) => remoteMachineAlerts(serverId, MACHINE_RESOURCES_ROUTES.updateAlerts, settings),
+      }),
       getPromptCacheTtl: scopedQueryHandler({
         local: () => promptCacheTtl.get(),
         remote: (serverId) => remotePromptCacheTtl(serverId, PROMPT_CACHE_TTL_ROUTES.settings, {}),
@@ -365,7 +432,9 @@ export function hostAdminIpcHandlers({
           const serverId = localAccessServerId();
           // The local owner sees every agent of this host.
           const shown = new Set(localAgentIds());
-          const saved = await Effect.runPromise(Effect.result(agentAccess.set(serverId, change, shown, shown)));
+          const saved = await Effect.runPromise(
+            Effect.result(agentAccess.set(serverId, change, shown, shown, localOwner())),
+          );
           if (Result.isFailure(saved)) {
             if (saved.failure._tag === "AgentAccessStale") throw new Error(sourceText("error.team.agentAccessStale"));
             throw saved.failure.cause;
@@ -373,6 +442,22 @@ export function hostAdminIpcHandlers({
           return agentAccessSnapshot(agentAccess.levels(serverId), LOCAL_OWNER, [...shown]);
         },
         remote: (change, serverId) => remoteAccess(serverId, AGENT_ACCESS_ROUTES.set, change),
+      }),
+      getAuditLog: scopedQueryHandler({
+        local: (): ServerAuditLog => {
+          const serverId = localServerId();
+          return serverId ? serverAudit.read(serverId) : { entries: [] };
+        },
+        remote: (serverId) => {
+          if (!remoteServers.supportsCapability(serverId, SERVER_AUDIT_CAPABILITY))
+            throw new Error(sourceText("error.team.serverAuditUnsupported"));
+          return runCauseEffect(
+            remoteServers.request(serverId, SERVER_AUDIT_ROUTES.read, decodeServerAuditLog, {
+              method: "POST",
+              body: {},
+            }),
+          );
+        },
       }),
       getNotificationModes: scopedQueryHandler({
         local: () => notificationModes.getPublicSettings(true),
@@ -405,6 +490,11 @@ function wireIdentity(input: UpdateHostIdentityInput) {
 
 function parseProviderEnvironmentProvider(value: unknown): ProviderEnvironmentProvider {
   if (!isProviderEnvironmentProvider(value)) throw new Error("A provider with variables is required.");
+  return value;
+}
+
+function parseRemoteChatContentEnabled(value: unknown): boolean {
+  if (typeof value !== "boolean") throw new Error(sourceText("error.team.remoteChatContentRequired"));
   return value;
 }
 

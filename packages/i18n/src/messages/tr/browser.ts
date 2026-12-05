@@ -170,4 +170,8 @@ export const messages = {
   "browser.profiles.loadFailed": "Atelier tarayıcı profillerini yükleyemedi.",
   "browser.profiles.tabLabel": "Profil: {name}",
   "browser.profiles.agentTabLabel": "Ajanın kendi profili",
+  "browser.window.open": "Tarayıcıyı yeni pencerede aç",
+  "browser.window.openFailed": "Atelier tarayıcı penceresini açamadı.",
+  "browser.fullView.open": "Tam görünümde aç",
+  "browser.backToChat": "Sohbete dön",
 } as const satisfies PartialTranslation<typeof source>;

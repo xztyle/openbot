@@ -22,6 +22,7 @@ import { showFailureAlert } from "@/features/analytics/failure-reports";
 import { shareLocalAttachment } from "@/features/chat/components/attachment-preview";
 import { ChatMarkdown } from "@/features/chat/components/chat-markdown";
 import type { ChatMessage, ExchangeGroup, ExchangeMarker } from "@/features/chat/model/chat-messages";
+import { useRemoteChatContent } from "@/features/servers/model/use-remote-chat-content";
 import { type MobileAgent, useMobileWorkspaceReader } from "@/features/workspace/context/mobile-workspace-context";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
@@ -289,6 +290,7 @@ function ExchangePreviewCard({
   onExpand?: () => void;
 }) {
   const { t } = useText();
+  const remoteContent = useRemoteChatContent(serverId);
   const preview = truncatedPreview(message.body);
   const attachments = message.attachments ?? [];
   const attachmentCount = attachments.length;
@@ -332,6 +334,7 @@ function ExchangePreviewCard({
             agents={agents}
             serverId={serverId}
             agentId={message.exchange.senderAgentId}
+            remoteContent={remoteContent}
           />
         </View>
       ) : attachmentCount > 0 ? (
@@ -427,6 +430,7 @@ export function ExchangeDetailModal({
     return agent ? [agent] : [];
   });
   const resolvedServerId = serverId ?? counterparts[0]?.serverId;
+  const remoteContent = useRemoteChatContent(resolvedServerId);
   const forkHost = resolvedServerId ? workspace().isForkHost(resolvedServerId) : false;
 
   const sender = agentsById.get(message.exchange.senderAgentId);
@@ -572,6 +576,7 @@ export function ExchangeDetailModal({
               agents={agents}
               serverId={resolvedServerId}
               agentId={message.exchange.senderAgentId}
+              remoteContent={remoteContent}
             />
           ) : null}
 

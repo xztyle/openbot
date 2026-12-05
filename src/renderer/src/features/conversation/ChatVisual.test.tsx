@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // origin, which keeps the host device keys, so the frame must give it an opaque origin.
 describe("ChatVisual from HTML", () => {
   it("shows the page as srcdoc in the sandbox, never from a URL", async () => {
-    render(() => <ChatVisual html="<p>Chart</p>" title="Launch chart" onOpenLink={vi.fn()} />);
+    render(() => <ChatVisual html="<p>Chart</p>" title="Launch chart" onOpenLink={vi.fn()} remoteContent />);
 
     const frame = screen.getByTitle("Launch chart");
     await waitFor(() => expect(frame.getAttribute("srcdoc")).toContain("<p>Chart</p>"));
@@ -29,7 +29,7 @@ describe("ChatVisual from HTML", () => {
 
   it("opens no link that a window other than the frame asks for", async () => {
     const onOpenLink = vi.fn();
-    render(() => <ChatVisual html="<p>Chart</p>" title="Launch chart" onOpenLink={onOpenLink} />);
+    render(() => <ChatVisual html="<p>Chart</p>" title="Launch chart" onOpenLink={onOpenLink} remoteContent />);
     const frame = screen.getByTitle("Launch chart");
     await waitFor(() => expect(frame).toHaveAttribute("srcdoc"));
 
@@ -75,6 +75,7 @@ describe("ChatVisual page requests", () => {
         onMessage={onMessage}
         onContext={onContext}
         isAppShortcut={props.isAppShortcut}
+        remoteContent
       />
     ));
     const frame = screen.getByTitle<HTMLIFrameElement>("Pick a plan");

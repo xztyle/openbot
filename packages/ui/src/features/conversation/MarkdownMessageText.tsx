@@ -1,15 +1,15 @@
 import { fileReferenceName, isFileReference } from "@openbot/brand/file-reference";
 import { blockChatMath, chatMathBlockStart, chatMathStart, inlineChatMath } from "@openbot/contracts/chat-math";
-import { chatPreviewKind } from "@openbot/contracts/chat-preview";
 import type { AttachmentSummary } from "@openbot/contracts/ipc";
-import { Button, Checkbox } from "@openbot/ui";
+import { Button, Checkbox, Image as ImageIcon } from "@openbot/ui";
 import { Dynamic } from "@solidjs/web";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { useText } from "../../text";
 import { AttachmentReferenceVisual, attachmentReferenceTone } from "./AttachmentReference";
 import { CodeBlock } from "./CodeBlock";
 import { CodePreview } from "./CodePreview";
+import { useCodePreviewKind } from "./chat-chart-view";
 import type { MessageCodeBlock } from "./DataTable";
 import { MathFormula } from "./MathFormula";
 import { linkTitle, MessageLink, RichMessageText, type RichMessageTextProps, safeBrowserUrl } from "./RichMessageText";
@@ -245,6 +245,7 @@ export function MarkdownMessageText(props: MarkdownMessageTextProps) {
       onOpenWorkspaceFile: props.onOpenWorkspaceFile,
       onOpenQuote: props.onOpenQuote,
       linkFavicons: props.linkFavicons,
+      remoteContent: props.remoteContent,
       fileDirectory: fileDirectory(),
     }),
   );
@@ -283,6 +284,7 @@ export function MarkdownInlineText(
     onOpenWorkspaceFile: props.onOpenWorkspaceFile,
     onOpenQuote: props.onOpenQuote,
     linkFavicons: props.linkFavicons,
+    remoteContent: props.remoteContent,
     fileDirectory: messageFileDirectory(props.body),
   });
   return <MarkdownInline tokens={tokens()} content={contentProps()} />;
@@ -421,13 +423,14 @@ function MarkdownBlock(props: {
       </Match>
       <Match when={tokenAs(props.token, "code")}>
         {(token) => {
+          const codePreviewKind = useCodePreviewKind();
           const language = () => token().lang?.trim().split(/\s+/u)[0] ?? "";
           const block = createMemo<MessageCodeBlock>(() => ({
             type: "code",
             code: token().text,
             language: language(),
           }));
-          const preview = () => chatPreviewKind(language());
+          const preview = () => codePreviewKind(language());
           return (
             <Switch fallback={<CodeBlock block={block()} streaming={props.streaming === true} />}>
               <Match when={props.content.excerpt}>
@@ -445,6 +448,7 @@ function MarkdownBlock(props: {
                     kind={kind()}
                     streaming={props.streaming === true}
                     onOpenLink={props.content.onOpenLink}
+                    remoteContent={props.content.remoteContent}
                   />
                 )}
               </Match>
@@ -760,7 +764,7 @@ function MarkdownInlineToken(props: {
                   <MessageLink
                     url={safeUrl()}
                     title={token().title || linkTitle(token().text, safeUrl())}
-                    favicon={props.content.linkFavicons !== false}
+                    favicon={props.content.linkFavicons !== false && props.content.remoteContent === true}
                     onOpenLink={props.content.onOpenLink}
                   >
                     <Show when={token().text !== token().href} fallback={token().text}>
@@ -815,7 +819,7 @@ function MarkdownInlineToken(props: {
                   <MessageLink
                     url={safeUrl()}
                     title={safeUrl()}
-                    favicon={props.content.linkFavicons !== false}
+                    favicon={props.content.linkFavicons !== false && props.content.remoteContent === true}
                     onOpenLink={props.content.onOpenLink}
                   >
                     {token().text || t("chat.image.view")}
@@ -824,44 +828,13 @@ function MarkdownInlineToken(props: {
               </Match>
               <Match when={url()}>
                 {(safeUrl) => (
-                  <Show
-                    when={props.content.onOpenImage}
-                    fallback={
-                      <img
-                        class="message-markdown-image"
-                        src={safeUrl()}
-                        alt={token().text}
-                        title={token().title ?? undefined}
-                        loading="lazy"
-                        decoding="async"
-                        referrerpolicy="no-referrer"
-                      />
-                    }
-                  >
-                    {(onOpenImage) => (
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        class="message-markdown-image-button"
-                        aria-label={t("chat.image.preview", { name: markdownImageName(token().text, safeUrl()) })}
-                        data-cuelume-tap="open"
-                        onClick={(event) => {
-                          const picture = event.currentTarget.querySelector("img");
-                          if (picture) onOpenImage()(picture);
-                        }}
-                      >
-                        <img
-                          class="message-markdown-image"
-                          src={safeUrl()}
-                          alt={token().text}
-                          title={token().title ?? undefined}
-                          loading="lazy"
-                          decoding="async"
-                          referrerpolicy="no-referrer"
-                        />
-                      </Button>
-                    )}
-                  </Show>
+                  <RemoteMarkdownImage
+                    url={safeUrl()}
+                    alt={token().text}
+                    title={token().title ?? undefined}
+                    onOpenImage={props.content.onOpenImage}
+                    remoteContent={props.content.remoteContent}
+                  />
                 )}
               </Match>
             </Switch>
@@ -913,6 +886,75 @@ function semanticChatTag(token: Token | undefined): string | null {
   if (!token || !tokenIs(token, "link")) return null;
   const target = /^(agent|skill|quote)(?:\+uri)?:([^\r\n]+)$/u.exec(token.href);
   return target?.[2] ? `@${token.raw}` : null;
+}
+
+function RemoteMarkdownImage(props: {
+  url: string;
+  alt: string;
+  title: string | undefined;
+  onOpenImage: ((image: HTMLImageElement) => void) | undefined;
+  remoteContent: boolean | undefined;
+}) {
+  const { t } = useText();
+  const [loaded, setLoaded] = createSignal(false);
+  return (
+    <Show
+      when={props.remoteContent !== true && !loaded()}
+      fallback={
+        <Show
+          when={props.onOpenImage}
+          fallback={
+            <img
+              class="message-markdown-image"
+              src={props.url}
+              alt={props.alt}
+              title={props.title}
+              loading="lazy"
+              decoding="async"
+              referrerpolicy="no-referrer"
+            />
+          }
+        >
+          {(onOpenImage) => (
+            <Button
+              variant="ghost"
+              type="button"
+              class="message-markdown-image-button"
+              aria-label={t("chat.image.preview", { name: markdownImageName(props.alt, props.url) })}
+              data-cuelume-tap="open"
+              onClick={(event) => {
+                const picture = event.currentTarget.querySelector("img");
+                if (picture) onOpenImage()(picture);
+              }}
+            >
+              <img
+                class="message-markdown-image"
+                src={props.url}
+                alt={props.alt}
+                title={props.title}
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+              />
+            </Button>
+          )}
+        </Show>
+      }
+    >
+      <span class="message-remote-picture">
+        <ImageIcon class="message-remote-picture-icon" aria-hidden="true" />
+        <span class="message-remote-picture-text">
+          <strong class="message-remote-picture-name">{markdownImageName(props.alt, props.url)}</strong>
+          <span class="message-remote-picture-note">
+            {t("chat.remoteContent.pictureNotLoaded", { host: new URL(props.url).host })}
+          </span>
+        </span>
+        <Button variant="outline" size="sm" type="button" onClick={() => setLoaded(true)}>
+          {t("chat.remoteContent.loadPicture")}
+        </Button>
+      </span>
+    </Show>
+  );
 }
 
 function RichText(props: {

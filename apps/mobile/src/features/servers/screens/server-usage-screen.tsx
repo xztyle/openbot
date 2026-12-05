@@ -11,6 +11,7 @@ import { UsageLoading } from "@/features/agents/components/usage-motion";
 import { lastUsageDays, UsageRangePicker } from "@/features/agents/components/usage-range-picker";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useQueryScope } from "@/features/auth/context/mobile-session-context";
+import { MachineUsageSummary } from "@/features/servers/components/machine-usage-summary";
 import { SettingsNote, SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SettingsPicker } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
@@ -139,6 +140,7 @@ export function ServerUsageScreen() {
         <LargeTitle scroll={scroll} title={title} caption={server.name} />
         <View className="px-4 pt-3">
           <View className="gap-4">
+            <MachineUsageSummary serverId={server.id} />
             <SettingsSection>
               <SettingsRow
                 trailing={

@@ -18,6 +18,7 @@ import { useDirectMessages } from "./features/conversation/direct-messages-conte
 import { WorkspaceConversation } from "./features/conversation/WorkspaceConversation";
 import { WorkspaceDirectConversation } from "./features/conversation/WorkspaceDirectConversation";
 import { useCustomAgentUsagePolling } from "./features/custom-agents/custom-agent-usage-polling";
+import { serverHasDashboard } from "./features/dashboard/dashboard-access";
 import { WorkspaceServerOnboarding } from "./features/onboarding/WorkspaceServerOnboarding";
 import { useRemoteDesktop } from "./features/remote-desktop/remote-desktop-context";
 import { WorkspaceRoutineFlows } from "./features/routine-flows/WorkspaceRoutineFlows";
@@ -81,6 +82,8 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
   const workspace = useWorkspace();
   /** A window that main opened for one chat shows that chat alone, with no rail and no sidebar. */
   const chatWindow = platform.chatWindow !== null;
+  const dashboardWindow = platform.dashboardWindow;
+  const secondaryWindow = platform.secondaryWindow;
   const { sourceText, t } = useText();
   const scope = useServerScope();
   const settings = useSettings();
@@ -111,7 +114,7 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
    * Then the Agent form, then a channel, then a person, then the Agent or its routines.
    */
   /** The workspace replaces the agent sidebar and the channel view; a chat window keeps its one chat. */
-  const workspaceOn = () => !chatWindow && workspaceMode.on();
+  const workspaceOn = () => !secondaryWindow && workspaceMode.on();
   const middlePane = createMemo(() => {
     if (chatWindow) return "agent";
     if (windowPage.page() === "tasks") return "tasks";
@@ -135,6 +138,24 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
       () => agentListSettled() && !agentList().some((agent) => agent.id === platform.chatWindow?.agentId),
       (gone) => {
         if (gone) window.close();
+      },
+    );
+  }
+  if (dashboardWindow) {
+    createEffect(
+      () => t("dashboard.page.title"),
+      (title) => {
+        document.title = title;
+      },
+    );
+    createEffect(
+      () => {
+        if (!serversLoaded()) return false;
+        const server = servers().find((candidate) => candidate.id === dashboardWindow.serverId);
+        return server === undefined || (!!server.compatibility?.hostAppVersion && !serverHasDashboard(server));
+      },
+      (closed) => {
+        if (closed) window.close();
       },
     );
   }
@@ -184,7 +205,7 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
     else void retryServerConnection(server.id);
   };
   // The main window shows the toasts and prompts of the servers once.
-  if (!chatWindow)
+  if (!secondaryWindow)
     createServerConnectionToast(() => {
       const server = activeServer();
       return server?.kind === "remote"
@@ -211,20 +232,26 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
           ]
         : [],
     );
-  if (!chatWindow) {
+  if (!secondaryWindow) {
     // The update dialog explains the restart of the update that it follows.
     createHostRestartToasts(() => remoteHosts().filter((host) => !followsServerUpdate(host.id)));
     createRoutineTimezonePrompt(() => desktopRoutineZoneTargets(servers()));
   }
+
+  const frameClass = () => {
+    if (chatWindow) return "app-frame-chat-window";
+    if (dashboardWindow) return "app-frame-dashboard-window";
+    return undefined;
+  };
 
   return (
     // The overlays and the chat cards show the same connectors.
     <ConnectorsProvider>
       {/* The page rail sits at the left of the frame. The frame is the card of the page that the rail selects. */}
       <div class="app-window">
-        <WorkspacePageRail hidden={chatWindow || remoteDesktopWorkspaceVisible()} />
+        <WorkspacePageRail hidden={secondaryWindow || remoteDesktopWorkspaceVisible()} />
         <WorkspaceFrame
-          class={chatWindow ? "app-frame-chat-window" : undefined}
+          class={frameClass()}
           compact={!workspaceOn() && layout.leftPanelCompact()}
           initialLoading={!serversLoaded() || !scope.connection.hasContent}
           connection={
@@ -284,7 +311,7 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
           windowPage={windowPage.page()}
           sidebarHidden={tasksAgentsHidden()}
           left={
-            <Show when={!chatWindow}>
+            <Show when={!secondaryWindow}>
               <Show when={workspaceOn()} fallback={<WorkspaceSidebar peopleEnabled={activePeopleEnabled()} />}>
                 <div id="agent-sidebar" class="sidebar ws-frame-sidebar">
                   <WorkspaceSidebarPane
@@ -302,7 +329,7 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
               <Show when={workspaceOn()}>
                 <WorkspaceChrome />
               </Show>
-              <Show when={!chatWindow}>
+              <Show when={!secondaryWindow}>
                 <ServerUpdateDialogHost hosts={remoteHosts()} />
               </Show>
             </>
@@ -325,7 +352,7 @@ function WorkspaceShellFrame(props: { account: () => CentralAuthUser }) {
           <Show when={middlePane() === "agent-setup" && !serverOnboardingOpen()}>
             <WorkspaceAgentSetup />
           </Show>
-          <Show when={!chatWindow && agentSetupOpen() && !agentSetupFirst()}>
+          <Show when={!secondaryWindow && agentSetupOpen() && !agentSetupFirst()}>
             <WorkspaceAgentSetup dialog />
           </Show>
           {/* Keyed by id: each presence snapshot is a new member object, and remounting would clear the draft. */}

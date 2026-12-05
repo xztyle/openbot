@@ -1,11 +1,14 @@
 import { AppLogo, type AppLogoVariant, ProviderLogo } from "@openbot/brand";
 import {
+  AppWindow,
   Bot,
   Button,
   CalendarClock,
   ChartArea,
+  ContextMenu,
   DropdownMenu,
   Ellipsis,
+  LayoutDashboard,
   ListChecks,
   MotionTooltip,
   Pin,
@@ -21,10 +24,17 @@ import { Dynamic, type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 
 /** One rail button. Its name shows as a tooltip, unless it has a `card`: the card shows instead. */
+interface RailMenuAction {
+  label: string;
+  icon: typeof Bot;
+  open: () => void;
+}
+
 function RailButton(props: {
   label: string;
   /** Renders the card while it is open. */
   card?: () => JSX.Element;
+  menu?: readonly RailMenuAction[] | undefined;
   current?: boolean;
   class?: string;
   onClick: (button: HTMLElement) => void;
@@ -42,7 +52,7 @@ function RailButton(props: {
       {props.children}
     </Button>
   );
-  return (
+  const trigger = () => (
     <Show when={props.card} fallback={<MotionTooltip content={props.label}>{button()}</MotionTooltip>}>
       {(card) => (
         <MotionTooltip
@@ -54,6 +64,27 @@ function RailButton(props: {
         >
           {button()}
         </MotionTooltip>
+      )}
+    </Show>
+  );
+  return (
+    <Show when={props.menu?.length ? props.menu : undefined} fallback={trigger()}>
+      {(actions) => (
+        <ContextMenu.Root>
+          <ContextMenu.Trigger as="div">{trigger()}</ContextMenu.Trigger>
+          <ContextMenu.Portal>
+            <ContextMenu.Content class="agent-context-menu">
+              <For each={actions()}>
+                {(action) => (
+                  <ContextMenu.Item onSelect={action.open}>
+                    <Dynamic component={action.icon} class="agent-context-icon size-4" aria-hidden="true" />
+                    <span>{action.label}</span>
+                  </ContextMenu.Item>
+                )}
+              </For>
+            </ContextMenu.Content>
+          </ContextMenu.Portal>
+        </ContextMenu.Root>
       )}
     </Show>
   );
@@ -161,6 +192,7 @@ function CustomAgentUsageButton(props: { row: CustomAgentUsageRailRow; onOpen: (
 /** The rail pages. Agents and Routines show the same page with a different sidebar list. */
 export type PageRailPage =
   | "agents"
+  | "dashboard"
   | "routines"
   | "workflows"
   | "tasks"
@@ -171,6 +203,7 @@ export type PageRailPage =
 
 /** The pages that the user can pin to the rail, in rail order. Agents always shows. */
 export const PAGE_RAIL_PINNABLE_PAGES = [
+  "dashboard",
   "routines",
   "workflows",
   "tasks",
@@ -191,6 +224,10 @@ export interface PageRailProps {
   /** The answers of the custom agents on this computer that have a usage prompt. Absent on the web. */
   customAgentUsage?: readonly CustomAgentUsageRailRow[] | undefined;
   onAgents: () => void;
+  /** Absent when the server has no dashboard. */
+  onDashboard?: ((button: HTMLElement) => void) | undefined;
+  /** Opens the dashboard in its own desktop window. */
+  onDashboardWindow?: (() => void) | undefined;
   /** Absent when the server has no routines. */
   onRoutines?: (() => void) | undefined;
   /** Absent when the server has no workflows. */
@@ -220,6 +257,7 @@ interface RailPage {
   label: string;
   icon: typeof Bot;
   open: (button: HTMLElement) => void;
+  menu?: readonly RailMenuAction[] | undefined;
 }
 
 /**
@@ -325,7 +363,18 @@ export function PageRail(props: PageRailProps) {
   /** The pages that this server has, in rail order. */
   const pages = createMemo((): RailPage[] => {
     const list: RailPage[] = [];
-    const { onRoutines, onWorkflows, onTasks, onSchedule } = props;
+    const { onDashboard, onDashboardWindow, onRoutines, onWorkflows, onTasks, onSchedule } = props;
+    if (onDashboard) {
+      list.push({
+        id: "dashboard",
+        label: t("app.rail.dashboard"),
+        icon: LayoutDashboard,
+        open: onDashboard,
+        menu: onDashboardWindow && [
+          { label: t("dashboard.page.openWindow"), icon: AppWindow, open: () => onDashboardWindow() },
+        ],
+      });
+    }
     if (onRoutines) {
       list.push({
         id: "routines",
@@ -365,7 +414,12 @@ export function PageRail(props: PageRailProps) {
         </RailButton>
         <For each={pages().filter((page) => props.pinned.includes(page.id))} keyed={(page) => page.id}>
           {(page) => (
-            <RailButton label={page().label} current={props.current === page().id} onClick={page().open}>
+            <RailButton
+              label={page().label}
+              menu={page().menu}
+              current={props.current === page().id}
+              onClick={page().open}
+            >
               <Dynamic component={page().icon} aria-hidden="true" />
             </RailButton>
           )}

@@ -76,6 +76,7 @@ export interface BrowserStoreDeps {
   setBrowserAddress: (address: string) => void;
   /** `cause` is the failure behind `error`. The banner shows its code. */
   setComposerError: (error: string | null, targetOverride?: ConversationTarget, cause?: unknown) => void;
+  browserWindowOpen: () => boolean;
   panels: BrowserPanels;
 }
 
@@ -87,6 +88,7 @@ export function createBrowserStore(deps: BrowserStoreDeps) {
     browserInteractionAvailable() && deps.panels.activeRightPanel() === "browser-expanded";
   const browserPipOpen = () => browserInteractionAvailable() && deps.panels.activeRightPanel() === "browser-pip";
   const screenOpen = () => browserSidebarOpen() || browserExpandedOpen() || browserPipOpen();
+  const browserShown = () => screenOpen() || (deps.browserWindowOpen() && deps.props.browserEnabled !== false);
   /** The tabs the host lists, the ones a close is on its way for included. */
   const listedBrowserTabs = createMemo(() => (deps.props.browserEnabled === false ? [] : deps.props.browserTabs));
   /**
@@ -772,6 +774,7 @@ export function createBrowserStore(deps: BrowserStoreDeps) {
     browserExpandedOpen,
     browserPipOpen,
     screenOpen,
+    browserShown,
     allBrowserTabs,
     browserTabs,
     activeBrowserTab,

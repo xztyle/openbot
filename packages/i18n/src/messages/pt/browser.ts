@@ -170,4 +170,8 @@ export const messages = {
   "browser.profiles.loadFailed": "O Atelier não conseguiu carregar os perfis do navegador.",
   "browser.profiles.tabLabel": "Perfil: {name}",
   "browser.profiles.agentTabLabel": "Perfil próprio do agente",
+  "browser.window.open": "Abrir navegador em nova janela",
+  "browser.window.openFailed": "O Atelier não conseguiu abrir a janela do navegador.",
+  "browser.fullView.open": "Abrir em vista completa",
+  "browser.backToChat": "Voltar ao chat",
 } as const satisfies PartialTranslation<typeof source>;

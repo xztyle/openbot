@@ -76,6 +76,13 @@ const Layout = createSimpleContext({
       const choices = railPinChoices();
       return PAGE_RAIL_PINNABLE_PAGES.filter((page) => choices[page] ?? RAIL_PINNED_BY_DEFAULT.has(page));
     });
+    const railPinnedWithContent = (withContent: readonly PageRailPinnablePage[]) => {
+      const choices = railPinChoices();
+      const populated = new Set(withContent);
+      return PAGE_RAIL_PINNABLE_PAGES.filter(
+        (page) => choices[page] ?? (RAIL_PINNED_BY_DEFAULT.has(page) || populated.has(page)),
+      );
+    };
     const [leftPanelAutoCompact, setLeftPanelAutoCompact] = createSignal(false);
     const leftPanelCompact = createMemo(() => leftPanelCollapsed() || leftPanelAutoCompact());
 
@@ -137,6 +144,7 @@ const Layout = createSimpleContext({
       sidebarView,
       setSidebarView,
       railPinned,
+      railPinnedWithContent,
       setRailPinned,
     };
   },

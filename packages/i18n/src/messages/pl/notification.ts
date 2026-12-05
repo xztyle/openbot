@@ -57,4 +57,8 @@ export const messages = {
   },
   "notification.homeAssistant.backupAlert": "Alert kopii zapasowej.",
   "notification.homeAssistant.opsAlert": "Alert serwera.",
+  "notification.machineAlert.disk": "{server}: dysk zapełniony w {percent}",
+  "notification.machineAlert.memory": "{server}: pamięć zajęta w {percent}",
+  "notification.machineAlert.cpu": "{server}: CPU obciążony w {percent}",
+  "notification.machineAlert.body": "Przekroczono poziom alertu {level}. Zobacz Ustawienia serwera > Pamięć dyskowa.",
 } as const satisfies PartialTranslation<typeof source>;

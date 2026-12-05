@@ -49,6 +49,7 @@ import { openAgentChat, openChannelChat, pushGuarded } from "@/shared/lib/app-na
 import { haptics } from "@/shared/lib/haptics";
 import { useMotionPreference } from "@/shared/lib/motion";
 import { currentText, useText } from "@/shared/lib/text";
+import { withChatChartTables } from "../model/chat-chart-table";
 import { parseFinishedChatMarkdown, parseStreamingChatMarkdown } from "../model/chat-markdown-parser";
 import { plainMentionParts } from "../model/chat-mentions";
 import { createReplyReveal, finishedReplyReveal } from "../model/reply-reveal";
@@ -121,6 +122,7 @@ interface TextPresentation {
   fontScale: number;
   t: MobileTranslate;
   linkFavicons: boolean;
+  remoteContent: boolean;
   serverId: string;
   openWorkspaceLink: (target: WorkspaceLocationTarget) => void;
   openFileReference: (path: string) => void;
@@ -1000,7 +1002,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
   if (tokenIs(token, "code")) {
     const preview = chatPreviewKind(token.lang);
     const content = preview ? (
-      <ChatCodePreview kind={preview} text={token.text} language={token.lang} streaming={presentation.streaming} />
+      <ChatCodePreview
+        kind={preview}
+        text={token.text}
+        language={token.lang}
+        streaming={presentation.streaming}
+        remoteContent={presentation.remoteContent}
+      />
     ) : (
       <ChatCodeBlock
         selectable={presentation.selectable || Boolean(presentation.nativeSelection)}
@@ -1076,6 +1084,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   nativeSelection,
   finished = false,
   linkFavicons = true,
+  remoteContent = false,
 }: {
   body: string;
   color: ColorValue | undefined;
@@ -1101,14 +1110,18 @@ export const ChatMarkdown = memo(function ChatMarkdown({
    * text that another person wrote, such as the instructions of a marketplace skill.
    */
   linkFavicons?: boolean;
+  /** Whether remote content (favicons, remote diagram images, HTML page scripts) may load automatically. */
+  remoteContent?: boolean;
 }) {
   const textReveal = useMotionPreference("textReveal");
   const { fontScale } = useWindowDimensions();
+  const { t, format, errorMessage } = useText();
   const effectiveAgents = body.includes("@") ? agents : NO_AGENTS;
   const needsReveal = streaming || Boolean(playback?.enabled);
   const tokens = useMemo(
-    () => (finished ? parseFinishedChatMarkdown(body) : parseStreamingChatMarkdown(body)),
-    [body, finished],
+    () =>
+      withChatChartTables(finished ? parseFinishedChatMarkdown(body) : parseStreamingChatMarkdown(body), format.number),
+    [body, finished, format],
   );
   const reveal = useMemo(
     () =>
@@ -1121,7 +1134,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   );
   const { tokens: visibleTokens, flushed } = useReplyPlayback(reveal, needsReveal ? playback : undefined);
   const [codeColor, codeBackground] = useThemeColor(["foreground", "default"]);
-  const { t, errorMessage } = useText();
   const workspace = useMobileWorkspaceReader();
   const resolvedServerId = serverId ?? effectiveAgents[0]?.serverId ?? workspace().activeServer.id;
   const openWorkspaceLink = useCallback(
@@ -1227,13 +1239,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       finished,
       animateTail,
       nativeSelection: nativeSelectionTarget,
-      linkFavicons,
+      linkFavicons: linkFavicons && remoteContent,
+      remoteContent,
       serverId: resolvedServerId,
       openWorkspaceLink,
       openFileReference,
     };
   }, [
     linkFavicons,
+    remoteContent,
     resolvedServerId,
     openWorkspaceLink,
     openFileReference,

@@ -190,4 +190,8 @@ export const messages = {
   "browser.address.notSecure": "No es seguro",
   "browser.loadingPage": "Cargando la página",
   "browser.dock.handBack": "Devolver",
+  "browser.window.open": "Abrir navegador en una ventana nueva",
+  "browser.window.openFailed": "Atelier no pudo abrir la ventana del navegador.",
+  "browser.fullView.open": "Abrir en vista completa",
+  "browser.backToChat": "Volver al chat",
 } as const satisfies PartialTranslation<typeof source>;

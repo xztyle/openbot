@@ -428,4 +428,7 @@ export const messages = {
   "mobile.chat.browserSecret.serverFallback": "服务器",
   "mobile.chat.keepWorking": "继续工作",
   "mobile.chat.keepWorkingMessage": "从你停下的地方继续处理我的请求。",
+  "mobile.chat.preview.diagramRemoteContent": "此图表会从其他网站加载图片。",
+  "mobile.chat.preview.loadDiagram": "加载图表",
+  "mobile.chat.preview.runPage": "运行页面",
 } as const satisfies PartialTranslation<typeof source>;

@@ -6,6 +6,8 @@ import {
   type CentralAuthState,
   type HostStatus,
   IPC_ENDPOINTS,
+  LOCAL_SERVER_ID,
+  type ServerSummary,
 } from "@openbot/contracts/ipc";
 import { createFormat, resolveLocale, translateFor } from "@openbot/i18n";
 import { localizeSourceText } from "@openbot/i18n/source";
@@ -121,9 +123,11 @@ import { MessageLinkRelay, openHttpLink } from "./message-link-relay";
 import { OWNER_NOTIFICATION_KEY } from "./notification-rules-store";
 import { startMainLog } from "./provider-log";
 import { watchRemoteHostDirectory } from "./remote-server-host-directory";
+import { predatesRemoteChatContent } from "./remote-server-summaries";
 import { createRendererForwarders } from "./renderer-forwarders";
 import { sendToRenderer } from "./renderer-ipc";
 import { RoutineWake } from "./routine-wake";
+import { memberAuditName } from "./server-audit-store";
 import { takeServerModeEnvironment } from "./server-mode";
 import { configureContentSecurityPolicy, configureRendererPermissions } from "./session-configuration";
 import { trustSystemCertificates } from "./system-certificates";
@@ -361,6 +365,7 @@ const windowHolder = createMainWindowHolder();
 const {
   forwardAgentEvent,
   forwardWorkflowNotice,
+  forwardMachineAlert,
   forwardBrowserDisplayState,
   forwardUpdateStatus,
   forwardUpdatePreference,
@@ -381,7 +386,7 @@ const {
 } = createRendererForwarders({
   getMainWindow: () => windowHolder.current,
   // A function: the window controller is made after the forwarders, and no event comes before it.
-  getChatWindows: () => windows.getChatWindows(),
+  getChatWindows: () => windows.getSecondaryWindows(),
   getAgentService: () => services?.service ?? null,
   getHostService: () => services?.host ?? null,
   getHostAnalytics: () => services?.analytics ?? null,
@@ -535,6 +540,7 @@ function registerIpcHandlers({
   mailbox,
   browser,
   browserPictureInPicture,
+  detachedBrowserWindow,
   localSignIn,
   browserDock,
   browserView,
@@ -558,8 +564,10 @@ function registerIpcHandlers({
   busyMessageMode,
   agentDefaults,
   agentMemoryLimit,
+  remoteChatContent,
   agentCreationLimit,
   agentAccess,
+  serverAudit,
   teamStore,
   serverTimezone,
   hostTurnLimits,
@@ -612,6 +620,8 @@ function registerIpcHandlers({
   storageUsage,
   storageHygiene,
   storageHygieneSettings,
+  dashboardService,
+  machineAlerts,
   trace,
   resourceMonitor,
   routineFlows,
@@ -625,7 +635,8 @@ function registerIpcHandlers({
   // covers - or a registrar that stops covering one - fails to compile here, naming the group.
   // Every handler below reads this only as the parent of a native dialog. A dialog opens on the
   // window that the user works in: when a chat window has focus, the main window can be hidden.
-  const getDialogParent = () => windows.getChatWindows().find((window) => window.isFocused()) ?? windowHolder.current;
+  const getDialogParent = () =>
+    windows.getSecondaryWindows().find((window) => window.isFocused()) ?? windowHolder.current;
 
   registerIpcGroups({
     ...appIpcHandlers({
@@ -657,6 +668,7 @@ function registerIpcHandlers({
       analyticsCaptureUrl,
       getMainWindow: getDialogParent,
       openChatWindow: windows.openChatWindow,
+      openDashboardWindow: windows.openDashboardWindow,
       chatWindowTargets: windows.chatWindowTargets,
       setAnalyticsTrackingEnabled: (enabled) => analytics.setTrackingEnabled(enabled),
       trace,
@@ -762,15 +774,22 @@ function registerIpcHandlers({
       serverTimezone,
       hostTurnLimits,
       agentMemoryLimit,
+      remoteChatContent,
+      machineAlerts,
       promptCacheTtl,
       claudeContext,
       workspaceSettings,
       providerEnvironment,
       agentAccess,
+      serverAudit,
       notificationModes,
       pushward,
       localServerId: () => teamStore.getIdentity()?.serverId,
       localAgentIds: () => service.listAgents().map((agent) => agent.id),
+      localOwner: () => {
+        const owner = teamStore.listStoredMembers().find((member) => member.role === "owner");
+        return owner ? memberAuditName(owner) : null;
+      },
     }),
     ...providerAdminIpcHandlers({
       service,
@@ -806,6 +825,8 @@ function registerIpcHandlers({
     }),
     ...storageIpcHandlers({
       storage: storageUsage,
+      dashboard: dashboardService,
+      machine: machineAlerts,
       providerRuntimes,
       mailbox,
       remoteServers,
@@ -847,7 +868,14 @@ function registerIpcHandlers({
       }),
       openExternal: openLink,
     }),
-    ...browserIpcHandlers({ browserPictureInPicture, browser, remoteServers, browserView, localSignIn }),
+    ...browserIpcHandlers({
+      browserPictureInPicture,
+      detachedBrowserWindow,
+      browser,
+      remoteServers,
+      browserView,
+      localSignIn,
+    }),
   });
 }
 
@@ -958,8 +986,9 @@ function forwardCentralAuth(state: CentralAuthState): void {
   ).catch((error) => {
     logger.error("Unable to synchronize the signed-in account:", toLogValue(error));
   });
-  // A chat window shows the workspace only while the account is signed in, as the main window does.
-  for (const chatWindow of windows.getChatWindows()) sendToRenderer(chatWindow, IPC_ENDPOINTS.auth.event, state);
+  // Secondary windows show the workspace only while the account is signed in, as the main window does.
+  for (const secondaryWindow of windows.getSecondaryWindows())
+    sendToRenderer(secondaryWindow, IPC_ENDPOINTS.auth.event, state);
   const window = windowHolder.current;
   if (!window || window.isDestroyed()) return;
   sendToRenderer(window, IPC_ENDPOINTS.auth.event, state);
@@ -1278,6 +1307,27 @@ if (!hasSingleInstanceLock) {
           sendToRenderer(window, IPC_ENDPOINTS.app.agentMemoryLimitPreference, preference);
         }
       });
+      const forwardRemoteChatContent = (serverId: string, enabled: boolean) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          sendToRenderer(window, IPC_ENDPOINTS.hostAdmin.remoteChatContent, { serverId, enabled });
+        }
+      };
+      built.remoteChatContent.onChange(({ enabled }) => forwardRemoteChatContent(LOCAL_SERVER_ID, enabled));
+      const serversWithoutRemoteChatContent = new Set<string>();
+      const forwardRemoteChatContentOfOlderServers = (servers: readonly ServerSummary[]) => {
+        for (const server of servers) {
+          if (!predatesRemoteChatContent(server)) serversWithoutRemoteChatContent.delete(server.id);
+          else if (!serversWithoutRemoteChatContent.has(server.id)) {
+            serversWithoutRemoteChatContent.add(server.id);
+            forwardRemoteChatContent(server.id, true);
+          }
+        }
+      };
+      built.machineAlerts.subscribe((memberId, event) => {
+        const ownerId = built.teamStore.getOwnerMemberId();
+        if (memberId === null || memberId === ownerId) forwardMachineAlert(LOCAL_SERVER_ID, event);
+      });
+      built.machineAlerts.start();
       host.on("changed", onHostChanged);
       host.on("presence", (snapshot) => forwardTeamPresence("local", snapshot));
       host.on("directMessage", (event) => forwardDirectMessage("local", event));
@@ -1288,12 +1338,15 @@ if (!hasSingleInstanceLock) {
       built.bitwardenConnector.onChanged(forwardBitwardenConnectorStatus);
       built.vault.onChanged(forwardVaultState);
       remoteServers.on("changed", forwardServers);
+      remoteServers.on("changed", forwardRemoteChatContentOfOlderServers);
       remoteServers.on("agent", (serverId, event, bufferedLive) => {
         forwardAgentEvent(serverId, event, bufferedLive);
       });
       remoteServers.on("presence", forwardTeamPresence);
       remoteServers.on("directMessage", forwardDirectMessage);
       remoteServers.on("directTyping", forwardDirectTyping);
+      remoteServers.on("remoteChatContent", forwardRemoteChatContent);
+      remoteServers.on("machineAlert", forwardMachineAlert);
       // The selected server connects while the window loads. Its WebRTC setup takes seconds, and
       // the first screen waits for it. The other servers start after the load, below. The connection
       // needs the signed-in account, so it starts only after the account loads. A failed account
@@ -1363,8 +1416,8 @@ if (!hasSingleInstanceLock) {
       });
       interfaceSize.subscribe((preference) => {
         windows.getMainWindow()?.webContents.setZoomFactor(interfaceSize.zoomFactor);
-        for (const chatWindow of windows.getChatWindows())
-          chatWindow.webContents.setZoomFactor(interfaceSize.zoomFactor);
+        for (const secondaryWindow of windows.getSecondaryWindows())
+          secondaryWindow.webContents.setZoomFactor(interfaceSize.zoomFactor);
         for (const window of BrowserWindow.getAllWindows()) {
           sendToRenderer(window, IPC_ENDPOINTS.app.appInterfaceSizePreference, preference);
         }
@@ -1451,7 +1504,7 @@ if (!hasSingleInstanceLock) {
       });
       // A chat window is the app too (#2964): the user can move focus straight into it.
       const isAppWindow = (window: BrowserWindow | null) =>
-        window !== null && (window === windowHolder.current || windows.getChatWindows().includes(window));
+        window !== null && (window === windowHolder.current || windows.getSecondaryWindows().includes(window));
       app.on("browser-window-focus", (_event, window) => {
         if (isAppWindow(window)) {
           startDirectoryWatch();

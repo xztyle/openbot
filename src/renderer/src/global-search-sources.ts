@@ -14,6 +14,7 @@ import {
   Globe2,
   HardDrive,
   Hash,
+  History,
   KeyRound,
   Monitor,
   Plug,
@@ -124,6 +125,7 @@ const SERVER_SECTION_RESULTS = {
     keywords: "conversation.globalSearch.keywords.serverConnectors",
     icon: Plug,
   },
+  audit: { title: "server.settings.auditTitle", icon: History },
 } as const satisfies Record<ServerSettingsSection, { title: AppTextKey; keywords?: AppTextKey; icon: typeof Settings }>;
 
 /** One search result for each page of an agent's settings that opens from a link row. */

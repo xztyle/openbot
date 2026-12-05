@@ -53,4 +53,5 @@ export const messages = {
   "status.agent.compactionContinues":
     "La connessione si è interrotta mentre l'agente compattava il contesto. L'agente continua.",
   "status.agent.providerExitContinues": "L'agente si è fermato prima di finire la risposta. L'agente continua.",
+  "status.agent.dashboardUpdating": "Aggiornamento della Dashboard…",
 } as const satisfies PartialTranslation<typeof source>;

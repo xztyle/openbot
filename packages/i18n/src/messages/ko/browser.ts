@@ -160,4 +160,8 @@ export const messages = {
   "browser.profiles.loadFailed": "Atelier가 브라우저 프로필을 불러오지 못했어요.",
   "browser.profiles.tabLabel": "프로필: {name}",
   "browser.profiles.agentTabLabel": "에이전트 전용 프로필",
+  "browser.window.open": "새 창에서 브라우저 열기",
+  "browser.window.openFailed": "Atelier가 브라우저 창을 열지 못했어요.",
+  "browser.fullView.open": "전체 보기로 열기",
+  "browser.backToChat": "채팅으로 돌아가기",
 } as const satisfies PartialTranslation<typeof source>;

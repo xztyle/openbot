@@ -97,4 +97,8 @@ export const messages = defineMessages("notification", {
   "notification.liveActivity.needs.doneBadge": "Done",
   "notification.liveActivity.minutes": { other: "{count} min" },
   "notification.liveActivity.hours": "{hours} h {minutes} min",
+  "notification.machineAlert.disk": "{server}: disk {percent} full",
+  "notification.machineAlert.memory": "{server}: memory {percent} used",
+  "notification.machineAlert.cpu": "{server}: CPU {percent} busy",
+  "notification.machineAlert.body": "It passed the alert level of {level}. See Server settings > Storage.",
 });

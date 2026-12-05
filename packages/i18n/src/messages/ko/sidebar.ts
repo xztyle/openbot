@@ -133,4 +133,13 @@ export const messages = {
   "sidebar.community.joinDiscord": "Discord 참여",
   "sidebar.community.followX": "X에서 Atelier 팔로우",
   "sidebar.community.dismiss": "커뮤니티 초대 닫기",
+  "sidebar.machine.diskTitle": "디스크 {level} 초과",
+  "sidebar.machine.memoryTitle": "메모리 {level} 초과",
+  "sidebar.machine.cpuTitle": "CPU {level} 초과",
+  "sidebar.machine.freeBody": "{server} · {free} 남음",
+  "sidebar.machine.cpuBody": "{server} · {percent} 사용 중",
+  "sidebar.machine.meterLabel": "{server}의 머신 사용량",
+  "sidebar.machine.alertTo": "알림은 {name}에게 전송돼요",
+  "sidebar.machine.details": "세부정보 보기",
+  "sidebar.machine.dismiss": "다음 알림까지 숨기기",
 } as const satisfies PartialTranslation<typeof source>;

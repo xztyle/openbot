@@ -54,4 +54,5 @@ export const messages = {
   "status.agent.continuationLimitReached": "请求完成前助手已停止，且无法再自动继续。发送消息即可继续。",
   "status.agent.compactionContinues": "助手压缩上下文时连接中断。助手将继续工作。",
   "status.agent.providerExitContinues": "助手在完成回答前停止了。助手将继续工作。",
+  "status.agent.dashboardUpdating": "正在更新仪表板…",
 } as const satisfies PartialTranslation<typeof source>;

@@ -119,7 +119,8 @@ export function keptOwnerOnly(
   reason: string,
   ownerOnly: OwnerOnlyClass | null | undefined,
 ): OwnerOnlyClass | null | undefined {
-  if (ownerOnly === "money" && asks === "review-escalated") return null;
+  // Accepting reviewed work spends nothing and deletes nothing: what it was about is already done.
+  if ((ownerOnly === "money" || ownerOnly === "deletion") && asks === "review-escalated") return null;
   if (ownerOnly === "credentials" && !CREDENTIAL_WORDS.test(reason)) return null;
   return ownerOnly;
 }

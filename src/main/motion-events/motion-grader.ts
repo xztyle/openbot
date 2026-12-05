@@ -9,8 +9,11 @@
  * - The host then calls `issues_review` as the grader's own Motion member (an assignee cannot review
  *   its own ticket): pass moves it to Done, reopen sends it back with specific notes, and Motion's
  *   `issue.reviewed` event wakes the assignee with them.
+ * - A ticket whose main result is already out and irreversible (sent, submitted, published, paid), and
+ *   whose unmet criteria change nothing, is accepted with the gaps as a comment: no round, no question.
  * - After `MAX_REVIEW_ROUNDS` reopenings, or when the judge gives no verdict twice, the ticket stays in
- *   review and goes to the owner as a Needs you item, with the notes on the ticket.
+ *   review and goes to the assignee's manager (tier 1); the owner only when there is none and it truly
+ *   matters, otherwise the host accepts it with notes. Every decision is logged with its reason.
  *
  * - The owner's verdict on such a ticket (from Atelier), or the deciding manager's, replaces the
  *   grader's (`decide`): accept closes it in Motion at once as that person's member, with no further
@@ -63,7 +66,7 @@ export interface MotionGraderDependencies {
   readFiles?(agentId: string, paths: readonly string[]): Promise<readonly DeliverableFile[]>;
   /** One answer of the judge, and the model that gave it. */
   judge(input: { agentId: string; important: boolean; prompt: string }): Promise<{ text: string; model: string }>;
-  /** Hands the ticket to the owner: a Needs you item with a push. */
+  /** Hands the ticket on: its manager first; the owner only when none can decide and it truly matters. */
   escalate(ticket: Omit<WaitingTicket, "createdAt" | "asks" | "reason">, body: string, reason?: string): void;
   /** A held note to the agent: it reads it with its next turn. */
   tell(agentId: string, text: string, clientMessageId: string): void;
@@ -257,7 +260,7 @@ export class MotionGrader {
   }
 
   #escalate(ticket: Omit<WaitingTicket, "createdAt" | "asks" | "reason">, body: string, reason?: string): void {
-    this.#deps.log(`The grader handed ${ticket.key} to the owner: ${body}`);
+    this.#deps.log(`The grader escalated ${ticket.key}: ${body}`);
     this.#deps.escalate(ticket, body, reason);
   }
 
@@ -301,7 +304,8 @@ export class MotionGrader {
       url: ticket.url,
     };
     if (round > MAX_REVIEW_ROUNDS) {
-      this.#escalate(waiting, `${ticket.key} failed review ${MAX_REVIEW_ROUNDS} times. It waits for your call.`);
+      this.#deps.log(`Grader decision on ${ticket.key}: escalate (it already had ${MAX_REVIEW_ROUNDS} review rounds).`);
+      this.#escalate(waiting, `${ticket.key} is still not complete after ${MAX_REVIEW_ROUNDS} reviews.`);
       return;
     }
     const important = isImportantTicket(ticket);
@@ -325,10 +329,34 @@ export class MotionGrader {
       verdict = parseReviewVerdict(answer.text);
     }
     if (!verdict) {
-      this.#escalate(waiting, `The grader could not grade ${ticket.key}. It waits in review for you.`);
+      this.#deps.log(`Grader decision on ${ticket.key}: escalate (the judge gave no verdict twice).`);
+      this.#escalate(waiting, `${ticket.key} could not be checked automatically.`);
       return;
     }
     const signed = `${verdict.notes}\n\n(Independent grader, ${answer.model}, round ${round} of ${MAX_REVIEW_ROUNDS}.)`;
+    if (verdict.moot) {
+      // The main outcome is out and cannot be undone, and the rest changes nothing: another round or a
+      // question to the owner would be pointless. It closes with the gaps on the ticket.
+      const gaps = missingLine(verdict.notes);
+      await this.#deps
+        .tool(grader, "comments_create", {
+          page_id: event.issue.id,
+          body: `Closed without more review: the main result is already delivered and cannot be undone, and what was still missing changes nothing now.\n\nMissing: ${gaps}\n\n(Independent grader, ${answer.model}, round ${round}.)`,
+        })
+        .catch(() => undefined);
+      await this.#deps.tool(grader, "issues_review", {
+        issue: reference,
+        verdict: "pass",
+        notes: `Accepted as delivered. Not met, and no longer able to change anything: ${gaps}`.slice(0, 1_900),
+        override: true,
+      });
+      delete this.#rounds[event.issue.id];
+      await this.#save();
+      this.#deps.log(
+        `Grader decision on ${ticket.key}: auto-accept, outcome delivered and irreversible (round ${round}, ${answer.model}). Missing: ${gaps}`,
+      );
+      return;
+    }
     if (verdict.verdict === "reopen" && round >= MAX_REVIEW_ROUNDS) {
       // The last round: the owner decides instead of another round. The notes go on the ticket.
       await this.#deps
@@ -339,9 +367,12 @@ export class MotionGrader {
         .catch(() => undefined);
       this.#rounds[event.issue.id] = { rounds: round, at: this.#now() };
       await this.#save();
+      this.#deps.log(
+        `Grader decision on ${ticket.key}: escalate (round ${round}, ${answer.model}). Missing: ${missingLine(verdict.notes)}`,
+      );
       this.#escalate(
         waiting,
-        `${ticket.key} still misses its criteria after ${MAX_REVIEW_ROUNDS} reviews. It waits for your call.`,
+        `${ticket.key} is still not complete after ${MAX_REVIEW_ROUNDS} reviews.`,
         missingLine(verdict.notes),
       );
       return;
@@ -350,6 +381,10 @@ export class MotionGrader {
     if (verdict.verdict === "pass") delete this.#rounds[event.issue.id];
     else this.#rounds[event.issue.id] = { rounds: round, at: this.#now() };
     await this.#save();
-    this.#deps.log(`Graded ${ticket.key}: ${verdict.verdict} (round ${round}, ${answer.model}).`);
+    this.#deps.log(
+      `Graded ${ticket.key}: ${verdict.verdict} (round ${round}, ${answer.model}). Reason: ${
+        verdict.verdict === "pass" ? "every criterion met" : `missing ${missingLine(verdict.notes)}`
+      }`,
+    );
   }
 }

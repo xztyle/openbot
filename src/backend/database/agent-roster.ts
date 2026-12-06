@@ -276,7 +276,7 @@ export class AgentRoster {
         if (threadId) {
           deleteAggregateHistory(db, "thread", [threadId]);
         }
-        pruneRosterEvents(db, sequence);
+        pruneRosterEvents(db, sequence, true);
         db.prepare("DELETE FROM projection_agents WHERE agent_id = ?").run(agentId);
         db.prepare("DELETE FROM projection_event_checks WHERE agent_id = ?").run(agentId);
         db.prepare("DELETE FROM projection_agent_memories WHERE agent_id = ?").run(agentId);
@@ -340,11 +340,14 @@ export class AgentRoster {
  * the whole agent list and only the newest one is read, so without this the log grows by one roster
  * on each send and each turn end (#2282). A database from an earlier build is cleaned by its first
  * roster write. An `agent.model-changed` event stays: it is the audit entry of a model change.
+ * A hard delete passes `auditToo`: every roster event holds the whole list, so the deleted agent's
+ * data is in the audit entries as well, and they go with the rest.
  */
-function pruneRosterEvents(db: DatabaseSync, retainedSequence: number): void {
+function pruneRosterEvents(db: DatabaseSync, retainedSequence: number, auditToo = false): void {
   const matchOlder = `
-    aggregate_type = 'agents' AND aggregate_id = 'agents' AND sequence < ?
-      AND event_type <> 'agent.model-changed'`;
+    aggregate_type = 'agents' AND aggregate_id = 'agents' AND sequence < ?${
+      auditToo ? "" : "\n      AND event_type <> 'agent.model-changed'"
+    }`;
   const commandIds = databaseRows(
     db.prepare(`SELECT command_id FROM orchestration_events WHERE ${matchOlder}`).all(retainedSequence),
   ).map((row) => requiredStringColumn(row, "command_id"));

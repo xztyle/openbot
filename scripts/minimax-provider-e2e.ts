@@ -13,6 +13,7 @@
 // Writes .openbot-build/minimax-provider-e2e/report.json.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -36,7 +37,8 @@ const runtime = join(root, "run-openbot");
 const workspace = join(openbotRoot, "Agents", "agent-a");
 const ownSpace = join(openbotRoot, "Spaces", "one", "Shared");
 const providerState = join(userData, "provider-state");
-const KEY = "sk-cp-e2e-minimax-text-key-91c3a7";
+// A new key each run: the probe greps the whole home folder, where a fixed one is found in this file and in copies of it.
+const KEY = `sk-cp-e2e-${randomUUID()}`;
 const CLAUDE_CLI = resolve(import.meta.dirname, "../node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude");
 
 const report: {

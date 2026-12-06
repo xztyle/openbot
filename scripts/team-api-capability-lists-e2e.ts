@@ -26,8 +26,8 @@ const e2e = await startWorkspaceE2e("team-api-capability-lists-e2e", [
 ]);
 const { step, call, owner } = e2e;
 
-/** A current client's list padded past both classic bounds, with unknown names that a host skips. */
-const padding = Array.from({ length: 120 }, (_, index) => `e2e-capability-list-padding-${index}`);
+/** A current client's list padded past both classic bounds yet inside the wide ones (256 entries, 8,192 characters), with unknown names that a host skips. */
+const padding = Array.from({ length: 60 }, (_, index) => `e2e-capability-list-padding-${index}`);
 const wide = [...TEAM_CURRENT_CAPABILITIES, ...padding];
 const classic = wide.filter((capability) => capability !== CAPABILITY_LISTS_CAPABILITY);
 

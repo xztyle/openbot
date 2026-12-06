@@ -42,6 +42,8 @@ const DRIVERS: readonly DriverCase[] = [
   { provider: "cursor", missing: "cursor" },
   { provider: "cline", missing: "protocol" },
   { provider: "grok", missing: "protocol" },
+  { provider: "kimi", missing: "protocol" },
+  { provider: "devin", missing: "protocol" },
   {
     provider: "acp",
     missing: "protocol",

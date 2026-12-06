@@ -9,7 +9,7 @@ import { Toaster } from "@openbot/ui";
 import { render } from "@solidjs/web";
 import { WebWorkspace } from "../src/features/web-client/WebWorkspace";
 import type { WebRuntimeFactory } from "../src/features/web-client/web-client-context";
-import { WEB_TOAST_OFFSET } from "../src/features/web-client/web-visual-viewport";
+import { createWebVisualViewport, WEB_TOAST_OFFSET } from "../src/features/web-client/web-visual-viewport";
 import { StaticI18nProvider } from "../src/i18n-context";
 import { createMockOpenBot } from "../src/preview/mock-openbot";
 import { mockWebRuntimeFor, WEB_PREVIEW_MEMBER_ID } from "../src/preview/mock-web-runtime";
@@ -128,27 +128,28 @@ const runtime: WebRuntimeFactory = (_accountId, events) => {
   };
 };
 const root = document.getElementById("root");
-if (root)
-  render(
-    () => (
-      <StaticI18nProvider locale="en">
-        <div class="web-app">
-          <Toaster offset={WEB_TOAST_OFFSET} />
-          <WebWorkspace
-            accountId="preview-account"
-            accountEmail="you@example.com"
-            accountName="Preview User"
-            accountFetch={fetch}
-            onSessionCheck={async () => {}}
-            onLogout={async () => {}}
-            createRuntime={runtime}
-            language="system"
-            onChangeLanguage={() => {}}
-            appearance="dark"
-            onChangeAppearance={() => {}}
-          />
-        </div>
-      </StaticI18nProvider>
-    ),
-    root,
+/** `WebApp` keeps the app on the visible part of the phone's screen; this page has no `WebApp`, so it does the same. */
+function Harness() {
+  createWebVisualViewport();
+  return (
+    <StaticI18nProvider locale="en">
+      <div class="web-app">
+        <Toaster offset={WEB_TOAST_OFFSET} />
+        <WebWorkspace
+          accountId="preview-account"
+          accountEmail="you@example.com"
+          accountName="Preview User"
+          accountFetch={fetch}
+          onSessionCheck={async () => {}}
+          onLogout={async () => {}}
+          createRuntime={runtime}
+          language="system"
+          onChangeLanguage={() => {}}
+          appearance="dark"
+          onChangeAppearance={() => {}}
+        />
+      </div>
+    </StaticI18nProvider>
   );
+}
+if (root) render(() => <Harness />, root);

@@ -646,7 +646,7 @@ const SURFACES: { harness: HarnessName; path: string; ready: string; surfaces: S
     ready: ".ws-today-card",
     surfaces: [
       { name: "a Today card", selector: ".ws-today-card", required: false },
-      { name: "a Motion ticket on Today", selector: ".ws-ticket-chip-key", required: false },
+      { name: "a Motion ticket on Today", selector: ".ws-today .ws-ticket-chip-key", required: false },
     ],
   },
 ];

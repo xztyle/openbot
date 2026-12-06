@@ -233,8 +233,11 @@ export function createWorkspaceSearch(deps: WorkspaceSearchDeps) {
     };
   }
 
-  /** The top bar's field, while one shows. */
-  let bar: { focus: (text?: string) => void; visible: () => boolean } | null = null;
+  /**
+   * The top bars' fields, newest last. The web client keeps an agent's chat mounted while it is hidden,
+   * and it has a top bar of its own: the field that shows is not always the one that registered last.
+   */
+  const bars: { focus: (text?: string) => void; visible: () => boolean }[] = [];
 
   async function load(query: string) {
     const search = deps.channels.port().agent.workspaceSearch;
@@ -322,19 +325,21 @@ export function createWorkspaceSearch(deps: WorkspaceSearchDeps) {
     supported,
     submit,
     /**
-     * The top bar's field registers here while it shows; it gets the focus of ⌘G and /. The answer
-     * takes it out again, unless another field registered since.
+     * A top bar's field registers here while it is mounted; the newest one that shows gets the focus
+     * of ⌘G and /. The answer takes it out again.
      */
     attachBar(next: { focus: (text?: string) => void; visible: () => boolean }): () => void {
-      bar = next;
+      bars.push(next);
       return () => {
-        if (bar === next) bar = null;
+        const index = bars.indexOf(next);
+        if (index >= 0) bars.splice(index, 1);
       };
     },
     /** Puts the focus in the top bar's field. False when no field shows, such as on a phone. */
     focusBar(text?: string): boolean {
-      if (!bar?.visible()) return false;
-      bar.focus(text);
+      const shown = bars.findLast((candidate) => candidate.visible());
+      if (!shown) return false;
+      shown.focus(text);
       return true;
     },
     loadMore,

@@ -223,7 +223,11 @@ export function createWorkspaceUnreads(deps: WorkspaceUnreadsDeps) {
       if (!current.active || !current.ready) return;
       const becameReady = previous !== undefined && !previous.ready;
       const becameListed = previous !== undefined && !previous.listed && current.listed;
+      // A view opened by an address loads first, and a scope change then resets that load away (the
+      // space is known only a moment later). The view shows with nothing loaded: it loads again.
+      const becameActive = previous !== undefined && !previous.active;
       if (scopeChanged || becameReady || becameListed) void untrack(load);
+      else if (becameActive && untrack(() => !state.loaded && !state.loading)) void untrack(load);
     },
   );
 

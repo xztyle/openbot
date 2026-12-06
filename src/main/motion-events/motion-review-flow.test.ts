@@ -239,11 +239,24 @@ describe("the grader's pure parts", () => {
   });
 
   it("parses a verdict, and an answer that is none passes nothing", () => {
-    expect(parseReviewVerdict('{"verdict":"pass","notes":"All met."}')).toEqual({ verdict: "pass", notes: "All met." });
+    expect(parseReviewVerdict('{"verdict":"pass","notes":"All met."}')).toEqual({
+      verdict: "pass",
+      notes: "All met.",
+      missing: [],
+      moot: false,
+    });
     expect(parseReviewVerdict('Sure: {"verdict":"reopen","notes":"CTA","missing":["a CTA button"]}')).toEqual({
       verdict: "reopen",
       notes: "CTA\nMissing:\n- a CTA button",
+      missing: ["a CTA button"],
+      moot: false,
     });
+    // A reopen of work that is already out and cannot change is moot: the host closes it with the gaps.
+    expect(
+      parseReviewVerdict(
+        '{"verdict":"reopen","notes":"Record","missing":["a record"],"delivered":true,"still_matters":false}',
+      ),
+    ).toMatchObject({ verdict: "reopen", moot: true });
     expect(parseReviewVerdict("Looks great!")).toBeNull();
     expect(parseReviewVerdict('{"verdict":"reopen","notes":""}')).toBeNull();
   });
@@ -358,7 +371,7 @@ describe("the grader", () => {
     const { motion, escalated, calls } = grader(["nope", "still nope"]);
     await motion.grade(event("issue.review_requested"));
     expect(calls.some((call) => call.name === "issues_review")).toBe(false);
-    expect(escalated[0]).toContain("could not grade");
+    expect(escalated[0]).toContain("could not be checked");
   });
 
   it("sends a ticket with criteria that its agent moved to Done to review", async () => {

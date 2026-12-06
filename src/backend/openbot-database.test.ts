@@ -31,6 +31,9 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+// Version 57 added `provider_sessions_active` on purpose; the older migrations only promise to keep the indexes they knew.
+const isLegacyProviderSessionIndex = (index: { name?: unknown }) => index.name !== "provider_sessions_active";
+
 describe("OpenBotDatabase", () => {
   it("rolls back a failed channel migration and preserves agent history on retry", async () => {
     const database = await createDatabase();
@@ -3026,7 +3029,11 @@ describe("OpenBotDatabase", () => {
       PRAGMA foreign_keys = ON;
     `);
       const originalSessions = legacy.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all();
-      const originalIndexes = legacy.prepare("PRAGMA index_list(projection_provider_sessions)").all();
+      const originalIndexes = legacy
+        .prepare("PRAGMA index_list(projection_provider_sessions)")
+        .all()
+        .filter(isLegacyProviderSessionIndex)
+        .map(({ seq: _seq, ...index }) => index);
       const originalIndexColumns = legacy.prepare("PRAGMA index_info(provider_sessions_thread)").all();
       if (failFirst)
         legacy.exec(`
@@ -3062,9 +3069,13 @@ describe("OpenBotDatabase", () => {
       expect(migrated.connection.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all()).toEqual(
         originalSessions,
       );
-      expect(migrated.connection.prepare("PRAGMA index_list(projection_provider_sessions)").all()).toEqual(
-        originalIndexes,
-      );
+      expect(
+        migrated.connection
+          .prepare("PRAGMA index_list(projection_provider_sessions)")
+          .all()
+          .filter(isLegacyProviderSessionIndex)
+          .map(({ seq: _seq, ...index }) => index),
+      ).toEqual(originalIndexes);
       expect(migrated.connection.prepare("PRAGMA index_info(provider_sessions_thread)").all()).toEqual(
         originalIndexColumns,
       );
@@ -3170,7 +3181,11 @@ describe("OpenBotDatabase", () => {
       PRAGMA foreign_keys = ON;
     `);
       const originalSessions = legacy.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all();
-      const originalIndexes = legacy.prepare("PRAGMA index_list(projection_provider_sessions)").all();
+      const originalIndexes = legacy
+        .prepare("PRAGMA index_list(projection_provider_sessions)")
+        .all()
+        .filter(isLegacyProviderSessionIndex)
+        .map(({ seq: _seq, ...index }) => index);
       const originalIndexColumns = legacy.prepare("PRAGMA index_info(provider_sessions_thread)").all();
       if (failFirst)
         legacy.exec(`
@@ -3207,7 +3222,13 @@ describe("OpenBotDatabase", () => {
       expect(connection.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all()).toEqual(
         originalSessions,
       );
-      expect(connection.prepare("PRAGMA index_list(projection_provider_sessions)").all()).toEqual(originalIndexes);
+      expect(
+        connection
+          .prepare("PRAGMA index_list(projection_provider_sessions)")
+          .all()
+          .filter(isLegacyProviderSessionIndex)
+          .map(({ seq: _seq, ...index }) => index),
+      ).toEqual(originalIndexes);
       expect(connection.prepare("PRAGMA index_info(provider_sessions_thread)").all()).toEqual(originalIndexColumns);
       expect(connection.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
       expect(connection.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -3332,7 +3353,11 @@ describe("OpenBotDatabase", () => {
       PRAGMA foreign_keys = ON;
     `);
       const originalSessions = legacy.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all();
-      const originalIndexes = legacy.prepare("PRAGMA index_list(projection_provider_sessions)").all();
+      const originalIndexes = legacy
+        .prepare("PRAGMA index_list(projection_provider_sessions)")
+        .all()
+        .filter(isLegacyProviderSessionIndex)
+        .map(({ seq: _seq, ...index }) => index);
       const originalIndexColumns = legacy.prepare("PRAGMA index_info(provider_sessions_thread)").all();
       if (failFirst)
         legacy.exec(`
@@ -3369,7 +3394,13 @@ describe("OpenBotDatabase", () => {
       expect(connection.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all()).toEqual(
         originalSessions,
       );
-      expect(connection.prepare("PRAGMA index_list(projection_provider_sessions)").all()).toEqual(originalIndexes);
+      expect(
+        connection
+          .prepare("PRAGMA index_list(projection_provider_sessions)")
+          .all()
+          .filter(isLegacyProviderSessionIndex)
+          .map(({ seq: _seq, ...index }) => index),
+      ).toEqual(originalIndexes);
       expect(connection.prepare("PRAGMA index_info(provider_sessions_thread)").all()).toEqual(originalIndexColumns);
       expect(connection.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
       expect(connection.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -3507,7 +3538,11 @@ describe("OpenBotDatabase", () => {
       PRAGMA foreign_keys = ON;
     `);
       const originalSessions = legacy.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all();
-      const originalIndexes = legacy.prepare("PRAGMA index_list(projection_provider_sessions)").all();
+      const originalIndexes = legacy
+        .prepare("PRAGMA index_list(projection_provider_sessions)")
+        .all()
+        .filter(isLegacyProviderSessionIndex)
+        .map(({ seq: _seq, ...index }) => index);
       const originalIndexColumns = legacy.prepare("PRAGMA index_info(provider_sessions_thread)").all();
       if (failFirst)
         legacy.exec(`
@@ -3544,7 +3579,13 @@ describe("OpenBotDatabase", () => {
       expect(connection.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all()).toEqual(
         originalSessions,
       );
-      expect(connection.prepare("PRAGMA index_list(projection_provider_sessions)").all()).toEqual(originalIndexes);
+      expect(
+        connection
+          .prepare("PRAGMA index_list(projection_provider_sessions)")
+          .all()
+          .filter(isLegacyProviderSessionIndex)
+          .map(({ seq: _seq, ...index }) => index),
+      ).toEqual(originalIndexes);
       expect(connection.prepare("PRAGMA index_info(provider_sessions_thread)").all()).toEqual(originalIndexColumns);
       expect(connection.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
       expect(connection.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -3837,7 +3878,11 @@ describe("OpenBotDatabase", () => {
       PRAGMA foreign_keys = ON;
     `);
       const originalSessions = legacy.prepare("SELECT * FROM projection_provider_sessions ORDER BY id").all();
-      const originalIndexes = legacy.prepare("PRAGMA index_list(projection_provider_sessions)").all();
+      const originalIndexes = legacy
+        .prepare("PRAGMA index_list(projection_provider_sessions)")
+        .all()
+        .filter(isLegacyProviderSessionIndex)
+        .map(({ seq: _seq, ...index }) => index);
       const originalIndexColumns = legacy.prepare("PRAGMA index_info(provider_sessions_thread)").all();
       const originalEvents = legacy.prepare("SELECT COUNT(*) AS count FROM orchestration_events").get();
       if (failFirst)
@@ -3878,7 +3923,13 @@ describe("OpenBotDatabase", () => {
         originalSessions,
       );
       expect(connection.prepare("SELECT COUNT(*) AS count FROM orchestration_events").get()).toEqual(originalEvents);
-      expect(connection.prepare("PRAGMA index_list(projection_provider_sessions)").all()).toEqual(originalIndexes);
+      expect(
+        connection
+          .prepare("PRAGMA index_list(projection_provider_sessions)")
+          .all()
+          .filter(isLegacyProviderSessionIndex)
+          .map(({ seq: _seq, ...index }) => index),
+      ).toEqual(originalIndexes);
       expect(connection.prepare("PRAGMA index_info(provider_sessions_thread)").all()).toEqual(originalIndexColumns);
       expect(connection.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
       expect(connection.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

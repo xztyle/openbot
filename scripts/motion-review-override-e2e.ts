@@ -220,10 +220,11 @@ const host = await startMotionEventsHost({
   chatPath: () => null,
   ticketsChanged: () => undefined,
   evidence: () => [],
-  // The grader's judge reopens every round; the reader of why a ticket waits says it is an escalated review.
+  // The grader's judge reopens every round; the reader of why a ticket waits says it is an escalated review
+  // that only the owner may decide (legal): with no manager and nothing owner-only, the host accepts it by itself.
   judge: async (input) => ({
     text: input.prompt.includes('"asks"')
-      ? '{"asks":"review-escalated","reason":"The grader used up its rounds.","owner_only":"none"}'
+      ? '{"asks":"review-escalated","reason":"The grader used up its rounds.","owner_only":"legal"}'
       : REOPEN,
     model: "test/judge",
   }),

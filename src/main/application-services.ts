@@ -2981,6 +2981,7 @@ export async function createApplicationServices({
     secret: () => hostSecret("OPENBOT_MOTION_EVENTS_SECRET"),
     send: (input, fyi) => service.sendMessage(input, undefined, undefined, "motion-event", fyi),
     showWaiting: (tickets) => service.setWaitingTickets(tickets),
+    ownerTicket: (key, title, text) => service.mediaAllowance.noteOwnerTicket(key, title, text),
     notifyOwner: (input) => {
       webPush.notifyTicket(input);
       pushHost?.notifyTicket(input);

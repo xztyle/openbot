@@ -58,6 +58,8 @@ export interface MotionEventsHostOptions {
     fyi: boolean,
   ) => Effect.Effect<unknown, unknown>;
   showWaiting: (tickets: readonly WaitingTicket[]) => void;
+  /** A ticket the owner assigned or commented on is the owner's request: what it says, for media approvals. */
+  ownerTicket?: (key: string, title: string, text: string) => void;
   notifyOwner: (input: { agentId: string; title: string; body: string }) => void;
   timeZone: () => string;
   mcpServers: () => readonly McpServerConfig[];
@@ -213,6 +215,23 @@ export async function startMotionEventsHost(options: MotionEventsHostOptions): P
       options.showWaiting(waiting);
       for (const ticket of waiting)
         if (ticket.approver === "owner") human.noteOwnerText(`${ticket.url} ${ticket.key} ${ticket.reason ?? ""}`);
+    },
+    ownerRequest: ({ key, title, text, agentIds }) => {
+      if (!options.ownerTicket) return;
+      options.ownerTicket(key, title, text);
+      // The ticket's own description is the rest of what the owner asked: read it when Motion shows it.
+      const reader = agentIds[0];
+      if (!reader) return;
+      void motion
+        .tool({ agentId: reader }, "rows_get", { id: key })
+        .then((row) => {
+          if (typeof row !== "object") return;
+          const description = [row.description, row.body, row.content, row.details].find(
+            (value): value is string => typeof value === "string" && value.trim() !== "",
+          );
+          if (description) options.ownerTicket?.(key, title, description);
+        })
+        .catch(() => undefined);
     },
     stopped: (issueId) => void options.approvals?.cancel(ticketApprovalId(issueId)),
     classify: (ticket) => void classify(ticket),

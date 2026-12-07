@@ -50,7 +50,8 @@ import type { SpaceAgentTables } from "../agent-data/space-agent-tables";
 import type { AgentStore } from "../agent-store";
 import type { AgentTasks } from "../agent-tasks/agent-tasks";
 import type { AgentWaits } from "../agent-waits/agent-waits";
-import type { ApprovalRouter } from "../approvals/approval-router";
+import type { ApprovalRouter, ToOwnerReason } from "../approvals/approval-router";
+import { MEDIA_APPROVAL_PREFIX } from "../approvals/approval-router";
 import { OPENBOT_BROWSER_NAMESPACE } from "../browser-tools";
 import type { ChannelService } from "../channel-service";
 import {
@@ -241,6 +242,58 @@ const FLOW_CARD_ACTION = {
   upscale: "status.agent.flowCard.upscale",
 } as const;
 
+/** The key of a Motion ticket in a note, such as PUO-221. */
+const TICKET_KEY = /\b[A-Z][A-Z0-9]{0,15}-\d{1,9}\b/gu;
+
+/** A message that started a turn, as `#paidMediaApproval` reads it. */
+interface TurnStarterText {
+  sender: "user" | "agent" | "routine";
+  notice: boolean;
+  text: string;
+}
+
+/**
+ * What the manager reads to decide one media call: the owner's request that the work traces back to
+ * (a chat message or a Motion ticket the owner made or assigned) and what the agent wants to make.
+ */
+function mediaEvidence(
+  card: PaidMediaCard,
+  owned: { texts: readonly string[]; via: "chat" | "ticket"; ticket?: string } | null,
+): string {
+  const request = owned
+    ? `The owner's request this work traces back to (${owned.via === "ticket" ? `Motion ticket ${owned.ticket ?? ""}, which the owner made or assigned` : "the owner's own message"}):\n${owned.texts
+        .map((text) => `> ${text.replace(/\s+/gu, " ").trim().slice(0, 700)}`)
+        .join("\n")}`
+    : "No owner request was found for this work (it may come from a routine or a teammate's own idea): approve only if the media plainly belongs to the agent's assigned job.";
+  return [
+    request,
+    "",
+    `The agent wants to make: ${card.batch} x ${card.kind} (${card.label}).`,
+    `Purpose, in the agent's words: ${card.purpose}`,
+    `Details: ${card.detail}`,
+    `Cost estimate: ${card.amount}`,
+  ].join("\n");
+}
+
+/** The trust log's words about who covered a media call, when a manager or a permission did. */
+function mediaCoverNote(cover: MediaCover): string {
+  return cover.byManager ? `approved by ${cover.byManager} (manager)` : cover.note;
+}
+
+function mediaDeclineNote(cover: MediaCover): string {
+  return cover.byManager
+    ? `declined by ${cover.byManager} (manager)${cover.managerNote ? `: ${cover.managerNote.slice(0, 200)}` : ""}`
+    : "";
+}
+
+/** What the agent is told when a media call is not approved. */
+function mediaDeclineMessage(service: string, cover: MediaCover): string {
+  const who = cover.byManager
+    ? `${cover.byManager} (your manager) did not approve this ${service} generation${cover.managerNote ? `: ${cover.managerNote}` : "."}`
+    : `The owner did not approve this ${service} generation.`;
+  return `${who} Nothing was made and nothing was spent. Do not retry it or try it another way; if you disagree, tell your manager why, and continue without it.`;
+}
+
 /** What the owner's card for one paid media call says, and how the trust audit records it. */
 interface PaidMediaCard {
   kind: PaidMediaKind;
@@ -268,6 +321,10 @@ interface PaidMediaCard {
 /** How a paid media call was covered, for the trust log. `card`: the owner answered a card. */
 interface MediaCover {
   decision: "approved" | "allowed" | "decline" | "cancel";
+  /** The manager who answered, when a manager (not the owner) decided it. */
+  byManager?: string;
+  /** What the manager said when declining. */
+  managerNote?: string;
   reservation: MediaReservation | null;
   /** A plain line for the trust log about the permission that covered it; empty for a card or the owner's own words. */
   note: string;
@@ -469,6 +526,8 @@ export interface OpenBotToolRouterOptions {
   motionPreview?: MotionPagePreview | null | undefined;
   /** The owner's standing permission for paid media and the scope of their requests. */
   mediaAllowance?: MediaAllowance | null | undefined;
+  /** The Motion ticket an agent works on now, for the owner's request that a ticket carries. */
+  currentTicket?: ((agentId: string) => { key: string } | null) | undefined;
   /** The trust policy and audit trail; null where nothing enforces one. */
   trust?: TrustService | null | undefined;
   /** The guardrails: the injection monitor and money approval expiry. Null where none run. */
@@ -591,6 +650,7 @@ export class OpenBotToolRouter {
   readonly #mediaGrants = new MediaGrants();
   /** The owner's standing permission and request scopes for paid media; null where none is kept. */
   readonly #mediaAllowance: MediaAllowance | null;
+  readonly #currentTicket: ((agentId: string) => { key: string } | null) | undefined;
   /** The paid media cards that wait for the owner, by request id. */
   readonly #pendingMedia = new Map<string | number, PendingMediaCard>();
   readonly #googleFlow: GoogleFlowCli | null;
@@ -603,6 +663,7 @@ export class OpenBotToolRouter {
     });
     this.#store = options.store;
     this.#mediaAllowance = options.mediaAllowance ?? null;
+    this.#currentTicket = options.currentTicket;
     this.#mediaAllowance?.onEnabled((agentId) => this.#answerPendingMedia(agentId));
     this.#mailbox = options.mailbox;
     this.#mailboxSync = options.mailboxSync;
@@ -1228,10 +1289,8 @@ export class OpenBotToolRouter {
     });
     const decision = cover.decision;
     if (decision !== "approved" && decision !== "allowed") {
-      record("declined", decision === "decline");
-      return openBotToolFailure(
-        "The owner did not approve this MiniMax generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
-      );
+      record("declined", decision === "decline" && !cover.byManager, mediaDeclineNote(cover));
+      return openBotToolFailure(mediaDeclineMessage("MiniMax", cover));
     }
     if (request.signal?.aborted) {
       cover.reservation?.refund();
@@ -1277,7 +1336,7 @@ export class OpenBotToolRouter {
       return yield* Effect.interrupt;
     }
     cover.reservation?.settle();
-    record(outcome, outcome === "approved", cover.note);
+    record(outcome, outcome === "approved" && !cover.byManager, mediaCoverNote(cover));
     const paths = run.success;
     const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
     const attached = yield* Effect.result(this.#attachments.attachFiles(agentId, params, paths, messageId));
@@ -1310,11 +1369,7 @@ export class OpenBotToolRouter {
     agentId: string,
     card: PaidMediaCard,
   ) {
-    const starters = this.#mailbox.findDeliveriesByTurn(agentId, params.turnId).map((context) => ({
-      sender: context.delivery.sender.kind,
-      notice: context.notice !== undefined || context.eventCheck !== undefined,
-      text: context.delivery.text,
-    }));
+    const starters = this.#turnStarters(agentId, params.turnId);
     const allowed = (note: string, reservation: MediaReservation | null = null): MediaCover => ({
       decision: "allowed",
       reservation,
@@ -1322,11 +1377,43 @@ export class OpenBotToolRouter {
     });
     if (ownerAskedForMedia(card.kind, card.ownerAsked, starters)) return allowed("");
     if (this.#mediaGrants.consume(agentId, card.set, card.count)) return allowed("");
-    const chain = this.#coveredByOwnerRequest(agentId, params.turnId, card);
+    const chain = this.#coveredByOwnerRequest(agentId, params.turnId, card, starters);
     if (chain) return chain;
     const standing = this.#mediaAllowance?.reserveStanding(agentId, card.spend);
     if (standing && standing !== "off" && standing !== "over")
       return allowed(sourceText("status.agent.mediaCard.noteStanding"), standing);
+    // Tier 1 (docs/approvals.md, "Media generation"): the asking agent's manager checks that the media
+    // serves the owner's request. Over the owner's own standing budget the owner is still asked, and
+    // so is the owner when no manager can answer, a manager escalates or nobody answers.
+    let why: ToOwnerReason | null = null;
+    if (this.#approvals && standing !== "over") {
+      const owned = this.#ownerRequest(agentId, params.turnId, starters);
+      const manager = yield* withAbortSignal(
+        this.#approvals.awaitAnswer({
+          id: `${MEDIA_APPROVAL_PREFIX}${agentId}:${String(request.id)}`,
+          source: "gate",
+          askerId: agentId,
+          title: `${card.label}: ${card.batch} ${card.kind}`.slice(0, 200),
+          reason: `${card.purpose}`.slice(0, 400),
+          evidence: mediaEvidence(card, owned),
+        }),
+        request.signal,
+      );
+      if (request.signal?.aborted) return yield* Effect.interrupt;
+      if (manager.answer === "accept") {
+        this.#mediaGrants.grant(agentId, card.set, card.batch - card.count);
+        return { decision: "approved", reservation: null, note: "", byManager: manager.byName } satisfies MediaCover;
+      }
+      if (manager.answer === "decline")
+        return {
+          decision: "decline",
+          reservation: null,
+          note: "",
+          byManager: manager.byName,
+          managerNote: manager.note,
+        } satisfies MediaCover;
+      if (manager.answer === "owner") why = manager.why;
+    }
     const command = trustCardText({
       purpose: { text: card.purpose, by: "agent" },
       action: [card.action],
@@ -1350,7 +1437,7 @@ export class OpenBotToolRouter {
           // One sentence a line, so each reader sees each one in their own language. A yes covers the
           // rest of the set the agent described, which the owner could miss on the action line alone.
           reason: [
-            standing === "over" ? card.overBudgetReason : card.reason,
+            standing === "over" ? card.overBudgetReason : withEscalation(card.reason, why),
             card.batch > card.count
               ? sourceText("status.agent.mediaCard.setRest", { count: card.batch - card.count })
               : "",
@@ -1371,22 +1458,79 @@ export class OpenBotToolRouter {
     return { decision: "approved", reservation: null, note: "" } satisfies MediaCover;
   });
 
+  #turnStarters(agentId: string, turnId: string): TurnStarterText[] {
+    return this.#mailbox.findDeliveriesByTurn(agentId, turnId).map((context) => ({
+      sender: context.delivery.sender.kind,
+      notice: context.notice !== undefined || context.eventCheck !== undefined,
+      text: context.delivery.text,
+    }));
+  }
+
+  /**
+   * The owner's request that this turn's work traces back to: a person's own chat message, passed on
+   * from agent to agent (`MailboxStore.ownerRequestChain`), or else a Motion ticket that the owner made
+   * or assigned (`MediaAllowance.ownerTicket`), found by a ticket key in the notes that started the turn
+   * or by the ticket the agent works on now. A ticket counts as the owner's request like a chat message.
+   */
+  #ownerRequest(
+    agentId: string,
+    turnId: string,
+    starters: readonly TurnStarterText[],
+  ): {
+    messageId: string;
+    texts: string[];
+    sentAt: string;
+    agentIds: string[];
+    via: "chat" | "ticket";
+    ticket?: string;
+  } | null {
+    const chain = this.#mailbox.ownerRequestChain(agentId, turnId);
+    if (chain) return { ...chain, via: "chat" };
+    const allowance = this.#mediaAllowance;
+    if (!allowance) return null;
+    const keys = [
+      ...new Set([
+        ...starters.flatMap((starter) => (starter.notice ? (starter.text.match(TICKET_KEY) ?? []) : [])),
+        ...(this.#currentTicket?.(agentId)?.key ? [this.#currentTicket(agentId)?.key ?? ""] : []),
+      ]),
+    ];
+    for (const key of keys) {
+      const ticket = allowance.ownerTicket(key);
+      if (!ticket) continue;
+      return {
+        messageId: `ticket:${key.toUpperCase()}`,
+        texts: [ticket.title, ticket.text].filter(Boolean),
+        sentAt: new Date(ticket.at).toISOString(),
+        agentIds: [],
+        via: "ticket",
+        ticket: key.toUpperCase(),
+      };
+    }
+    return null;
+  }
+
   /**
    * Whether the owner's request chain covers this call: the turn comes, through any number of
    * teammates' requests, from a person's own message that asked for this kind of media. The request
    * sets the scope (such as 4 videos, and the pictures and longer clips they need, inside a credit cap)
    * and a time window; what is used comes off it, and once it is used the card comes back.
    */
-  #coveredByOwnerRequest(agentId: string, turnId: string, card: PaidMediaCard): MediaCover | null {
+  #coveredByOwnerRequest(
+    agentId: string,
+    turnId: string,
+    card: PaidMediaCard,
+    starters: readonly TurnStarterText[],
+  ): MediaCover | null {
     const allowance = this.#mediaAllowance;
     if (!allowance) return null;
-    const root = this.#mailbox.ownerRequestChain(agentId, turnId);
-    if (!root || root.agentIds.length === 0) return null;
+    const root = this.#ownerRequest(agentId, turnId, starters);
+    if (!root || (root.agentIds.length === 0 && root.via !== "ticket")) return null;
     const unitKind: PaidMediaKind = card.unit === "extra" ? "video" : card.unit;
     const asked =
       ownerTextAsksFor(unitKind, root.texts) || (card.unit === "image" && ownerTextAsksFor("video", root.texts));
     if (!asked) return null;
-    const sentAt = Date.parse(root.sentAt);
+    // A ticket's scope starts with its first use (its owner note may be days old).
+    const sentAt = root.via === "ticket" ? Date.now() : Date.parse(root.sentAt);
     const scope = allowance.chain(root.messageId, () =>
       chainScopeOf(root.texts, Math.max(1, card.batch), Number.isFinite(sentAt) ? sentAt : Date.now()),
     );
@@ -1525,7 +1669,7 @@ export class OpenBotToolRouter {
           threadId: params.threadId,
           turnId: params.turnId,
           label,
-          summary: `${paid.purpose} · ${paid.detail}${covered.cover?.note ? ` · ${covered.cover.note}` : ""}`,
+          summary: `${paid.purpose} · ${paid.detail}${covered.cover && mediaCoverNote(covered.cover) ? ` · ${mediaCoverNote(covered.cover)}` : ""}`,
           amount: credits,
           currency: "CREDITS",
           platform: "google-flow",
@@ -1565,10 +1709,8 @@ export class OpenBotToolRouter {
         covered.cover = cover;
         const decision = cover.decision;
         if (decision !== "approved" && decision !== "allowed") {
-          record("declined", decision === "decline", 0);
-          return openBotToolFailure(
-            "The owner did not approve this Google Flow generation. Nothing was made and nothing was spent. Do not retry it or try it another way; tell the owner what you would have made, and continue without it.",
-          );
+          record("declined", decision === "decline" && !cover.byManager, 0);
+          return openBotToolFailure(mediaDeclineMessage("Google Flow", cover));
         }
         outcome = decision;
       }
@@ -1603,7 +1745,7 @@ export class OpenBotToolRouter {
       }
       const done = run.success;
       covered.cover?.reservation?.settle(done.credits);
-      record(outcome, outcome === "approved", done.credits ?? paid?.maxCredits ?? 0);
+      record(outcome, outcome === "approved" && !covered.cover?.byManager, done.credits ?? paid?.maxCredits ?? 0);
       const messageId = responseAttachmentMessageId(params.threadId, params.turnId, params.callId);
       const attached = yield* Effect.result(this.#attachments.attachFiles(agentId, params, done.files, messageId));
       return openBotToolResult({
@@ -3305,6 +3447,7 @@ export class OpenBotToolRouter {
     text: string,
     summary: string | undefined,
     raw: unknown,
+    turnId?: string,
   ): Effect.Effect<{ card: OrderCard | null; append: string; note: string | null }> {
     return Effect.promise(async () => {
       const none = (note: string) => ({ card: null, append: "", note });
@@ -3325,6 +3468,12 @@ export class OpenBotToolRouter {
           text,
           card: { ...parsed.data, title: title.slice(0, 200) },
         });
+        // An order made while working on the owner's request (a chat message or a ticket of theirs)
+        // carries that request, so media for it is checked against what the owner asked.
+        if (turnId && this.#mediaAllowance) {
+          const owned = this.#ownerRequest(senderAgentId, turnId, this.#turnStarters(senderAgentId, turnId));
+          if (owned) this.#mediaAllowance.noteOwnerTicket(card.key, card.title, owned.texts.join("\n"));
+        }
         const lines = [
           `Motion card: ${card.key} “${card.title}” ${card.url} (assigned to you${card.existing ? ", made earlier" : ""}). Keep it current as you work, and request review on it when done.`,
         ];
@@ -3476,7 +3625,7 @@ export class OpenBotToolRouter {
       // An order with `card`: its Motion card first, so the message names it. A retry finds its message.
       const order =
         args.card !== undefined && args.card !== false && !fyi && !this.#mailbox.receiptForKey(idempotencyKey)
-          ? yield* this.#orderCard(senderAgentId, recipientValues, args.text, summary, args.card)
+          ? yield* this.#orderCard(senderAgentId, recipientValues, args.text, summary, args.card, params.turnId)
           : null;
       const text = `${args.text}${order?.append ?? ""}`;
       const receipt = yield* this.#mailbox

@@ -133,6 +133,12 @@ export interface MotionEventsDependencies {
   agents(): readonly MotionEventsAgent[];
   /** Sends `text` to the agent's own chat as a Motion note; `fyi` holds it for the next turn. */
   deliver(input: { agentId: string; text: string; fyi: boolean; clientMessageId: string }): Promise<void>;
+  /**
+   * A ticket that the owner assigned to a local agent, or that the owner commented on: it is the
+   * owner's request, like a chat message (`docs/approvals.md`, "Media generation"). `text` is what the
+   * owner wrote (their comment); the host may add the ticket's description.
+   */
+  ownerRequest?(input: { key: string; title: string; text: string; agentIds: string[] }): void;
   /** Shows the tickets that wait on the owner in Needs you, the whole list each time. */
   showWaiting(tickets: readonly WaitingTicket[]): void;
   /** A ticket stopped waiting (answered, settled, dismissed, too old): a manager no longer decides it. */
@@ -513,6 +519,20 @@ export class MotionEventsService {
     if (!settings.enabled) {
       await this.#save();
       return none("disabled");
+    }
+    if (
+      isMotionOwner(event.actor) &&
+      (event.type === "issue.assigned" || event.type === "comment.mentioned") &&
+      !(event.type === "comment.mentioned" && hostComment(event))
+    ) {
+      const local = [...event.issue.assignees, ...event.recipients].flatMap((person) => this.#localAgent(person) ?? []);
+      if (local.length > 0)
+        this.#deps.ownerRequest?.({
+          key: event.issue.key,
+          title: event.issue.title,
+          text: event.type === "comment.mentioned" ? (event.comment ?? "") : "",
+          agentIds: [...new Set(local.map((agent) => agent.id))],
+        });
     }
     // The agent that handed the ticket to the owner, before a comment of the owner clears it.
     const handedBy = this.#state.waiting.find((item) => item.issueId === event.issue.id)?.agentId;

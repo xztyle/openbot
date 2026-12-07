@@ -2249,6 +2249,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#tools = new OpenBotToolRouter({
       untrusted: this.untrusted,
       mediaAllowance: this.mediaAllowance,
+      currentTicket: (agentId) => this.#currentTicket(agentId),
       capturedSteps: (session) => this.#threads.capturedWorkSteps(session).pipe(toToolOperationFailed),
       store,
       mailbox,

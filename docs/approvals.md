@@ -96,11 +96,25 @@ they are tier 2. The host decides at the tool layer, before the call leaves:
   started the turn is the owner's own (not a teammate, a routine, a Motion wake or a mail), and one of
   them names that kind of media with a word that asks to make something (`ownerAskedForMedia`, Spanish
   and English). A routine run always asks: Atelier does not record who wrote a routine.
-- Otherwise the owner gets an owner-only card with the agent's purpose, what it makes, how many, and
-  the estimated cost. No manager and no Full access answers it. On No nothing is made or spent.
+- Otherwise it is a tier-1 decision: the asking agent's manager answers it, not the owner
+  (`OpenBotToolRouter.#paidMediaApproval`, through `ApprovalRouter.awaitAnswer`, source `gate`, id
+  `gate:media:<agent>:<call>`; the same approver resolution as every tier-1 request: the asker's
+  manager, then up the org chart, then the space's top agent; no agent answers its own request). It
+  applies to paid media and to free media (Flow pictures on the daily allowance) alike. The manager's
+  wake note holds the owner's original request that the work traces back to (`#ownerRequest`: a
+  person's chat message through the request chain, or a Motion ticket the owner made or assigned),
+  and what the agent wants to make, how many, and the estimate. It approves when the media plausibly
+  serves that request, supporting media included (asked for 3 videos: music and pictures for them are
+  fine) and declines, with a note, when it does not (a landing page with pictures does not need
+  videos). It escalates only when no owner request is shown or the cost is unusually high.
+- The owner gets today's owner-only card (with the escalation reason, if any) only when no manager or
+  approver agent can answer, a manager escalates, nobody answers in time, or the agent's own standing
+  budget is used up. A routine goes to the manager the same way; with none, the owner decides. On No
+  nothing is made or spent. Cards that already wait on the owner stay as they are.
 - One Yes covers a set that the agent describes (`batch`, such as 3 images): the next calls of the
   same agent and kind take from it for 3 hours, without a second card.
-- Each generation goes to the trust audit trail as a spend, with its estimated cost.
+- Each generation goes to the trust audit trail as a spend, with its estimated cost; when a manager
+  decided it, the entry names the manager ("approved by X (manager)").
 - Options and reference pictures (a first or last frame, subject pictures, voice settings) do not
   change the rule. The pictures must be files in the agent's own workspace; a path outside it is
   refused before any card. The card shows the estimate in US dollars and, when it is 1% or more, as a
@@ -112,7 +126,7 @@ Google Flow (`openbot.flow_generate_image`, `flow_generate_video`, `flow_extend_
 `flow_upscale_video`, `src/backend/google-flow/`) follows the same rule, through the same code
 (`OpenBotToolRouter.#paidMediaApproval`, `media/paid-media-approval.ts`): no card only when the owner's
 own message asked for that media, one Yes covers the set for 3 hours, routines always ask, and the
-card is owner-only. A set covers one service and kind (`flow:flow_generate_video`), so a Yes for
+decision is the manager's (the owner's card is the fallback). A set covers one service and kind (`flow:flow_generate_video`), so a Yes for
 MiniMax pictures never pays for Flow clips. The card's amount is the Flow credit cap: the agent sets
 `maxCredits` per clip and gflow refuses a quote above it before anything is spent; pictures use the
 account's daily allowance (the card says so), a 4K upscale about 50 credits. The trust audit records
@@ -134,6 +148,12 @@ this order after the owner's own message and an approved set:
   The scope lasts 12 hours from the owner's message and is kept in `media-allowance-v1.json`. Used up
   or past its window, the card comes back. Each generation's trust entry names the request and the
   agents it passed through.
+- **A Motion ticket of the owner.** A ticket the owner assigned to an agent, or commented on, is their
+  request like a chat message (`MediaAllowance.noteOwnerTicket`, fed by the Motion events service from
+  the event's actor with Motion's owner role, plus the ticket's description read from Motion when it
+  shows it). An order card an agent makes while working on an owner request carries that request too.
+  Work whose turn names the ticket's key, or whose agent works on it now, counts for the chain and its
+  scope. It is kept 30 days.
 - **The standing permission of an agent.** Off by default; only the owner turns it on, in the agent
   settings ("Generar imágenes, vídeo y audio sin preguntarme", `media-allowance-v1` routes, owner-only
   save, and the operator route `POST /v1/agents/<id>/media-allowance`). It has a budget: Flow credits

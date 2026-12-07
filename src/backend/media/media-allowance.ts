@@ -35,9 +35,24 @@ interface State {
   ledger: LedgerEntry[];
   /** What is left of each owner request, by the id of the owner's first message. */
   chains: Record<string, ChainScope>;
+  /** The Motion tickets that the owner made or assigned, by ticket key: the owner's request in the ticket. */
+  tickets: Record<string, OwnerTicket>;
 }
 
-const EMPTY: State = { version: 1, agents: {}, ledger: [], chains: {} };
+/** A Motion ticket that the owner made or assigned, as the request it carries (`docs/approvals.md`). */
+export interface OwnerTicket {
+  title: string;
+  /** What the owner wrote on it: the description and their comments, newest last. */
+  text: string;
+  /** When the owner first made or assigned it, in epoch milliseconds. */
+  at: number;
+}
+
+const TICKET_KEPT_MS = 30 * DAY_MS;
+const TICKET_LIMIT = 300;
+const TICKET_TEXT_LIMIT = 2_000;
+
+const EMPTY: State = { version: 1, agents: {}, ledger: [], chains: {}, tickets: {} };
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
@@ -83,7 +98,17 @@ function decodeState(value: unknown): State | null {
       )
         chains[id] = { until, video, image, speech, extra, flowCredits, minimaxPercent };
     }
-  return { version: 1, agents, ledger, chains };
+  const tickets: State["tickets"] = {};
+  if (isDynamicRecord(value.tickets))
+    for (const [key, ticket] of Object.entries(value.tickets))
+      if (
+        isDynamicRecord(ticket) &&
+        typeof ticket.title === "string" &&
+        typeof ticket.text === "string" &&
+        finite(ticket.at)
+      )
+        tickets[key] = { title: ticket.title, text: ticket.text, at: ticket.at };
+  return { version: 1, agents, ledger, chains, tickets };
 }
 
 /** What a reservation holds, to settle with what the call really cost or to give back. */
@@ -105,7 +130,7 @@ export interface MediaReservation {
  */
 export class MediaAllowance {
   readonly #store: JsonStore<State>;
-  #state: State = { ...EMPTY, agents: {}, ledger: [], chains: {} };
+  #state: State = { ...EMPTY, agents: {}, ledger: [], chains: {}, tickets: {} };
   readonly #now: () => number;
   readonly #listeners = new Set<(agentId: string) => void>();
 
@@ -148,8 +173,41 @@ export class MediaAllowance {
     const now = this.#now();
     this.#state.ledger = this.#state.ledger.filter((entry) => entry.at > now - WEEK_MS);
     for (const [id, scope] of Object.entries(this.#state.chains)) if (scope.until < now) delete this.#state.chains[id];
+    for (const [key, ticket] of Object.entries(this.#state.tickets))
+      if (ticket.at < now - TICKET_KEPT_MS) delete this.#state.tickets[key];
     const snapshot = structuredClone(this.#state);
     Effect.runFork(this.#store.update(() => snapshot));
+  }
+
+  /**
+   * A Motion ticket that the owner made or assigned, or that the owner's request made (an order card):
+   * it is the owner's request, like a chat message. A later note of the owner on it adds to its text.
+   */
+  noteOwnerTicket(key: string, title: string, text: string): void {
+    const clean = key.trim().toUpperCase();
+    if (!clean) return;
+    const now = this.#now();
+    const known = this.#state.tickets[clean];
+    const words = text.replace(/\s+/gu, " ").trim();
+    const merged = known && words && !known.text.includes(words) ? `${known.text}\n${words}` : (known?.text ?? words);
+    this.#state.tickets[clean] = {
+      title: (title || known?.title || "").slice(0, 240),
+      text: merged.slice(-TICKET_TEXT_LIMIT),
+      at: known?.at ?? now,
+    };
+    const keys = Object.keys(this.#state.tickets);
+    if (keys.length > TICKET_LIMIT)
+      for (const old of keys
+        .sort((a, b) => (this.#state.tickets[a]?.at ?? 0) - (this.#state.tickets[b]?.at ?? 0))
+        .slice(0, keys.length - TICKET_LIMIT))
+        delete this.#state.tickets[old];
+    this.#persist();
+  }
+
+  /** The owner's request that a Motion ticket carries, or null when the owner did not make or assign it. */
+  ownerTicket(key: string): OwnerTicket | null {
+    const ticket = this.#state.tickets[key.trim().toUpperCase()];
+    return ticket && ticket.at >= this.#now() - TICKET_KEPT_MS ? { ...ticket } : null;
   }
 
   /** The owner's change. The caller checks that the person is the owner. */

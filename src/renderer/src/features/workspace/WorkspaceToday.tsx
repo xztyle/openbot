@@ -108,8 +108,9 @@ export function WorkspaceTodayView(props: { actions?: JSX.Element; onBack?: (() 
       ws.artifacts.refresh?.();
     },
   );
-  /** The host has not answered yet, or the initial decision/insight reads are still in flight. */
-  const pending = () => !ws.env.connectionReady() || queue.pending() || insight.loading();
+  /** The host has not answered yet, or the initial decision, insight or fleet reads are still in flight. */
+  const pending = () =>
+    !ws.env.connectionReady() || queue.pending() || insight.loading() || (ws.fleet.loading?.() ?? false);
   const shipped = createMemo(() =>
     ws.artifacts
       .artifacts()

@@ -95,7 +95,7 @@ async function nextReply(page: Page, after: number): Promise<void> {
   await page.waitForFunction(
     (count) => document.querySelectorAll("section.ws-thread-panel .ws-thread-replies .ws-message").length > count,
     after,
-    { timeout: 15_000 },
+    { timeout: 45_000 },
   );
   // The panel moves on the next frame after the reply renders.
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));

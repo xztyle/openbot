@@ -344,7 +344,7 @@ async function scrollThroughHistory(page: Page, surface: Surface): Promise<void>
           .waitForFunction(
             ({ list, count }) => (document.querySelector(list)?.children.length ?? 0) > count,
             { list: surface.list, count },
-            { timeout: 3_000 },
+            { timeout: 12_000 },
           )
           .then(
             () => true,

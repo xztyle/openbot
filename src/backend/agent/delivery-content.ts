@@ -224,6 +224,11 @@ export interface DeliveryPromptSources {
   /** Live voice relay metadata when the user's message came from a live voice call. */
   liveVoice?: LiveVoiceRelayed | null;
   fromChrome?: boolean;
+  /**
+   * Set when the delivery joins a turn that already runs (a steer). The framing line of the
+   * message then carries this agent's secret marker, which the instructions name.
+   */
+  steer?: { marker: string; senderName: string };
 }
 
 export interface TaskReportState {
@@ -363,6 +368,11 @@ function taskReportFraming(taskId: string, report: TaskReportState | null, waiti
  * The provider input for one delivery. A new turn and a steer into the running turn both send it,
  * so a teammate's message is framed as collaborator input on either path.
  */
+/** The line in front of a message that joins a running turn. Only Atelier knows the marker. */
+export function steerFraming(marker: string, senderName: string): string {
+  return `[Atelier · message from ${senderName} sent while you were working · ${marker}]`;
+}
+
 export function deliveryPromptInput(context: DeliveryContext, sources: DeliveryPromptSources): DeliveryInputItem[] {
   const { delivery, managedAttachments } = context;
   const { agentNames, snapshot } = sources;
@@ -502,6 +512,8 @@ export function deliveryPromptInput(context: DeliveryContext, sources: DeliveryP
     text = `${continuation}${CURRENT_MESSAGE_SEPARATOR}${text}`;
   }
   if (delivery.sender.kind === "user" && sources.fromChrome) text = `${FROM_CHROME_NOTE}\n\n${text}`;
+  if (sources.steer && !context.notice && !context.eventCheck && delivery.sender.kind !== "routine")
+    text = `${steerFraming(sources.steer.marker, delivery.sender.kind === "user" ? sources.steer.senderName : (agentNames.get(delivery.sender.agentId) ?? delivery.sender.agentId))}\n${text}`;
   return [
     { type: "text", text },
     ...managedAttachments.map(

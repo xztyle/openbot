@@ -328,6 +328,10 @@ export class QueueControls {
             wokenWaits: context.delivery.sender.kind === "routine" ? this.#routines.wokenWaits(input.deliveryId) : [],
             liveVoice: this.#hooks.liveVoiceRelayed?.(input.deliveryId) ?? null,
             fromChrome: this.#hooks.fromChrome?.(input.deliveryId) ?? false,
+            steer: {
+              marker: this.#store.steerMarker(agent.id),
+              senderName: this.#mailbox.senderMember(context.delivery.messageId)?.name ?? "the owner",
+            },
           }),
         },
         decodeRecordResponse,

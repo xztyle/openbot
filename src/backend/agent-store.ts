@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createReadStream, readFileSync, writeFileSync } from "node:fs";
 import {
   copyFile,
   cp,
@@ -227,6 +227,7 @@ export class AgentStore {
   readonly #avatarsRoot: string;
   readonly #duplicationsRoot: string;
   readonly #automationRoot: string;
+  readonly #userDataPath: string;
   readonly #profileCreationRecovery: ProfileCreationRecovery;
   readonly #database: OpenBotDatabase;
   readonly #spaces: SpaceStore;
@@ -258,6 +259,7 @@ export class AgentStore {
     this.#avatarsRoot = join(userDataPath, "avatars", "agents");
     this.#duplicationsRoot = join(userDataPath, "agent-duplications");
     this.#automationRoot = automationRoot(userDataPath);
+    this.#userDataPath = userDataPath;
     this.#database = database;
     this.#spaces = new SpaceStore(database, openbotRoot);
     this.#agentDefaults = agentDefaults;
@@ -292,6 +294,23 @@ export class AgentStore {
 
   get downloadsRoot(): string {
     return this.#downloadsRoot;
+  }
+
+  /** The secret mark of this agent's steered messages. It is in the agent's instructions only. */
+  steerMarker(agentId: string): string {
+    const path = join(this.#userDataPath, "steer-marker.key");
+    let key: Buffer;
+    try {
+      key = readFileSync(path);
+    } catch {
+      key = randomBytes(32);
+      try {
+        writeFileSync(path, key, { mode: 0o600, flag: "wx" });
+      } catch {
+        key = readFileSync(path);
+      }
+    }
+    return createHmac("sha256", key).update(agentId).digest("hex").slice(0, 24);
   }
 
   /** Where the automation server writes its URL and token files. */

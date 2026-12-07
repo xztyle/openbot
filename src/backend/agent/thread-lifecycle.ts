@@ -1214,6 +1214,7 @@ export class ThreadLifecycle {
       // A connection named motion is the team's board: every agent that has it follows its rules.
       workBoard: this.#agentMcpServers(agent).some((config) => /^motion(?:_|$)/i.test(config.name)),
       goals: this.#goalLines(agent.id),
+      steerMarker: this.#store.steerMarker(agent.id),
     };
     const instructions = developerInstructions(
       agent,

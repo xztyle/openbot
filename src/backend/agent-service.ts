@@ -205,7 +205,7 @@ import { ConversationRuntime } from "./agent/conversation-runtime";
 import { CustomEndpoints, toEndpointChangeFailed } from "./agent/custom-endpoints";
 import type { AgentDashboard } from "./agent/dashboard-tools";
 import { DelegationFollowUp } from "./agent/delegation-follow-up";
-import { agentNamesById, displayMessageReferences } from "./agent/delivery-content";
+import { agentNamesById, displayMessageReferences, steerFraming } from "./agent/delivery-content";
 import { DeltaBuffer } from "./agent/delta-buffer";
 import type { SectionTeammates } from "./agent/developer-instructions";
 import { DrainScheduler, type FailoverReason } from "./agent/drain-scheduler";
@@ -1687,7 +1687,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
                 threadId: session.externalSessionId,
                 expectedTurnId: turnId,
                 clientUserMessageId: messageId,
-                input: [{ type: "text", text }],
+                // A channel correction carries the same mark as a chat steer, so the agent trusts it.
+                input: [
+                  {
+                    type: "text",
+                    text: `${steerFraming(this.#store.steerMarker(agentId), "the channel's requester")}\n${text}`,
+                  },
+                ],
               },
               decodeRecordResponse,
             )

@@ -364,14 +364,15 @@ function taskReportFraming(taskId: string, report: TaskReportState | null, waiti
   ];
 }
 
-/**
- * The provider input for one delivery. A new turn and a steer into the running turn both send it,
- * so a teammate's message is framed as collaborator input on either path.
- */
 /** The line in front of a message that joins a running turn. Only Atelier knows the marker. */
 export function steerFraming(marker: string, senderName: string): string {
   return `[Atelier · message from ${senderName} sent while you were working · ${marker}]`;
 }
+
+/**
+ * The provider input for one delivery. A new turn and a steer into the running turn both send it,
+ * so a teammate's message is framed as collaborator input on either path.
+ */
 
 export function deliveryPromptInput(context: DeliveryContext, sources: DeliveryPromptSources): DeliveryInputItem[] {
   const { delivery, managedAttachments } = context;

@@ -363,7 +363,7 @@ import { LOCAL_USER_ACTOR, type SecurityActor } from "./security-actor";
 import { auditActor, NO_SECURITY_AUDIT, type SecurityAuditSink } from "./security-audit-log";
 import type { SidebarLayoutStore } from "./sidebar-layout-store";
 import { agentSeesChannel } from "./spaces/space-scope";
-import { SpaceService } from "./spaces/space-service";
+import { type SpacePurgeCounts, SpaceService } from "./spaces/space-service";
 import { extractJsonObject } from "./structured-output";
 import type { TrustService } from "./trust/trust-service";
 import { MetaGraph } from "./untrusted/meta-comments";
@@ -1593,7 +1593,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       agentIds: () => this.listAgents().map((agent) => agent.id),
       channels: () => this.channels.store.spaceFields(),
       ensureAgentDeletable: (agentId) => this.#removal.ensureDeletable(agentId),
+      stopAgent: (agentId) => this.stopForDeletion(agentId),
       deleteAgent: (agentId) => this.deleteAgent(agentId),
+      purgeSpaceData: (spaceId) => this.#purgeSpaceData(spaceId, options.approvals),
+      recordDeleted: (summary) =>
+        options.trust?.record({
+          actor: { kind: "person", name: "Owner" },
+          category: "delete",
+          action: "space.delete-everything",
+          summary: `Deleted the space "${summary.name}" with everything in it: ${summary.agents} agents, ${summary.channels} channels, ${summary.loops} loops, ${summary.secrets} saved keys, ${summary.approvals} waiting approvals.`,
+          outcome: "approved",
+          spaceId: summary.spaceId,
+        }),
       deleteChannel: (channelId) => this.channels.deleteChannel(channelId),
       onChanged: () => {
         this.emit("event", { type: "workspace-spaces-changed" });
@@ -5815,6 +5826,74 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       .ensureDeletable(agentId)
       .pipe(Effect.mapError((failure) => new AgentLifecycleFailed({ operation: "deleteAgent", cause: failure.cause })));
   }
+
+  /**
+   * Stops the work of an agent so that it can be deleted: its queued messages are cancelled first, so that
+   * the end of a turn starts none of them, then every running turn (its chat, its tasks) is interrupted and
+   * awaited for up to half a minute. What still runs after that makes `ensureAgentDeletable` fail, and a
+   * retry of the deletion goes on from there.
+   */
+  /** The data that only a deleted space owned. Each part is safe to run again. */
+  readonly #purgeSpaceData = (
+    spaceId: string,
+    router: ApprovalRouter | undefined,
+  ): Effect.Effect<SpacePurgeCounts, unknown> =>
+    Effect.gen({ self: this }, function* () {
+      const loops = this.loops.removeSpace(spaceId);
+      const keys = this.#agentApiKeys;
+      const secrets = keys ? yield* keys.removeSpace(spaceId) : 0;
+      let approvals = 0;
+      if (router) {
+        for (const request of router.pending().filter((entry) => entry.spaceId === spaceId)) {
+          yield* Effect.promise(() => router.cancel(request.id));
+          approvals += 1;
+        }
+      }
+      return { loops, secrets, approvals };
+    });
+
+  readonly stopForDeletion = Effect.fn("AgentService.stopForDeletion")(function* (this: AgentService, agentId: string) {
+    if (!this.#store.list().some((agent) => agent.id === agentId)) return;
+    if (this.#mailbox.startingDeliveryForAgent(agentId, null)) {
+      const starting = this.#drain.taskFor(agentId);
+      if (starting) yield* starting.pipe(Effect.catch(() => Effect.void));
+    }
+    let cancelled = 0;
+    for (const deliveryId of this.#mailbox.queuedDeliveryIds(agentId)) {
+      try {
+        this.#mailbox.cancelNow(agentId, deliveryId);
+        cancelled += 1;
+      } catch (failure) {
+        logger.warn("Could not cancel a queued message of an agent that is being deleted.", { agentId, failure });
+      }
+    }
+    if (cancelled > 0) this.#mailboxSync.emitQueue(agentId);
+    const turns = [
+      ...[this.#conversation.workingSnapshot(agentId)].flatMap((snapshot) =>
+        snapshot?.activeTurnId ? [{ turnId: snapshot.activeTurnId, threadId: undefined }] : [],
+      ),
+      ...this.#conversation
+        .workingTaskSnapshots(agentId)
+        .flatMap((snapshot) =>
+          snapshot.activeTurnId ? [{ turnId: snapshot.activeTurnId, threadId: snapshot.threadId ?? undefined }] : [],
+        ),
+    ];
+    for (const { turnId, threadId } of turns) {
+      yield* this.interrupt(agentId, turnId, threadId).pipe(
+        Effect.catch((failure) =>
+          Effect.sync(() => logger.warn("Could not interrupt a turn before deleting the agent.", { agentId, failure })),
+        ),
+      );
+    }
+    for (let waited = 0; waited < 30_000; waited += 250) {
+      if (
+        !this.#conversation.anyWorkingSnapshot(agentId)?.activeTurnId &&
+        !this.#mailbox.hasUnfinishedDelivery(agentId)
+      )
+        return;
+      yield* Effect.sleep("250 millis");
+    }
+  }).bind(this);
 
   deleteAgent(agentId: string): Effect.Effect<void, AgentLifecycleFailed> {
     return this.#removal.delete(agentId).pipe(

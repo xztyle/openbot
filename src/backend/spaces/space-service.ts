@@ -24,12 +24,34 @@ export interface SpaceServiceOptions {
   channels: () => readonly SpaceChannel[];
   /** Fails when the agent cannot be deleted now (for example while it has an active turn). */
   ensureAgentDeletable?: (agentId: string) => Effect.Effect<void, unknown>;
+  /** Cancels the queued messages of the agent and stops its running turns, so that it can be deleted. */
+  stopAgent?: (agentId: string) => Effect.Effect<void, unknown>;
   /** Permanently deletes an agent, its sessions, DB records, and workspace directory on disk. */
   deleteAgent?: (agentId: string) => Effect.Effect<void, unknown>;
   /** Permanently deletes a channel, its tasks, messages, and DB records. */
   deleteChannel?: (channelId: string) => Effect.Effect<void, unknown>;
+  /**
+   * Removes what is scoped to a space that is going away and no agent or channel owns: its loops, its
+   * vault keys and the approvals that wait in it. Safe to run again.
+   */
+  purgeSpaceData?: (spaceId: string) => Effect.Effect<SpacePurgeCounts, unknown>;
+  /** One line of the audit trail for a space that was deleted with everything in it. */
+  recordDeleted?: (summary: SpaceDeletedSummary) => void;
   /** After each change that a reader can see. */
   onChanged: () => void;
+}
+
+export interface SpacePurgeCounts {
+  loops: number;
+  secrets: number;
+  approvals: number;
+}
+
+export interface SpaceDeletedSummary extends SpacePurgeCounts {
+  spaceId: string;
+  name: string;
+  agents: number;
+  channels: number;
 }
 
 /** What the reader may see. Absent: everything (the owner on this computer, the control socket). */
@@ -307,12 +329,18 @@ export class SpaceService {
         .filter((channel) => store.channelSpaceId(channel) === spaceId)
         .map((channel) => channel.id);
 
-      const { ensureAgentDeletable, deleteAgent, deleteChannel } = this.#options;
+      const { ensureAgentDeletable, deleteAgent, deleteChannel, stopAgent, purgeSpaceData, recordDeleted } =
+        this.#options;
       if (agentIds.length > 0 && !deleteAgent) {
         return yield* new SpaceFailure({ cause: new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty")) });
       }
       if (channelIds.length > 0 && !deleteChannel) {
         return yield* new SpaceFailure({ cause: new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty")) });
+      }
+
+      // Running turns and queued messages go first: the delete below refuses an agent that still works.
+      if (stopAgent) {
+        for (const agentId of agentIds) yield* stopAgent(agentId).pipe(Effect.mapError(toSpaceFailure));
       }
 
       if (ensureAgentDeletable) {
@@ -334,6 +362,11 @@ export class SpaceService {
         }
       }
 
+      // Agents and channels are gone; what only the space owned goes now. A retry runs it again.
+      const purged = purgeSpaceData
+        ? yield* purgeSpaceData(spaceId).pipe(Effect.mapError(toSpaceFailure))
+        : { loops: 0, secrets: 0, approvals: 0 };
+
       yield* this.#check(() => {
         this.#dropOrphans(spaceId);
         if (store.itemCount(spaceId) > 0) throw new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty"));
@@ -341,6 +374,13 @@ export class SpaceService {
       });
 
       yield* this.#removeFolder(space);
+      recordDeleted?.({
+        spaceId,
+        name: space.name,
+        agents: agentIds.length,
+        channels: channelIds.length,
+        ...purged,
+      });
     });
   }
 

@@ -166,6 +166,11 @@ export class LoopStore {
       .run(JSON.stringify(definition), Date.now(), loopId);
   }
 
+  /** Decisions that name the space and no loop that is left. */
+  deleteSpaceDecisions(spaceId: string): void {
+    this.#db.prepare("DELETE FROM loop_decisions WHERE space_id = ?").run(spaceId);
+  }
+
   deleteLoop(loopId: string): void {
     this.transaction(() => {
       // The foreign keys cascade only when the connection enforces them, so the rows go explicitly too.

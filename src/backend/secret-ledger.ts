@@ -627,6 +627,19 @@ export class SecretLedger {
       if (entry.scope === scope) this.remove(entry.scope, entry.name, actor);
   }
 
+  /** Deletes every key of a deleted space for good, the bin included. Its history stays. Returns how many went. */
+  purgeScope(scope: string, actor: SecretActor): number {
+    const before = Object.values(this.#load().secrets).filter((entry) => entry.scope === scope).length;
+    this.removeScope(scope, actor);
+    const state = this.#load();
+    const gone = state.trash.filter((item) => item.entry.scope === scope);
+    if (gone.length === 0) return before;
+    state.trash = state.trash.filter((item) => item.entry.scope !== scope);
+    for (const item of gone) this.audit(keyOf(item.entry.scope, item.entry.name), "purged", actor);
+    this.#save();
+    return before;
+  }
+
   #entry(scope: string, name: string): Entry {
     const entry = this.#load().secrets[keyOf(scope, name)];
     if (!entry) throw new SecretLedgerError("There is no such key.");

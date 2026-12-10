@@ -115,6 +115,14 @@ export class LoopService {
     return new LoopService(new LoopStore(database), hooks);
   }
 
+  /** Deletes every loop of a deleted space, with its items, history and decisions. Gives how many loops went. */
+  removeSpace(spaceId: string): number {
+    const loops = this.#store.loops(spaceId);
+    for (const loop of loops) this.#store.deleteLoop(loop.id);
+    this.#store.deleteSpaceDecisions(spaceId);
+    return loops.length;
+  }
+
   board(spaceId: string, options: { decisionsOnly?: boolean } = {}): WorkspaceLoops {
     const loops = this.#store.loops(spaceId);
     const ids = loops.map((loop) => loop.id);

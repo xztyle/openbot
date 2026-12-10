@@ -175,7 +175,7 @@ A deletion goes to a tier by what it deletes, not by the word "delete" (`deletio
 
 | Tier | Who decides | What is deleted |
 | --- | --- | --- |
-| 2 | The owner | An agent; a channel (`openbot.delete_channel`); a whole space; a live production site, app or database: published hosted sites (`render-sites delete`), `appctl delete`, `appctl db delete` / `db drop`, and every deletion on a database or hosting MCP server, such as Supabase or Vercel; an owner account connection or its stored credentials (`openbot.remove_api_key`, a Vault login, an MCP tool that removes a connection, an account, a token or a key); a force-push or a delete of main or a production branch. |
+| 2 | The owner | An agent; a channel (`openbot.delete_channel`); a whole space (the owner alone may tick "Also delete everything in this space"; see below); a live production site, app or database: published hosted sites (`render-sites delete`), `appctl delete`, `appctl db delete` / `db drop`, and every deletion on a database or hosting MCP server, such as Supabase or Vercel; an owner account connection or its stored credentials (`openbot.remove_api_key`, a Vault login, an MCP tool that removes a connection, an account, a token or a key); a force-push or a delete of main or a production branch. |
 | 1 | The asking agent's manager | A routine or a schedule (`openbot.delete_routine`); a skill (`openbot.uninstall_skill`); a shared table (`openbot.delete_table`, `DROP TABLE` in `openbot.execute_data`). |
 | 0 | Nobody: it runs at once | Every other deletion: Motion tickets, pages and comments; messages; files and folders in agent or space workspaces (`rm`); git branches and repositories; drafts, staging copies (such as a site named `<name>-preview`) and memories; browser tabs and temporary data. |
 
@@ -210,3 +210,23 @@ real blocker is often said, and its `asks` is the owner's concrete action as a q
 imperative ("¿Cerramos este trabajo ya aprobado?"); `if_yes` and `if_no` say what the card's buttons do. `plainText` takes out ids, codes, long numbers, flags, paths and
 technical words that the model leaves in. The raw text stays behind a collapsed "technical details",
 which only the owner opens.
+
+## Deleting a space with everything in it
+
+Deleting a space asks for a tick, off by default: "Also delete everything in this space". Unticked, the agents
+and channels move to another space you pick, and the space's shared folder stays on the disk. Ticked, and only
+for the owner (a Team API call from anyone else answers 403), Atelier:
+
+1. cancels the queued messages and interrupts the running turns of every agent whose home is the space;
+2. deletes its channels, then those agents (their helpers live in the same space), with their chats, memory,
+   routines, workspace folders, browser sessions, dashboard cards and sidebar places, through the usual
+   hard-delete path;
+3. deletes the space's loops (with items and decisions), its Vault keys (bin included), and its waiting
+   approvals;
+4. removes the space's own folder (`OpenBot/Spaces/<slug>`) and its row, and writes one trust-log line with the
+   counts.
+
+It keeps: agents of other spaces, the General space, Motion's own board (only Atelier's links go), the trust
+log and the money records, and the decided approval history. A failure half way leaves the space in place with
+what is left; run the delete again to finish. An agent that still works after the stop (30 s) fails the delete
+with "Stop the agent..."; try again.

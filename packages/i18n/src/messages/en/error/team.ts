@@ -142,6 +142,7 @@ export const messages = defineMessages("error.team", {
   "error.team.avatarNotFound": "Agent avatar not found.",
   "error.team.secureAuthUnsupported": "Secure authentication is not supported by this client.",
   "error.team.agentSettingsUnsupported": "Agent settings are not supported by this connection.",
+  "error.team.ownerRequired": "Only the owner can delete a space together with everything in it.",
   "error.team.adminRequired": "Administrator access is required.",
   "error.team.requestTooLarge": "Request body is too large.",
   "error.team.signInRelayUnsupported": "This server cannot relay sign-ins. Update Atelier on the host.",

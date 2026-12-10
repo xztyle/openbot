@@ -145,6 +145,14 @@ export class AgentApiKeys {
     return yield* Effect.try({ try: () => ledger.remove(scope, name, actor), catch: failed });
   });
 
+  /** Deletes every key of a deleted space for good, and the fill sites that named them. Gives how many keys went. */
+  readonly removeSpace = Effect.fn("AgentApiKeys.removeSpace")(function* (this: AgentApiKeys, spaceId: string) {
+    const scope = `space:${spaceId}`;
+    yield* this.#changeFillSites((key) => !key.startsWith(`${scope}/`));
+    const ledger = this.ledger;
+    return yield* Effect.try({ try: () => ledger.purgeScope(scope, { kind: "host" }), catch: failed });
+  });
+
   /** Moves every key of a deleted agent to the bin. */
   readonly removeAgent = Effect.fn("AgentApiKeys.removeAgent")(function* (this: AgentApiKeys, agentId: string) {
     const folder = yield* this.#agentFolder(agentId);

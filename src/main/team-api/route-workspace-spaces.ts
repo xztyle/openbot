@@ -72,6 +72,9 @@ export async function routeWorkspaceSpaces(
   const action = parsedAction(body);
   // Any member may put a channel that they create next in a space; every other change is for owners and admins.
   if (action.kind !== "place-channel") requireAdmin(member);
+  // Deleting a space with everything in it cannot be undone, so only the owner may.
+  if (action.kind === "delete" && action.deleteContents && member.role !== "owner")
+    throw new HttpError(403, sourceText("error.team.ownerRequired"));
   const doomedAgents =
     action.kind === "delete" && action.deleteContents
       ? spaces.service

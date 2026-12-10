@@ -147,6 +147,7 @@ export const messages = {
   "error.team.avatarNotFound": "No se encontró el avatar del agente.",
   "error.team.secureAuthUnsupported": "Este cliente no admite autenticación segura.",
   "error.team.agentSettingsUnsupported": "Esta conexión no admite ajustes de agentes.",
+  "error.team.ownerRequired": "Solo el propietario puede eliminar un espacio junto con todo lo que contiene.",
   "error.team.adminRequired": "Se requiere acceso de administrador.",
   "error.team.requestTooLarge": "El cuerpo de la solicitud es demasiado grande.",
   "error.team.signInRelayUnsupported":

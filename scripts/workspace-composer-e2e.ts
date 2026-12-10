@@ -147,13 +147,21 @@ async function press(page: Page, phone: boolean, name: string) {
   else await button.click();
 }
 
+/** Opens the `+` menu and picks one of its choosers: "Attach image" or "Attach file". */
+async function pressAttach(page: Page, phone: boolean, item: string) {
+  await press(page, phone, "Attach files");
+  const entry = page.getByRole("menuitem", { name: item, exact: true });
+  if (phone) await entry.tap();
+  else await entry.click();
+}
+
 /** A message with a file waits for the connection; Edit takes back its text and its file. */
 async function checkOutboxEditKeepsFiles(page: Page, device: string, phone: boolean) {
   await load(page, `${CHANNEL_ORIGIN()}${CHANNEL_PATH}`);
   if (phone) await editor(page).tap();
   else await editor(page).click();
   const chooser = page.waitForEvent("filechooser", { timeout: 5_000 });
-  await press(page, phone, "Attach files");
+  await pressAttach(page, phone, "Attach file");
   await (await chooser).setFiles({ name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("the plan\n") });
   await composer(page).locator(".ws-composer-file").first().waitFor({ timeout: 10_000 });
   await editor(page).focus();
@@ -189,7 +197,7 @@ async function checkSendWaitsForUpload(page: Page, device: string, phone: boolea
     window.harnessUploadMs = 2_500;
   });
   const chooser = page.waitForEvent("filechooser", { timeout: 5_000 });
-  await press(page, phone, "Attach files");
+  await pressAttach(page, phone, "Attach image");
   await (await chooser).setFiles({ name: "foto.png", mimeType: "image/png", buffer: Buffer.from("png") });
   await page.waitForTimeout(300);
   await step(device, "while a file uploads, the box says so and Send waits", async () => {

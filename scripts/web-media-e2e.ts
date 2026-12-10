@@ -116,6 +116,7 @@ function files(count: number, prefix: string) {
 async function pick(page: Page, chosen: ReturnType<typeof files>) {
   const chooser = page.waitForEvent("filechooser", { timeout: 5_000 });
   await composer(page).getByRole("button", { name: "Attach files" }).click();
+  await page.getByRole("menuitem", { name: "Attach image" }).click();
   await (await chooser).setFiles(chosen);
 }
 
@@ -200,6 +201,7 @@ async function checkIphonePhoto(browser: Browser) {
   const page = await newPage(browser, true);
   const chooser = page.waitForEvent("filechooser", { timeout: 5_000 });
   await composer(page).getByRole("button", { name: "Attach files" }).tap();
+  await page.getByRole("menuitem", { name: "Attach image" }).tap();
   await (await chooser).setFiles([
     { name: "IMG_4021.HEIC", mimeType: "image/heic", buffer: PNG },
     { name: "IMG_4022.HEIC", mimeType: "image/heic", buffer: Buffer.from("not a photo") },

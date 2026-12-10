@@ -9,6 +9,9 @@ possible. Keep quotations, code, commands, paths, identifiers, and required tech
 When a step doesn't need the developer's input, keep going. Put status notes in the same message as
 your next action. Stop and ask only when you can't continue without the developer, or before
 anything destructive: deleting data, force-pushing, or changing anything outside this repository.
+Do not ask before a normal `git push`: after committing finished work, run
+`git pull --no-rebase origin main` and push directly to `origin/main`. Still ask before
+force-pushing.
 
 For work with more than a few steps, keep a checklist in `TASKS.md` at the worktree root (git
 ignores it). Tick each item when it is done, and add new items that you find. The file stays
@@ -283,6 +286,11 @@ risks since the last release.
 - Desktop, web, and phone run the same application code. Only the presentation layer may differ;
   the desktop IPC and the Team API are transports behind one port, and shared UI never reads
   `window.openbot` directly.
+- When installing the macOS Tauri app (`/Applications/Atelier.app`), keep `strip = "none"` in
+  `apps/desktop/src-tauri/Cargo.toml`, ad-hoc sign and verify `/Applications/Atelier.app`
+  (`codesign --force --deep --sign - /Applications/Atelier.app && codesign --verify --deep --strict /Applications/Atelier.app`),
+  and remove `apps/desktop/src-tauri/target/release/bundle/macos/Atelier.app` so Spotlight never
+  lists duplicate `Atelier` apps.
 
 ### Check rules
 

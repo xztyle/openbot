@@ -284,7 +284,7 @@
   --provider-model-rail-bg: var(--openbot-bg-sheet-inset);
   --provider-model-segment-radius: calc(var(--ui-menu-item-radius) - var(--openbot-space-0-5));
   position: relative;
-  z-index: var(--openbot-layer-dropdown);
+  z-index: var(--openbot-layer-popover);
   width: min(360px, calc(100vw - 24px));
   min-height: 226px;
   overflow: hidden;

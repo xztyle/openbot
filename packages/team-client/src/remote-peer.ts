@@ -596,6 +596,8 @@ export function createRemoteTeamPeer(
   const pendingRequests = new Map<string, PendingRequest>();
   /** Requests other than reads that have not ended, uploads included. A quiet replacement waits for them. */
   let writesInFlight = 0;
+  /** Rejects the request that waits on an uploaded body, by the body's transfer. */
+  const uploadRequests = new Map<string, (error: Error) => void>();
   const files = createRemoteFileSender(
     (data) =>
       Effect.suspend(() => {
@@ -605,6 +607,8 @@ export function createRemoteTeamPeer(
         return sendPayload(state, "files", data);
       }),
     () => createTeamRequestId((size) => crypto.getRandomValues(new Uint8Array(size))),
+    // The host refused the body after it was all sent: end the request now, not after its wait.
+    (transferId) => uploadRequests.get(transferId)?.(new Error(sourceText("error.remote.attachmentRejected"))),
   );
   const downloads = createRemoteFileReceiver(
     (data) =>
@@ -2195,9 +2199,14 @@ export function createRemoteTeamPeer(
     body: TeamProtocolV2Json,
     upload?: RemoteFileUpload,
     onUploadProgress?: (sent: number, total: number) => void,
-    timeoutMs = REQUEST_TIMEOUT_MS,
+    requestedTimeoutMs = REQUEST_TIMEOUT_MS,
   ) {
     return Effect.fn("RemotePeer.request")(function* () {
+      // An upload waits for its answer by its size, 2 minutes and 10 ms per KB: a stuck one ends with an error, not a spinner.
+      const timeoutMs =
+        upload && requestedTimeoutMs === REQUEST_TIMEOUT_MS
+          ? Math.min(REQUEST_TIMEOUT_MS, 120_000 + Math.ceil((upload.base64.length * 0.75) / 102.4))
+          : requestedTimeoutMs;
       const state = peer;
       if (!state || !isPeerOnline(state)) {
         if (state && (method === "GET" || method === "HEAD")) state.needsResync = true;
@@ -2390,6 +2399,7 @@ export function createRemoteTeamPeer(
               ),
             };
             pendingRequests.set(requestId, pending);
+            if (bodyTransferId) uploadRequests.set(bodyTransferId, reject);
             return pending;
           }),
           () =>
@@ -2418,6 +2428,7 @@ export function createRemoteTeamPeer(
             Effect.sync(() => {
               clearTimeout(pending.timer);
               pendingRequests.delete(requestId);
+              if (bodyTransferId) uploadRequests.delete(bodyTransferId);
             }),
         );
         // A response confirms that the host has every uploaded byte.

@@ -37,6 +37,8 @@ const MINIMUM_UPLOAD_RATE = 256;
 export function createRemoteFileSender<E, R>(
   send: (data: string | ArrayBuffer) => Effect.Effect<void, E, R>,
   createId: () => string,
+  /** The host cancelled a transfer that this sender already finished sending: its request is waiting for a body that will not come. */
+  onLateCancel?: (transferId: string, reason: string) => void,
 ) {
   const pending = new Map<string, { opened: () => void; reject: (error: Error) => void; error: Error | null }>();
   const sendFrame = (data: string | ArrayBuffer) => send(data).pipe(Effect.mapError(fileTransferError));
@@ -128,7 +130,10 @@ export function createRemoteFileSender<E, R>(
     receive(data: string) {
       const frame = decodeTeamProtocolV2FileControlFrame(data);
       const transfer = pending.get(frame.transferId);
-      if (!transfer) return;
+      if (!transfer) {
+        if (frame.type === "file-cancel") onLateCancel?.(frame.transferId, frame.reason);
+        return;
+      }
       if (frame.type === "file-ack") transfer.opened();
       if (frame.type === "file-cancel") {
         transfer.error = new Error(sourceText("error.remote.attachmentRejected"));

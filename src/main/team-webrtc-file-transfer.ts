@@ -15,13 +15,19 @@ import {
   TEAM_PROTOCOL_V2_MAX_FILE_SET_BYTES,
 } from "@openbot/contracts/team-protocol/v2";
 import { sourceText } from "@openbot/i18n/source";
+import { createOpenBotLogger } from "@openbot/logging";
 import { Deferred, Effect, Result, Semaphore } from "effect";
 import { sha256File } from "../backend/file-hash";
 import { recordRestartActivity } from "../backend/restart-activity";
 import { RemoteWorkflowError, remoteCall, remoteDecode, toRemoteWorkflowError } from "./remote-service-effects";
 import type { TeamWebRtcBridge } from "./team-webrtc-bridge";
 
+const logger = createOpenBotLogger("team-file-transfer");
 const FILE_CHUNK_BYTES = 60 * 1024;
+/** A request that waits for its uploaded body gives up after this long without a new chunk. */
+const RECEIVE_IDLE_MS = 60_000;
+/** A failed upload is remembered this long, for the request that comes after the failure. */
+const FAILURE_MEMORY_MS = 5 * 60_000;
 const ACK_INTERVAL_BYTES = 1024 * 1024;
 const TRANSFER_RESUME_MILLISECONDS = 10 * 60_000;
 
@@ -40,6 +46,8 @@ interface IncomingTransfer {
   file: FileHandle;
   received: number;
   lastAcknowledged: number;
+  /** When the last frame of this transfer arrived. */
+  lastFrameAt: number;
 }
 
 interface OutgoingTransfer {
@@ -78,6 +86,8 @@ export class TeamWebRtcFileTransfer {
   /** The streams that `sendStream` still writes to disk, with the bytes written so far. */
   readonly #writing = new Set<{ peerId: string; size: number }>();
   readonly #completed = new Map<string, ReceivedWebRtcFile>();
+  /** Uploads that failed before a request waited for them: the request fails at once with the reason. */
+  readonly #failures = new Map<string, Error>();
   readonly #expirationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #waiters = new Map<
     string,
@@ -266,34 +276,58 @@ export class TeamWebRtcFileTransfer {
     this: TeamWebRtcFileTransfer,
     peerId: string,
     transferId: string,
-    timeoutMs = 60_000,
+    timeoutMs = RECEIVE_IDLE_MS,
   ): Effect.fn.Return<ReceivedWebRtcFile, RemoteWorkflowError> {
     return yield* this.#owned(
       Effect.gen({ self: this }, function* () {
         const key = transferKey(peerId, transferId);
         const completed = this.#completed.get(key);
         if (completed) return completed;
+        const failed = this.#failures.get(key);
+        if (failed) return yield* new RemoteWorkflowError({ cause: failed });
         if (this.#stopped)
           return yield* new RemoteWorkflowError({ cause: new Error(sourceText("error.remote.fileTransportStopped")) });
         if (this.#waiters.has(key))
           return yield* new RemoteWorkflowError({ cause: new Error("The WebRTC file is already being received.") });
         return yield* Effect.callback<ReceivedWebRtcFile, RemoteWorkflowError>((resume) => {
-          const timer = setTimeout(() => {
-            this.#waiters.delete(key);
-            resume(
-              Effect.fail(
-                new RemoteWorkflowError({ cause: new Error(sourceText("error.remote.fileTransferTimeout")) }),
-              ),
+          // The wait ends after `timeoutMs` with no frame of the transfer, not after a fixed time:
+          // a large file on a slow link keeps it alive while chunks arrive.
+          const arm = (): ReturnType<typeof setTimeout> => {
+            const last = this.#incoming.get(key)?.lastFrameAt ?? Date.now();
+            const timer = setTimeout(
+              () => {
+                const idleFor = Date.now() - (this.#incoming.get(key)?.lastFrameAt ?? 0);
+                if (idleFor < timeoutMs) {
+                  const waiter = this.#waiters.get(key);
+                  if (waiter) waiter.timer = arm();
+                  return;
+                }
+                this.#waiters.delete(key);
+                const known = this.#incoming.get(key);
+                logger.warn("An uploaded file did not arrive in time.", {
+                  received: known?.received ?? null,
+                  size: known?.size ?? null,
+                  known: known !== undefined,
+                });
+                resume(
+                  Effect.fail(
+                    new RemoteWorkflowError({ cause: new Error(sourceText("error.remote.fileTransferTimeout")) }),
+                  ),
+                );
+              },
+              Math.max(1, timeoutMs - (Date.now() - last)),
             );
-          }, timeoutMs);
-          timer.unref?.();
+            timer.unref?.();
+            return timer;
+          };
           this.#waiters.set(key, {
-            timer,
+            timer: arm(),
             resolve: (file) => resume(Effect.succeed(file)),
             reject: (cause) => resume(Effect.fail(new RemoteWorkflowError({ cause }))),
           });
           return Effect.sync(() => {
-            clearTimeout(timer);
+            const waiter = this.#waiters.get(key);
+            if (waiter) clearTimeout(waiter.timer);
             this.#waiters.delete(key);
           });
         });
@@ -450,6 +484,7 @@ export class TeamWebRtcFileTransfer {
           file,
           received: 0,
           lastAcknowledged: 0,
+          lastFrameAt: Date.now(),
         });
         this.#scheduleExpiration(key);
         yield* this.#bridge.send(
@@ -526,6 +561,7 @@ export class TeamWebRtcFileTransfer {
     }
     yield* remoteCall(() => transfer.file.write(chunk.bytes, 0, chunk.bytes.byteLength, chunk.offset));
     transfer.received += chunk.bytes.byteLength;
+    transfer.lastFrameAt = Date.now();
     this.#scheduleExpiration(key);
     if (transfer.received === transfer.size || transfer.received - transfer.lastAcknowledged >= ACK_INTERVAL_BYTES) {
       transfer.lastAcknowledged = transfer.received;
@@ -564,8 +600,16 @@ export class TeamWebRtcFileTransfer {
       clearTimeout(waiter.timer);
       this.#waiters.delete(key);
       waiter.reject(error);
+    } else if (transfer) {
+      this.#rememberFailure(key, error);
     }
   });
+
+  #rememberFailure(key: string, error: Error): void {
+    this.#failures.set(key, error);
+    const timer = setTimeout(() => this.#failures.delete(key), FAILURE_MEMORY_MS);
+    timer.unref?.();
+  }
 
   readonly #failFrame = Effect.fn("TeamFileTransfer.failFrame")(function* (
     this: TeamWebRtcFileTransfer,
@@ -579,6 +623,7 @@ export class TeamWebRtcFileTransfer {
       return;
     }
     const failure = error instanceof Error ? error : new Error(sourceText("error.remote.fileTransferFailed"));
+    logger.warn("An uploaded file failed on the host.", { reason: failure.message.slice(0, 200) });
     yield* this.#bridge
       .send(
         peerId,

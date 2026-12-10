@@ -29,8 +29,8 @@ Triggered by any change to that file or to `src/backend/database/`.
   Read every hunk of the diff for each function it names, not the stat. A database that already
   applied version 12 will never apply it again, so an edit to it reaches new installs only and the
   two populations diverge. **One body can be `up:` for several versions** —
-  `refreshProviderSessionsForDynamicTools` is currently the migration for 9, 10 and 14 — so a
-  one-line edit there rewrites three shipped migrations at once, and the diff shows it as a single
+  `refreshProviderSessionsForDynamicTools` is the migration for 9, 10, 11 and 14 — so a
+  one-line edit there rewrites four shipped migrations at once, and the diff shows it as a single
   changed function far from any `version:` line.
 
   **The `up:` names are the entry points, not the frozen set — take the transitive closure.** A
@@ -70,8 +70,10 @@ Triggered by any change to that file or to `src/backend/database/`.
   `createLatestDatabase` execs that SQL and then stamps every `MIGRATIONS` entry as applied
   *without running it*, so a DDL migration missing from it ships new installs a database without
   the column upgraded installs have. Today `LATEST_SCHEMA_SQL` is derived by `substituteOnce`,
-  which replaces exactly one table in the v8 baseline (the v12 reactions table) and throws on zero
-  or two matches. A second DDL migration must change that mechanism, not append to it.
+  which patches each baseline table that a later migration changed (several nested calls) and
+  throws on zero or two matches, then appends each later table-creating migration's SQL. Read the
+  expression at the release tag. A DDL migration either appends its SQL or adds one `substituteOnce`
+  step for a baseline table it altered, never both for the same table.
 - Data-preservation fixtures for every shipped source schema, plus failure, rollback, retry,
   downgrade, missing-version, foreign-key and integrity coverage, per `src/backend/AGENTS.md`.
 - Confirm the downgrade guard still names the new `LATEST_SCHEMA_VERSION` — the test is

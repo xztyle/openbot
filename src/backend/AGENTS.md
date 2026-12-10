@@ -46,11 +46,10 @@ transfer file operations; it must not import `MailboxStore` or write database st
 generated-attachment map in the store. Apply it to mailbox state only after the atomic conversation
 and mailbox commit succeeds. Keep deletion-outbox completion in the store, after file removal.
 
-The two that used to be larger are both worth copying. `agent-service.ts` was split into one
-controller per concern, each constructed and owned by the service; `openbot-database.ts` was split
-into modules under `database/`, leaving a ~560-line facade that had to keep its class name, instance
-identity, constructor signature and public surface because callers reach past it into `connection`
-and `dispatch`. The shape in both: one class per file, kebab-case, `<Name>Options` + `<Name>`,
+Copy the shape of the controllers that `agent-service.ts` constructs and owns, and of the modules
+under `database/`. `openbot-database.ts` stays a facade that keeps its class name, instance identity,
+constructor signature and public surface, because callers reach past it into `connection` and
+`dispatch`. Put a new concern in a controller of its own, not in `agent-service.ts`. The shape: one class per file, kebab-case, `<Name>Options` + `<Name>`,
 `readonly #` fields, a constructor that only assigns, and a doc comment saying what the class
 **owns** and that it never imports the facade. No barrel file.
 

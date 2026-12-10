@@ -42,7 +42,7 @@ Two files still mirror the list, and they are not enforced the same way.
 | `src/preload/index.ts`, hand-written groups | the `invokeAgentForServer`, `ipcRenderer.invoke` and `listen` calls | `src/main/ipc-channel-coverage.test.ts` |
 | `src/renderer/src/preview/mock-openbot.ts` | the second implementation Storybook and the preview run against | `tsc`, against `OpenBotDesktopApi` |
 
-The main process is no longer one of them. `registerIpcGroups` in `src/main/ipc/define-ipc-group.ts`
+The main process is not one of them. `registerIpcGroups` in `src/main/ipc/define-ipc-group.ts`
 takes one object per group, keyed by every request endpoint in it, so a channel with no handler is
 `TS2741`, a handler for an endpoint that does not exist is `TS2353`, and a group no registrar covers
 is `TS2741` at `src/main/index.ts`. `src/main/AGENTS.md` has the shape to copy.

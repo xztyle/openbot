@@ -11,8 +11,8 @@ git diff --stat --diff-filter=MDR <tag>..HEAD -- \
   'packages/contracts/src/team-protocol/fixtures/**'
 ```
 
-**Empty is the clean answer, but do not treat non-empty as rare.** The release audited when this
-skill was written modified all four adapters and `v1.ts`, legitimately: renaming the product concept
+**Empty is the clean answer, but do not treat non-empty as rare.** A release has modified every
+frozen adapter and `v1.ts`, legitimately: renaming the product concept
 forced the encode and decode halves apart, because they had shared one implementation only for as
 long as the wire vocabulary and the app vocabulary were the same words. Expect to read hunks. What
 the emptiness of this command actually buys you is that nothing frozen changed *without* you
@@ -26,9 +26,9 @@ Three things in that command are load-bearing:
   prints empty for the wrong reason. This gate's entire signal is its own emptiness, so before
   trusting a clean result, run it once over a range you know modifies a frozen file.
 - **`v*.ts` covers the adapters.** `packages/contracts/AGENTS.md` freezes a codec, an adapter, and
-  client and host fixtures for every released protocol, so `v1-adapter.ts`, `v2-adapter.ts`,
-  `v3-adapter.ts` and `v3-webrtc-adapter.ts` are as frozen as `v1.ts`. A pattern anchored on
-  `v[0-9]+\.ts$` matches one frozen file in five and passes while four broken adapters ship.
+  client and host fixtures for every released protocol, so every `v<N>-adapter.ts`,
+  `v<N>-base*.ts` and `v<N>-webrtc-adapter.ts` is as frozen as `v<N>.ts`. A pattern anchored on
+  `v[0-9]+\.ts$` matches one frozen file in several and passes while broken adapters ship.
 - **`--diff-filter=MDR`.** A released file *modified, deleted or renamed* is a broken contract with
   every peer still running an older build, and the fix is a new protocol version, never an edit.
   `R` is listed deliberately: git classifies a rename as `R` rather than `M`, so leaving it out

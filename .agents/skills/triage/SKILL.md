@@ -117,10 +117,10 @@ Otherwise, continue:
    in the report.
 2. Obey `AGENTS.md`: non-negotiable rules, Effect rules, shared UI,
    `@openbot/i18n` text, and terms.
-3. Add a test only when `AGENTS.md` asks for one: data loss, released
-   protocol, trust boundary, secret leak, or a bug that came back. A
-   migration always needs its tests. Delete temporary tests from Step 3
-   that do not meet this bar.
+3. Add a Vitest file only in an area that `AGENTS.md` permits: a database
+   migration (always), the renderer-to-main trust boundary, secret
+   redaction, or lint and UI check fixtures. Prove any other fix with an
+   E2E script or the real app. Delete temporary tests from Step 3.
 4. Run the narrowest checks, one at a time: `bun run test:changed` or the
    one test file, `biome check --write --max-diagnostics=none <changed paths>`,
    and the one `typecheck:*` project for the changed code. Do not run

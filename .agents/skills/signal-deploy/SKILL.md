@@ -135,4 +135,4 @@ Keep that image until the developer confirms the device checks of the deployment
 ## Report
 
 One table: running commit before and after (from `/health/live`, or from checksums), image IDs, each secret key status, each regression area,
-health, test result, and the checks that need a device or the developer.
+health, typecheck result, and the checks that need a device or the developer.

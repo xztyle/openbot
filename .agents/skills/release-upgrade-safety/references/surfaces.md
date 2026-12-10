@@ -51,20 +51,20 @@ use the key-inventory diff there instead. Derive the set rather than reading it 
 
 | Key | Owner |
 | --- | --- |
-| `openbot:sidebar-pins:v1` | `src/renderer/src/features/sidebar/sidebar-pins.ts` |
-| `openbot:sidebar-collapsed:v1` | `src/renderer/src/features/sidebar/sidebar-sections.ts` |
+| `openbot:sidebar-pins:v1` | `src/renderer/src/features/sidebar/sidebar-pins-storage.ts` (value migration: `packages/ui/src/features/sidebar/sidebar-pins.ts`) |
+| `openbot:sidebar-collapsed:v1` | `src/renderer/src/features/sidebar/sidebar-sections-storage.ts` |
 | `openbot:sidebar-people-order:v1` | `src/renderer/src/features/sidebar/sidebar-people-order.ts` |
-| `openbot:left-panel-collapsed`, `openbot:left-panel-width` | `src/renderer/src/layout.tsx`, `layout-constants.ts` |
-| `openbot:browser-panel-width`, `openbot:browser-pip-native-bounds` | `src/renderer/src/features/conversation/FilePreviewPanel.tsx`, `conversation-controller.ts` |
-| `openbot:settings-panel-width` | `src/renderer/src/features/settings/settings-context.tsx` |
+| `openbot:left-panel-collapsed`, `openbot:left-panel-width` | `src/renderer/src/layout-constants.ts` |
+| `openbot:browser-panel-width`, `openbot:browser-pip-native-bounds` | `src/renderer/src/features/conversation/FilePreviewPanel.tsx`, `browser-bounds-storage.ts` |
+| `openbot:settings-panel-width` | `src/renderer/src/components/settings-panel-width.ts` |
 | `openbot:completion-sound-enabled` | `src/renderer/src/completion-sound.ts` |
-| `openbot:analytics-app-version` | `src/renderer/src/App.tsx` |
+| `openbot:analytics-app-version` | `src/renderer/src/features/settings/settings-context.tsx`, `features/updates/whats-new-history.ts` |
 | `openbot:landing-preview-ready`, `openbot:landing-preview-start` | `packages/contracts/src/landing-preview-messages.ts` |
 
 The three `:v1` suffixes are the renderer's own version handling: bumping one to `:v2` abandons the
 old entry rather than migrating it, so it resets that state for every installed user.
 
-`sidebar-pins.ts` also carries `reownSidebarPinnedItems`, which rewrites a stored `bot-<uuid>` pin to
+`packages/ui/src/features/sidebar/sidebar-pins.ts` carries `reownSidebarPinnedItems`, which rewrites a stored `bot-<uuid>` pin to
 the matching `agent-<uuid>`. It is the reason gate B reads owners and not only keys: that migration
 changed the value under an unchanged key, so a key-only diff reports it as clean.
 
@@ -113,8 +113,8 @@ All in `src/backend/openbot-database-schema.ts`:
 | `BASELINE_SCHEMA_VERSION` | `8` — the frozen baseline, `BASELINE_V8_SCHEMA_SQL` |
 | `MIGRATIONS` | one contiguous entry per version from 8 up; read the last one from the release tag, never from here — a number written down here is stale the next time a migration ships |
 | `LATEST_SCHEMA_VERSION` | derived from the last `MIGRATIONS` entry |
-| `LATEST_SCHEMA_SQL` | `substituteOnce(BASELINE_V8_SCHEMA_SQL, BASELINE_REACTIONS_TABLE_SQL, V12_REACTIONS_TABLE_SQL)` |
-| `substituteOnce` | throws unless the search string appears **exactly once**; handles one table substitution and no more |
+| `LATEST_SCHEMA_SQL` | `BASELINE_V8_SCHEMA_SQL` patched by nested `substituteOnce` calls, then each later migration's schema SQL appended; read it at the release tag |
+| `substituteOnce` | throws unless the search string appears **exactly once**; one call patches one baseline fragment |
 | `validateMigrationRegistry` | throws on a non-contiguous version |
 | `createLatestDatabase` | execs `LATEST_SCHEMA_SQL`, then stamps every `MIGRATIONS` entry as applied without running it |
 
@@ -124,13 +124,12 @@ application").
 
 ## Team API protocol
 
-The versions below are the ones that existed when this file was written. Match the frozen set with
-the pathspecs in gate C rather than reading a version number off this table.
+Match the frozen set with the pathspecs in gate C rather than reading a version number off this table.
 
 | Path | Status |
 | --- | --- |
-| `packages/contracts/src/team-protocol/v1.ts`, `v2.ts`, `v3.ts` | frozen codecs |
-| `packages/contracts/src/team-protocol/v1-adapter.ts`, `v2-adapter.ts`, `v3-adapter.ts`, `v3-webrtc-adapter.ts` | registered adapters |
+| `packages/contracts/src/team-protocol/v<N>.ts`, one per released protocol | frozen codecs |
+| `packages/contracts/src/team-protocol/v<N>-adapter.ts`, `v<N>-base.ts`, `v<N>-base-adapter.ts`, `v<N>-webrtc-adapter.ts` | registered adapters and their bases |
 | `packages/contracts/src/team-protocol/fixtures/v1/` | `client-http-request.json`, `client-scope.json`, `host-compatibility.json`, `host-event.json`, `host-http-response.json` |
 | `packages/contracts/src/team-protocol/fixtures/v2/` | `client-scope.json`, `event.json`, `file-open.json`, `host-compatibility.json`, `host-event.json`, `host-http-response.json`, `request.json` |
 | `packages/contracts/src/team-protocol/fixtures/v3/` | `client-http-request.json`, `host-http-response.json` |
@@ -150,21 +149,22 @@ untouched — they already spell the agent `agent` on both sides.
 
 | Mirror | What it is |
 | --- | --- |
-| `src/main/index.ts` and `src/main/ipc/` | the `handleTrusted` registrations, one file per domain |
+| `src/main/index.ts` and `src/main/ipc/` | the `registerIpcGroups` call, one handler object per group; a missing or stray handler is a `tsc` error |
 | `src/preload/index.ts` | the `invoke` calls the renderer reaches |
 | `src/renderer/src/preview/mock-openbot.ts` | the second implementation Storybook and the preview run against |
 
-`src/main/ipc-channel-coverage.test.ts` links main and preload statically. The mock is covered by
+`src/main/ipc-channel-coverage.test.ts` links the preload's invokes and subscriptions, and the main
+process's event sends, to the list, and checks the sender rule. The mock is covered by
 `tsc` in both directions because it is annotated `: OpenBotDesktopApi`.
 
 ## Account Worker
 
 | Path | Note |
 | --- | --- |
-| `apps/auth-api/migrations/` | `0001` to `0018`; applied **before** the new Worker deploys |
+| `apps/auth-api/migrations/` | numbered `0001_*` upward (read the newest at the release tag); applied **before** the new Worker deploys |
 | `apps/auth-api/src/routes/v1/`, `v2/` | the response shapes installed desktop builds keep reading forever |
 | `apps/auth-api/src/server/` | the handlers behind those routes |
-| `apps/auth-api/test/*-migration.test.ts` | `email-challenge-delivery-migration`, `marketplace-migration`, `mobile-auth-migration` |
+| `apps/auth-api/test/*-migration.test.ts` | one file per migrated feature, for example `mobile-auth-migration` |
 | `.github/workflows/ci.yml` | the CI deploy path: "Apply production D1 migrations" before the Worker deploy, one job |
 | `scripts/deploy-auth-api.ts` | the manual deploy path: remote D1 migrations, build, then `wrangler deploy` |
 | `apps/auth-api/package.json` | `deploy` and `deploy:test` — the entrypoints into that script |

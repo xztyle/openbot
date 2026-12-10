@@ -69,8 +69,8 @@ wiring (`App.tsx`, `AppView.tsx`, `app-providers.tsx`, `app-bootstrap.tsx`, `Wor
 owns (`navigation.tsx`, `layout.tsx`, `turns.tsx`, `providers.tsx`,
 `simple-context.tsx`, `scope-lifetime.ts`), `preview/` — whose mocks are the second implementation
 of the IPC surface and belong beside `mock-openbot.ts` — and the base stylesheets in `styles/`
-(`base.css`, `transitions.css`; `action-menu.css` and `sliding-tabs.css` are now in
-`packages/ui/src/styles/`, and `otp-input.css` is in `packages/ui/src/features/account/`) —
+(`base.css`, `transitions.css`; `action-menu.css` and `sliding-tabs.css` live in
+`packages/ui/src/styles/`, and `otp-input.css` in `packages/ui/src/features/account/`) —
 plus `styles/app-shell.css`, which ends in a theme layer that assigns the palette across every domain
 at once and cannot be split until that layer is lifted out; its header says so. Stories stay in
 `src/renderer/stories/`, where the test rules relax.

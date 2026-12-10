@@ -2,9 +2,9 @@
 
 Triggered by a change to the channel list **or to any of its mirrors** — `src/main/index.ts`,
 `src/main/ipc/`, `src/preload/index.ts`, `src/renderer/src/preview/mock-openbot.ts`. Deleting a
-handler or an `invoke` breaks a live channel without touching the list at all, and the coverage
-test below is what catches it, so a gate that only watched the list would skip the one run that
-would have found it.
+handler or an `invoke` breaks a live channel without touching the list at all. `tsc` catches the
+handler (`TS2741`) and the coverage test below catches the `invoke`, so a gate that only watched the
+list would skip the run that would have found it.
 
 Renderer and main ship in one binary, so a channel rename is **not** an upgrade hazard — nothing
 older ever calls it. The hazard is drift between the list and its hand-written mirrors, which is a
@@ -18,6 +18,7 @@ against.
 bun run test:desktop -- src/main/ipc-channel-coverage.test.ts
 ```
 
-That test links main and preload. The mock is covered by `tsc` in both directions, so what is left
+That test links the preload and the main-process event sends to the list; `registerIpcGroups`
+binds the handlers, and `tsc` checks them. The mock is covered by `tsc` in both directions, so what is left
 for you to judge is its *behaviour* — a mock method that satisfies the type by returning an empty
 array is a story that silently shows nothing.

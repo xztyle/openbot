@@ -41,7 +41,7 @@ guard `value.version !== 1`. Then run the key inventory as a second derived list
 
 ```bash
 keys() { git grep -hoE '"openbot[.:][a-zA-Z0-9.:_-]+"' "$1" -- \
-  'src/renderer/src/**' 'apps/mobile/src/**' 'packages/team-client/src/**' \
+  'src/renderer/src/**' 'packages/ui/src/**' 'apps/mobile/src/**' 'packages/team-client/src/**' \
   ':(exclude)*.test.ts' ':(exclude)*.test.tsx' | sort -u; }
 diff <(keys <tag>) <(keys HEAD)
 ```
@@ -66,11 +66,12 @@ needing the same justification as a `userData` version bump, plus a `CHANGELOG.m
 **An unchanged key list is not a clean result — read the owners too.** The value under a key can
 change shape while the key never moves, and that is the more likely half: it is a schema tightened,
 an enum member renamed, an id format rewritten. Derive the owners the same way, union both
-revisions, and read the hunks of any that the release touched:
+revisions, and read the hunks of any that the release touched. Also read the changed hunks of
+`packages/ui/src/features/sidebar/`: the pin migration lives there and holds no key literal:
 
 ```bash
 git grep -lE '"openbot[.:]|localStorage|SecureStore|AsyncStorage' <tag> HEAD -- \
-  'src/renderer/src/**' 'apps/mobile/src/**' 'packages/team-client/src/**' \
+  'src/renderer/src/**' 'packages/ui/src/**' 'apps/mobile/src/**' 'packages/team-client/src/**' \
   ':(exclude)*.test.ts' ':(exclude)*.test.tsx' | sed 's/^[^:]*://' | sort -u
 ```
 

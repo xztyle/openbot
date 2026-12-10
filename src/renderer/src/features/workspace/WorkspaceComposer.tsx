@@ -189,7 +189,7 @@ export function WorkspaceComposer(props: WorkspaceComposerProps) {
     if (kept.length) setAttachments([...current, ...kept], target);
   }
 
-  async function attach() {
+  async function attach(filter: "all" | "images" | "files" = "all") {
     lastComposer = id;
     setError(null);
     if (room() === 0) {
@@ -197,7 +197,7 @@ export function WorkspaceComposer(props: WorkspaceComposerProps) {
       return;
     }
     // The chooser opens in this call, inside the tap: nothing is awaited before it.
-    const chosen = ws.channels.port().agent.chooseAttachments({ filter: "all" });
+    const chosen = ws.channels.port().agent.chooseAttachments({ filter });
     await upload(key(), () => chosen);
   }
 
@@ -618,7 +618,8 @@ export function WorkspaceComposer(props: WorkspaceComposerProps) {
         onFormat={(next) => setFormat((current) => ({ id: (current?.id ?? 0) + 1, format: next }))}
         toolbarShown={toolbar.shown()}
         onToolbarShownChange={toolbar.setShown}
-        onAttach={editing() ? undefined : () => void attach()}
+        onAttachImage={editing() ? undefined : () => void attach("images")}
+        onAttachFile={editing() ? undefined : () => void attach("files")}
         emojiPicker={{
           onPick: (emoji) => {
             ws.noteEmoji(emoji);

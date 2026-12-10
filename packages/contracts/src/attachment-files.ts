@@ -198,6 +198,13 @@ function isExtendedTextExtension(extension: string | null): boolean {
   return EXTENDED_TEXT_ATTACHMENT_EXTENSIONS.some((text) => text === extension);
 }
 
+export type AttachmentPickerFilter = "all" | "images" | "files";
+
+const IMAGE_ATTACHMENT_EXTENSION_SET = new Set<string>(IMAGE_ATTACHMENT_EXTENSIONS);
+const IMAGE_ATTACHMENT_MIME_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"] as const;
+const IPHONE_PHOTO_EXTENSIONS = ["heic", "heif"] as const;
+const IPHONE_PHOTO_MIME_TYPES = ["image/heic", "image/heif"] as const;
+
 export function supportedAttachmentExtensions(support: AttachmentSupport): string[] {
   return ATTACHMENT_FILE_EXTENSIONS.filter(
     (extension) =>
@@ -206,6 +213,37 @@ export function supportedAttachmentExtensions(support: AttachmentSupport): strin
       (support.zip || !ARCHIVE_ATTACHMENT_EXTENSIONS.some((archive) => archive === extension)) &&
       (support.text || !isExtendedTextExtension(extension)),
   );
+}
+
+/** Extensions offered by the image-only, non-image file, or all-attachment chooser for one host. */
+export function supportedAttachmentExtensionsForFilter(
+  support: AttachmentSupport,
+  filter: AttachmentPickerFilter,
+): string[] {
+  if (filter === "images") return [...IMAGE_ATTACHMENT_EXTENSIONS];
+  const supported = supportedAttachmentExtensions(support);
+  if (filter === "files") return supported.filter((extension) => !IMAGE_ATTACHMENT_EXTENSION_SET.has(extension));
+  return supported;
+}
+
+/** HTML `<input type="file" accept>` value matching the chosen attachment filter. */
+export function attachmentAcceptForFilter(
+  support: AttachmentSupport,
+  filter: AttachmentPickerFilter,
+  options: { includeIphonePhotos?: boolean } = {},
+): string {
+  if (filter === "images") {
+    const mimeTypes = options.includeIphonePhotos
+      ? [...IMAGE_ATTACHMENT_MIME_TYPES, ...IPHONE_PHOTO_MIME_TYPES]
+      : [...IMAGE_ATTACHMENT_MIME_TYPES];
+    const extensions = options.includeIphonePhotos
+      ? [...IMAGE_ATTACHMENT_EXTENSIONS, ...IPHONE_PHOTO_EXTENSIONS]
+      : [...IMAGE_ATTACHMENT_EXTENSIONS];
+    return [...mimeTypes, ...extensions.map((extension) => `.${extension}`)].join(",");
+  }
+  return supportedAttachmentExtensionsForFilter(support, filter)
+    .map((extension) => `.${extension}`)
+    .join(",");
 }
 
 /** Whether the name needs a host that advertises the `text-attachments` capability. */

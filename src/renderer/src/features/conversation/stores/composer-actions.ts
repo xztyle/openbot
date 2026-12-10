@@ -369,17 +369,18 @@ export function createComposerActions(deps: ComposerActionsDeps) {
     });
   }
 
-  function openAttachmentPicker() {
+  function openAttachmentPicker(accept?: string) {
     deps.setShowComposerActions(false);
     deps.setComposerError(null, deps.currentTarget());
     const picker = deps.attachmentPicker();
     if (!picker) return;
+    if (accept !== undefined) picker.accept = accept;
     picker.value = "";
     picker.click();
   }
 
-  function openAttachmentPickerFromKey(event: KeyboardEvent) {
-    if (event.key === "Enter" || event.key === " ") openAttachmentPicker();
+  function openAttachmentPickerFromKey(event: KeyboardEvent, accept?: string) {
+    if (event.key === "Enter" || event.key === " ") openAttachmentPicker(accept);
   }
 
   async function editQueuedMessage(delivery: QueueDelivery) {

@@ -1,5 +1,5 @@
 import { isKnownAgentProvider } from "@openbot/contracts/agent-providers";
-import { supportedAttachmentExtensions } from "@openbot/contracts/attachment-files";
+import { type AttachmentPickerFilter, attachmentAcceptForFilter } from "@openbot/contracts/attachment-files";
 import { withoutAttachmentReferences } from "@openbot/contracts/attachment-references";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
@@ -394,19 +394,20 @@ export function ConversationComposer() {
       return () => window.clearTimeout(timer);
     },
   );
-  const attachmentAccept = () => {
+  const attachmentSupport = () => {
     const server = props.server;
     const local = server?.kind !== "remote";
     const capabilities = server?.compatibility?.capabilities ?? [];
-    return supportedAttachmentExtensions({
+    return {
       eml: local || capabilities.includes(TEAM_EML_ATTACHMENTS_CAPABILITY),
       media: local || capabilities.includes(TEAM_MEDIA_ATTACHMENTS_CAPABILITY),
       zip: local || capabilities.includes(TEAM_ZIP_ATTACHMENTS_CAPABILITY),
       text: local || capabilities.includes(TEAM_TEXT_ATTACHMENTS_CAPABILITY),
-    })
-      .map((extension) => `.${extension}`)
-      .join(",");
+    };
   };
+  const attachmentAcceptFor = (filter: AttachmentPickerFilter) =>
+    attachmentAcceptForFilter(attachmentSupport(), filter, { includeIphonePhotos: Boolean(props.runtime) });
+  const attachmentAccept = () => attachmentAcceptFor("all");
   /**
    * Why the message box is off while the agent is not ready. The same words show as its placeholder.
    * None while a send only waits for a reconnect or a start: the box and Send work then.
@@ -918,11 +919,22 @@ export function ConversationComposer() {
                     // The chooser opens in the tap's own click: Safari on a phone ignores a file input
                     // opened from a touch's pointerdown, and the menu must stay until that click.
                     closeOnSelect={false}
-                    onClick={openAttachmentPicker}
-                    onKeyDown={(event) => openAttachmentPickerFromKey(event)}
+                    onClick={() => openAttachmentPicker(attachmentAcceptFor("images"))}
+                    onKeyDown={(event) => openAttachmentPickerFromKey(event, attachmentAcceptFor("images"))}
                   >
                     <Image aria-hidden="true" />
                     <span>{t("composer.add.image")}</span>
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    disabled={attachmentBusy()}
+                    // The chooser opens in the tap's own click: Safari on a phone ignores a file input
+                    // opened from a touch's pointerdown, and the menu must stay until that click.
+                    closeOnSelect={false}
+                    onClick={() => openAttachmentPicker(attachmentAcceptFor("files"))}
+                    onKeyDown={(event) => openAttachmentPickerFromKey(event, attachmentAcceptFor("files"))}
+                  >
+                    <File aria-hidden="true" />
+                    <span>{t("composer.add.file")}</span>
                   </DropdownMenu.Item>
                   {/* A skill belongs to one agent, and a channel message goes to the agents it routes to. */}
                   <Show when={!channel}>
@@ -938,17 +950,6 @@ export function ConversationComposer() {
                       <span>{t("composer.add.skill")}</span>
                     </DropdownMenu.Item>
                   </Show>
-                  <DropdownMenu.Item
-                    disabled={attachmentBusy()}
-                    // The chooser opens in the tap's own click: Safari on a phone ignores a file input
-                    // opened from a touch's pointerdown, and the menu must stay until that click.
-                    closeOnSelect={false}
-                    onClick={openAttachmentPicker}
-                    onKeyDown={(event) => openAttachmentPickerFromKey(event)}
-                  >
-                    <File aria-hidden="true" />
-                    <span>{t("composer.add.context")}</span>
-                  </DropdownMenu.Item>
                   <Show when={!channel && sideQuestionAvailable()}>
                     <DropdownMenu.Separator />
                     <DropdownMenu.Item

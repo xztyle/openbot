@@ -1,7 +1,8 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,14 +37,24 @@ const OFFLINE_FALLBACK_URL: &str = "http://tauri.localhost/index.html";
 #[cfg(not(target_os = "windows"))]
 const OFFLINE_FALLBACK_URL: &str = "tauri://localhost/index.html";
 const LOAD_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_BRIDGE_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CONCURRENT_BRIDGE_DOWNLOADS: usize = 16;
 
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct ActiveDownload {
+    file: File,
+    temp_path: PathBuf,
+    suggested_name: String,
+    bytes_written: u64,
+}
 
 struct AppState {
     exit_requested: AtomicBool,
     zoom: Mutex<f64>,
     preview_zoom: Mutex<f64>,
     downloads: Mutex<HashMap<String, PathBuf>>,
+    active_downloads: Mutex<HashMap<String, ActiveDownload>>,
     preview_token: Mutex<Option<String>>,
     load_generation: AtomicU64,
     target_url: Mutex<String>,
@@ -213,7 +224,9 @@ fn show_and_focus_main(app: &AppHandle) {
 fn handle_download_event(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
     match event {
         DownloadEvent::Requested { url, destination } => {
+            cancel_load_watchdog(app);
             if let Ok(downloads_dir) = app.path().download_dir() {
+                let _ = std::fs::create_dir_all(&downloads_dir);
                 let target = unique_download_path(&downloads_dir, destination);
                 *destination = target.clone();
                 let state = app.state::<AppState>();
@@ -529,12 +542,346 @@ fn preview_action(
     }
 }
 
+fn sanitize_download_name(raw: &str) -> String {
+    let last_segment = raw
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let cleaned: String = last_segment
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '\0' | ':'))
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "download".to_string()
+    } else {
+        trimmed.chars().take(200).collect()
+    }
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let filtered: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if filtered.is_empty() {
+        return Ok(Vec::new());
+    }
+    if filtered.len() % 4 != 0 {
+        return Err("Invalid base64 length".into());
+    }
+    let mut out = Vec::with_capacity((filtered.len() / 4) * 3);
+    for chunk in filtered.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or_else(|| "Invalid base64 data".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "Invalid base64 data".to_string())?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).ok_or_else(|| "Invalid base64 data".to_string())?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).ok_or_else(|| "Invalid base64 data".to_string())?;
+                out.push((c << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return Err("Invalid base64 padding".into());
+        }
+    }
+    Ok(out)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(value) = u8::from_str_radix(hex_str, 16) {
+                    out.push(value);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn filename_from_content_disposition(headers: &str) -> Option<String> {
+    let mut result = None;
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.starts_with("content-disposition:") {
+            continue;
+        }
+        let value = line.split_once(':').map(|(_, v)| v.trim()).unwrap_or("");
+        for part in value.split(';').skip(1) {
+            let trimmed = part.trim();
+            let trimmed_lower = trimmed.to_ascii_lowercase();
+            if let Some(rest) = trimmed_lower.strip_prefix("filename*=") {
+                let raw_val = &trimmed[trimmed.len() - rest.len()..];
+                let unquoted = raw_val.trim().trim_matches('"');
+                let encoded = unquoted
+                    .split_once("''")
+                    .map(|(_, right)| right)
+                    .unwrap_or(unquoted);
+                let decoded = percent_decode_utf8(encoded);
+                if !decoded.trim().is_empty() {
+                    return Some(decoded);
+                }
+            } else if let Some(rest) = trimmed_lower.strip_prefix("filename=") {
+                let raw_val = &trimmed[trimmed.len() - rest.len()..];
+                let unquoted = raw_val.trim().trim_matches('"');
+                if !unquoted.trim().is_empty() {
+                    result = Some(unquoted.to_string());
+                }
+            }
+        }
+    }
+    result
+}
+
+fn notify_download_result(app: &AppHandle, file_name: &str, success: bool) {
+    let title = if success {
+        "Download complete"
+    } else {
+        "Download failed"
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(file_name)
+        .show();
+}
+
+#[tauri::command]
+fn begin_download(
+    app: AppHandle,
+    window: WebviewWindow,
+    file_name: String,
+) -> Result<String, String> {
+    assert_trusted_caller(&window)?;
+    let downloads_dir = app.path().download_dir().map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&downloads_dir).map_err(|err| err.to_string())?;
+    let suggested_name = sanitize_download_name(&file_name);
+    let id = generate_preview_token();
+    let temp_path = downloads_dir.join(format!(".atelier-download-{id}.part"));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|err| err.to_string())?;
+    let state = app.state::<AppState>();
+    let mut active = state
+        .active_downloads
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if active.len() >= MAX_CONCURRENT_BRIDGE_DOWNLOADS {
+        drop(file);
+        let _ = std::fs::remove_file(&temp_path);
+        return Err("Too many concurrent downloads".into());
+    }
+    active.insert(
+        id.clone(),
+        ActiveDownload {
+            file,
+            temp_path,
+            suggested_name,
+            bytes_written: 0,
+        },
+    );
+    Ok(id)
+}
+
+#[tauri::command]
+fn append_download_chunk(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: String,
+    chunk_base64: String,
+) -> Result<(), String> {
+    assert_trusted_caller(&window)?;
+    let bytes = decode_base64(&chunk_base64)?;
+    let state = app.state::<AppState>();
+    let mut active = state
+        .active_downloads
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let Some(entry) = active.get_mut(&id) else {
+        return Err("Unknown download".into());
+    };
+    let next_total = entry.bytes_written.saturating_add(bytes.len() as u64);
+    if next_total > MAX_BRIDGE_DOWNLOAD_BYTES {
+        return Err("Download exceeds size limit".into());
+    }
+    entry
+        .file
+        .write_all(&bytes)
+        .map_err(|err| err.to_string())?;
+    entry.bytes_written = next_total;
+    Ok(())
+}
+
+#[tauri::command]
+fn finish_download(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: String,
+    cancel: bool,
+) -> Result<String, String> {
+    assert_trusted_caller(&window)?;
+    let entry = {
+        let state = app.state::<AppState>();
+        let mut active = state
+            .active_downloads
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        active.remove(&id)
+    };
+    let Some(mut entry) = entry else {
+        return if cancel {
+            Ok(String::new())
+        } else {
+            Err("Unknown download".into())
+        };
+    };
+    let flush_result = entry.file.flush();
+    drop(entry.file);
+    if cancel || flush_result.is_err() {
+        let _ = std::fs::remove_file(&entry.temp_path);
+        if let Err(err) = flush_result {
+            notify_download_result(&app, &entry.suggested_name, false);
+            return Err(err.to_string());
+        }
+        return Ok(String::new());
+    }
+    let downloads_dir = app.path().download_dir().map_err(|err| err.to_string())?;
+    let _ = std::fs::create_dir_all(&downloads_dir);
+    let final_path = unique_download_path(&downloads_dir, Path::new(&entry.suggested_name));
+    if let Err(err) = std::fs::rename(&entry.temp_path, &final_path) {
+        let _ = std::fs::remove_file(&entry.temp_path);
+        notify_download_result(&app, &entry.suggested_name, false);
+        return Err(err.to_string());
+    }
+    let saved_name = final_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&entry.suggested_name)
+        .to_string();
+    notify_download_result(&app, &saved_name, true);
+    Ok(saved_name)
+}
+
+#[tauri::command]
+fn download_url(
+    app: AppHandle,
+    window: WebviewWindow,
+    url: String,
+    file_name: Option<String>,
+) -> Result<String, String> {
+    assert_trusted_caller(&window)?;
+    let parsed = Url::parse(&url).map_err(|err| err.to_string())?;
+    if !is_http_or_https(&parsed) {
+        return Err("Download supports only http and https URLs".into());
+    }
+    let downloads_dir = app.path().download_dir().map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&downloads_dir).map_err(|err| err.to_string())?;
+
+    let token = generate_preview_token();
+    let temp_path = downloads_dir.join(format!(".atelier-download-{token}.part"));
+    let headers_path = downloads_dir.join(format!(".atelier-download-{token}.hdr"));
+    let url_fallback = parsed
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .filter(|s| !s.is_empty())
+        .map(percent_decode_utf8);
+    let requested_name = file_name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let app_handle = app.clone();
+    let target_url = parsed.to_string();
+
+    std::thread::spawn(move || {
+        let status = Command::new("/usr/bin/curl")
+            .args([
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                "=http,https",
+                "-fsSL",
+                "--max-redirs",
+                "5",
+                "--connect-timeout",
+                "20",
+                "--dump-header",
+            ])
+            .arg(&headers_path)
+            .arg("--output")
+            .arg(&temp_path)
+            .arg("--")
+            .arg(&target_url)
+            .status();
+
+        let header_name = std::fs::read_to_string(&headers_path)
+            .ok()
+            .and_then(|raw| filename_from_content_disposition(&raw));
+        let _ = std::fs::remove_file(&headers_path);
+
+        let suggested = sanitize_download_name(
+            requested_name
+                .as_deref()
+                .or(header_name.as_deref())
+                .or(url_fallback.as_deref())
+                .unwrap_or("download"),
+        );
+
+        let succeeded = matches!(status, Ok(exit) if exit.success());
+        if !succeeded {
+            let _ = std::fs::remove_file(&temp_path);
+            notify_download_result(&app_handle, &suggested, false);
+            return;
+        }
+
+        let final_path = unique_download_path(&downloads_dir, Path::new(&suggested));
+        if std::fs::rename(&temp_path, &final_path).is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+            notify_download_result(&app_handle, &suggested, false);
+            return;
+        }
+
+        let saved_name = final_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&suggested);
+        notify_download_result(&app_handle, saved_name, true);
+    });
+
+    Ok("started".to_string())
+}
+
 fn unique_download_path(dir: &Path, suggested: &Path) -> PathBuf {
-    let file_name = suggested
+    let raw_name = suggested
         .file_name()
         .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
         .unwrap_or("download");
+    let sanitized = sanitize_download_name(raw_name);
+    let file_name = sanitized.as_str();
     let candidate = dir.join(file_name);
     if !candidate.exists() {
         return candidate;
@@ -727,6 +1074,7 @@ pub fn run() {
             zoom: Mutex::new(1.0),
             preview_zoom: Mutex::new(1.0),
             downloads: Mutex::new(HashMap::new()),
+            active_downloads: Mutex::new(HashMap::new()),
             preview_token: Mutex::new(None),
             load_generation: AtomicU64::new(0),
             target_url: Mutex::new(APP_HOME_URL.to_string()),
@@ -750,7 +1098,11 @@ pub fn run() {
             show_notification,
             open_external,
             open_preview,
-            preview_action
+            preview_action,
+            begin_download,
+            append_download_chunk,
+            finish_download,
+            download_url
         ])
         .setup(|app| {
             let menu = build_menu(app.handle())?;

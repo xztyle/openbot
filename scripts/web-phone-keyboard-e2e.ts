@@ -587,7 +587,7 @@ try {
       await page.getByRole("menuitem", { name: item }).tap();
     };
     await checkAttachOpensChooser(page, phone, "the DM's + menu, Attach image,", () => addMenu("Attach image"));
-    await checkAttachOpensChooser(page, phone, "the DM's + menu, Add context,", () => addMenu("Add context"));
+    await checkAttachOpensChooser(page, phone, "the DM's + menu, Attach file,", () => addMenu("Attach file"));
     await step(phone, "the idle DM fills the screen, with the box over the home indicator", async () => {
       const bottom = await box(page, composer(page));
       const gap = phone.height - bottom.bottom;
@@ -653,9 +653,12 @@ try {
 
     await load(page, `${origin}${CHANNEL_PATH}`);
     await phoneShot(browser, page, phone, "07-channel-idle");
-    await checkAttachOpensChooser(page, phone, "the channel's Attach files", () =>
-      page.getByRole("button", { name: "Attach files" }).filter({ visible: true }).last().tap(),
-    );
+    const channelAddMenu = async (item: string) => {
+      await page.getByRole("button", { name: "Attach files" }).filter({ visible: true }).last().tap();
+      await page.getByRole("menuitem", { name: item }).tap();
+    };
+    await checkAttachOpensChooser(page, phone, "the channel's Attach image", () => channelAddMenu("Attach image"));
+    await checkAttachOpensChooser(page, phone, "the channel's Attach file", () => channelAddMenu("Attach file"));
     await editor(page).tap();
     await typeDraft(page, "Morning all");
     await phoneShot(browser, page, phone, "08-channel-keyboard");

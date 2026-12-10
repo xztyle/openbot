@@ -1,4 +1,4 @@
-import { isDocxMimeType, isXlsxMimeType, playableMediaKind } from "./attachment-files";
+import { type AttachmentPickerFilter, isDocxMimeType, isXlsxMimeType, playableMediaKind } from "./attachment-files";
 import { fileViewKind } from "./file-view-kind";
 import { INPUT_LIMITS } from "./input-limits";
 import { isBoundedString, isIdentifier, isNullableBoundedString } from "./ipc-bounded-values";
@@ -51,7 +51,7 @@ export function canPreviewAttachment(attachment: AttachmentSummary): boolean {
 export type DraftAttachment = AttachmentSummary;
 
 export interface ChooseAttachmentsInput {
-  filter: "all" | "images";
+  filter: AttachmentPickerFilter;
 }
 
 export interface AttachmentDataInput {

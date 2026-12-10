@@ -1,11 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, For, Show } from "solid-js";
-import { Button, IconButton } from "../../button";
+import { Button, buttonVariants, IconButton } from "../../button";
 import { Checkbox } from "../../checkbox";
+import { DropdownMenu } from "../../complex";
 import {
   AtSign,
   Bold,
   Code,
+  File,
+  Image,
   Italic,
   Link,
   List,
@@ -116,6 +119,9 @@ export interface MessageComposerProps {
   /** The formats at the caret, to show pressed toolbar buttons. */
   activeFormats?: readonly ComposerFormat[] | undefined;
   onAttach?: (() => void) | undefined;
+  /** Separate image and non-image file choosers in the `+` menu. Takes the place of `onAttach`. */
+  onAttachImage?: (() => void) | undefined;
+  onAttachFile?: (() => void) | undefined;
   onEmoji?: (() => void) | undefined;
   /** The emoji picker of the toolbar's emoji button. It takes the place of `onEmoji`. */
   emojiPicker?: Omit<EmojiPickerProps, "class" | "autofocus"> | undefined;
@@ -158,6 +164,17 @@ export function MessageComposer(props: MessageComposerProps): JSX.Element {
     else setLocalToolbar(shown);
   };
   const [emojiOpen, setEmojiOpen] = createSignal(false);
+  const [attachMenuOpen, setAttachMenuOpen] = createSignal(false);
+  const runAttachOption = (action: () => void) => {
+    setAttachMenuOpen(false);
+    action();
+  };
+  const runAttachOptionFromKey = (event: KeyboardEvent, action: () => void) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      runAttachOption(action);
+    }
+  };
   return (
     <div class={cx("ws-composer", props.class)} data-disabled={props.disabled ? "" : undefined}>
       <Show when={props.notice}>
@@ -179,19 +196,71 @@ export function MessageComposer(props: MessageComposerProps): JSX.Element {
         <div class="ws-composer-editor">{props.editor}</div>
         <div class="ws-composer-footer">
           <div class="ws-composer-tools">
-            <Show when={props.onAttach}>
-              {(attach) => (
-                <IconButton
-                  variant="ghost"
-                  size="icon-xs"
-                  class="ws-composer-attach"
-                  label={t("workspace.composer.attach")}
+            <Show
+              when={props.onAttachImage || props.onAttachFile}
+              fallback={
+                <Show when={props.onAttach}>
+                  {(attach) => (
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      class="ws-composer-attach"
+                      label={t("workspace.composer.attach")}
+                      disabled={props.disabled}
+                      onClick={() => attach()()}
+                    >
+                      <Plus />
+                    </IconButton>
+                  )}
+                </Show>
+              }
+            >
+              <DropdownMenu.Root
+                open={attachMenuOpen()}
+                onOpenChange={setAttachMenuOpen}
+                placement="top-start"
+                gutter={8}
+                modal={false}
+              >
+                <DropdownMenu.Trigger
+                  class={cx(buttonVariants({ variant: "ghost", size: "icon-xs" }), "ws-composer-attach")}
+                  aria-label={t("workspace.composer.attach")}
                   disabled={props.disabled}
-                  onClick={() => attach()()}
                 >
-                  <Plus />
-                </IconButton>
-              )}
+                  <Plus aria-hidden="true" />
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content aria-label={t("workspace.composer.attach")}>
+                    <Show when={props.onAttachImage}>
+                      {(attachImage) => (
+                        <DropdownMenu.Item
+                          disabled={props.disabled}
+                          // Open the file chooser inside the click so Safari/iOS keeps the user gesture.
+                          closeOnSelect={false}
+                          onClick={() => runAttachOption(attachImage())}
+                          onKeyDown={(event) => runAttachOptionFromKey(event, attachImage())}
+                        >
+                          <Image aria-hidden="true" />
+                          <span>{t("composer.add.image")}</span>
+                        </DropdownMenu.Item>
+                      )}
+                    </Show>
+                    <Show when={props.onAttachFile}>
+                      {(attachFile) => (
+                        <DropdownMenu.Item
+                          disabled={props.disabled}
+                          closeOnSelect={false}
+                          onClick={() => runAttachOption(attachFile())}
+                          onKeyDown={(event) => runAttachOptionFromKey(event, attachFile())}
+                        >
+                          <File aria-hidden="true" />
+                          <span>{t("composer.add.file")}</span>
+                        </DropdownMenu.Item>
+                      )}
+                    </Show>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             </Show>
             <Show when={props.onFormat}>
               <ComposerFormatToggle shown={toolbar()} onChange={setToolbar} />

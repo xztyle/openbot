@@ -2,6 +2,26 @@
   "__app-acl__": {
     "default_permission": null,
     "permissions": {
+      "allow-append-download-chunk": {
+        "identifier": "allow-append-download-chunk",
+        "description": "Enables the append_download_chunk command without any pre-configured scope.",
+        "commands": { "allow": ["append_download_chunk"], "deny": [] }
+      },
+      "allow-begin-download": {
+        "identifier": "allow-begin-download",
+        "description": "Enables the begin_download command without any pre-configured scope.",
+        "commands": { "allow": ["begin_download"], "deny": [] }
+      },
+      "allow-download-url": {
+        "identifier": "allow-download-url",
+        "description": "Enables the download_url command without any pre-configured scope.",
+        "commands": { "allow": ["download_url"], "deny": [] }
+      },
+      "allow-finish-download": {
+        "identifier": "allow-finish-download",
+        "description": "Enables the finish_download command without any pre-configured scope.",
+        "commands": { "allow": ["finish_download"], "deny": [] }
+      },
       "allow-open-external": {
         "identifier": "allow-open-external",
         "description": "Enables the open_external command without any pre-configured scope.",
@@ -26,6 +46,26 @@
         "identifier": "allow-show-notification",
         "description": "Enables the show_notification command without any pre-configured scope.",
         "commands": { "allow": ["show_notification"], "deny": [] }
+      },
+      "deny-append-download-chunk": {
+        "identifier": "deny-append-download-chunk",
+        "description": "Denies the append_download_chunk command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["append_download_chunk"] }
+      },
+      "deny-begin-download": {
+        "identifier": "deny-begin-download",
+        "description": "Denies the begin_download command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["begin_download"] }
+      },
+      "deny-download-url": {
+        "identifier": "deny-download-url",
+        "description": "Denies the download_url command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["download_url"] }
+      },
+      "deny-finish-download": {
+        "identifier": "deny-finish-download",
+        "description": "Denies the finish_download command without any pre-configured scope.",
+        "commands": { "allow": [], "deny": ["finish_download"] }
       },
       "deny-open-external": {
         "identifier": "deny-open-external",

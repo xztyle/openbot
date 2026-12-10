@@ -1885,6 +1885,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     routineRecoveryEnabled,
     webhookTestsEnabled,
     () => workspace.state.status === "online",
+    () => workspace.state.capabilities,
   );
   const channelsSupported = () =>
     workspace.state.status === "online" &&

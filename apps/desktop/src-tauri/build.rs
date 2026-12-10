@@ -7,6 +7,10 @@ fn main() {
                 "open_external",
                 "open_preview",
                 "preview_action",
+                "begin_download",
+                "append_download_chunk",
+                "finish_download",
+                "download_url",
             ]),
         ),
     )

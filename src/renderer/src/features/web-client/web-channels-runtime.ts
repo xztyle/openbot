@@ -1,4 +1,11 @@
+import { attachmentAcceptForFilter } from "@openbot/contracts/attachment-files";
 import type { AgentEvent, AttachmentSummary, TeamRealtimeEvent } from "@openbot/contracts/ipc";
+import {
+  TEAM_EML_ATTACHMENTS_CAPABILITY,
+  TEAM_MEDIA_ATTACHMENTS_CAPABILITY,
+  TEAM_TEXT_ATTACHMENTS_CAPABILITY,
+  TEAM_ZIP_ATTACHMENTS_CAPABILITY,
+} from "@openbot/contracts/team-protocol/current";
 import { currentText } from "@openbot/ui/text";
 import { createSignal, onCleanup } from "solid-js";
 import { type ChannelsPort, PartialAttachmentImportError } from "../channels/channels-port";
@@ -50,6 +57,8 @@ export function createWebChannelsPort(
   webhookTestsEnabled: () => boolean,
   /** Whether the host connection is up: an image that a lost connection cut is read again. */
   online?: () => boolean,
+  /** Host capabilities, so the file chooser only offers extensions this host accepts. */
+  capabilities?: () => readonly string[],
 ): ChannelsPort {
   const files = createWebAttachmentFiles(remote, hostId);
   const channels = remote.channels;
@@ -153,7 +162,19 @@ export function createWebChannelsPort(
       onHostEvent((event) => {
         if (event.type === "channel-memories-changed" || event.type === "channel-routines-changed") listener(event);
       }),
-    chooseAttachments: async () => importAttachments(await chooseFiles()),
+    chooseAttachments: async (input) => {
+      const caps = capabilities?.();
+      const support = caps
+        ? {
+            eml: caps.includes(TEAM_EML_ATTACHMENTS_CAPABILITY),
+            media: caps.includes(TEAM_MEDIA_ATTACHMENTS_CAPABILITY),
+            zip: caps.includes(TEAM_ZIP_ATTACHMENTS_CAPABILITY),
+            text: caps.includes(TEAM_TEXT_ATTACHMENTS_CAPABILITY),
+          }
+        : { eml: true, media: true, zip: true, text: true };
+      const accept = attachmentAcceptForFilter(support, input.filter, { includeIphonePhotos: true });
+      return importAttachments(await chooseFiles({ accept }));
+    },
     // Bytes made on this client, such as an annotated image, go up as a file would.
     importAttachmentData: (data) =>
       importAttachments(data.map((item) => new File([new Uint8Array(item.bytes)], item.name, { type: item.mimeType }))),

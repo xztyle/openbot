@@ -11,7 +11,11 @@
       "allow-set-badge-count",
       "allow-show-notification",
       "allow-open-external",
-      "allow-open-preview"
+      "allow-open-preview",
+      "allow-begin-download",
+      "allow-append-download-chunk",
+      "allow-finish-download",
+      "allow-download-url"
     ]
   },
   "preview": {

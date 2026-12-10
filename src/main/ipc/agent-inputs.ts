@@ -777,7 +777,7 @@ export function parseAttachmentData(value: unknown): ImportAttachmentsInput["dat
 }
 
 export function parseChooseAttachments(value: unknown): ChooseAttachmentsInput {
-  if (!isObject(value) || (value.filter !== "all" && value.filter !== "images")) {
+  if (!isObject(value) || (value.filter !== "all" && value.filter !== "images" && value.filter !== "files")) {
     throw new Error("Invalid attachment picker filter.");
   }
   return { filter: value.filter };

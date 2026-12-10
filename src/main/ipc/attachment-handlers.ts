@@ -12,7 +12,7 @@ import {
   isExtendedTextAttachmentName,
   isOpenableAttachmentName,
   MEDIA_ATTACHMENT_EXTENSIONS,
-  supportedAttachmentExtensions,
+  supportedAttachmentExtensionsForFilter,
 } from "@openbot/contracts/attachment-files";
 import { ATTACHMENT_LIMITS, INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
@@ -171,12 +171,15 @@ export function attachmentIpcHandlers({
               : [
                   {
                     name: translate("dialog.filter.supportedFiles"),
-                    extensions: supportedAttachmentExtensions({
-                      eml: supportsEml,
-                      media: supportsMedia,
-                      text: supportsText,
-                      zip: supportsZip,
-                    }),
+                    extensions: supportedAttachmentExtensionsForFilter(
+                      {
+                        eml: supportsEml,
+                        media: supportsMedia,
+                        text: supportsText,
+                        zip: supportsZip,
+                      },
+                      filter,
+                    ),
                   },
                 ],
         };

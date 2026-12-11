@@ -25,7 +25,7 @@ export function untrustedInstructions(input: {
       );
     if (capability.type === "agent.message")
       lines.push(
-        `- message_agent proposes a message to ${(capability.config.agentIds ?? []).map(input.agentName).join(", ") || "no agent"}. It goes out only after approval.`,
+        `- message_agent proposes a message to ${(capability.config.agentIds ?? []).map(input.agentName).join(", ") || "no agent"}. It goes out only after approval, except to the agent above you or the one that made you: that goes at once.`,
       );
     if (capability.type === "web.read")
       lines.push(

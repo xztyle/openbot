@@ -52,6 +52,12 @@ an action that the host carries out → one audit entry per step (`trust-audit`)
   fenced as untrusted data). `expiresHours` (default 72) and `approverMinutes` (default 60: an agent
   that does not answer passes it on). An approver agent must be untrusted itself and answers with
   `answer_approval`.
+- **Messages to the parent and the manager:** an `agent.message` to the agent above the sender in the
+  org chart, or to the agent that created it, is carried out at once, with no approval and no card
+  (`UntrustedAgents.#isParentOf`; at start, held messages of that kind are released). For any other
+  target with policy `review` and no approver agent, the sender's manager decides before the owner
+  (`managerOf`, `answerAsManager`; the manager answers with `openbot.answer_approval` on the draft's id,
+  `docs/approvals.md`). A draft identical to one that still waits is not made twice.
 - **The owner's card** is an owner decision card in the drafter's chat (a host decision with no tool
   call behind it, `AttentionRegistry.surfaceHostDecision`): it waits in Needs you and Today like any
   decision card, shows the customer's comment, the proposed reply and the reviewers' verdicts, and the

@@ -2845,6 +2845,13 @@ export class OpenBotToolRouter {
     const parsed = answerApprovalToolSchema.safeParse(params.arguments);
     if (!parsed.success)
       return openBotToolFailure(`${z.prettifyError(parsed.error)}\nCorrect the arguments and retry.`);
+    // A message of a restricted agent waits on its manager: its request id is the draft's.
+    if (parsed.data.requestId.startsWith("prop-") && this.#untrusted) {
+      const drafted = await this.#untrusted.answerAsManager(agentId, parsed.data);
+      return drafted.ok
+        ? openBotToolResult({ status: "answered", message: drafted.text })
+        : openBotToolFailure(drafted.text);
+    }
     const answer = await this.#approvals.answer(agentId, parsed.data);
     return answer.ok
       ? openBotToolResult({ status: "answered", message: answer.message })

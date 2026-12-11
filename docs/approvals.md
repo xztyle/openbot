@@ -168,6 +168,16 @@ The drafts of an untrusted agent (`docs/untrusted-agents.md`) follow the approva
 owner sets per capability: approver agents in order, then the owner, or the owner always in draft-only
 mode. Changing who an agent trusts is tier 2 (security): only the owner.
 
+A restricted agent's message to another agent (`agent.message`) is decided by who it goes to:
+
+- To the agent above it in the org chart, or the agent that created it: no approval, no card. The
+  parent is trusted to judge what it receives.
+- To any other agent, with policy `review` and no approver agent set: the restricted agent's manager
+  decides (tier 1), with `openbot.answer_approval` on the draft's id. The owner gets the card only
+  when the agent has no manager, the manager escalates with a reason, or nobody answers in the
+  approver minutes. Draft-only (`owner-final`) stays with the owner.
+- The same draft proposed again while one still waits (a routine) is not a second draft or card.
+
 ## Deletions
 
 A deletion goes to a tier by what it deletes, not by the word "delete" (`deletionTier` and

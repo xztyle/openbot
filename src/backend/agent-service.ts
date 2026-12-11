@@ -1093,6 +1093,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }),
       givenText: (agentId) => this.#untrustedGivenText(agentId),
       manages: (callerId, agentId) => this.#manages(callerId, agentId),
+      managerOf: (agentId) =>
+        agentManagers(this.#store.list()).get(agentId) ?? this.#store.creatorOf(agentId) ?? undefined,
       canRunUntrusted: (agentId) => {
         const provider = this.#store.list().find((agent) => agent.id === agentId)?.provider;
         return provider !== undefined && UNTRUSTED_PROVIDERS.includes(provider);

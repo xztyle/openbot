@@ -302,6 +302,17 @@ export function ConversationComposer() {
     const expired = localizeSourceText(sourceText("error.provider.opencodeKeyExpired"));
     return currentChatError() === expired ? props.onManageProviders : undefined;
   };
+  /**
+   * A provider whose sign-in ended: its banner carries the same sign-in as Settings › Providers. The
+   * banner holds the text in the reader's language, so it is compared whole. While the provider reads
+   * `sign-in-required`, the notice above has the sign-in, so the banner does not repeat it.
+   */
+  const signInAgain = () => {
+    const provider = props.agent?.provider;
+    if (!provider || !isKnownAgentProvider(provider) || !props.onSignInProvider || signInRequired()) return null;
+    const signedOut = t("agent.error.providerSignedOut", { provider: agentProviderName() ?? "" });
+    return currentChatError() === signedOut ? provider : null;
+  };
   /** Why the running turn has no reply: the computer is offline, or the provider sends nothing. */
   const providerWaitNotice = createMemo(() => {
     const provider = agentProviderName();
@@ -716,6 +727,19 @@ export function ConversationComposer() {
                       onClick={(event) => updateOpenCodeKey()?.(event.currentTarget)}
                     >
                       {t("composer.updateKey.action")}
+                    </Button>
+                  ) : signInAgain() ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      onClick={() => {
+                        const provider = signInAgain();
+                        // The banner only starts the sign-in; its dialog and the provider's status show the rest.
+                        if (provider) void Promise.resolve(props.onSignInProvider?.(provider)).catch(() => undefined);
+                      }}
+                    >
+                      {t("composer.signIn.label", { provider: agentProviderName() ?? "" })}
                     </Button>
                   ) : undefined
                 }

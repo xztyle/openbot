@@ -27,7 +27,13 @@ import { appendTurnStepLine } from "../conversation/turn-step-lines";
 import { useServers } from "../servers/servers-context";
 import { useSidebar } from "../sidebar/sidebar-context";
 import { readDictatedReplies } from "../speech/speech-replies";
-import { claimErrorToast, plainAgentError, providerErrorTitle, readableAgentError } from "./agent-error-text";
+import {
+  claimErrorToast,
+  plainAgentError,
+  providerErrorTitle,
+  providerSignedOutError,
+  readableAgentError,
+} from "./agent-error-text";
 import { createAgentEventSounds } from "./agent-event-sounds";
 import { reconcileAttentionApprovals, reconcileAttentionPrompts } from "./agent-runtime-snapshot";
 import { useAgents } from "./agents-context";
@@ -349,14 +355,15 @@ export function AgentEventBridge() {
           // entry per chat means the newest report replaces the last, so an outage costs the
           // reader one line whatever its length, and dismissing it clears the whole run.
           const key = composerDraftKey({ agentId, serverId: activeServerId() });
-          const message = readableAgentError(event.message);
+          // A provider whose sign-in ended says so, and the composer offers its sign-in with it.
+          const message = providerSignedOutError(event.message, event.provider) ?? readableAgentError(event.message);
           setConversationErrors((current) => ({ ...current, [key]: message }));
           // The provider and model above the error let the user report which run failed (#2858).
           const provider = event.provider ? providerDisplayName(event.provider) : null;
           const run =
             provider && event.model ? currentText().t("agent.error.run", { provider, model: event.model }) : provider;
           // A provider's own words show as a plain sentence, with its text behind closed details.
-          const plainError = plainAgentError(event.message);
+          const plainError = plainAgentError(event.message, event.provider);
           const plain = plainError.technical ? { text: plainError.text, technical: plainError.technical } : null;
           setConversationErrorRuns((current) => {
             if (run || plain) return { ...current, [key]: { message, run: run ?? null, plain } };

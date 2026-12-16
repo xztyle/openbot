@@ -60,6 +60,7 @@ export const messages = {
   "agent.error.codexConfigIgnored": "Предупреждение о конфигурации Codex",
   "agent.error.providerPlain":
     "У агента возникла техническая проблема. Обычно она решается сама. Если агент перестал отвечать, напишите ему ещё раз или сообщите тому, кто управляет сервером.",
+  "agent.error.providerSignedOut": "{provider} отключён. Войдите снова, чтобы продолжить работу.",
   "agent.error.technicalDetails": "Показать технические подробности",
   "agent.error.provider": "Ошибка провайдера",
   "agent.error.run": "{provider} · {model}",

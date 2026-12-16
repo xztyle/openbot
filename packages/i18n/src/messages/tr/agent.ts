@@ -61,6 +61,7 @@ export const messages = {
   "agent.error.codexConfigIgnored": "Codex yapılandırma uyarısı",
   "agent.error.providerPlain":
     "Bir ajan teknik bir sorunla karşılaştı. Genellikle kendiliğinden düzelir. Ajan yanıt vermeyi bırakırsa ona yeniden yazın veya sunucuyu yöneten kişiye haber verin.",
+  "agent.error.providerSignedOut": "{provider} bağlantısı kesildi. Çalışmaya devam etmek için yeniden oturum açın.",
   "agent.error.technicalDetails": "Teknik ayrıntıları göster",
   "agent.error.provider": "Sağlayıcı hatası",
   "agent.error.run": "{provider} · {model}",

@@ -213,8 +213,10 @@ export function classifyFailure(error: unknown): CauseCode {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : record?.message;
   if (typeof message !== "string") return "unknown";
   if (/\binvalid upload request\b/iu.test(message)) return "invalid_upload_request";
+  // Claude reports an ended sign-in in its own words: "Failed to authenticate: OAuth session expired
+  // and could not be refreshed", "OAuth token has expired", "Invalid API key · Please run /login".
   if (
-    /\b(?:401 unauthorized|invalid_api_key|not authenticated|authentication failed|authentication_error)\b/iu.test(
+    /\b(?:401 unauthorized|invalid[_ ]api[_ ]key|not authenticated|authentication failed|failed to authenticate|authentication_error|oauth (?:session|token) (?:has )?(?:expired|been revoked|revoked))\b|\bplease run \/login\b/iu.test(
       message,
     )
   )

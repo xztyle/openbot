@@ -156,6 +156,8 @@ const PROVIDER_UNASSIGNED_RELEASE_MS = 60_000;
 const PROVIDER_IDLE_CHECK_MS = 60_000;
 /** How often the host reads a signed-out provider's sign-in file. A read is one `stat`. */
 const SIGN_IN_FILE_POLL_MS = 2_000;
+/** One sign-in check per provider in this time after a turn fails for authentication. */
+const AUTH_FAILURE_RECHECK_MS = 30_000;
 
 /**
  * Identifies one write of a sign-in file. The time alone is not enough: a file system with 1 s
@@ -491,6 +493,8 @@ export class ProviderRuntime implements ProviderPort {
   #idleCheck: NodeJS.Timeout | null = null;
   /** Each provider's sign-in file, and the version of it that the last account check saw. */
   readonly #signInFiles = new Map<AgentProvider, { path: string; seen: string }>();
+  /** When each provider's sign-in was last checked for a turn that failed for authentication. */
+  readonly #authFailureRechecks = new Map<AgentProvider, number>();
   #signInCheck: NodeJS.Timeout | null = null;
   #status: AgentStatus = structuredClone(INITIAL_STATUS);
   #providerRefresh: Deferred.Deferred<AgentStatus, ProviderOperationFailed> | null = null;
@@ -2833,6 +2837,41 @@ export class ProviderRuntime implements ProviderPort {
       Effect.ensuring(Effect.sync(() => this.#usageLimitRefreshes.delete(client))),
       Effect.forkIn(this.#scope),
     );
+  }).bind(this);
+
+  /**
+   * Checks a provider's sign-in again after one of its turns failed for authentication. A sign-in that
+   * ended on the provider's side, such as a revoked Claude token, fails each turn at once, but the row
+   * read `available` until the next launch or refresh, so nothing offered the sign-in. This is the
+   * check a refresh runs (`account/read`): a signed-out account stops the client, and the start after
+   * it sets `sign-in-required`. One check per provider in `AUTH_FAILURE_RECHECK_MS`, so a burst of
+   * failed turns runs one CLI check.
+   */
+  readonly recheckSignInAfterAuthFailure = Effect.fn("ProviderRuntime.recheckSignInAfterAuthFailure")(function* (
+    this: ProviderRuntime,
+    source: AgentClient,
+  ) {
+    const provider = source.provider;
+    const client = this.#clients.get(provider);
+    if (!client || this.#off.has(provider)) return;
+    // A sign-in, Connect, start or refresh that runs now checks the account itself.
+    if (
+      this.#cliLogin.has(provider) ||
+      (provider === "codex" && this.#codexLogin.pending) ||
+      this.#providerConnectionCommands.has(provider) ||
+      this.#providerStarts.has(provider) ||
+      this.#providerRefresh
+    )
+      return;
+    const now = Date.now();
+    const last = this.#authFailureRechecks.get(provider);
+    if (last !== undefined && now - last < AUTH_FAILURE_RECHECK_MS) return;
+    this.#authFailureRechecks.set(provider, now);
+    logger.info("A provider turn failed for authentication; OpenBot checks the sign-in again.", { provider });
+    yield* Effect.gen({ self: this }, function* () {
+      yield* this.#refreshAccount(provider, client);
+      if (!this.#clients.has(provider)) yield* this.#startProvider(provider, { preserveCheckErrors: true });
+    }).pipe(Effect.ignore, Effect.forkIn(this.#scope));
   }).bind(this);
 
   /**

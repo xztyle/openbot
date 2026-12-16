@@ -1142,6 +1142,9 @@ export class TurnLifecycle {
           turnId: errorTurnId,
           severity: notification.method === "warning" ? ("warning" as const) : ("error" as const),
         };
+        // A sign-in that ended fails each turn at once, and the provider reads as connected until its
+        // sign-in is checked again. The check moves it to `sign-in-required`, which offers the sign-in.
+        if (context.causeCode === "authentication") yield* this.#providers.recheckSignInAfterAuthFailure(source);
         // A provider error moves an agent set to switch without asking to its next backup model. The
         // error waits for the end of the turn: a turn that did nothing yet runs again there instead.
         if (

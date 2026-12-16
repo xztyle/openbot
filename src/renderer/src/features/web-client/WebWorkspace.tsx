@@ -202,7 +202,12 @@ import { WorkspaceFrame } from "../../WorkspaceFrame";
 import { createUsageRefreshPoll } from "../account/usage-refresh-poll";
 import { type NewAgentDraft, newAgentInput } from "../agents/agent-create-input";
 import { type CreationPreference, resolveCreationModel } from "../agents/agent-creation-model";
-import { claimErrorToast, plainAgentError, readableAgentError } from "../agents/agent-error-text";
+import {
+  claimErrorToast,
+  plainAgentError,
+  providerSignedOutError,
+  readableAgentError,
+} from "../agents/agent-error-text";
 import { AGENT_SELECTION_STORAGE_KEY, webAgentSelectionKey, writeAgentSelection } from "../agents/agent-selection";
 import { withHostAccountUsage, withHostProfileAccount } from "../agents/host-provider-accounts";
 import { needsYouItems, withAttentionItems } from "../agents/needs-you";
@@ -1963,7 +1968,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       const serverId = server()?.id;
       if (event.agentId && serverId) {
         const key = composerDraftKey({ agentId: event.agentId, serverId });
-        controller.setConversationErrors((current) => ({ ...current, [key]: readableAgentError(event.message) }));
+        // A provider whose sign-in ended says so, and the composer offers its sign-in with it. An
+        // error that names no provider takes the agent's own.
+        const agentId = event.agentId;
+        const provider =
+          ("provider" in event ? event.provider : undefined) ??
+          workspace.profiles().find((profile) => profile.id === agentId)?.provider;
+        const message = providerSignedOutError(event.message, provider) ?? readableAgentError(event.message);
+        controller.setConversationErrors((current) => ({ ...current, [key]: message }));
         return;
       }
       // A provider's own words stay behind the collapsed technical details (plain language rule).

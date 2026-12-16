@@ -63,6 +63,7 @@ export const messages = {
   "agent.error.codexConfigIgnored": "Advertencia de configuración de Codex",
   "agent.error.providerPlain":
     "Uno de los agentes tuvo un problema técnico. Normalmente se resuelve solo. Si el agente deja de responder, escríbele de nuevo o avisa a quien administra el servidor.",
+  "agent.error.providerSignedOut": "{provider} se desconectó. Vuelve a iniciar sesión para seguir trabajando.",
   "agent.error.technicalDetails": "Ver detalles técnicos",
   "agent.error.provider": "Error del proveedor",
   "agent.error.run": "{provider} · {model}",

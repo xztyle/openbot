@@ -60,6 +60,7 @@ export const messages = {
   "agent.error.codexConfigIgnored": "Codex 구성 경고",
   "agent.error.providerPlain":
     "에이전트에 기술적인 문제가 생겼습니다. 보통은 저절로 해결됩니다. 에이전트가 응답하지 않으면 다시 메시지를 보내거나 서버 관리자에게 알려 주세요.",
+  "agent.error.providerSignedOut": "{provider} 연결이 끊어졌습니다. 계속 작업하려면 다시 로그인하세요.",
   "agent.error.technicalDetails": "기술 세부 정보 보기",
   "agent.error.provider": "제공자 오류",
   "agent.error.run": "{provider} · {model}",

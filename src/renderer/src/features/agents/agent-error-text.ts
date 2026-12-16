@@ -23,14 +23,29 @@ export function readableAgentError(message: string): string {
  * tool wrote in its own words, a plain sentence with that text kept for the collapsed technical
  * details. A provider writes English with codes and file names, which the owner cannot act on.
  */
-export function plainAgentError(message: string): { text: string; technical: string | null } {
+export function plainAgentError(message: string, provider?: string): { text: string; technical: string | null } {
   const { t } = currentText();
+  const signedOut = providerSignedOutError(message, provider);
+  if (signedOut) return { text: signedOut, technical: shorten(message.trim()) || null };
   const text = readableAgentError(message);
   if (matchingSourceKeys(message).length > 0 || classifyUserError(message) !== "unknown") {
     return { text, technical: null };
   }
   const technical = message.trim();
   return { text: t("agent.error.providerPlain"), technical: technical ? shorten(technical) : null };
+}
+
+/**
+ * The banner text of a provider whose sign-in ended, such as a Claude sign-in that Anthropic
+ * revoked. The CLI writes about a token and a refresh, which the owner cannot act on; this says
+ * what to do, and the composer puts the provider's sign-in next to it. Null for any other error, or
+ * when the event names no provider this build knows. OpenCode takes a key in settings, not a sign-in,
+ * and has its own expired-key text.
+ */
+export function providerSignedOutError(message: string, provider: string | undefined): string | null {
+  if (!provider || !isAgentProvider(provider) || provider === "opencode") return null;
+  if (classifyUserError(message) !== "auth") return null;
+  return currentText().t("agent.error.providerSignedOut", { provider: agentProviderName(provider) });
 }
 
 function shorten(text: string): string {

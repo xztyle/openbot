@@ -64,11 +64,14 @@ const NETWORK_CODES = [
  * printed to the user verbatim. Codex also reports an expired sign-in as `workspace routing
  * discovery unauthorized (401)`, with the code after the word.
  *
+ * Claude words an ended sign-in without a code: `Failed to authenticate: OAuth session expired and
+ * could not be refreshed`, `OAuth token has expired`, `Invalid API key · Please run /login`.
+ *
  * Bare `401` is deliberately not a signal: it matches ports, byte counts and IDs. Every entry here
- * pairs the code with a word that only an authentication failure uses.
+ * with the code pairs it with a word that only an authentication failure uses.
  */
 const AUTH_SIGNALS =
-  /\b401\s+unauthorized\b|\bunauthorized\s*\(\s*401\s*\)|\bhttp\s*401\b|"status"\s*:\s*401\b|\bunauthorized_unknown\b|could not parse your authentication token|please try signing in again|\binvalid_api_key\b|\bnot authenticated\b/iu;
+  /\b401\s+unauthorized\b|\bunauthorized\s*\(\s*401\s*\)|\bhttp\s*401\b|"status"\s*:\s*401\b|\bunauthorized_unknown\b|could not parse your authentication token|please try signing in again|\binvalid[_ ]api[_ ]key\b|\bnot authenticated\b|\bfailed to authenticate\b|\bauthentication_error\b|\boauth (?:session|token) (?:has )?(?:expired|been revoked|revoked)\b|\bplease run \/login\b/iu;
 
 /**
  * Rate-limit signals that appear inside a longer sentence rather than at its start.

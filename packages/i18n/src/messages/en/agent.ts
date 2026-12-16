@@ -62,6 +62,7 @@ export const messages = defineMessages("agent", {
   "agent.error.codexConfigIgnored": "Codex configuration warning",
   "agent.error.providerPlain":
     "An agent ran into a technical problem. It usually fixes itself. If the agent stops answering, write to it again or tell the person who manages the server.",
+  "agent.error.providerSignedOut": "{provider} is disconnected. Sign in again to keep working.",
   "agent.error.technicalDetails": "Show technical details",
   "agent.error.provider": "Provider error",
   "agent.error.run": "{provider} · {model}",

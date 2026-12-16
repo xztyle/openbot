@@ -9,6 +9,9 @@ export const messages = {
   "status.agent.modelReturnedAfterLimit": "El límite de uso terminó. Se volvió a {model}.",
   "status.agent.modelSwitchedForError": "Error del proveedor. Se cambió a {model}.",
   "status.agent.modelReturnedAfterError": "Se volvió a {model} tras el error del proveedor.",
+  "status.agent.staleNotesClosed":
+    "Avisos antiguos cerrados: {count} mensaje(s) solo informativos que llegaron hace más de 3 días y nunca se leyeron. No se borró nada.",
+  "status.agent.staleNotesClosedReason": "Mensaje solo informativo de hace más de 3 días, cerrado sin leerse.",
   "status.agent.marketplaceSuggested": "Se sugirió una aplicación de Marketplace: {app}.",
   "status.agent.messageDuplicate":
     "Un mensaje idéntico para este agente todavía está en cola o en curso. Atelier no lo volvió a enviar.",

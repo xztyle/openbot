@@ -5552,6 +5552,43 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
   }
 
+  /**
+   * Startup reconcile of notes that no turn ever picked up. Notes older than three days are closed
+   * with a note in the agent's chat. Younger notes whose hold ended start a turn now.
+   */
+  #closeStaleNotes(): void {
+    const { closed, due } = this.#mailbox.closeStaleNotes(sourceText("status.agent.staleNotesClosedReason"));
+    for (const [agentId, count] of closed) {
+      const text = sourceText("status.agent.staleNotesClosed", { count: String(count) });
+      try {
+        this.#conversation.withConversationTransaction(agentId, ({ threadId, snapshot }) => {
+          const message: ConversationMessage = {
+            id: `stale-notes-${randomUUID()}`,
+            author: "system",
+            source: "system",
+            text,
+            createdAt: new Date().toISOString(),
+            status: "completed",
+          };
+          snapshot.messages.push(message);
+          sortConversationMessages(snapshot.messages);
+          snapshot.revision = this.#store.database.appendConversationMessage({
+            agentId,
+            threadId,
+            activeTurnId: snapshot.activeTurnId,
+            message,
+            eventType: "thread.stale-notes-closed",
+          });
+          return { result: undefined, snapshot };
+        });
+      } catch (error) {
+        // The notes are closed and stored; only their chat note is lost.
+        this.#emitError("stale_notes_marker_failed", error, agentId);
+      }
+    }
+    for (const agentId of due) this.#drain.scheduleDrain(agentId);
+  }
+
   readonly setAvatar = Effect.fn("AgentService.setAvatar")(function* (
     this: AgentService,
     agentId: string,
@@ -5979,6 +6016,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     yield* this.#providers
       .start()
       .pipe(Effect.mapError((error) => new AgentLifecycleFailed({ operation: "start providers", cause: error.cause })));
+    yield* lifecycleStep("close stale notes", () => this.#closeStaleNotes());
     yield* lifecycleStep("publish queues", () => {
       for (const agent of this.#store.list()) this.#mailboxSync.emitQueue(agent.id);
     });

@@ -8,6 +8,9 @@ export const messages = defineMessages("status.agent", {
   "status.agent.modelReturnedAfterLimit": "Usage limit ended. Switched back to {model}.",
   "status.agent.modelSwitchedForError": "Provider error. Switched to {model}.",
   "status.agent.modelReturnedAfterError": "Switched back to {model} after the provider error.",
+  "status.agent.staleNotesClosed":
+    "Old updates closed: {count} information-only message(s) that arrived more than 3 days ago and were never read are now closed. Nothing was deleted.",
+  "status.agent.staleNotesClosedReason": "Information-only message older than 3 days, closed without being read.",
   "status.agent.marketplaceSuggested": "Suggested a Marketplace app: {app}.",
   "status.agent.messageDuplicate":
     "An identical message to this agent is still queued or running. Atelier did not send it again.",

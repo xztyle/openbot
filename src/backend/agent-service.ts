@@ -5554,10 +5554,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * Startup reconcile of notes that no turn ever picked up. Notes older than three days are closed
-   * with a note in the agent's chat. Younger notes whose hold ended start a turn now.
+   * with a note in the agent's chat.
    */
   #closeStaleNotes(): void {
-    const { closed, due } = this.#mailbox.closeStaleNotes(sourceText("status.agent.staleNotesClosedReason"));
+    const closed = this.#mailbox.closeStaleNotes(sourceText("status.agent.staleNotesClosedReason"));
     for (const [agentId, count] of closed) {
       const text = sourceText("status.agent.staleNotesClosed", { count: String(count) });
       try {
@@ -5586,7 +5586,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#emitError("stale_notes_marker_failed", error, agentId);
       }
     }
-    for (const agentId of due) this.#drain.scheduleDrain(agentId);
   }
 
   readonly setAvatar = Effect.fn("AgentService.setAvatar")(function* (

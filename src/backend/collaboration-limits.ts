@@ -23,15 +23,8 @@ export const ANSWER_HOLD_LIMIT_MS = 20 * 60_000;
 export const AGENT_WAKE_COALESCE_MS = 15_000;
 
 /**
- * How long a note (an `fyi` message or a quiet Motion event) waits for a turn that something else
- * starts. Without a limit, a note to an agent that stays idle never arrives. After this time the
- * note starts a turn itself, together with the other notes of that agent.
- */
-export const NOTE_HOLD_LIMIT_MS = 24 * 60 * 60_000;
-
-/**
- * A note that still waits after this long (the host was down, or the agent was out of reach) is
- * stale: the news is too old to act on. Startup closes it instead of waking the agent with it.
+ * A note that still waits after this long is stale: the news is too old to act on. Startup closes
+ * it. A note never wakes the agent itself, so that information costs no turn.
  */
 export const NOTE_STALE_LIMIT_MS = 72 * 60 * 60_000;
 

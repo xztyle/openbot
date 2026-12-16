@@ -49,12 +49,7 @@ import {
   type StoredGeneratedAttachment,
   toAttachmentSummary,
 } from "./attachment-files";
-import {
-  AGENT_WAKE_COALESCE_MS,
-  ANSWER_HOLD_LIMIT_MS,
-  NOTE_HOLD_LIMIT_MS,
-  NOTE_STALE_LIMIT_MS,
-} from "./collaboration-limits";
+import { AGENT_WAKE_COALESCE_MS, ANSWER_HOLD_LIMIT_MS, NOTE_STALE_LIMIT_MS } from "./collaboration-limits";
 import { eventCheckMarker, isEventCheckOrigin } from "./event-check-marker";
 import { normalizeIdempotencyKey } from "./idempotency-key";
 import { StoredStateFailure, storedIO, storedSync, toStoredStateFailure } from "./stored-state-effects";
@@ -1954,35 +1949,30 @@ export class MailboxStore {
    * Information from a teammate that nobody must act on now: a new message from another agent that
    * it marked `fyi`. It starts no turn of its own. It waits in the queue and joins the next turn
    * of the agent's own chat that something else starts, so a status update does not cost a turn.
-   * After `NOTE_HOLD_LIMIT_MS` it is held no longer: an agent that stays idle would never read it.
+   * No time limit releases it. Startup closes it once it is older than `NOTE_STALE_LIMIT_MS`.
    */
   #isHeldNote(delivery: StoredDelivery, messages?: ReadonlyMap<string, StoredMessage>): boolean {
     if (delivery.status !== "queued" || delivery.resumeAfterUsageLimit) return false;
-    if (Date.now() - (Date.parse(delivery.createdAt) || 0) >= NOTE_HOLD_LIMIT_MS) return false;
     const message = (messages ?? this.#index().messageById).get(delivery.messageId);
     return message !== undefined && isNote(message, delivery.recipientAgentId);
   }
 
   /**
    * Startup reconcile of notes that waited for a turn that never came. A note older than
-   * `NOTE_STALE_LIMIT_MS` is closed as cancelled with a reason, never deleted. Younger notes whose
-   * hold ended stay queued and start a turn. Returns the agents with closed notes (with counts) and
-   * the agents whose notes are due now.
+   * `NOTE_STALE_LIMIT_MS` is closed as cancelled with a reason, never deleted. Returns the agents
+   * with closed notes, with counts.
    */
-  closeStaleNotes(reason: string, now = Date.now()): { closed: Map<string, number>; due: string[] } {
+  closeStaleNotes(reason: string, now = Date.now()): Map<string, number> {
     const closed = new Map<string, number>();
-    const due = new Set<string>();
     const stale: StoredDelivery[] = [];
     const messages = this.#messagesById();
     for (const delivery of this.#state.deliveries) {
       if (delivery.status !== "queued" || delivery.resumeAfterUsageLimit) continue;
       const message = messages.get(delivery.messageId);
       if (!message || !isNote(message, delivery.recipientAgentId)) continue;
-      const age = now - (Date.parse(delivery.createdAt) || 0);
-      if (age >= NOTE_STALE_LIMIT_MS) stale.push(delivery);
-      else if (age >= NOTE_HOLD_LIMIT_MS) due.add(delivery.recipientAgentId);
+      if (now - (Date.parse(delivery.createdAt) || 0) >= NOTE_STALE_LIMIT_MS) stale.push(delivery);
     }
-    if (stale.length === 0) return { closed, due: [...due] };
+    if (stale.length === 0) return closed;
     for (const delivery of stale) {
       delivery.status = "cancelled";
       delivery.error = redactText(reason);
@@ -1999,9 +1989,8 @@ export class MailboxStore {
     }
     for (const delivery of stale) {
       closed.set(delivery.recipientAgentId, (closed.get(delivery.recipientAgentId) ?? 0) + 1);
-      due.delete(delivery.recipientAgentId);
     }
-    return { closed, due: [...due] };
+    return closed;
   }
 
   /**
@@ -2321,9 +2310,7 @@ export class MailboxStore {
         ? created + ANSWER_HOLD_LIMIT_MS
         : this.#coalesces(delivery, now, messages)
           ? created + AGENT_WAKE_COALESCE_MS
-          : this.#isHeldNote(delivery, messages)
-            ? created + NOTE_HOLD_LIMIT_MS
-            : null;
+          : null;
       if (release === null) continue;
       releases.set(delivery.recipientAgentId, Math.min(releases.get(delivery.recipientAgentId) ?? release, release));
     }

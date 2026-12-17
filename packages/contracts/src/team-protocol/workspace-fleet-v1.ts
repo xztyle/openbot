@@ -278,6 +278,7 @@ const decision = fields(
 const secret = fields({ scope: identifier, name: string(64), updatedAt: count });
 
 const vaultRef = { scope: identifier, name: string(64) };
+const CARD_TEXT = 120;
 const vaultSettings = {
   type: oneOf("key", "password", "token", "code", "other"),
   label: string(80),
@@ -320,7 +321,33 @@ const vaultCall = variant({
     agents: list(identifier, 500),
     spaces: list(identifier, 200),
   }),
+  // A payment card of the Vault for a space. The number and the security code travel only here.
+  "card-save": fields({
+    kind: string(16),
+    id: nullable(identifier),
+    spaceId: nullable(identifier),
+    label: string(CARD_TEXT),
+    nameOnCard: string(CARD_TEXT),
+    number: nullable(string(32)),
+    securityCode: nullable(string(8)),
+    expMonth: count,
+    expYear: count,
+  }),
+  "card-remove": fields({ kind: string(16), id: identifier }),
 });
+// What the keys screen lists of a card: never the number or the security code.
+const vaultCard = fields(
+  {
+    id: identifier,
+    label: string(CARD_TEXT),
+    nameOnCard: string(CARD_TEXT),
+    brand: nullable(oneOf("visa", "mastercard", "amex", "discover")),
+    last4: string(4),
+    expMonth: count,
+    expYear: count,
+  },
+  { spaceId: identifier },
+);
 const vaultSummary = fields(
   {
     scope: identifier,
@@ -372,6 +399,8 @@ const vaultResult = variant({
     },
     {
       folders: list(fields({ path: string(160), agents: list(identifier, 500), spaces: list(identifier, 200) }), 500),
+      cards: list(vaultCard, 500),
+      cardsReady: boolean,
     },
   ),
   detail: fields({

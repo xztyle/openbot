@@ -126,7 +126,7 @@ def working_agents():
         active = [row[0] for row in connection.execute(
             "SELECT thread_id FROM projection_threads WHERE active_turn_id IS NOT NULL")]
         pending = [list(row) for row in connection.execute(
-            "SELECT * FROM projection_deliveries WHERE status IN ('queued','running','pending')")]
+            "SELECT * FROM projection_deliveries WHERE status IN ('queued','running','starting','pending')")]
     return dict(active_threads=active, pending_deliveries=pending)
 
 
@@ -269,7 +269,7 @@ def resume_interrupted():
     """Tells each agent whose turn the restart cut off to continue (the host's resume-interrupted route).
     The deliveries recorded before the restart are passed, so a second restart in a row loses none."""
     recorded = json.loads((RELEASE / "interrupted-agents.json").read_text())
-    ids = [row[0] for row in recorded.get("pending_deliveries", []) if row[3] == "running"]
+    ids = [row[0] for row in recorded.get("pending_deliveries", []) if row[3] in ("running", "starting")]
     body = json.dumps({"deliveryIds": ids} if ids else {})
     for _ in range(12):
         try:

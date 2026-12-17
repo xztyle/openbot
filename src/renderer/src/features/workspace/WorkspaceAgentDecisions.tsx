@@ -96,23 +96,26 @@ export function WorkspaceAgentDecisionsSection() {
           {(item) => {
             const member = () =>
               memberById(ws.directory(), item().approverId ?? item().askerId, name(item().approverId));
+            const summary = () => item().notice === "hands-free-summary";
             const head = () =>
-              item().notice
-                ? t(
-                    item().notice === "restricted"
-                      ? "workspace.agentDecisions.restricted"
-                      : "workspace.agentDecisions.capabilities",
-                    { manager: name(item().approverId), agent: name(item().askerId) },
-                  )
-                : item().verdict === "approve"
-                  ? t("workspace.agentDecisions.approved", {
-                      manager: name(item().approverId),
-                      agent: name(item().askerId),
-                    })
-                  : t("workspace.agentDecisions.declined", {
-                      manager: name(item().approverId),
-                      agent: name(item().askerId),
-                    });
+              summary()
+                ? t("workspace.agentDecisions.handsFreeSummary", { space: item().title })
+                : item().notice
+                  ? t(
+                      item().notice === "restricted"
+                        ? "workspace.agentDecisions.restricted"
+                        : "workspace.agentDecisions.capabilities",
+                      { manager: name(item().approverId), agent: name(item().askerId) },
+                    )
+                  : item().verdict === "approve"
+                    ? t("workspace.agentDecisions.approved", {
+                        manager: name(item().approverId),
+                        agent: name(item().askerId),
+                      })
+                    : t("workspace.agentDecisions.declined", {
+                        manager: name(item().approverId),
+                        agent: name(item().askerId),
+                      });
             return (
               <article class="ws-learned-row">
                 <MemberAvatar member={member()} size="md" />
@@ -125,13 +128,21 @@ export function WorkspaceAgentDecisionsSection() {
                       <>
                         <p class="ws-learned-change">{plain().asks}</p>
                         <Show when={plain().why}>{(why) => <p class="ws-learned-note">{why()}</p>}</Show>
+                        <Show when={summary() && plain().ifYes}>
+                          {(line) => <p class="ws-learned-note">{line()}</p>}
+                        </Show>
+                        <Show when={summary() && plain().ifNo}>
+                          {(line) => <p class="ws-learned-note">{line()}</p>}
+                        </Show>
                       </>
                     )}
                   </Show>
-                  <details class="ws-learned-technical">
-                    <summary>{t("workspace.today.technicalDetails")}</summary>
-                    <p>{[item().title, item().reason, item().note].filter(Boolean).join("\n")}</p>
-                  </details>
+                  <Show when={!summary()}>
+                    <details class="ws-learned-technical">
+                      <summary>{t("workspace.today.technicalDetails")}</summary>
+                      <p>{[item().title, item().reason, item().note].filter(Boolean).join("\n")}</p>
+                    </details>
+                  </Show>
                   <div class="ws-learned-actions">
                     <Button size="sm" variant="secondary" onClick={() => keep(item())}>
                       {t("workspace.agentDecisions.keep")}

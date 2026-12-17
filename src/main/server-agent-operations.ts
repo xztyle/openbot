@@ -86,10 +86,11 @@ import {
   type UntrustedAgentsView,
 } from "@openbot/contracts/untrusted-agents";
 import { Effect, Result } from "effect";
+import { RESTART_INTERRUPTION_REASON } from "../backend/agent/restart-interruption";
 import type { HumanBackfillReport } from "./motion-events/motion-human-backfill";
 
-/** The reason that boot recovery writes on a delivery that the previous run left unfinished. */
-export const RESTART_INTERRUPTION_REASON = "OpenBot restarted before this delivery reached a confirmed terminal state.";
+/** The reason that boot recovery, or a host shutdown, writes on a delivery that a restart cut off. */
+export { RESTART_INTERRUPTION_REASON };
 export const RESUME_NOTE = "Atelier restarted during your last turn; continue where you left off.";
 /** The newest handled deliveries that the marker file keeps. */
 const MARKER_LIMIT = 500;
@@ -109,6 +110,8 @@ export interface ServerAgentOperationsDependencies {
   database: () => DatabaseSync;
   /** The agents of this server. */
   agentIds: () => readonly string[];
+  /** The name of each agent by id, for the note that resumes a request from a teammate. */
+  agentNames?: () => ReadonlyMap<string, string>;
   /**
    * `AgentService.sendMessage` with the signed-in owner as the sender, or with `notice`, as a note
    * from OpenBot that the chat shows as a marker.
@@ -196,6 +199,8 @@ interface InterruptedDelivery {
   agentId: string;
   turnId: string | null;
   createdAt: string;
+  /** The request that a teammate sent, when this delivery is one; its turn ended with no answer for the sender. */
+  request: { messageId: string; requesterId: string } | null;
 }
 
 export type ResumeOutcome =
@@ -649,7 +654,7 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
     }
     const handled = await readMarker(dependencies.markerFile);
     const agents = new Set(dependencies.agentIds());
-    const text = fields.text?.trim() || RESUME_NOTE;
+    const names = dependencies.agentNames?.() ?? new Map<string, string>();
     const lines: ControlAnswer["lines"] = {};
     const counts: Record<ResumeOutcome, number> = {
       resumed: 0,
@@ -667,7 +672,11 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
         const sent = await Effect.runPromise(
           dependencies
             .send(
-              { agentId: delivery.agentId, text, clientMessageId: `restart-resume:${delivery.deliveryId}` },
+              {
+                agentId: delivery.agentId,
+                text: fields.text?.trim() || resumeText(delivery, names),
+                clientMessageId: `restart-resume:${delivery.deliveryId}`,
+              },
               "restart-resume",
             )
             .pipe(Effect.result),
@@ -717,6 +726,16 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
   return { route, resumeAfterRestart };
 }
 
+/**
+ * What a resumed agent is told. A request from a teammate names the request and its sender, so the
+ * agent finishes it and answers the sender, who was told the work stopped for the restart.
+ */
+function resumeText(delivery: InterruptedDelivery, names: ReadonlyMap<string, string>): string {
+  if (!delivery.request) return RESUME_NOTE;
+  const requester = names.get(delivery.request.requesterId) ?? "the teammate who asked";
+  return `Atelier restarted for an update while you worked on request ${delivery.request.messageId} from ${requester}. This was not an error. Continue where you left off and send ${requester} your answer.`;
+}
+
 /** Why a cut-off delivery is not resumed, or null when it is. */
 function resumeBlock(
   database: DatabaseSync,
@@ -752,7 +771,9 @@ function resumeBlock(
 function readInterruptedDeliveries(database: DatabaseSync): InterruptedDelivery[] {
   const rows = database
     .prepare(
-      `SELECT d.delivery_id, d.recipient_agent_id, d.turn_id, d.created_at
+      `SELECT d.delivery_id, d.recipient_agent_id, d.turn_id, d.created_at, d.message_id,
+              CASE WHEN json_extract(m.message_json, '$.sender.kind') = 'agent'
+                   THEN json_extract(m.message_json, '$.sender.agentId') END AS sender_agent_id
        FROM projection_deliveries d
        JOIN projection_mailbox_messages m ON m.message_id = d.message_id
        WHERE d.status = 'interrupted' AND d.error = ?
@@ -769,6 +790,10 @@ function readInterruptedDeliveries(database: DatabaseSync): InterruptedDelivery[
             agentId: row.recipient_agent_id,
             turnId: isString(row.turn_id) ? row.turn_id : null,
             createdAt: row.created_at,
+            request:
+              isString(row.message_id) && isString(row.sender_agent_id)
+                ? { messageId: row.message_id, requesterId: row.sender_agent_id }
+                : null,
           },
         ]
       : [],

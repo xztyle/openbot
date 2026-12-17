@@ -18,6 +18,7 @@ import { markIncompleteImageGeneration } from "./image-generation";
 import type { MailboxSync } from "./mailbox-sync";
 import { earlierPlanOf, type PlanContinuation } from "./plan-continuation";
 import type { ProviderRuntime } from "./provider-runtime";
+import { RESTART_INTERRUPTION_REASON } from "./restart-interruption";
 import { stopRunningSubagents } from "./subagent-updates";
 import { isCodexMissingRollout, providerForAgent } from "./thread-items";
 import type { ThreadLifecycle } from "./thread-lifecycle";
@@ -239,7 +240,7 @@ export class BootRecovery {
   ) {
     const interrupted = {
       terminal: "interrupted" as const,
-      reason: "OpenBot restarted before this delivery reached a confirmed terminal state.",
+      reason: RESTART_INTERRUPTION_REASON,
     };
     const { terminal, reason } = yield* Effect.gen({ self: this }, function* () {
       const { agent, client, session } = yield* recoveryStep(() => {

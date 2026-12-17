@@ -85,6 +85,7 @@ import {
 import { PLAN_UPDATED_METHOD, planFromNotification } from "./plan-updates";
 import { isBalanceDiagnostic, isPlanLimitDiagnostic, isUsageLimitDiagnostic } from "./provider-diagnostics";
 import type { ProviderRuntime } from "./provider-runtime";
+import { RESTART_INTERRUPTION_REASON } from "./restart-interruption";
 import { isNoUpdateAnswer, settleQuietRoutineTurn } from "./routine-quiet-runs";
 import {
   foldCodexSubagentItem,
@@ -167,6 +168,8 @@ export interface TurnHooks {
   emitError(code: string, error: unknown, agentId?: string, context?: FailureContext): void;
   emitRuntimeSnapshot(): void;
   scheduleDrain(agentId: string): void;
+  /** The host is shutting down: a turn that fails now was cut off by the restart, not by its provider. */
+  isStopping?(): boolean;
   /** Closes a provider session the provider refuses; the next turn opens a new one with the transcript. */
   dropRefusedSession(agentId: string, externalThreadId: string): Effect.Effect<void, TurnOperationFailed>;
   listAgents(): AgentSummary[];
@@ -1263,7 +1266,12 @@ export class TurnLifecycle {
   }
 
   readonly #completeTurn = Effect.fn("TurnLifecycle.completeTurn")(
-    function* (this: TurnLifecycle, agentId: string, threadId: string, turnId: string, status: string) {
+    function* (this: TurnLifecycle, agentId: string, threadId: string, turnId: string, reportedStatus: string) {
+      // A turn that fails or is stopped while the host shuts down for a restart was cut off by the restart. It ends
+      // interrupted, so the requester is told so and the resume step continues it.
+      const restartCut =
+        (reportedStatus === "failed" || reportedStatus === "interrupted") && this.#hooks.isStopping?.() === true;
+      const status = restartCut ? "interrupted" : reportedStatus;
       const running = this.#runningTurns.get(turnId);
       this.#runningTurns.delete(turnId);
       this.#markEnded(turnId);
@@ -1593,11 +1601,15 @@ export class TurnLifecycle {
           }
           // A reported failure leaves the delivery completed, since the agent did answer; its run ends failed.
           const reason =
-            terminal === "failed" && failure
-              ? this.#hooks.redactMcp(failure)
-              : terminal === "completed" && reportedFailure !== undefined && delivery.delivery.sender.kind === "routine"
-                ? this.#hooks.redactMcp(reportedFailure)
-                : null;
+            restartCut && terminal === "interrupted"
+              ? RESTART_INTERRUPTION_REASON
+              : terminal === "failed" && failure
+                ? this.#hooks.redactMcp(failure)
+                : terminal === "completed" &&
+                    reportedFailure !== undefined &&
+                    delivery.delivery.sender.kind === "routine"
+                  ? this.#hooks.redactMcp(reportedFailure)
+                  : null;
           yield* this.#mailbox.markTerminal(delivery.delivery.id, terminal, reason).pipe(toTurnOperationFailed);
           this.#mailboxSync.syncDeliveryMessage(snapshot, delivery.delivery.id);
         }
@@ -1610,6 +1622,7 @@ export class TurnLifecycle {
             turnId,
             deliveries,
             terminal,
+            ...(restartCut ? { restarted: true } : {}),
             answer: latestAssistant?.text ?? null,
             failure: terminal === "failed" && failure ? this.#hooks.redactMcp(failure) : null,
           });
@@ -1621,7 +1634,9 @@ export class TurnLifecycle {
                     ? this.#hooks.redactMcp(failure)
                     : terminal === "failed"
                       ? "The provider gave no reason."
-                      : "The turn was stopped."
+                      : restartCut
+                        ? "The server restarted for an update and cut this work off. Send it again."
+                        : "The turn was stopped."
                 }\nEvidence: none`;
           yield* this.#relayTaskResults(agentId, turnId, deliveries, relayText);
         }

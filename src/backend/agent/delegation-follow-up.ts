@@ -45,6 +45,8 @@ export interface FinishedTurn {
   terminal: "completed" | "failed" | "interrupted";
   /** The last answer of the turn, or null when it gave none. */
   answer: string | null;
+  /** The host was shutting down for a restart, so the turn ended with it and no provider failed. */
+  restarted?: boolean;
   /** The redacted reason of a failed turn. */
   failure: string | null;
 }
@@ -108,6 +110,8 @@ export class DelegationFollowUp {
             else yield* this.#noteEnd(delivery, { kind: "empty" });
           } else if (turn.terminal === "failed") {
             yield* this.#noteEnd(delivery, { kind: "failed", reason: turn.failure });
+          } else if (turn.restarted) {
+            yield* this.#noteEnd(delivery, { kind: "restarted" });
           } else if (!stoppedByRequester) {
             yield* this.#noteEnd(delivery, { kind: "interrupted" });
           }
@@ -310,15 +314,20 @@ export class DelegationFollowUp {
         : end.kind === "interrupted"
           ? `Atelier note: the turn of ${name} was stopped before it sent a result for ${request}.`
           : end.kind === "restarted"
-            ? `Atelier note: Atelier or its provider restarted while ${name} worked on ${request}. The turn stopped before ${name} sent a result.`
+            ? `Atelier note: the server restarted for an update while ${name} worked on ${request}, so the turn stopped before ${name} sent a result. This was not an error of ${name} or of its provider. ${name} is asked to continue after the restart. If no answer arrives, send the request again.`
             : end.kind === "restarted-completed"
-              ? `Atelier note: Atelier or its provider restarted while ${name} worked on ${request}. The turn ended while Atelier could not see it, so Atelier did not send you its result. The result is in the chat of ${name}.`
+              ? `Atelier note: the server restarted for an update while ${name} worked on ${request}. The turn ended while Atelier could not see it, so Atelier did not send you its result. The result is in the chat of ${name}.`
               : `Atelier note: ${name} finished its turn for ${request} but wrote no result.`;
+    // A restart is not the end of the request: the agent is asked to continue, or the request is sent again.
+    const outlook =
+      end.kind === "restarted"
+        ? ""
+        : "\nNo answer comes for this request. Decide whether to ask again or to tell the user.";
     yield* this.#sendAnswer(
       agentId,
       requesterId,
       delivery.messageId,
-      `${detail}\nNo answer comes for this request. Decide whether to ask again or to tell the user.`,
+      `${detail}${outlook}`,
       `auto-failure:${delivery.id}`,
     );
   });

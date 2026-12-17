@@ -124,10 +124,11 @@ turn that such a report fed needs a **second agent** first. This holds in a Hand
 
 ## Enforcement
 
-ACP providers (Gemini/Antigravity, OpenCode, Grok, Cursor, Cline, Kimi, Devin) run under the same rules, in
-the last column below.
+ACP providers (OpenCode, Grok, Cursor, Cline, Kimi, Devin) run under the same rules, in
+the last column below. Gemini (Antigravity) does not run restricted yet: its server starts a helper that
+listens on an ephemeral loopback port, which the jail (no bind, connect only to the egress proxy) refuses.
 
-| Layer | Claude | Codex | ACP providers (Gemini and the rest) |
+| Layer | Claude | Codex | ACP providers (OpenCode and the rest) |
 | --- | --- | --- | --- |
 | Session | no `claude_code` preset, `tools: []`, no setting sources, no skills or plugins, only an in-process `openbot` server with the capability tools, `canUseTool` refuses any other name | every built-in feature off (`CODEX_TOOLS_OFF_FEATURES`: shell, exec, patch, browser, apps, plugins, MCP), `web_search` disabled, every MCP server off, `approvalPolicy: never`, only the capability tools | only the OpenBot MCP bridge, no user MCP server and no Computer Use (`acp-client.ts`, `untrustedTools`); the bridge address is moved onto the egress proxy (`untrusted-bridge-link.ts`), the one port its jail opens; the provider's own tools (shell, file edits, its own web fetch) ask for permission, and every such request is refused; the model, its instructions and its history are the same as for any untrusted agent. A provider that is not in `UNTRUSTED_PROVIDERS` (MiniMax, Pi, Muse, the key-only providers, custom ACP agents) does not start (`error.agent.untrustedProvider`) |
 | Tool layer | `OpenBotToolRouter.#handleUntrusted`: only the agent's own capability tools run (on the host); a command, a file change or more permissions are refused and logged; any other tool needs the parent's approval (`#askParentForTool`), whatever the provider sent | same | same |

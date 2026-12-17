@@ -4178,6 +4178,7 @@ export async function createApplicationServices({
         restartInterrupted: () => service.restartInterruptedDeliveryIds(),
         database: () => store.database.connection,
         agentIds: () => service.listAgents().map((agent) => agent.id),
+        agentNames: () => new Map(service.listAgents().map((agent) => [agent.id, agent.name])),
         guardrailsPolicy: () => guardrails.policy(),
         // The same request check, resolution and update as the Local scripts `settings` route.
         updateAgentSettings: async (agentId, body) => {

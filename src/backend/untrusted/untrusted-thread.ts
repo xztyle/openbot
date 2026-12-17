@@ -10,12 +10,15 @@ import type { UntrustedRestriction } from "./untrusted-agents";
  * The providers whose tools Atelier can narrow to the host's capability tools. Claude and Codex have
  * their own switches; every ACP provider (Gemini, OpenCode, Grok, Cursor, Cline, Kimi, and Devin) runs in its own jailed process with only the OpenBot MCP bridge and no user MCP server
  * (`acp-client.ts`, `untrustedTools`). Any other one does not start. MiniMax stays out: its process
- * holds the host key proxy's address, which the untrusted jail cannot reach.
+ * holds the host key proxy's address, which the untrusted jail cannot reach. Gemini (antigravity) stays
+ * out too: its server starts a helper (`localharness_external`) that listens on an ephemeral loopback
+ * port and the server connects to it, and the untrusted jail binds no port and connects only to the
+ * egress proxy. The session fails with "Internal error" at `session/new` (bind: permission denied).
+ * It can come back when the jail allows that helper without opening the network.
  */
 export const UNTRUSTED_PROVIDERS: readonly AgentProvider[] = [
   "claude",
   "codex",
-  "antigravity",
   "opencode",
   "grok",
   "cursor",

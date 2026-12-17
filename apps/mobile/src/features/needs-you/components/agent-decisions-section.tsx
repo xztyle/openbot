@@ -233,11 +233,13 @@ function AgentDecisionRow({
 
   const managerName = manager?.name ?? t("mobile.workspace.needsYou.unknownAgent");
   const askerName = asker?.name ?? t("mobile.workspace.needsYou.unknownAgent");
-  const heading =
-    item.verdict === "approve"
+  const summary = item.notice === "hands-free-summary";
+  const heading = summary
+    ? t("workspace.agentDecisions.handsFreeSummary", { space: item.title })
+    : item.verdict === "approve"
       ? t("workspace.agentDecisions.approved", { manager: managerName, agent: askerName })
       : t("workspace.agentDecisions.declined", { manager: managerName, agent: askerName });
-  const technical = [item.title, item.reason, item.note].filter(Boolean).join("\n");
+  const technical = summary ? "" : [item.title, item.reason, item.note].filter(Boolean).join("\n");
   const avatarAgent = manager ?? asker;
 
   return (
@@ -257,7 +259,13 @@ function AgentDecisionRow({
           <Typography.Paragraph weight="semibold" style={typeScale.small}>
             {heading}
           </Typography.Paragraph>
-          {item.plain ? (
+          {item.plain && summary ? (
+            [item.plain.asks, item.plain.why, item.plain.ifYes, item.plain.ifNo].filter(Boolean).map((line) => (
+              <Typography.Paragraph key={line} style={typeScale.small}>
+                {line}
+              </Typography.Paragraph>
+            ))
+          ) : item.plain ? (
             <>
               <Typography.Paragraph style={typeScale.small}>{item.plain.asks}</Typography.Paragraph>
               {item.plain.why ? (
@@ -304,7 +312,7 @@ function AgentDecisionRow({
         <Button variant="secondary" size="sm" isDisabled={busy} onPress={onKeep}>
           <Button.Label>{t("workspace.agentDecisions.keep")}</Button.Label>
         </Button>
-        {item.reopenable ? (
+        {item.reopenable && !summary ? (
           <Button variant="ghost" size="sm" isDisabled={busy} onPress={onReopen}>
             <Button.Label>{t("workspace.agentDecisions.reopen")}</Button.Label>
           </Button>

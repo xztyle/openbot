@@ -57,10 +57,12 @@ export function CardsTab({
 }) {
   const { t } = useText();
   const [muted, accentForeground] = useThemeColor(["muted", "accent-foreground"]);
-  const spaceName = (card: SecretCard) =>
+  const belongsTo = (card: SecretCard) =>
     card.spaceId === undefined
       ? t("secrets.cards.allSpaces")
-      : (spaces.find((space) => space.id === card.spaceId)?.name ?? t("secrets.scope.unknownSpace"));
+      : t("vault.belongsToSpace", {
+          space: spaces.find((space) => space.id === card.spaceId)?.name ?? t("secrets.scope.unknownSpace"),
+        });
   return (
     <View className="gap-3">
       <Typography.Paragraph className="text-muted" style={typeScale.small}>
@@ -105,7 +107,7 @@ export function CardsTab({
                 {t("vault.cardSummary", { last4: card.last4, expiry: expiryText(card.expMonth, card.expYear) })}
               </Typography.Paragraph>
               <Typography.Paragraph className="text-muted" style={typeScale.caption}>
-                {t("vault.belongsToSpace", { space: spaceName(card) })}
+                {belongsTo(card)}
               </Typography.Paragraph>
             </Pressable>
           ))}

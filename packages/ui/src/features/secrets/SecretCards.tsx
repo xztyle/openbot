@@ -50,10 +50,12 @@ export function SecretCards(props: SecretCardsProps): JSX.Element {
   const title = (card: SecretCard) =>
     card.label ||
     t("vault.maskedCard", { brand: card.brand ? BRAND_NAME[card.brand] : t("vault.kind.card"), last4: card.last4 });
-  const spaceName = (card: SecretCard) =>
+  const belongsTo = (card: SecretCard) =>
     card.spaceId === undefined
       ? t("secrets.cards.allSpaces")
-      : (props.spaces.find((space) => space.id === card.spaceId)?.name ?? t("secrets.scope.unknownSpace"));
+      : t("vault.belongsToSpace", {
+          space: props.spaces.find((space) => space.id === card.spaceId)?.name ?? t("secrets.scope.unknownSpace"),
+        });
 
   async function save(input: VaultSaveInput): Promise<void> {
     if (input.kind !== "card") return;
@@ -105,7 +107,7 @@ export function SecretCards(props: SecretCardsProps): JSX.Element {
                 label={title(card())}
                 description={[
                   t("vault.cardSummary", { last4: card().last4, expiry: expiryText(card().expMonth, card().expYear) }),
-                  t("vault.belongsToSpace", { space: spaceName(card()) }),
+                  belongsTo(card()),
                 ].join(" · ")}
               >
                 <Show when={props.owner}>

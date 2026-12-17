@@ -3,7 +3,6 @@ import type { messages as source } from "../en/handsFree";
 
 export const messages = {
   "handsFree.section.title": "Privacidad",
-  "handsFree.section.description": "Mantén este espacio aparte del resto y decide si puede funcionar sin ti.",
   "handsFree.open": "Privacidad",
   "handsFree.separate.title": "Mantener este espacio aparte",
   "handsFree.separate.description":

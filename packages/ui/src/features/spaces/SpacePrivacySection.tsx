@@ -4,7 +4,6 @@ import { createSignal, Show } from "solid-js";
 import { Button } from "../../button";
 import { ConfirmDialog } from "../../confirm-dialog";
 import { ItemGroup } from "../../item";
-import { SettingsHelp, SettingsSection } from "../../settings";
 import { SwitchField } from "../../switch";
 import { useText } from "../../text";
 
@@ -38,7 +37,8 @@ export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Elemen
   const [confirm, setConfirm] = createSignal(false);
   const editable = () => props.owner && props.busy !== true && props.view !== null;
   return (
-    <SettingsSection title={t("handsFree.section.title")} description={t("handsFree.section.description")}>
+    <fieldset class="ui-field">
+      <legend class="ui-label">{t("handsFree.section.title")}</legend>
       <ItemGroup class="settings-modal-card">
         <SwitchField
           class="settings-modal-row"
@@ -64,15 +64,15 @@ export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Elemen
       </ItemGroup>
       <Show when={props.view}>
         {(view) => (
-          <SettingsHelp>
+          <p class="ui-field-description">
             {view().topAgentName
               ? t("handsFree.mode.lead", { name: view().topAgentName ?? "" })
               : t("handsFree.mode.noLead")}
-          </SettingsHelp>
+          </p>
         )}
       </Show>
       <Show when={!props.owner}>
-        <SettingsHelp>{t("handsFree.ownerOnly")}</SettingsHelp>
+        <p class="ui-field-description">{t("handsFree.ownerOnly")}</p>
       </Show>
       <Show when={props.modes.isolated && props.onOpenVault !== undefined}>
         <div>
@@ -93,6 +93,6 @@ export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Elemen
           props.onChange({ isolated: true, handsFree: true });
         }}
       />
-    </SettingsSection>
+    </fieldset>
   );
 }

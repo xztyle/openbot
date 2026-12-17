@@ -98,6 +98,41 @@ export const CreateDialogPhone: Story = {
   render: () => <SpaceDialog open initial={null} onOpenChange={fn()} onSave={fn()} />,
 };
 
+const PRIVACY = {
+  view: { settings: { spaceId: "uo", isolated: true, handsFree: false }, topAgentName: "Atlas" },
+  owner: true,
+  onSave: async () => undefined,
+  onOpenVault: fn(),
+};
+
+/** Edit space: the privacy section (two switches, a link to the Vault) and the Wallets row. */
+export const EditDialogPrivacy: Story = {
+  render: () => (
+    <SpaceDialog
+      open
+      initial={{ name: "Market Sniper", icon: "📈", hue: 215 }}
+      privacy={PRIVACY}
+      onWallets={fn()}
+      onOpenChange={fn()}
+      onSave={fn()}
+    />
+  ),
+};
+
+export const EditDialogPrivacyPhone: Story = {
+  ...PHONE,
+  render: () => (
+    <SpaceDialog
+      open
+      initial={{ name: "Market Sniper", icon: "📈", hue: 215 }}
+      privacy={PRIVACY}
+      onWallets={fn()}
+      onOpenChange={fn()}
+      onSave={fn()}
+    />
+  ),
+};
+
 export const EditDialog: Story = {
   render: () => (
     <SpaceDialog open initial={{ name: "Market Sniper", icon: "📈", hue: 215 }} onOpenChange={fn()} onSave={fn()} />

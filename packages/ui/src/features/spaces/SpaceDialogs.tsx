@@ -9,7 +9,6 @@ import { ConfirmDialog } from "../../confirm-dialog";
 import { Field, Input } from "../../form";
 import { FormDialog } from "../../form-dialog";
 import { SmilePlus } from "../../icons";
-import { SettingsSection } from "../../settings";
 import { useText } from "../../text";
 import { AVATAR_HUE_LABEL } from "../agents/avatar-hue-label";
 import { EmojiPickerPopover } from "../workspace/emoji-picker-lazy";
@@ -244,13 +243,15 @@ export function SpaceDialog(props: SpaceDialogProps): JSX.Element {
         )}
       </Show>
       <Show when={props.onWallets !== undefined}>
-        <SettingsSection title={t("wallets.title")} description={t("wallets.subtitle")}>
+        <fieldset class="ui-field">
+          <legend class="ui-label">{t("wallets.title")}</legend>
           <div>
             <Button type="button" variant="outline" size="sm" onClick={() => props.onWallets?.()}>
               {t("wallets.open")}
             </Button>
           </div>
-        </SettingsSection>
+          <p class="ui-field-description">{t("wallets.subtitle")}</p>
+        </fieldset>
       </Show>
     </FormDialog>
   );

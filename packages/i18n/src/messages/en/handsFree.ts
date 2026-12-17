@@ -3,7 +3,6 @@ import { defineMessages } from "../../message";
 /** The privacy settings of a space: Separate, and Hands-free (docs/approvals.md). */
 export const messages = defineMessages("handsFree", {
   "handsFree.section.title": "Privacy",
-  "handsFree.section.description": "Keep this space apart from the rest, and decide whether it can run without you.",
   "handsFree.open": "Privacy",
   "handsFree.separate.title": "Keep this space separate",
   "handsFree.separate.description":

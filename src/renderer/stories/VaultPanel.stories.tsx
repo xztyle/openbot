@@ -74,6 +74,10 @@ const meta = {
     onCopyText: fn(async () => undefined),
     onImportCsv: fn(async () => ({ imported: 3, skipped: 1, state: { status: "ready" as const, items: ITEMS } })),
     onReset: fn(async () => undefined),
+    spaces: [
+      { id: "uo", name: "Online University" },
+      { id: "ms", name: "Market Sniper" },
+    ],
   },
   parameters: { layout: "padded", a11y: { test: "error" } },
 } satisfies Meta<typeof VaultPanel>;

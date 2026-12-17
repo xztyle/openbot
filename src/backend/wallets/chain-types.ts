@@ -14,6 +14,8 @@ export interface TokenBalance {
   /** The contract (EVM) or mint (Solana). */
   token: string;
   symbol: string;
+  /** The proper name of a known token, such as `USD Coin`. */
+  name?: string;
   decimals: number;
   raw: bigint;
 }
@@ -59,6 +61,9 @@ export interface HistoryRow {
   hash: string;
   direction: "in" | "out" | "other";
   what: string;
+  /** The coin or token that moved, and how much as a decimal text. Null: no coin moved, or not known. */
+  symbol?: string | null;
+  amount?: string | null;
   counterparty: string | null;
   ok: boolean | null;
 }
@@ -91,6 +96,8 @@ export interface ChainAdapter {
   /** The address in its standard form, or null when it is not an address of this family. */
   normalizeAddress(address: string): string | null;
   balances(context: ChainContext, address: string, tokens: readonly string[]): Promise<ChainBalances>;
+  /** The native coin and every known token of the network, zero balances included (for the wallet view). */
+  portfolio(context: ChainContext, address: string): Promise<ChainBalances>;
   prepareSend(context: ChainContext, address: string, input: SendInput): Promise<PreparedTransaction>;
   prepareCall(context: ChainContext, address: string, input: CallInput): Promise<PreparedTransaction>;
   history(context: ChainContext, address: string, limit: number): Promise<HistoryRow[]>;

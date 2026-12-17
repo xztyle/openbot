@@ -118,6 +118,7 @@ export function SpaceWallets(props: { spaceId: string; onClose: () => void }) {
         );
         if (!wallet) return false;
         replace(wallet);
+        void ws.wallets.reload();
         toast.success(t("wallets.created"));
         void readBalance(wallet.id);
         return true;
@@ -129,6 +130,7 @@ export function SpaceWallets(props: { spaceId: string; onClose: () => void }) {
         );
         if (!wallet) return false;
         replace(wallet);
+        void ws.wallets.reload();
         toast.success(t("wallets.imported"));
         void readBalance(wallet.id);
         return true;
@@ -158,6 +160,7 @@ export function SpaceWallets(props: { spaceId: string; onClose: () => void }) {
         setState((draft) => {
           draft.wallets = (draft.wallets ?? []).filter((entry) => entry.id !== walletId);
         });
+        void ws.wallets.reload();
         toast.success(t("wallets.removed"));
         return true;
       }}

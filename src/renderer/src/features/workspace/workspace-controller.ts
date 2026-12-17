@@ -115,6 +115,7 @@ import {
 } from "./workspace-sources";
 import { createWorkspaceSpaces } from "./workspace-spaces";
 import { createWorkspaceUnreads } from "./workspace-unreads";
+import { createWorkspaceWallets } from "./workspace-wallets";
 
 export type WorkspaceRoute =
   | { kind: "channel"; channelId: string }
@@ -411,6 +412,7 @@ const SAVED_VIEWS: readonly WorkspaceView[] = [
   "storage",
   "routines",
   "secrets",
+  "wallet",
   "reviews",
   "portfolio",
   "loops",
@@ -821,6 +823,12 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
       });
       saveSidebar();
     },
+  });
+  /** The wallets of the space that shows: the Wallet view is offered only when there is one. */
+  const wallets = createWorkspaceWallets({
+    calls: () => env.wallets?.(),
+    space: () => (spaces.available() ? spaces.current() : null),
+    ready: () => channels.supported() && env.connectionReady(),
   });
   // New agents from any form of the app start in the space that shows, and agent settings move agents.
   // The role is read here, not in the callback: it can change after the spaces are in.
@@ -1957,6 +1965,8 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     if (view === "storage") return Boolean(env.storageHygiene?.());
     // Money is the owner's and the admins': what the team costs and the spend that waits for them.
     if (view === "money") return env.secrets?.() === true;
+    // The owner's: a space that holds at least one wallet. The list is the wallet routes' own answer.
+    if (view === "wallet") return Boolean(env.wallets?.()) && wallets.list().length > 0;
     if (view === "reviews") return Boolean(env.efficiency?.());
     if (view === "portfolio") return Boolean(env.portfolio?.());
     if (view === "loops") return Boolean(channels.port().agent.workspaceLoops);
@@ -2884,6 +2894,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     openSearch,
     directory,
     spaces,
+    wallets,
     selectSpace,
     spaceUnread,
     rowSpace,

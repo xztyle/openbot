@@ -176,6 +176,11 @@
   --openbot-chart-storage-downloads: #9085e9;
   --openbot-chart-storage-runtimes: #c98500;
   --openbot-chart-storage-app: var(--openbot-text-dim);
+  /* The marks that tell a wallet's networks apart: the brand colour of each chain. */
+  --openbot-network-ethereum: #627eea;
+  --openbot-network-base: #0052ff;
+  --openbot-network-arbitrum: #28a0f0;
+  --openbot-network-solana: #9945ff;
   --openbot-chart-1: #3987e5;
   --openbot-chart-2: #d95926;
   --openbot-chart-3: #199e70;

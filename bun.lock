@@ -237,6 +237,7 @@
         "marked": "catalog:",
         "mermaid": "catalog:",
         "pdfjs-dist": "catalog:",
+        "qrcode": "catalog:",
         "react": "19.3.0",
         "react-dom": "19.3.0",
         "react-native": "0.88.0",

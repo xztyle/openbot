@@ -1,8 +1,12 @@
 import {
   WALLET_LIMITS,
+  type WalletActivityItemView,
+  type WalletActivityView,
+  type WalletAssetView,
   type WalletBalanceView,
   type WalletChain,
   type WalletNetwork,
+  type WalletPortfolioView,
   type WalletRevealKind,
   type WalletUpdate,
   type WalletView,
@@ -72,6 +76,19 @@ export function adapterOf(chain: WalletChain): ChainAdapter {
   return chain === "evm" ? evmAdapter : solanaAdapter;
 }
 
+/** How long a read of the wallet view is kept, so two readers or a quick refresh do not hit the public nodes. */
+const VIEW_TTL_MS = 30_000;
+/** A read that is asked for fresh still waits this long after the last one. */
+const VIEW_MIN_GAP_MS = 5_000;
+const NATIVE_NAME: Readonly<Record<string, string>> = {
+  ethereum: "Ether",
+  base: "Ether",
+  arbitrum: "Ether",
+  solana: "Solana",
+};
+const ACTIVITY_PER_NETWORK = 25;
+const ACTIVITY_SHOWN = 50;
+
 const HTTPS_OR_LOOPBACK = /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$))/iu;
 
 /**
@@ -82,6 +99,8 @@ const HTTPS_OR_LOOPBACK = /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\]
 export class WalletService {
   readonly #options: WalletServiceOptions;
   readonly prices: WalletPrices;
+  readonly #portfolios = new Map<string, { at: number; value: Promise<WalletPortfolioView> }>();
+  readonly #activities = new Map<string, { at: number; value: Promise<WalletActivityView> }>();
   /** One send at a time per wallet, so two sends never take the same account number. */
   readonly #sends = new Map<string, Semaphore.Semaphore>();
 
@@ -308,6 +327,189 @@ export class WalletService {
       }),
     );
   });
+
+  /** A read kept for a short while; a fresh ask replaces it once it is a few seconds old. */
+  #kept<A>(
+    cache: Map<string, { at: number; value: Promise<A> }>,
+    walletId: string,
+    fresh: boolean,
+    read: () => Promise<A>,
+  ): Promise<A> {
+    const held = cache.get(walletId);
+    const age = held ? Date.now() - held.at : Number.POSITIVE_INFINITY;
+    if (held && age < (fresh ? VIEW_MIN_GAP_MS : VIEW_TTL_MS)) return held.value;
+    const value = read();
+    cache.set(walletId, { at: Date.now(), value });
+    return value;
+  }
+
+  /**
+   * Everything the wallet holds on each network of its kind: the coin and the known tokens, with the
+   * value in US dollars. Read only. A network that does not answer is named and left out, so the rest
+   * still shows. The answer is kept for 30 seconds.
+   */
+  readonly portfolio = Effect.fn("WalletService.portfolio")(function* (
+    this: WalletService,
+    walletId: string,
+    fresh = false,
+  ) {
+    const wallet = this.#options.store.get(walletId);
+    if (!wallet) return yield* fail("not-found", sourceText("error.wallets.notFound"));
+    return yield* Effect.promise(() =>
+      this.#kept(this.#portfolios, walletId, fresh, () => this.#readPortfolio(wallet)),
+    );
+  });
+
+  async #readPortfolio(wallet: StoredWallet): Promise<WalletPortfolioView> {
+    const adapter = adapterOf(wallet.chain);
+    const failed: WalletPortfolioView["failed"] = [];
+    const read = await Promise.all(
+      walletNetworksOf(wallet.chain).map(async (network) => {
+        const context = this.contextOf(wallet, network.id);
+        if (!context) return null;
+        try {
+          return { network, balances: await adapter.portfolio(context, wallet.address) };
+        } catch (cause) {
+          logger.warn("A wallet view could not be read.", {
+            walletId: wallet.id,
+            network: network.id,
+            wallet: cause instanceof WalletChainError ? "chain" : "other",
+          });
+          failed.push({ networkId: network.id, error: sourceText("error.wallets.balanceFailed") });
+          return null;
+        }
+      }),
+    );
+    const symbols = new Set<string>();
+    const rows: { network: WalletNetwork; asset: Omit<WalletAssetView, "usd">; decimals: number }[] = [];
+    for (const entry of read) {
+      if (!entry) continue;
+      const { network, balances } = entry;
+      symbols.add(balances.symbol);
+      rows.push({
+        network,
+        decimals: balances.decimals,
+        asset: {
+          networkId: network.id,
+          symbol: balances.symbol,
+          name: NATIVE_NAME[network.id] ?? balances.symbol,
+          token: null,
+          amount: formatUnitsText(balances.native, balances.decimals),
+        },
+      });
+      for (const token of balances.tokens) {
+        symbols.add(token.symbol);
+        rows.push({
+          network,
+          decimals: token.decimals,
+          asset: {
+            networkId: network.id,
+            symbol: token.symbol,
+            name: token.name ?? token.symbol,
+            token: token.token,
+            amount: formatUnitsText(token.raw, token.decimals),
+          },
+        });
+      }
+    }
+    const held = new Set(rows.filter((row) => Number(row.asset.amount) > 0).map((row) => row.asset.symbol));
+    const price = held.size > 0 ? await this.prices.bySymbol([...held]) : {};
+    let totalUsd = 0;
+    let unpriced = 0;
+    const assets = rows.map(({ asset }): WalletAssetView => {
+      const amount = Number(asset.amount);
+      if (!(amount > 0)) return { ...asset, usd: 0 };
+      const each = price[asset.symbol] ?? null;
+      if (each === null) {
+        unpriced += 1;
+        return { ...asset, usd: null };
+      }
+      totalUsd += amount * each;
+      return { ...asset, usd: Number((amount * each).toFixed(2)) };
+    });
+    return {
+      walletId: wallet.id,
+      updatedAt: Date.now(),
+      totalUsd: Number(totalUsd.toFixed(2)),
+      unpriced,
+      assets,
+      failed,
+    };
+  }
+
+  /**
+   * The latest transactions in and out of the wallet on every network of its kind, with the ones that
+   * an agent sent through Atelier tagged by the agent. Read only; kept for 30 seconds.
+   */
+  readonly activity = Effect.fn("WalletService.activity")(function* (
+    this: WalletService,
+    walletId: string,
+    fresh = false,
+  ) {
+    const wallet = this.#options.store.get(walletId);
+    if (!wallet) return yield* fail("not-found", sourceText("error.wallets.notFound"));
+    return yield* Effect.promise(() => this.#kept(this.#activities, walletId, fresh, () => this.#readActivity(wallet)));
+  });
+
+  async #readActivity(wallet: StoredWallet): Promise<WalletActivityView> {
+    const adapter = adapterOf(wallet.chain);
+    const failed: WalletActivityView["failed"] = [];
+    const items: WalletActivityItemView[] = [];
+    await Promise.all(
+      walletNetworksOf(wallet.chain).map(async (network) => {
+        const context = this.contextOf(wallet, network.id);
+        if (!context) return;
+        try {
+          for (const row of await adapter.history(context, wallet.address, ACTIVITY_PER_NETWORK)) {
+            const at = row.at ? Date.parse(row.at) : Number.NaN;
+            items.push({
+              networkId: network.id,
+              hash: row.hash,
+              at: Number.isFinite(at) ? at : null,
+              direction: row.direction,
+              symbol: row.symbol ?? null,
+              amount: row.amount ?? null,
+              counterparty: row.counterparty,
+              status: row.ok === true ? "confirmed" : row.ok === false ? "failed" : "pending",
+              agentId: null,
+            });
+          }
+        } catch (cause) {
+          logger.warn("A wallet history could not be read.", {
+            walletId: wallet.id,
+            network: network.id,
+            wallet: cause instanceof WalletChainError ? "chain" : "other",
+          });
+          failed.push({ networkId: network.id, error: sourceText("error.wallets.balanceFailed") });
+        }
+      }),
+    );
+    // What the agents sent: tag the row the chain also shows, or add it when the chain has not caught up.
+    for (const sent of wallet.activity) {
+      const same = items.find(
+        (item) => item.networkId === sent.networkId && item.hash.toLowerCase() === sent.hash.toLowerCase(),
+      );
+      if (same) {
+        same.agentId = sent.agentId;
+        continue;
+      }
+      const match = /^([\d.]+) (\S+)/u.exec(sent.what);
+      items.push({
+        networkId: sent.networkId,
+        hash: sent.hash,
+        at: sent.at,
+        direction: "out",
+        symbol: match?.[2] ?? null,
+        amount: match?.[1] ?? null,
+        counterparty: sent.to,
+        // Recorded after the network took it: a few minutes old is likely still confirming.
+        status: Date.now() - sent.at < 10 * 60_000 ? "pending" : "confirmed",
+        agentId: sent.agentId,
+      });
+    }
+    items.sort((first, second) => (second.at ?? 0) - (first.at ?? 0));
+    return { walletId: wallet.id, updatedAt: Date.now(), items: items.slice(0, ACTIVITY_SHOWN), failed };
+  }
 
   /** The recovery phrase or private key, for the owner who asked and confirmed. One audit line, no value. */
   readonly reveal = Effect.fn("WalletService.reveal")(function* (this: WalletService, walletId: string) {

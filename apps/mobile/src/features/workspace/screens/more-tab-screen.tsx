@@ -21,12 +21,15 @@ import ShieldCheck from "lucide-react-native/icons/shield-check";
 import ShoppingBag from "lucide-react-native/icons/shopping-bag";
 import SquareCheck from "lucide-react-native/icons/square-check";
 import UsersRound from "lucide-react-native/icons/users-round";
+import Wallet from "lucide-react-native/icons/wallet";
 import { useCallback, useSyncExternalStore } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
+import { useSpaceWallets } from "@/features/spaces/model/use-space-wallets";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
+import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import { useIsForkHost, useMobileWorkspaceSelector } from "@/features/workspace/context/mobile-workspace-context";
 import { showsOnline } from "@/features/workspace/model/server-status";
 import { openBusinessScreen, pushGuarded } from "@/shared/lib/app-navigation";
@@ -51,6 +54,13 @@ export function MoreTabScreen() {
   const forkHost = useIsForkHost(serverId);
   const isAdmin = canAdministerServer(activeServer.role);
   const tasksSupported = canUseTasks(serverId);
+  // The Wallet row shows for the owner of a space that holds a wallet.
+  const spaces = useServerSpaces(serverId);
+  const wallets = useSpaceWallets(
+    serverId,
+    spaces.available ? spaces.currentSpaceId : null,
+    forkHost && online && activeServer.role === "owner",
+  );
 
   const subscribeWorkingCount = useCallback(
     (listener: () => void) => liveState.subscribeServerKey("activityByServer", serverId, listener),
@@ -170,6 +180,14 @@ export function MoreTabScreen() {
             >
               <Typography.Paragraph>{t("workspace.view.secrets")}</Typography.Paragraph>
             </SettingsRow>
+            {wallets && wallets.length > 0 ? (
+              <SettingsRow
+                leading={<Wallet size={19} color={muted} strokeWidth={1.8} />}
+                onPress={() => openBusinessScreen({ pathname: "/business/wallet", params: { serverId } })}
+              >
+                <Typography.Paragraph>{t("workspace.view.wallet")}</Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
           </SettingsSection>
         ) : null}
 

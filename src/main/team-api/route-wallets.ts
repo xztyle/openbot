@@ -125,6 +125,12 @@ export async function routeWallets(
       const networkId = body.networkId === undefined ? undefined : id("networkId");
       return context.json(200, { balance: await run(wallets.balance(id("walletId"), networkId)) });
     }
+    case WALLETS_ROUTES.portfolio:
+      return context.json(200, {
+        portfolio: await run(wallets.portfolio(id("walletId"), body.fresh === true)),
+      });
+    case WALLETS_ROUTES.activity:
+      return context.json(200, { activity: await run(wallets.activity(id("walletId"), body.fresh === true)) });
     case WALLETS_ROUTES.reveal: {
       if (body.confirmed !== true) throw new HttpError(400, "A confirmation is needed.");
       return context.json(200, await run(wallets.reveal(id("walletId"))));

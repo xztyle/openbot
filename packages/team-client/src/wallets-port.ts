@@ -1,14 +1,18 @@
 import {
+  decodeWalletActivity,
   decodeWalletAnswer,
   decodeWalletBalance,
   decodeWalletList,
+  decodeWalletPortfolio,
   decodeWalletRemoved,
   decodeWalletReveal,
   WALLETS_ROUTES,
 } from "@openbot/contracts/team-protocol/wallets-v1";
 import type {
+  WalletActivityView,
   WalletBalanceView,
   WalletChain,
+  WalletPortfolioView,
   WalletRevealKind,
   WalletUpdate,
   WalletView,
@@ -26,6 +30,10 @@ export interface WalletCalls {
   import(input: { spaceId: string; name: string; chain: WalletChain; secret: string }): Promise<WalletView>;
   update(walletId: string, change: WalletUpdate): Promise<WalletView>;
   balance(walletId: string, networkId?: string): Promise<WalletBalanceView>;
+  /** Every coin and known token of the wallet on every network, with its value. Read only. */
+  portfolio(walletId: string, fresh?: boolean): Promise<WalletPortfolioView>;
+  /** The latest transactions in and out, with the agent that sent each one. Read only. */
+  activity(walletId: string, fresh?: boolean): Promise<WalletActivityView>;
   reveal(walletId: string): Promise<{ kind: WalletRevealKind; secret: string }>;
   remove(walletId: string): Promise<void>;
 }
@@ -42,6 +50,10 @@ export function hostWalletCalls(request: () => TeamApiRequest): WalletCalls {
         walletId,
         ...(networkId ? { networkId } : {}),
       }),
+    portfolio: (walletId, fresh) =>
+      request()("POST", WALLETS_ROUTES.portfolio, decodeWalletPortfolio, { walletId, ...(fresh ? { fresh } : {}) }),
+    activity: (walletId, fresh) =>
+      request()("POST", WALLETS_ROUTES.activity, decodeWalletActivity, { walletId, ...(fresh ? { fresh } : {}) }),
     reveal: (walletId) => request()("POST", WALLETS_ROUTES.reveal, decodeWalletReveal, { walletId, confirmed: true }),
     remove: (walletId) => request()("POST", WALLETS_ROUTES.remove, decodeWalletRemoved, { walletId, confirmed: true }),
   };

@@ -21,6 +21,18 @@ const PLATFORM: Readonly<Record<string, string>> = {
   solana: "solana",
 };
 
+/** The price source's id of each token that the wallet view lists, by symbol. Stable coins are not here. */
+const SYMBOL_ID: Readonly<Record<string, string>> = {
+  ETH: "ethereum",
+  SOL: "solana",
+  WETH: "ethereum",
+  WBTC: "wrapped-bitcoin",
+  CBBTC: "coinbase-wrapped-btc",
+  LINK: "chainlink",
+  UNI: "uniswap",
+  ARB: "arbitrum",
+};
+
 const prices = z.record(z.string(), z.object({ usd: z.number().finite().nonnegative().optional() }));
 
 export type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<Pick<Response, "ok" | "json">>;
@@ -46,6 +58,50 @@ export class WalletPrices {
     }
     this.#cache.set(key, { at: Date.now(), usd });
     return usd;
+  }
+
+  /**
+   * The prices of the coins and tokens of the wallet view, by symbol, in one request. Stable coins are
+   * one dollar. A symbol with no price is null. The tokens are the known, official ones, so a symbol
+   * is enough: no contract is looked up.
+   */
+  async bySymbol(symbols: readonly string[]): Promise<Record<string, number | null>> {
+    const out: Record<string, number | null> = {};
+    const wanted = new Set<string>();
+    for (const symbol of symbols) {
+      const upper = symbol.toUpperCase();
+      if (STABLE.has(upper) || upper === "USDC.E") out[symbol] = 1;
+      else if (SYMBOL_ID[upper]) wanted.add(SYMBOL_ID[upper]);
+      else out[symbol] = null;
+    }
+    const stale = [...wanted].filter((id) => {
+      const cached = this.#cache.get(`id:${id}`);
+      return !cached || Date.now() - cached.at >= TTL_MS;
+    });
+    if (stale.length > 0) {
+      let answer: z.infer<typeof prices> | null = null;
+      try {
+        const response = await this.#fetch(`${BASE}/simple/price?ids=${stale.join(",")}&vs_currencies=usd`, {
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (response.ok) {
+          const parsed = prices.safeParse(await response.json());
+          if (parsed.success) answer = parsed.data;
+        }
+      } catch {
+        // No price source: the values are absent.
+      }
+      for (const id of stale) {
+        const usd = answer?.[id]?.usd ?? null;
+        // A failed read keeps the last price for the next try instead of caching an absence.
+        if (answer) this.#cache.set(`id:${id}`, { at: Date.now(), usd });
+      }
+    }
+    for (const symbol of symbols) {
+      const id = SYMBOL_ID[symbol.toUpperCase()];
+      if (id) out[symbol] = this.#cache.get(`id:${id}`)?.usd ?? null;
+    }
+    return out;
   }
 
   /** The price of one coin or token in US dollars. `token` is an address or mint; null is the native coin. */

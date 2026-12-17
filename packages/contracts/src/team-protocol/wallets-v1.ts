@@ -13,6 +13,11 @@
 //   answers `{ wallet }`. `dailyLimitUsd: null` removes the limit; an `rpcUrls` value of `""` puts the
 //   default address back. An agent that is not in the space of the wallet is refused (409).
 // - `POST /v1/wallets/balance` `{ walletId, networkId? }` answers `{ balance }`: `WalletBalanceView`.
+// - `POST /v1/wallets/portfolio` `{ walletId, fresh? }` answers `{ portfolio }`: `WalletPortfolioView`, the
+//   coin and the known tokens of every network of the wallet's kind with their value. Read only. The
+//   host keeps the answer for 30 seconds; `fresh` asks for a new read after 5 seconds.
+// - `POST /v1/wallets/activity` `{ walletId, fresh? }` answers `{ activity }`: `WalletActivityView`, the
+//   latest transactions in and out of every network, with the agent that sent each one through Atelier.
 // - `POST /v1/wallets/reveal` `{ walletId, confirmed: true }` answers `{ kind, secret }`: the recovery
 //   phrase (`seed`) or the private key (`key`). The host writes one line in the audit trail.
 // - `POST /v1/wallets/remove` `{ walletId, confirmed: true }` removes the wallet and its key for
@@ -22,7 +27,13 @@
 // malformed value fails closed. The bounds are written out: this file must not move with an IPC limit.
 
 import { type DynamicRecord, isDynamicRecord } from "../runtime-values";
-import type { WalletBalanceView, WalletRevealKind, WalletView } from "../wallets";
+import type {
+  WalletActivityView,
+  WalletBalanceView,
+  WalletPortfolioView,
+  WalletRevealKind,
+  WalletView,
+} from "../wallets";
 import {
   type AdminDecoder,
   adminRoute,
@@ -46,6 +57,8 @@ export const WALLETS_ROUTES = {
   import: "/v1/wallets/import",
   update: "/v1/wallets/update",
   balance: "/v1/wallets/balance",
+  portfolio: "/v1/wallets/portfolio",
+  activity: "/v1/wallets/activity",
   reveal: "/v1/wallets/reveal",
   remove: "/v1/wallets/remove",
 } as const;
@@ -76,6 +89,29 @@ const urlMap: AdminDecoder = (value) => {
 };
 
 const chain = oneOf("evm", "solana");
+
+const failedNetworks = list(fields({ networkId: identifier, error: string(400) }), 8);
+
+const asset = fields({
+  networkId: identifier,
+  symbol: string(20),
+  name: string(60),
+  token: nullable(string(128)),
+  amount: string(80),
+  usd: nullable(usdValue),
+});
+
+const activityItem = fields({
+  networkId: identifier,
+  hash: string(128),
+  at: nullable(count),
+  direction: oneOf("in", "out", "other"),
+  symbol: nullable(string(20)),
+  amount: nullable(string(80)),
+  counterparty: nullable(string(128)),
+  status: oneOf("confirmed", "failed", "pending"),
+  agentId: nullable(identifier),
+});
 
 const wallet = fields({
   id: identifier,
@@ -142,6 +178,36 @@ export const WALLETS_CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
     ),
   ],
   [
+    WALLETS_ROUTES.portfolio,
+    adminRoute(
+      fields({ walletId: identifier }, { fresh: bool }),
+      fields({
+        portfolio: fields({
+          walletId: identifier,
+          updatedAt: count,
+          totalUsd: usdValue,
+          unpriced: count,
+          assets: list(asset, 200),
+          failed: failedNetworks,
+        }),
+      }),
+    ),
+  ],
+  [
+    WALLETS_ROUTES.activity,
+    adminRoute(
+      fields({ walletId: identifier }, { fresh: bool }),
+      fields({
+        activity: fields({
+          walletId: identifier,
+          updatedAt: count,
+          items: list(activityItem, 100),
+          failed: failedNetworks,
+        }),
+      }),
+    ),
+  ],
+  [
     WALLETS_ROUTES.reveal,
     adminRoute(
       fields({ walletId: identifier, confirmed }),
@@ -199,6 +265,56 @@ export function decodeWalletBalance(value: unknown): WalletBalanceView {
     amount: typeof balance.amount === "string" ? balance.amount : null,
     usd: typeof balance.usd === "number" ? balance.usd : null,
     error: typeof balance.error === "string" ? balance.error : null,
+  };
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+const numberOf = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+const rows = (value: unknown): DynamicRecord[] => (Array.isArray(value) ? value.filter(isDynamicRecord) : []);
+
+function readFailed(value: unknown): { networkId: string; error: string }[] {
+  return rows(value).map((row) => ({ networkId: text(row.networkId), error: text(row.error) }));
+}
+
+/** The portfolio of an answer to `portfolio`: the codec checks every field, this reads them typed. */
+export function decodeWalletPortfolio(value: unknown): WalletPortfolioView {
+  const portfolio = codecResponse(WALLETS_ROUTES.portfolio, value).portfolio;
+  if (!isDynamicRecord(portfolio)) throw new Error("Invalid wallet portfolio.");
+  return {
+    walletId: text(portfolio.walletId),
+    updatedAt: numberOf(portfolio.updatedAt),
+    totalUsd: numberOf(portfolio.totalUsd),
+    unpriced: numberOf(portfolio.unpriced),
+    assets: rows(portfolio.assets).map((row) => ({
+      networkId: text(row.networkId),
+      symbol: text(row.symbol),
+      name: text(row.name),
+      token: typeof row.token === "string" ? row.token : null,
+      amount: text(row.amount),
+      usd: typeof row.usd === "number" ? row.usd : null,
+    })),
+    failed: readFailed(portfolio.failed),
+  };
+}
+
+export function decodeWalletActivity(value: unknown): WalletActivityView {
+  const activity = codecResponse(WALLETS_ROUTES.activity, value).activity;
+  if (!isDynamicRecord(activity)) throw new Error("Invalid wallet activity.");
+  return {
+    walletId: text(activity.walletId),
+    updatedAt: numberOf(activity.updatedAt),
+    items: rows(activity.items).map((row) => ({
+      networkId: text(row.networkId),
+      hash: text(row.hash),
+      at: typeof row.at === "number" ? row.at : null,
+      direction: row.direction === "in" ? "in" : row.direction === "out" ? "out" : "other",
+      symbol: typeof row.symbol === "string" ? row.symbol : null,
+      amount: typeof row.amount === "string" ? row.amount : null,
+      counterparty: typeof row.counterparty === "string" ? row.counterparty : null,
+      status: row.status === "failed" ? "failed" : row.status === "pending" ? "pending" : "confirmed",
+      agentId: typeof row.agentId === "string" ? row.agentId : null,
+    })),
+    failed: readFailed(activity.failed),
   };
 }
 

@@ -33,9 +33,10 @@ const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
 /** The default path of Phantom and Solflare for the first account. */
 const DERIVATION = [44, 501, 0, 0] as const;
 
-export const KNOWN_SOLANA_TOKENS: Readonly<Record<string, { mint: string; decimals: number }>> = {
-  USDC: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6 },
-  USDT: { mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 },
+/** The official mints of the issuers (Circle and Tether). The wallet view lists these and the native SOL. */
+export const KNOWN_SOLANA_TOKENS: Readonly<Record<string, { mint: string; decimals: number; name: string }>> = {
+  USDC: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6, name: "USD Coin" },
+  USDT: { mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6, name: "Tether USD" },
 };
 
 // --- Encoding ------------------------------------------------------------------------------------
@@ -608,6 +609,18 @@ export const solanaAdapter: ChainAdapter = {
         if (info) shown.push({ token: mint, symbol: symbolOf(mint), decimals: info.decimals, raw: 0n });
       }
     return { symbol: "SOL", decimals: 9, native: BigInt(native), tokens: shown };
+  },
+
+  async portfolio(context, address) {
+    const held = await solanaAdapter.balances(context, address, []);
+    const tokens: TokenBalance[] = Object.entries(KNOWN_SOLANA_TOKENS).map(([symbol, known]) => ({
+      token: known.mint,
+      symbol,
+      name: known.name,
+      decimals: known.decimals,
+      raw: held.tokens.filter((row) => row.token === known.mint).reduce((sum, row) => sum + row.raw, 0n),
+    }));
+    return { ...held, tokens };
   },
 
   async prepareSend(context, address, input: SendInput): Promise<PreparedTransaction> {

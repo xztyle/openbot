@@ -36,26 +36,56 @@ import type { WalletSecret } from "./wallet-store";
 
 const CHAINS: Readonly<Record<string, Chain>> = { ethereum: mainnet, base, arbitrum };
 
-/** Well-known tokens by network, so an agent can say `USDC`. Lower case here; checksummed on use. */
-export const KNOWN_EVM_TOKENS: Readonly<
-  Record<string, Readonly<Record<string, { address: string; decimals: number }>>>
-> = {
+/** A token the wallet viewer and the agents know by name: its official contract on one network. */
+export interface KnownEvmToken {
+  address: string;
+  decimals: number;
+  /** The symbol as people write it, when it differs from the (upper case) key, such as `USDC.e`. */
+  symbol?: string;
+  name: string;
+}
+
+/**
+ * Well-known tokens by network, so an agent can say `USDC` and the wallet view lists them. These are
+ * the official contracts of each issuer on each network. Lower case here; checksummed on use. The key
+ * is the upper-case symbol.
+ */
+export const KNOWN_EVM_TOKENS: Readonly<Record<string, Readonly<Record<string, KnownEvmToken>>>> = {
   ethereum: {
-    USDC: { address: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals: 6 },
-    USDT: { address: "0xdac17f958d2ee523a2206206994597c13d831ec7", decimals: 6 },
-    DAI: { address: "0x6b175474e89094c44da98b954eedeac495271d0f", decimals: 18 },
-    WETH: { address: "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", decimals: 18 },
+    USDC: { address: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", decimals: 6, name: "USD Coin" },
+    USDT: { address: "0xdac17f958d2ee523a2206206994597c13d831ec7", decimals: 6, name: "Tether USD" },
+    DAI: { address: "0x6b175474e89094c44da98b954eedeac495271d0f", decimals: 18, name: "Dai" },
+    WETH: { address: "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", decimals: 18, name: "Wrapped Ether" },
+    WBTC: { address: "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599", decimals: 8, name: "Wrapped Bitcoin" },
+    LINK: { address: "0x514910771af9ca656af840dff83e8264ecf986ca", decimals: 18, name: "Chainlink" },
+    UNI: { address: "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984", decimals: 18, name: "Uniswap" },
   },
   base: {
-    USDC: { address: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", decimals: 6 },
-    DAI: { address: "0x50c5725949a6f0c72e6c4a641f24049a917db0cb", decimals: 18 },
-    WETH: { address: "0x4200000000000000000000000000000000000006", decimals: 18 },
+    USDC: { address: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", decimals: 6, name: "USD Coin" },
+    USDT: { address: "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2", decimals: 6, name: "Tether USD" },
+    DAI: { address: "0x50c5725949a6f0c72e6c4a641f24049a917db0cb", decimals: 18, name: "Dai" },
+    WETH: { address: "0x4200000000000000000000000000000000000006", decimals: 18, name: "Wrapped Ether" },
+    CBBTC: {
+      address: "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+      decimals: 8,
+      symbol: "cbBTC",
+      name: "Coinbase Wrapped BTC",
+    },
   },
   arbitrum: {
-    USDC: { address: "0xaf88d065e77c8cc2239327c5edb3a432268e5831", decimals: 6 },
-    USDT: { address: "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9", decimals: 6 },
-    DAI: { address: "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1", decimals: 18 },
-    WETH: { address: "0x82af49447d8a07e3bd95bd0d56f35241523fbab1", decimals: 18 },
+    USDC: { address: "0xaf88d065e77c8cc2239327c5edb3a432268e5831", decimals: 6, name: "USD Coin" },
+    "USDC.E": {
+      address: "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8",
+      decimals: 6,
+      symbol: "USDC.e",
+      name: "Bridged USDC",
+    },
+    USDT: { address: "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9", decimals: 6, name: "Tether USD" },
+    DAI: { address: "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1", decimals: 18, name: "Dai" },
+    WETH: { address: "0x82af49447d8a07e3bd95bd0d56f35241523fbab1", decimals: 18, name: "Wrapped Ether" },
+    WBTC: { address: "0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f", decimals: 8, name: "Wrapped Bitcoin" },
+    ARB: { address: "0x912ce59144191c1204e64559fe8253a0e49e6548", decimals: 18, name: "Arbitrum" },
+    LINK: { address: "0xf97f4df75117a78c1a5a0dbb814af92458539fb4", decimals: 18, name: "Chainlink" },
   },
 };
 
@@ -70,6 +100,20 @@ const explorerPage = z.looseObject({
       status: z.string().nullish(),
       from: explorerAddress.nullish(),
       to: explorerAddress.nullish(),
+    }),
+  ),
+});
+
+const explorerTokenPage = z.looseObject({
+  items: z.array(
+    z.looseObject({
+      transaction_hash: z.string().nullish(),
+      tx_hash: z.string().nullish(),
+      timestamp: z.string().nullish(),
+      from: explorerAddress.nullish(),
+      to: explorerAddress.nullish(),
+      total: z.looseObject({ value: z.string().nullish() }).nullish(),
+      token: z.looseObject({ address_hash: z.string().nullish(), address: z.string().nullish() }).nullish(),
     }),
   ),
 });
@@ -253,6 +297,52 @@ export const evmAdapter: ChainAdapter = {
         }),
       );
       return { symbol: context.network.symbol, decimals: 18, native, tokens: rows };
+    } catch (error) {
+      throw failure(error, context, "The balance could not be read");
+    }
+  },
+
+  async portfolio(context, address) {
+    const client = publicClient(context);
+    const owner = addressOf(address);
+    const known = Object.entries(KNOWN_EVM_TOKENS[context.network.id] ?? {});
+    const contracts = known.map(([, token]) => ({
+      address: getAddress(token.address),
+      abi: erc20Abi,
+      functionName: "balanceOf" as const,
+      args: [owner] as const,
+    }));
+    try {
+      const [native, raws] = await Promise.all([
+        client.getBalance({ address: owner }),
+        // One call for every token (Multicall3). A node that has no Multicall3 is asked one token at a time.
+        client.multicall({ contracts, allowFailure: true }).then(
+          (results) => results.map((result) => (result.status === "success" ? result.result : null)),
+          () =>
+            Promise.all(
+              contracts.map((contract) =>
+                client.readContract(contract).then(
+                  (raw) => raw,
+                  () => null,
+                ),
+              ),
+            ),
+        ),
+      ]);
+      const tokens: TokenBalance[] = [];
+      known.forEach(([key, token], index) => {
+        const raw = raws[index];
+        // A token that did not answer is left out, not shown as empty.
+        if (raw === null || raw === undefined) return;
+        tokens.push({
+          token: token.address,
+          symbol: token.symbol ?? key,
+          name: token.name,
+          decimals: token.decimals,
+          raw,
+        });
+      });
+      return { symbol: context.network.symbol, decimals: 18, native, tokens };
     } catch (error) {
       throw failure(error, context, "The balance could not be read");
     }
@@ -459,33 +549,86 @@ export const evmAdapter: ChainAdapter = {
   async history(context, address, limit) {
     const base = BLOCKSCOUT[context.network.id];
     if (!base) return [];
-    const response = await fetch(`${base}/api/v2/addresses/${address}/transactions`, {
-      signal: AbortSignal.timeout(15_000),
-      headers: { accept: "application/json" },
-    });
-    if (!response.ok) throw new WalletChainError("The public block explorer did not answer.");
-    const page = explorerPage.safeParse(await response.json().catch(() => null));
+    const get = async (path: string) => {
+      const response = await fetch(`${base}/api/v2/addresses/${address}/${path}`, {
+        signal: AbortSignal.timeout(15_000),
+        headers: { accept: "application/json" },
+      });
+      if (!response.ok) throw new WalletChainError("The public block explorer did not answer.");
+      return response.json().catch(() => null);
+    };
+    // The coin transactions are the history; the token transfers add what moved inside them. A
+    // failed token list leaves the coin history alone.
+    const [coin, tokenMoves] = await Promise.all([
+      get("transactions"),
+      get("token-transfers?type=ERC-20").catch(() => null),
+    ]);
+    const page = explorerPage.safeParse(coin);
     if (!page.success) return [];
     const own = address.toLowerCase();
-    return page.data.items.slice(0, limit).map((item): HistoryRow => {
-      let amount = "0";
+    const known = new Map(
+      Object.entries(KNOWN_EVM_TOKENS[context.network.id] ?? {}).map(([key, token]) => [
+        token.address,
+        { symbol: token.symbol ?? key, decimals: token.decimals },
+      ]),
+    );
+    const rows: HistoryRow[] = [];
+    const moved = new Set<string>();
+    const moves = explorerTokenPage.safeParse(tokenMoves);
+    const statusOf = new Map(page.data.items.map((item) => [item.hash, item.status === "error"]));
+    for (const move of moves.success ? moves.data.items : []) {
+      const contract = (move.token?.address_hash ?? move.token?.address ?? "").toLowerCase();
+      const token = known.get(contract);
+      const hash = move.transaction_hash ?? move.tx_hash;
+      // Only the tokens the wallet view lists: an airdropped look-alike token is not shown as money.
+      if (!token || !hash) continue;
+      const from = move.from?.hash ?? null;
+      const to = move.to?.hash ?? null;
+      const out = from?.toLowerCase() === own;
+      let amount: string | null = null;
       try {
-        amount = formatEther(BigInt(item.value ?? "0"));
+        amount = formatUnitsText(BigInt(move.total?.value ?? "0"), token.decimals);
+      } catch {
+        // An amount that is not a number is not shown.
+      }
+      moved.add(hash);
+      rows.push({
+        at: move.timestamp ?? null,
+        hash,
+        direction: out ? "out" : to?.toLowerCase() === own ? "in" : "other",
+        what: `${amount ?? "?"} ${token.symbol}`,
+        symbol: token.symbol,
+        amount,
+        counterparty: out ? to : from,
+        ok: statusOf.get(hash) !== true,
+      });
+    }
+    for (const item of page.data.items) {
+      let value = 0n;
+      try {
+        value = BigInt(item.value ?? "0");
       } catch {
         // A value that is not a number is shown as zero.
       }
+      // The coin side of a token transfer carries no coin: the transfer row already shows it.
+      if (value === 0n && moved.has(item.hash)) continue;
       const from = item.from?.hash ?? null;
       const to = item.to?.hash ?? null;
       const out = from?.toLowerCase() === own;
-      return {
+      const amount = formatEther(value);
+      rows.push({
         at: item.timestamp ?? null,
         hash: item.hash,
         direction: out ? "out" : to?.toLowerCase() === own ? "in" : "other",
         what: `${amount} ${context.network.symbol}${item.method ? ` (${item.method.slice(0, 30)})` : ""}`,
+        symbol: value === 0n ? null : context.network.symbol,
+        amount: value === 0n ? null : amount,
         counterparty: out ? to : from,
         ok: item.status === "ok" ? true : item.status === "error" ? false : null,
-      };
-    });
+      });
+    }
+    const time = (row: HistoryRow) => (row.at ? Date.parse(row.at) || 0 : 0);
+    return rows.sort((first, second) => time(second) - time(first)).slice(0, limit);
   },
 
   tokenKey(context, token) {

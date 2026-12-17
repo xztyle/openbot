@@ -41,6 +41,7 @@ import {
   Square,
   Sunrise,
   Target,
+  Wallet,
   Workflow,
   X,
 } from "@openbot/ui";
@@ -108,6 +109,7 @@ const VIEW_ICON: Record<WorkspaceView, () => JSX.Element> = {
   "space-agents": () => <Bot />,
   storage: () => <HardDrive />,
   secrets: () => <KeyRound />,
+  wallet: () => <Wallet />,
   reviews: () => <Gauge />,
   portfolio: () => <Briefcase />,
   loops: () => <Kanban />,
@@ -185,6 +187,7 @@ export function useJumpEntries() {
       "space-agents",
       "storage",
       "secrets",
+      "wallet",
       "reviews",
       "portfolio",
       "loops",

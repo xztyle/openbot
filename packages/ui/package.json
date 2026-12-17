@@ -509,6 +509,8 @@
     "./features/spaces/SpaceWalletsDialog": "./src/features/spaces/SpaceWalletsDialog.tsx",
     "./features/spaces/SpaceAgentsView": "./src/features/spaces/SpaceAgentsView.tsx",
     "./features/spaces/spaces.css": "./src/features/spaces/spaces.css",
+    "./features/wallet/WalletView": "./src/features/wallet/WalletView.tsx",
+    "./features/wallet/wallet.css": "./src/features/wallet/wallet.css",
     "./features/usage/agent-usage-report.css": "./src/features/usage/agent-usage-report.css",
     "./features/settings/hosted-servers.css": "./src/features/settings/hosted-servers.css",
     "./features/settings/profile.css": "./src/features/settings/profile.css",

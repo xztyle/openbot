@@ -32,6 +32,7 @@ import {
   Target,
   Trash2,
   UserAvatar,
+  Wallet,
   Workflow,
 } from "@openbot/ui";
 import {
@@ -283,6 +284,13 @@ export function WebPhoneShell(props: WebPhoneShellProps) {
         label: t("workspace.view.secrets"),
         icon: <KeyRound />,
         onSelect: () => openView("secrets"),
+      });
+    if (ws.viewAvailable("wallet"))
+      rows.push({
+        id: "wallet",
+        label: t("workspace.view.wallet"),
+        icon: <Wallet />,
+        onSelect: () => openView("wallet"),
       });
     if (ws.viewAvailable("reviews"))
       rows.push({

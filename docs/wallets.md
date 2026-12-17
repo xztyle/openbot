@@ -18,6 +18,14 @@ All of it is owner-only. An admin or a member gets a 403.
   `api.mainnet-beta.solana.com`). The owner can replace each one per wallet with an `https://` address.
 - See the **address** (with a copy button) and the **balance** (native coin, with a US dollar value
   when a public price is known).
+- **Watch** the wallet in the **Wallet** view of the space (a row under More, for the owner, shown only
+  when the space holds a wallet; on the phone, the More tab). It is read only: the total in US dollars
+  across the networks (or one network), the **Assets** (the coin and the known tokens, zero balances
+  behind "Show empty"), the **Activity** (coin and token transfers in and out, with the agent that sent
+  each one through Atelier), and **Receive** (the address and its QR code). It reads again every minute.
+  The host answers it with `POST /v1/wallets/portfolio` and `/v1/wallets/activity` (one call each for
+  every network, tokens read with one Multicall3 request, kept for 30 seconds). "Wallet settings" opens
+  this dialog.
 - **Assign** the wallet to agents of the space. No assignment, no tools.
 - Set an optional **daily limit** in US dollars. Empty means no limit.
 - **Show the recovery phrase or private key**, behind a confirm step. It stays on screen for a minute,
@@ -57,8 +65,10 @@ Before a send or a signature, the host **tests it on the network**: `estimateGas
 Ethereum, `simulateTransaction` on Solana. A test that fails sends nothing, and nobody is asked. The
 host also decodes what the call does in plain words: a transfer, a spending permission (and whether it
 is unlimited), a deposit or withdrawal, a collectible permission; an unknown function or program is
-said to be unknown. Known tokens by symbol: USDC, USDT, DAI and WETH on the Ethereum networks; USDC and
-USDT on Solana. Any other token by contract or mint address.
+said to be unknown. Known tokens by symbol (the wallet view lists the same ones, from the issuers' official contracts):
+Ethereum USDC, USDT, DAI, WETH, WBTC, LINK, UNI; Base USDC, USDT, DAI, WETH, cbBTC; Arbitrum USDC,
+USDC.e, USDT, DAI, WETH, WBTC, ARB, LINK; Solana USDC and USDT. Any other token by contract or mint
+address.
 
 ## Approval
 

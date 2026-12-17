@@ -90,6 +90,7 @@ export default function BusinessStackLayout() {
       <Stack.Screen name="untrusted" dangerouslySingular options={{ title: t("agentSettings.trust.restricted") }} />
       <Stack.Screen name="workflows" dangerouslySingular options={{ title: t("workflow.canvas.switcher.label") }} />
       <Stack.Screen name="secrets" dangerouslySingular options={{ title: t("workspace.view.secrets") }} />
+      <Stack.Screen name="wallet" dangerouslySingular options={{ title: t("workspace.view.wallet") }} />
     </Stack>
   );
 }

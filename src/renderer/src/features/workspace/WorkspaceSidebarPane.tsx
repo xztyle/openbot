@@ -407,6 +407,7 @@ export function WorkspaceSidebarPane(props: { searchShortcut: string }) {
         showSpaceAgents={ws.spaces.available()}
         showStorage={Boolean(ws.env.storageHygiene?.())}
         showSecrets={ws.env.secrets?.() === true && Boolean(ws.channels.port().agent.workspaceSecrets)}
+        showWallet={ws.viewAvailable("wallet")}
         showReviews={ws.viewAvailable("reviews")}
         showPortfolio={ws.viewAvailable("portfolio")}
         showInsights={ws.viewAvailable("insights")}

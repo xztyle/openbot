@@ -56,6 +56,12 @@ const money: AdminDecoder = (value) => {
   return value;
 };
 
+/** A value in US dollars, such as a balance. An empty wallet is worth $0. */
+const usdValue: AdminDecoder = (value) => {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error("Invalid wallet value.");
+  return value;
+};
+
 const name: AdminDecoder = (value) => {
   const text = string(60)(value);
   if (typeof text !== "string" || text.trim().length === 0) throw new Error("Invalid wallet name.");
@@ -129,7 +135,7 @@ export const WALLETS_CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
           networkId: identifier,
           symbol: string(20),
           amount: nullable(string(80)),
-          usd: nullable(money),
+          usd: nullable(usdValue),
           error: nullable(string(400)),
         }),
       }),

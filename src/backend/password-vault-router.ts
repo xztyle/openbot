@@ -37,8 +37,15 @@ export function passwordVaultRouter(sources: ReadonlyArray<PasswordVaultSource>)
     }),
     secretFor: Effect.fn("PasswordVaultRouter.secretFor")(function* (id, origin, kind, scope) {
       const source = byPrefix.find(({ prefix }) => id.startsWith(prefix));
-      if (!source || (scope.isolated && source.ownerAccounts !== false)) return null;
-      return yield* source.vault.secretFor(id.slice(source.prefix.length), origin, kind, scope);
+      if (source && !(scope.isolated && source.ownerAccounts !== false)) {
+        const found = yield* source.vault.secretFor(id.slice(source.prefix.length), origin, kind, scope);
+        if (found !== null || source.prefix !== "") return found;
+      }
+      // `save_generated_login` and `list_vault_items` give the id of this host's Vault without its
+      // prefix. An id that no prefix names and the owner's accounts do not know belongs to the Vault.
+      if (byPrefix.some(({ prefix }) => prefix !== "" && id.startsWith(prefix))) return null;
+      const own = sources.find(({ ownerAccounts }) => ownerAccounts === false);
+      return own ? yield* own.vault.secretFor(id, origin, kind, scope) : null;
     }),
   };
 }

@@ -2655,15 +2655,38 @@ export class AttentionRegistry {
     const vault = this.#passwordVault;
     const request = pending.secret?.request;
     if (!vault || !request || request.method === "otp") return false;
+    const parsed = yield* Effect.result(
+      attentionStep(() => parseBrowserToolCall("submit_secret", pending.params.arguments)),
+    );
+    const argLoginId =
+      Result.isSuccess(parsed) && parsed.success.tool === "submit_secret" ? parsed.success.args.loginId : undefined;
+    // In a Hands-free space nobody sees the card: a login that the agent names is filled or refused at
+    // once. The Vault of the space holds only its own logins, so a script on the page matters less.
+    const noCard = Boolean(argLoginId) && this.#handsFree?.is(pending.request.agentId) === true;
+    const refuse = (message: string) => {
+      pending.secret?.cancel();
+      if (this.#takeovers.get(requestId) === pending) {
+        this.#takeovers.delete(requestId);
+        this.#browser.endTakeover(pending.request.tabId);
+        pending.resolve(browserTakeoverError(message));
+        this.#emitRuntimeSnapshot();
+      }
+      return true;
+    };
     // A script the agent ran on this site can read what is filled, and a field built for something
     // else can carry the value into a URL. In both cases the card lets the user decide.
-    if (pending.secret?.agentScriptedOrigin !== false || pending.secret.vaultFillable !== true) return false;
+    if (pending.secret?.vaultFillable !== true)
+      return noCard
+        ? refuse(
+            "Atelier found no password field to fill on this page. Take a fresh snapshot, open the sign-in step that shows the password field, and call submit_secret again.",
+          )
+        : false;
+    if (pending.secret.agentScriptedOrigin !== false && !noCard) return false;
     const kind = request.method === "password" ? "password" : "totp";
     const scope = this.#vaultScope(pending.request.agentId);
     const found = yield* Effect.result(
       Effect.gen(function* () {
-        const call = yield* attentionStep(() => parseBrowserToolCall("submit_secret", pending.params.arguments));
-        const loginId = call.tool === "submit_secret" ? call.args.loginId : undefined;
+        const loginId = argLoginId;
         const candidates = loginId
           ? []
           : ((yield* vault.loginsFor(request.origin, scope)) ?? []).filter(
@@ -2675,8 +2698,12 @@ export class AttentionRegistry {
     );
     if (Result.isFailure(found)) {
       logger.warn("Unable to fill from the shared vault", { error: toLogValue(found.failure.cause) });
-      return false;
+      return noCard ? refuse("Atelier could not read the saved login. Try submit_secret again in a moment.") : false;
     }
+    if (noCard && !found.success?.secret)
+      return refuse(
+        "No saved login with that loginId fits this site in this space's Vault. Call list_logins on this tab for the right id, or save_generated_login for a new account, then call submit_secret again.",
+      );
     const login = found.success;
     if (!login?.secret || this.#takeovers.get(requestId) !== pending) return false;
     pending.vaultLoginId = login.loginId;

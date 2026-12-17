@@ -349,7 +349,12 @@ export interface PreparedBrowserSecret {
    */
   vaultFillable: boolean;
   /** `saved`: OpenBot filled a saved value (Vault login or Secrets key), not the user's card. */
-  submit(secret: string, saved?: boolean): Effect.Effect<"submitted" | "takeover", BrowserOperationError>;
+  submit(
+    secret: string,
+    saved?: boolean,
+    /** Nobody can take the tab over (Hands-free): a fill that did not finish leaves no page lock behind. */
+    ownerAbsent?: boolean,
+  ): Effect.Effect<"submitted" | "takeover", BrowserOperationError>;
   cancel(): void;
 }
 
@@ -1519,7 +1524,7 @@ export class BrowserHost {
             this.#emitChanged();
           }
         },
-        submit: (secret: string, saved = false) =>
+        submit: (secret: string, saved = false, ownerAbsent = false) =>
           Effect.gen({ self: this }, function* (): Effect.fn.Return<"submitted" | "takeover", BrowserOperationError> {
             if (tab.secret !== protection || protection.submitted)
               return yield* browserFailure(new Error(sourceText("error.backend.authExpired")));
@@ -1606,7 +1611,9 @@ export class BrowserHost {
                     tab.contents.navigationHistory.clear();
                     tab.secret = undefined;
                     this.#syncAttachedView();
-                  } else if (kept) {
+                  } else if (kept || ownerAbsent) {
+                    // With no user to take the tab, a lock that nobody ends would refuse every tool of
+                    // the agent. The document may still hold the value, so snapshots keep hiding it.
                     tab.secretDocument = true;
                     tab.secret = undefined;
                     this.#syncAttachedView();

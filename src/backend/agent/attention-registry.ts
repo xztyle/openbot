@@ -1355,11 +1355,15 @@ export class AttentionRegistry {
       this.#resolveBrowserTakeover(input.requestId, pending, "cancel");
       return;
     }
+    const saved = Boolean(pending.vaultLoginId || pending.filledSecretKey);
+    // A saved fill in a Hands-free space has no one to take the tab over: a card would wait out the
+    // provider's timeout and the tab would stay locked.
+    const ownerAbsent = saved && this.#handsFree?.is(pending.request.agentId) === true;
     if (input.decision === "takeover") {
       secret.cancel();
     } else {
       pending.submitting = true;
-      const outcome = yield* secret.submit(input.secret, Boolean(pending.vaultLoginId || pending.filledSecretKey)).pipe(
+      const outcome = yield* secret.submit(input.secret, saved, ownerAbsent).pipe(
         Effect.catch(() => Effect.succeed("takeover")),
         Effect.ensuring(
           Effect.sync(() => {
@@ -1370,7 +1374,7 @@ export class AttentionRegistry {
       if (this.#takeovers.get(input.requestId) !== pending) return;
       if (outcome === "submitted") {
         const vault = pending.vaultLoginId
-          ? `Atelier filled saved login ${pending.vaultLoginId}; the user did not type it.`
+          ? `Atelier filled saved login ${pending.vaultLoginId}; the user did not type it. If the page now shows a human check, solve it yourself (screenshot, then click).`
           : pending.filledSecretKey
             ? `Atelier filled the saved key ${pending.filledSecretKey}; the user did not type it.`
             : input.saveToVault && secret.request.method === "password"
@@ -1380,6 +1384,18 @@ export class AttentionRegistry {
         this.#resolveBrowserTakeover(input.requestId, pending, "complete", vault);
         return;
       }
+    }
+    if (input.decision === "submit" && ownerAbsent) {
+      secret.cancel();
+      delete pending.secret;
+      delete pending.request.secret;
+      this.#resolveBrowserTakeover(
+        input.requestId,
+        pending,
+        "cancel",
+        "Atelier typed the saved value, but could not confirm what the page did next. Nothing waits for the user. Take a fresh snapshot to see the page. If a human check is showing, solve it yourself (screenshot, then click), then continue.",
+      );
+      return;
     }
     secret.cancel();
     delete pending.secret;

@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import { avatarHueSwatch } from "../../bloub-avatar";
 import { buttonVariants } from "../../button";
-import { ArrowDown, ArrowUp, Bot, Moon, Pencil, Plus, Trash2 } from "../../icons";
+import { ArrowDown, ArrowUp, Bot, Lock, Moon, Pencil, Plus, Trash2, Wallet } from "../../icons";
 import { useText } from "../../text";
 import { LabelTooltip, LabelTooltipTrigger } from "../../tooltip";
 import { WorkspaceContextMenu } from "../workspace/WorkspaceContextMenu";
@@ -37,6 +37,10 @@ export interface SpaceRailProps {
         onCreate: () => void;
         onEdit: (spaceId: string) => void;
         onDelete: (spaceId: string) => void;
+        /** Opens the space's privacy and independence settings. Absent where the host has none. */
+        onPrivacy?: ((spaceId: string) => void) | undefined;
+        /** Opens the space's crypto wallets. Absent unless the reader is the owner of a host that has them. */
+        onWallets?: ((spaceId: string) => void) | undefined;
         onMove: (spaceId: string, direction: -1 | 1) => void;
       }
     | undefined;
@@ -119,6 +123,26 @@ export function SpaceRail(props: SpaceRailProps): JSX.Element {
               icon: <Pencil aria-hidden="true" />,
               onSelect: () => manage.onEdit(space.id),
             },
+            ...(manage.onWallets
+              ? [
+                  {
+                    id: "wallets",
+                    label: t("wallets.title"),
+                    icon: <Wallet aria-hidden="true" />,
+                    onSelect: () => manage.onWallets?.(space.id),
+                  },
+                ]
+              : []),
+            ...(manage.onPrivacy
+              ? [
+                  {
+                    id: "privacy",
+                    label: t("handsFree.open"),
+                    icon: <Lock aria-hidden="true" />,
+                    onSelect: () => manage.onPrivacy?.(space.id),
+                  },
+                ]
+              : []),
             {
               id: "move-up",
               label: t("workspace.sidebar.moveUp"),

@@ -2,6 +2,8 @@ import { type BrowserTakeoverRequest, CHANNEL_CHATS_CAPABILITY } from "@openbot/
 import { AGENT_HIDDEN_CAPABILITY } from "@openbot/contracts/team-protocol/current";
 import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace-v1";
 import { createWorkspaceLinkUrl } from "@openbot/contracts/workspace-links";
+import { hostHandsFreeCalls } from "@openbot/team-client/hands-free-port";
+import { hostWalletCalls } from "@openbot/team-client/wallets-port";
 import { Bot, CheckCheck, Search, Settings, Store, toast } from "@openbot/ui";
 import { modelNameOf } from "@openbot/ui/components/model-name";
 import { computeSidebarAgentStates } from "@openbot/ui/features/sidebar/sidebar-agent-states";
@@ -234,6 +236,8 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
   const efficiencyCalls = hostEfficiencyCalls(() => forkRequest);
   const portfolioCalls = hostPortfolioCalls(() => forkRequest);
   const trustCalls = hostTrustCalls(() => forkRequest);
+  const handsFreeCalls = hostHandsFreeCalls(() => forkRequest);
+  const walletCalls = hostWalletCalls(() => forkRequest);
   const forkOwner = () => serverHasForkOwnerRoutes(activeServer());
   // Quiet hours, focus and "When you're back", the MCP access links and the agents' mailboxes of the
   // owner, as the web client has them. The app in front tells the host so, as a browser tab does.
@@ -353,6 +357,8 @@ export function DesktopWorkspaceProvider(props: ParentProps) {
     efficiency: () => (forkOwner() ? efficiencyCalls : undefined),
     portfolio: () => (forkOwner() ? portfolioCalls : undefined),
     trust: () => (forkOwner() ? trustCalls : undefined),
+    handsFree: () => (forkOwner() ? handsFreeCalls : undefined),
+    wallets: () => (forkOwner() && reader().role === "owner" ? walletCalls : undefined),
     openUsage: () => usage.openUsage(activeServerId(), null),
     // The command bar's "Ask Chief…": the owner's message in the agent's main chat, as its composer sends it.
     sendToAgent: async (agentId, text) => {

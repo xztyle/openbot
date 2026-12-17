@@ -295,3 +295,40 @@
   color: var(--openbot-text-muted);
   font-size: var(--openbot-text-sm);
 }
+
+.wallet-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbot-space-2);
+}
+
+.wallet-address-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--openbot-space-2);
+}
+
+.wallet-address,
+.wallet-secret-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--openbot-font-mono);
+  font-size: var(--openbot-text-sm);
+}
+
+.wallet-secret {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbot-space-2);
+  padding: var(--openbot-space-3);
+  border: 1px solid var(--openbot-border-strong);
+  border-radius: var(--openbot-radius-md);
+}
+
+.wallet-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbot-space-1);
+}

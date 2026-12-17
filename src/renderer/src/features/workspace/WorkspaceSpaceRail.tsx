@@ -71,6 +71,12 @@ export function WorkspaceSpaceRail() {
               onCreate: () => ws.openDialog({ kind: "space-edit", spaceId: null }),
               onEdit: (spaceId) => ws.openDialog({ kind: "space-edit", spaceId }),
               onDelete: (spaceId) => ws.openDialog({ kind: "space-delete", spaceId }),
+              ...(ws.env.handsFree?.()
+                ? { onPrivacy: (spaceId: string) => ws.openDialog({ kind: "space-privacy", spaceId }) }
+                : {}),
+              ...(ws.env.wallets?.()
+                ? { onWallets: (spaceId: string) => ws.openDialog({ kind: "space-wallets", spaceId }) }
+                : {}),
               onMove: move,
             }
           : undefined

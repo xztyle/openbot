@@ -83,6 +83,7 @@ import { WORKSPACE_CAPABILITY } from "@openbot/contracts/team-protocol/workspace
 import { resolveLocale } from "@openbot/i18n";
 import { runTeamEffect } from "@openbot/team-client";
 import { channelForThread } from "@openbot/team-client/channel-notifications";
+import { hostHandsFreeCalls } from "@openbot/team-client/hands-free-port";
 import { hostNotificationModesCalls } from "@openbot/team-client/host-feature-clients";
 import {
   cancelHostUpdate,
@@ -116,6 +117,7 @@ import {
   updateAgentAdminSettings,
 } from "@openbot/team-client/team-admin-requests";
 import { clearAgentContext, type TeamApiRequest } from "@openbot/team-client/team-api-requests";
+import { hostWalletCalls } from "@openbot/team-client/wallets-port";
 import { classifyFailure } from "@openbot/telemetry";
 import {
   Blocks,
@@ -1599,6 +1601,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const efficiencyCalls = hostEfficiencyCalls(() => hostRequest());
   const portfolioCalls = hostPortfolioCalls(() => hostRequest());
   const trustCalls = hostTrustCalls(() => hostRequest());
+  const handsFreeCalls = hostHandsFreeCalls(() => hostRequest());
+  const walletCalls = hostWalletCalls(() => hostRequest());
   const storageCalls: FilesPort = {
     agent: { listAgents: () => workspace.runtime.listAgents() },
     hostAdmin: machineCalls.hostAdmin,
@@ -2692,6 +2696,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     trust: () =>
       workspace.state.capabilities.includes(TRUST_CONTROL_CAPABILITY) && canAdministerServer(workspace.state.host?.role)
         ? trustCalls
+        : undefined,
+    handsFree: () =>
+      canAdministerServer(workspace.state.host?.role) && serverSupportsCapability(server(), FORK_HOST_CAPABILITY)
+        ? handsFreeCalls
+        : undefined,
+    wallets: () =>
+      workspace.state.host?.role === "owner" && serverSupportsCapability(server(), FORK_HOST_CAPABILITY)
+        ? walletCalls
         : undefined,
     openBrowserTab: (tabId, agentId) => {
       workspace.activateBrowserTab(tabId);

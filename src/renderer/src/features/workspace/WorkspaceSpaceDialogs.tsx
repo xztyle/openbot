@@ -1,8 +1,68 @@
+import type { HandsFreeCardInput, HandsFreeSettings, HandsFreeView } from "@openbot/contracts/hands-free";
+import type { HandsFreeCalls } from "@openbot/team-client/hands-free-port";
 import { DeleteSpaceDialog, MoveToSpaceDialog, SpaceDialog } from "@openbot/ui/features/spaces/SpaceDialogs";
+import { SpacePrivacyDialog } from "@openbot/ui/features/spaces/SpacePrivacyDialog";
 import { useText } from "@openbot/ui/text";
-import { createMemo, Match, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createStore, Match, Switch, untrack } from "solid-js";
+import { SpaceWallets } from "./WorkspaceSpaceWallets";
 import { useWorkspace } from "./workspace-context";
 import { conversationName } from "./workspace-model";
+
+/** The privacy dialog of one space: loads its view, and saves through the host's calls. */
+function SpacePrivacy(props: { spaceId: string; onClose: () => void }) {
+  const { t } = useText();
+  const ws = useWorkspace();
+  const [state, setState] = createStore<{ view: HandsFreeView | null; busy: boolean; error: string | null }>({
+    view: null,
+    busy: false,
+    error: null,
+  });
+  const calls = (): HandsFreeCalls | undefined => ws.env.handsFree?.();
+  const run = async (action: (calls: HandsFreeCalls) => Promise<HandsFreeView>) => {
+    const current = calls();
+    if (!current) return false;
+    setState((draft) => {
+      draft.busy = true;
+      draft.error = null;
+    });
+    try {
+      const view = await action(current);
+      setState((draft) => {
+        draft.view = view;
+      });
+      return true;
+    } catch (error) {
+      const missing = error instanceof Error && /\b404\b|not found/iu.test(error.message);
+      setState((draft) => {
+        draft.error = t(missing ? "handsFree.unsupported" : "handsFree.saveFailed");
+      });
+      return false;
+    } finally {
+      setState((draft) => {
+        draft.busy = false;
+      });
+    }
+  };
+  createEffect(
+    () => props.spaceId,
+    (spaceId) => void run((current) => current.get(spaceId)),
+  );
+  return (
+    <SpacePrivacyDialog
+      open
+      view={state.view}
+      busy={state.busy}
+      error={state.error}
+      owner={ws.env.reader().role === "owner"}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      onSave={(settings: HandsFreeSettings) => void run((current) => current.save(settings))}
+      onAddCard={(card: HandsFreeCardInput) => run((current) => current.addCard(card))}
+      onRemoveItem={(itemId) => void run((current) => current.removeItem(props.spaceId, itemId))}
+    />
+  );
+}
 
 /**
  * The dialogs that make, change, delete and fill spaces. Each reads its match once: a dialog still
@@ -16,6 +76,22 @@ export function WorkspaceSpaceDialogs() {
   const options = createMemo(() => ws.spaces.list().map((space) => ({ id: space.id, name: space.name })));
   return (
     <Switch>
+      <Match
+        when={(() => {
+          const current = dialog();
+          return current?.kind === "space-wallets" ? current : undefined;
+        })()}
+      >
+        {(current) => <SpaceWallets spaceId={untrack(() => current().spaceId)} onClose={close} />}
+      </Match>
+      <Match
+        when={(() => {
+          const current = dialog();
+          return current?.kind === "space-privacy" ? current : undefined;
+        })()}
+      >
+        {(current) => <SpacePrivacy spaceId={untrack(() => current().spaceId)} onClose={close} />}
+      </Match>
       <Match
         when={(() => {
           const current = dialog();

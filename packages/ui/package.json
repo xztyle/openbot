@@ -505,6 +505,8 @@
     "./features/workspace/workspace-search-query": "./src/features/workspace/workspace-search-query.ts",
     "./features/spaces/SpaceRail": "./src/features/spaces/SpaceRail.tsx",
     "./features/spaces/SpaceDialogs": "./src/features/spaces/SpaceDialogs.tsx",
+    "./features/spaces/SpacePrivacyDialog": "./src/features/spaces/SpacePrivacyDialog.tsx",
+    "./features/spaces/SpaceWalletsDialog": "./src/features/spaces/SpaceWalletsDialog.tsx",
     "./features/spaces/SpaceAgentsView": "./src/features/spaces/SpaceAgentsView.tsx",
     "./features/spaces/spaces.css": "./src/features/spaces/spaces.css",
     "./features/usage/agent-usage-report.css": "./src/features/usage/agent-usage-report.css",

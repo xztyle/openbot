@@ -46,6 +46,8 @@ import {
 } from "@openbot/contracts/ipc";
 import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import type { AppTextKey } from "@openbot/i18n";
+import type { HandsFreeCalls } from "@openbot/team-client/hands-free-port";
+import type { WalletCalls } from "@openbot/team-client/wallets-port";
 import type { AgentProfile } from "@openbot/ui/data";
 import type { SidebarAgentState } from "@openbot/ui/features/sidebar/sidebar-types";
 import type { ChannelDetailsTab } from "@openbot/ui/features/workspace/ChannelDetails";
@@ -147,6 +149,10 @@ export type WorkspaceDialog =
   /** Makes a space (no id) or changes one. */
   | { kind: "space-edit"; spaceId: string | null }
   | { kind: "space-delete"; spaceId: string }
+  /** The crypto wallets of a space and the agents that may use them (owner only). */
+  | { kind: "space-wallets"; spaceId: string }
+  /** The privacy and independence settings of a space (Separate, Hands-free, its Vault). */
+  | { kind: "space-privacy"; spaceId: string }
   /** Moves agents or channels to another space. */
   | { kind: "space-move"; agentIds: string[]; channelIds: string[] };
 
@@ -302,6 +308,10 @@ export interface WorkspaceEnvironment {
   chatCards?: (() => ChatCardCalls | undefined) | undefined;
   /** The trust and control calls of the host, for an owner or admin. Absent, there is no Trust view. */
   trust?: (() => TrustCalls | undefined) | undefined;
+  /** The privacy calls of the host's spaces (`hands-free-v1`), for an owner or admin. Absent: no privacy entry. */
+  handsFree?: (() => HandsFreeCalls | undefined) | undefined;
+  /** The wallet calls of the host (`wallets-v1`), for the owner. Absent: no Wallets entry. */
+  wallets?: (() => WalletCalls | undefined) | undefined;
   /** Opens Server settings > Storage, where the cleanup rules are. */
   openStorageRules?: (() => void) | undefined;
   /** Opens the plan's usage and limits page of the server, for Money. Absent where the shell has none. */

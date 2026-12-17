@@ -35,6 +35,12 @@ export interface SpacePrivacySectionProps {
 export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Element {
   const { t } = useText();
   const [confirm, setConfirm] = createSignal(false);
+  // The lead agent is part of the row's explanation, so it does not float on its own line.
+  const leadLine = () => {
+    const view = props.view;
+    if (!view) return "";
+    return view.topAgentName ? t("handsFree.mode.lead", { name: view.topAgentName }) : t("handsFree.mode.noLead");
+  };
   const editable = () => props.owner && props.busy !== true && props.view !== null;
   return (
     <fieldset class="ui-field">
@@ -59,24 +65,21 @@ export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Elemen
             else props.onChange({ ...props.modes, handsFree: false });
           }}
           label={t("handsFree.mode.title")}
-          description={t("handsFree.mode.description")}
+          description={`${t("handsFree.mode.description")} ${leadLine()}`.trim()}
         />
       </ItemGroup>
-      <Show when={props.view}>
-        {(view) => (
-          <p class="ui-field-description">
-            {view().topAgentName
-              ? t("handsFree.mode.lead", { name: view().topAgentName ?? "" })
-              : t("handsFree.mode.noLead")}
-          </p>
-        )}
-      </Show>
       <Show when={!props.owner}>
         <p class="ui-field-description">{t("handsFree.ownerOnly")}</p>
       </Show>
       <Show when={props.modes.isolated && props.onOpenVault !== undefined}>
         <div>
-          <Button type="button" variant="outline" size="sm" onClick={() => props.onOpenVault?.()}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="space-privacy-vault-link"
+            onClick={() => props.onOpenVault?.()}
+          >
             {t("handsFree.vault.link")}
           </Button>
         </div>

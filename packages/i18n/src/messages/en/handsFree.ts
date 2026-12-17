@@ -8,9 +8,8 @@ export const messages = defineMessages("handsFree", {
   "handsFree.separate.description":
     "Agents here use only what belongs to this space in the Vault. Nothing from your other spaces or your general Vault reaches them.",
   "handsFree.mode.title": "Hands-free",
-  "handsFree.mode.description":
-    "This space runs without you. Its agents decide for you, including spending money, with no limit. The lead agent answers every approval you would normally get, and you read one short summary a day in your inbox. The only thing that can still reach you is the password of an account you already have.",
-  "handsFree.mode.lead": "Lead agent: {name}",
+  "handsFree.mode.description": "Agents decide and spend without asking you. You get a short daily summary.",
+  "handsFree.mode.lead": "Lead agent: {name}.",
   "handsFree.mode.noLead": "This space has no agents yet. Add one first, so someone can decide.",
   "handsFree.mode.on": "Hands-free is on. Agents here do not ask you for approvals.",
   "handsFree.confirm.title": "Turn on Hands-free?",

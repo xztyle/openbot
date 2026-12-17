@@ -200,8 +200,8 @@ async function checkSheet(page: Page, device: Device, flow: string, dialog: Loca
         .filter((item) => item.offsetParent !== null && !item.closest(".sr-only"))
         .map((item) => {
           const rect = item.getBoundingClientRect();
-          // A switch counts its label row; the search counts the frame of its field.
-          const row = item.closest("label, .ui-settings-row, .ws-picker-field");
+          // A switch counts its label row (a settings or dialog row); the search counts the frame of its field.
+          const row = item.closest("label, .ui-settings-row, .settings-modal-row, .ws-picker-field");
           return Math.max(rect.height, row ? row.getBoundingClientRect().height : 0);
         }),
     ),

@@ -200,6 +200,14 @@ export interface AgentJailRequest {
    * network of the egress proxy on `proxyPort` alone. See `--untrusted` in `agent-jail.py`.
    */
   readonly untrusted?: boolean;
+  /**
+   * An untrusted provider that starts a helper of its own folder and talks to it over an ephemeral
+   * loopback port (Gemini's `localharness_external`). The folder is readable and runnable, and the
+   * network is its own private loopback, which the jail makes with `--open-loopback`: the helper may bind
+   * and connect on any port there, which reaches nothing but itself and the egress proxy. Never set for
+   * a provider that needs no helper.
+   */
+  readonly localHelperFolder?: string;
 }
 
 /** The owner's GitHub connection: the environment of a separate space's agent has none of it. */
@@ -388,6 +396,11 @@ export class AgentJail {
       const real = await realpath(command).catch(() => null);
       if (real) add("read", real);
     }
+    if (request.localHelperFolder && isAbsolute(request.localHelperFolder)) {
+      add("read", request.localHelperFolder);
+      const real = await realpath(request.localHelperFolder).catch(() => null);
+      if (real) add("read", real);
+    }
     for (const loader of DYNAMIC_LOADERS) {
       const real = await realpath(loader).catch(() => null);
       if (real) add("read", real);
@@ -398,7 +411,11 @@ export class AgentJail {
       jailEnvironment(request.environment, this.#host.home, folders.home, folders.temporary, folders.runtime),
       proxyPort,
     );
-    return this.#plan(kept, environment, protectedRoots, folders, ["--untrusted", String(proxyPort)]);
+    return this.#plan(kept, environment, protectedRoots, folders, [
+      "--untrusted",
+      String(proxyPort),
+      ...(request.localHelperFolder ? ["--open-loopback"] : []),
+    ]);
   }
 
   async #plan(

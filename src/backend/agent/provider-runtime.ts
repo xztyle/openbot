@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { runsClaudeCode } from "@openbot/contracts/agent-providers";
 import type {
   AccountUsage,
@@ -78,6 +78,7 @@ import { ProviderTempDiskSpaceError } from "../provider-temp";
 import { startProviderTerminalLogin } from "../provider-terminal-login";
 import { recordRestartActivity } from "../restart-activity";
 import { shortenDiagnostic } from "./../stderr-diagnostics";
+import { UNTRUSTED_LOCAL_HELPER_PROVIDERS } from "../untrusted/untrusted-thread";
 import { stopProcessTree } from "../windows-process-tree";
 import { normalizeAccountUsage, usageWindowHasReset, usageWindowResetSince } from "./account-usage";
 import { captureBrowser } from "./browser-capture";
@@ -2505,6 +2506,7 @@ export class ProviderRuntime implements ProviderPort {
   readonly #planJail = Effect.fn("ProviderRuntime.planJail")(function* (
     this: ProviderRuntime,
     cli: AgentCliInfo,
+    provider: AgentProvider,
     own: OwnProcess,
     accountEnvironment: Readonly<Record<string, string>> | undefined,
   ) {
@@ -2540,6 +2542,9 @@ export class ProviderRuntime implements ProviderPort {
           commands,
           environment,
           ...(untrusted ? { untrusted: true } : {}),
+          ...(untrusted && UNTRUSTED_LOCAL_HELPER_PROVIDERS.includes(provider)
+            ? { localHelperFolder: dirname(cli.executable) }
+            : {}),
         }),
       catch: (cause) =>
         new ProviderOperationFailed({
@@ -2588,7 +2593,7 @@ export class ProviderRuntime implements ProviderPort {
       });
     const disposals = this.#disposals;
     const accountEnvironment = own.account ? this.#providerAccounts?.environment(own.account) : undefined;
-    const confinement = yield* this.#planJail(cli, own, accountEnvironment);
+    const confinement = yield* this.#planJail(cli, provider, own, accountEnvironment);
     const { client } = yield* this.#authenticateClient(provider, cli, {
       ...(this.#slowStarts.has(provider) ? { startTimeoutMs: LONG_START_TIMEOUT_MS } : {}),
       ...(confinement ? { confinement } : {}),

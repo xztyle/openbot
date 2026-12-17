@@ -124,15 +124,30 @@ turn that such a report fed needs a **second agent** first. This holds in a Hand
 
 ## Enforcement
 
-ACP providers (OpenCode, Grok, Cursor, Cline, Kimi, Devin) run under the same rules, in
-the last column below. Gemini (Antigravity) does not run restricted yet: its server starts a helper that
-listens on an ephemeral loopback port, which the jail (no bind, connect only to the egress proxy) refuses.
+ACP providers (OpenCode, Grok, Cursor, Cline, Kimi, Devin) and Gemini (Antigravity) run under the same
+rules, in the last column below.
+
+**Private network.** An untrusted agent's process runs in its own user and network namespace
+(`private_network` in `agent-jail.py`, made without privilege), with a loopback interface and nothing else:
+no route to the internet, no access to the host's loopback services, no other computer. The way out is the
+egress proxy, bridged in: a relay inside listens on `127.0.0.1:<proxy port>` (the address every provider
+already has in its environment) and hands each connection, as a file descriptor, to a relay left outside,
+which connects to the real proxy. The relays have no file open to the agent, end with it, and Landlock keeps
+the agent from signalling or reading them. The Landlock port rule stays on top (connect only to the proxy
+port, no bind), so a provider has two layers; if the kernel refuses the namespace the jail is Landlock alone,
+as before. Gemini's server starts a helper (`localharness_external`) that listens on `127.0.0.1:0` and the
+server connects to it, which a port rule cannot allow without opening every port. For the providers in
+`UNTRUSTED_LOCAL_HELPER_PROVIDERS` the jail runs with `--open-loopback`: it requires the namespace (the agent
+does not start without it), drops the Landlock port rule, because the private loopback reaches only itself
+and the proxy, and makes the provider's own `bin` folder readable and runnable (not writable) so the helper
+can start. Nothing else about the jail changes for Gemini: no shell, no write outside its folders, network
+through the proxy alone.
 
 | Layer | Claude | Codex | ACP providers (OpenCode and the rest) |
 | --- | --- | --- | --- |
 | Session | no `claude_code` preset, `tools: []`, no setting sources, no skills or plugins, only an in-process `openbot` server with the capability tools, `canUseTool` refuses any other name | every built-in feature off (`CODEX_TOOLS_OFF_FEATURES`: shell, exec, patch, browser, apps, plugins, MCP), `web_search` disabled, every MCP server off, `approvalPolicy: never`, only the capability tools | only the OpenBot MCP bridge, no user MCP server and no Computer Use (`acp-client.ts`, `untrustedTools`); the bridge address is moved onto the egress proxy (`untrusted-bridge-link.ts`), the one port its jail opens; the provider's own tools (shell, file edits, its own web fetch) ask for permission, and every such request is refused; the model, its instructions and its history are the same as for any untrusted agent. A provider that is not in `UNTRUSTED_PROVIDERS` (MiniMax, Pi, Muse, the key-only providers, custom ACP agents) does not start (`error.agent.untrustedProvider`) |
 | Tool layer | `OpenBotToolRouter.#handleUntrusted`: only the agent's own capability tools run (on the host); a command, a file change or more permissions are refused and logged; any other tool needs the parent's approval (`#askParentForTool`), whatever the provider sent | same | same |
-| Jail (`agent-jail.py --untrusted`) | system folders readable, not runnable; only the provider program and the dynamic loader run (no shell); no key folder (own, `_shared`, `_grants`), no teammate, no shared folder, no linked home, no `/tmp` of the machine; TCP connect only to the egress proxy port and no bind (Landlock 4); no abstract UNIX socket (Landlock 6); seccomp refuses UDP, raw and packet sockets and io_uring; no GitHub or `*_FILE` variable | same, in the agent's own process | same, in the agent's own process (this is what stops a tool that asks for no permission, such as its own web fetch: no network but the proxy, no write outside its folders, no program but the provider's) |
+| Jail (`agent-jail.py --untrusted`) | system folders readable, not runnable; only the provider program and the dynamic loader run (no shell; Gemini also its helper in its own `bin` folder); no key folder (own, `_shared`, `_grants`), no teammate, no shared folder, no linked home, no `/tmp` of the machine; a private network namespace (loopback only, the proxy bridged in) and, on top, TCP connect only to the egress proxy port and no bind (Landlock 4; Gemini: the namespace alone, any loopback port); no abstract UNIX socket (Landlock 6); seccomp refuses UDP, raw and packet sockets and io_uring; no GitHub or `*_FILE` variable | same, in the agent's own process | same, in the agent's own process (this is what stops a tool that asks for no permission, such as its own web fetch: no network but the proxy, no write outside its folders, no program but the provider's) |
 | Network | the egress proxy (`egress-proxy.ts`, CONNECT on 127.0.0.1) tunnels only to the model services on port 443 | same, plus the model hosts of Gemini, OpenCode, Grok, Cursor and Kimi (`OPENBOT_UNTRUSTED_EGRESS_EXTRA` adds more) | same |
 | Keys | the ledger gives an untrusted agent no key (`LedgerAgent.untrusted`) | same | same |
 
@@ -152,11 +167,12 @@ for it); they are stopped by the jail and by refusing every permission request. 
 Cursor and Kimi host names are the services' public API hosts; a version of a provider that uses another
 host fails to reach its model, the proxy logs the refused host (`untrusted-egress`), and
 `OPENBOT_UNTRUSTED_EGRESS_EXTRA` adds it. The jail's "no program but the provider's" rule also stops a
-provider that starts helper programs.
+provider that starts helper programs, except Gemini's own helper (see Private network).
 
-Known limits: a process in the jail that could run code could still open a TCP connection to another
-computer on the proxy's port number, or reach a UNIX socket file such as `appctl`'s, because Landlock
-does not restrict those by address; the agent has no tool that runs code. A model service in the
+Known limits: a process in the jail that could run code could still reach a UNIX socket file such as
+`appctl`'s, because Landlock does not restrict those by address; the agent has no tool that runs code. On a
+server that refuses the private network it could also open a TCP connection to another computer on the
+proxy's port number. A model service in the
 allowed list could carry data out under another account.
 
 ## Agents tighten, only the owner loosens

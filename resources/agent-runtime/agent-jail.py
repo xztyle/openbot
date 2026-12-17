@@ -21,11 +21,25 @@
 # proxy on 127.0.0.1, and bind none (Landlock 4); it cannot reach abstract UNIX sockets (Landlock 6);
 # a seccomp filter refuses UDP, raw and packet sockets and io_uring, which Landlock does not cover;
 # and the environment keeps no GitHub or file-key variable and sends every request through the proxy.
+#
+# The network of an untrusted agent is also its own: the process runs in a private network
+# namespace (user and network, made without privilege) that has only a loopback interface. It has no
+# route to the internet or to any service on the host's loopback. The one way out is the egress proxy,
+# bridged in: a relay inside listens on 127.0.0.1:PORT and hands each connection, as a file
+# descriptor, to a relay left outside, which connects to the real proxy on the host's 127.0.0.1:PORT.
+# Where the namespace cannot be made the jail stays Landlock alone (connect to PORT only), unless
+# `--open-loopback` asks for it: a provider whose helper listens on an ephemeral loopback port (Gemini)
+# then needs the namespace, because the jail lets it bind and connect on any port of that private
+# loopback, which reaches nothing but itself and the proxy; without the namespace it does not start.
 import ctypes
+import fcntl
 import os
+import signal
+import socket
 import stat
 import struct
 import sys
+import threading
 
 CREATE_RULESET = 444
 ADD_RULE = 445
@@ -84,10 +98,15 @@ def parse(argv):
     jail_env = None
     untrusted = None
     index = 0
+    open_loopback = False
     while index < len(argv):
         flag = argv[index]
         if flag == "--":
-            return rules, jail_env, untrusted, argv[index + 1 :]
+            return rules, jail_env, untrusted, open_loopback, argv[index + 1 :]
+        if flag == "--open-loopback":
+            open_loopback = True
+            index += 1
+            continue
         if flag == "--untrusted":
             if index + 1 >= len(argv) or not argv[index + 1].isdigit() or not 0 < int(argv[index + 1]) < 65536:
                 fail("--untrusted takes the port of the egress proxy")
@@ -238,11 +257,141 @@ def install_seccomp():
         fail("cannot install the seccomp filter (errno %d)" % ctypes.get_errno())
 
 
+# The private network: see the header.
+CLONE_NEWUSER = 0x10000000
+CLONE_NEWNET = 0x40000000
+PR_SET_PDEATHSIG = 1
+SIOCGIFFLAGS = 0x8913
+SIOCSIFFLAGS = 0x8914
+IFF_UP = 1
+
+
+def die_with_parent(parent):
+    libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def pump(source, target):
+    try:
+        while True:
+            data = source.recv(65536)
+            if not data:
+                break
+            target.sendall(data)
+    except OSError:
+        pass
+    for end, how in ((target, socket.SHUT_WR), (source, socket.SHUT_RD)):
+        try:
+            end.shutdown(how)
+        except OSError:
+            pass
+
+
+def relay(inner, outer):
+    # Both ends close once both directions are done.
+    thread = threading.Thread(target=pump, args=(inner, outer), daemon=True)
+    thread.start()
+    pump(outer, inner)
+    thread.join()
+    inner.close()
+    outer.close()
+
+
+def serve_outside(control, port, parent):
+    # In the host's network: connect each handed-over descriptor to the real egress proxy.
+    die_with_parent(parent)
+    while True:
+        try:
+            message, fds, _flags, _address = socket.recv_fds(control, 1, 4)
+        except OSError:
+            break
+        if not message and not fds:
+            break
+        for fd in fds:
+            inner = socket.socket(fileno=fd)
+            try:
+                outer = socket.create_connection(("127.0.0.1", port), timeout=10)
+                outer.settimeout(None)
+            except OSError:
+                inner.close()
+                continue
+            threading.Thread(target=relay, args=(inner, outer), daemon=True).start()
+    os._exit(0)
+
+
+def serve_inside(listener, control, parent):
+    # In the private network: every connection to 127.0.0.1:PORT goes to the relay outside.
+    die_with_parent(parent)
+    while True:
+        try:
+            client, _address = listener.accept()
+        except OSError:
+            break
+        near, far = socket.socketpair()
+        try:
+            socket.send_fds(control, [b"x"], [far.fileno()])
+        except OSError:
+            client.close()
+            near.close()
+            far.close()
+            break
+        far.close()
+        threading.Thread(target=relay, args=(client, near), daemon=True).start()
+    os._exit(0)
+
+
+def loopback_up():
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        request = bytearray(struct.pack("=16sH", b"lo", 0).ljust(40, b"\0"))
+        fcntl.ioctl(probe, SIOCGIFFLAGS, request)
+        flags = struct.unpack_from("=H", request, 16)[0] | IFF_UP
+        struct.pack_into("=H", request, 16, flags)
+        fcntl.ioctl(probe, SIOCSIFFLAGS, request)
+    finally:
+        probe.close()
+
+
+def private_network(port):
+    """Moves this process into its own user and network namespace, bridges the proxy port in, and
+    returns True. Returns False, with this process unchanged, when the kernel refuses."""
+    uid, gid = os.getuid(), os.getgid()
+    parent = os.getpid()
+    outside, inside = socket.socketpair()
+    relay_pid = os.fork()
+    if relay_pid == 0:
+        inside.close()
+        serve_outside(outside, port, parent)
+    outside.close()
+    if libc.unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0:
+        os.kill(relay_pid, signal.SIGKILL)
+        os.waitpid(relay_pid, 0)
+        inside.close()
+        return False
+    try:
+        for name, text in (("setgroups", "deny"), ("uid_map", "%d %d 1" % (uid, uid)), ("gid_map", "%d %d 1" % (gid, gid))):
+            with open("/proc/self/" + name, "w") as handle:
+                handle.write(text)
+        loopback_up()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", port))
+        listener.listen(64)
+    except OSError as error:
+        # Already in a new namespace: it cannot be left, so this start stops.
+        fail("cannot set up the private network (%s)" % error.strerror)
+    if os.fork() == 0:
+        serve_inside(listener, inside, parent)
+    listener.close()
+    inside.close()
+    return True
+
+
 def main():
     if sys.argv[1:] == ["--probe"]:
         print(abi())
         return
-    rules, jail_env, untrusted, command = parse(sys.argv[1:])
+    rules, jail_env, untrusted, open_loopback, command = parse(sys.argv[1:])
     if not command:
         fail("no command after --")
     version = abi()
@@ -259,7 +408,13 @@ def main():
         # An untrusted agent has no display, and its network is the proxy alone.
         if version < 6:
             fail("an untrusted agent needs Landlock 6 or newer (%d)" % version)
-        handled_net = NET_BIND_TCP | NET_CONNECT_TCP
+        isolated = private_network(untrusted)
+        if open_loopback and not isolated:
+            fail("this provider needs a private network namespace, which this server refuses")
+        # In the namespace there is no network but its own loopback and the proxy, so a provider
+        # that asked for it may use any port there; otherwise Landlock still allows the proxy port alone.
+        if not (open_loopback and isolated):
+            handled_net = NET_BIND_TCP | NET_CONNECT_TCP
         scoped |= SCOPE_ABSTRACT_UNIX_SOCKET
     size = 24 if version >= 6 else 16 if version >= 4 else 8
     attr = ctypes.create_string_buffer(struct.pack("=QQQ", handled, handled_net, scoped)[:size], size)
@@ -281,7 +436,7 @@ def main():
         os.close(fd)
         if result < 0:
             fail("cannot add %s (errno %d)" % (path, error))
-    if untrusted is not None:
+    if handled_net:
         rule = ctypes.create_string_buffer(struct.pack("=QQ", NET_CONNECT_TCP, untrusted), 16)
         if libc.syscall(ADD_RULE, ctypes.c_int(ruleset), ctypes.c_int(RULE_NET_PORT), rule, ctypes.c_uint32(0)) < 0:
             fail("cannot allow the egress proxy port (errno %d)" % ctypes.get_errno())

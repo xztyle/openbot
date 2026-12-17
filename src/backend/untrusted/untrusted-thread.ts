@@ -10,15 +10,13 @@ import type { UntrustedRestriction } from "./untrusted-agents";
  * The providers whose tools Atelier can narrow to the host's capability tools. Claude and Codex have
  * their own switches; every ACP provider (Gemini, OpenCode, Grok, Cursor, Cline, Kimi, and Devin) runs in its own jailed process with only the OpenBot MCP bridge and no user MCP server
  * (`acp-client.ts`, `untrustedTools`). Any other one does not start. MiniMax stays out: its process
- * holds the host key proxy's address, which the untrusted jail cannot reach. Gemini (antigravity) stays
- * out too: its server starts a helper (`localharness_external`) that listens on an ephemeral loopback
- * port and the server connects to it, and the untrusted jail binds no port and connects only to the
- * egress proxy. The session fails with "Internal error" at `session/new` (bind: permission denied).
- * It can come back when the jail allows that helper without opening the network.
+ * holds the host key proxy's address, which the untrusted jail cannot reach. Gemini (antigravity) runs
+ * in a private network namespace (`UNTRUSTED_LOCAL_HELPER_PROVIDERS`).
  */
 export const UNTRUSTED_PROVIDERS: readonly AgentProvider[] = [
   "claude",
   "codex",
+  "antigravity",
   "opencode",
   "grok",
   "cursor",
@@ -26,6 +24,15 @@ export const UNTRUSTED_PROVIDERS: readonly AgentProvider[] = [
   "kimi",
   "devin",
 ];
+
+/**
+ * The providers whose server starts a helper of its own folder and talks to it over an ephemeral
+ * loopback port: Gemini's `localharness_external`. The jail makes their network a private one (a
+ * namespace with only a loopback and the bridged egress proxy, `--open-loopback` in `agent-jail.py`),
+ * where binding and connecting on any port reaches nothing else, and lets the helper run from the
+ * provider's folder. Every other provider keeps the jail's port rule on top of the namespace.
+ */
+export const UNTRUSTED_LOCAL_HELPER_PROVIDERS: readonly AgentProvider[] = ["antigravity"];
 
 /** The thread values that an untrusted session never gets: memories, teammates, workspace sandbox, other tools. */
 const DROPPED = ["memoryContext", "sectionTeammates", "workspaceOnly", "config", "dynamicTools", "jailReadRoots"];

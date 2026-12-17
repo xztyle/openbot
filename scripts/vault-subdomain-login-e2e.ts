@@ -31,22 +31,28 @@ const vault = async () => {
   await Effect.runPromise(service.load());
   return service;
 };
+/** The owner's general Vault: a space that is not separate. */
+const GENERAL = { spaceId: "general", isolated: false } as const;
 const typed = (origin: string, password: string) => ({ origin, username: "ada", password });
 const passwords = (service: VaultService) =>
-  Effect.runPromise(service.logins.loginsFor("https://example.com")).then(async (logins) =>
+  Effect.runPromise(service.logins.loginsFor("https://example.com", GENERAL)).then(async (logins) =>
     Promise.all(
       (logins ?? []).map(async (login) => ({
         title: login.title,
-        password: await Effect.runPromise(service.logins.secretFor(login.id, "https://example.com", "password")),
+        password: await Effect.runPromise(
+          service.logins.secretFor(login.id, "https://example.com", "password", GENERAL),
+        ),
       })),
     ),
   );
 
 try {
   const other = await vault();
-  await Effect.runPromise(other.items.saveLogin(typed("https://status.example.com", "status-secret"), undefined));
+  await Effect.runPromise(
+    other.items.saveLogin(typed("https://status.example.com", "status-secret"), undefined, GENERAL),
+  );
   const added = await Effect.runPromise(
-    other.items.saveLogin(typed("https://billing.example.com", "billing-secret"), undefined),
+    other.items.saveLogin(typed("https://billing.example.com", "billing-secret"), undefined, GENERAL),
   );
   const both = await passwords(other);
   report.steps.push({ step: "another subdomain", detail: { added, both } });
@@ -54,8 +60,10 @@ try {
   assert.deepEqual(both.map((login) => login.password).sort(), ["billing-secret", "status-secret"]);
 
   const same = await vault();
-  await Effect.runPromise(same.items.saveLogin(typed("https://www.example.com", "old-secret"), undefined));
-  const changed = await Effect.runPromise(same.items.saveLogin(typed("https://example.com", "new-secret"), undefined));
+  await Effect.runPromise(same.items.saveLogin(typed("https://www.example.com", "old-secret"), undefined, GENERAL));
+  const changed = await Effect.runPromise(
+    same.items.saveLogin(typed("https://example.com", "new-secret"), undefined, GENERAL),
+  );
   const one = await passwords(same);
   report.steps.push({ step: "same host, www. ignored", detail: { changed, one } });
   assert.equal(changed.created, false);
@@ -65,9 +73,11 @@ try {
   );
 
   const known = await vault();
-  await Effect.runPromise(known.items.saveLogin(typed("https://status.example.com", "same-secret"), undefined));
+  await Effect.runPromise(
+    known.items.saveLogin(typed("https://status.example.com", "same-secret"), undefined, GENERAL),
+  );
   const kept = await Effect.runPromise(
-    known.items.saveLogin(typed("https://billing.example.com", "same-secret"), undefined),
+    known.items.saveLogin(typed("https://billing.example.com", "same-secret"), undefined, GENERAL),
   );
   report.steps.push({ step: "another subdomain with this password", detail: kept });
   assert.equal(kept.created, false);

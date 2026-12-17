@@ -14,6 +14,12 @@ const { io: vaultCall, sync: vaultDecode } = causeHelpers(PasswordVaultError);
 /** The name of the agent that added an item. Absent when the user added it. */
 const addedBy = Schema.optionalKey(Schema.String);
 
+/**
+ * The space an item is kept for. Absent: the owner's general item, which the agents of a separate
+ * space never read (`hands-free.ts`). An older build drops it, so an item would become general again.
+ */
+const spaceId = Schema.optionalKey(Schema.String);
+
 const loginSchema = Schema.Struct({
   id: Schema.String,
   /** An `https:` address or a host name, as the user typed it. */
@@ -27,6 +33,7 @@ const loginSchema = Schema.Struct({
    */
   twoStepKey: Schema.optionalKey(Schema.String),
   addedBy,
+  spaceId,
 });
 
 const cardSchema = Schema.Struct({
@@ -48,6 +55,7 @@ const cardSchema = Schema.Struct({
     Schema.Array(Schema.Struct({ page: Schema.String, frames: Schema.Array(Schema.String) })),
   ),
   addedBy,
+  spaceId,
 });
 
 const contactSchema = Schema.Struct({
@@ -63,6 +71,7 @@ const contactSchema = Schema.Struct({
   phone: Schema.String,
   email: Schema.String,
   addedBy,
+  spaceId,
 });
 
 const recordSchema = Schema.Struct({

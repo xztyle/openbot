@@ -18,6 +18,7 @@ import { messages as errorReference } from "./error/reference";
 import { messages as errorRemote } from "./error/remote";
 import { messages as errorSite } from "./error/site";
 import { messages as errorSkill } from "./error/skill";
+import { messages as errorSpace } from "./error/space";
 import { messages as errorStorage } from "./error/storage";
 import { messages as errorTeam } from "./error/team";
 import { messages as errorUpdate } from "./error/update";
@@ -26,6 +27,7 @@ import { messages as errorVoice } from "./error/voice";
 import { messages as errorWorkflow } from "./error/workflow";
 import { messages as statusAgent } from "./status/agent";
 import { messages as statusComputerUse } from "./status/computerUse";
+import { messages as statusHandsFree } from "./status/handsFree";
 import { messages as statusHost } from "./status/host";
 import { messages as statusMessaging } from "./status/messaging";
 import { messages as statusProvider } from "./status/provider";
@@ -56,6 +58,7 @@ export const source = {
   ...errorImport,
   ...errorUpdate,
   ...errorVault,
+  ...errorSpace,
   ...errorMcp,
   ...errorConnector,
   ...errorMessaging,
@@ -67,4 +70,5 @@ export const source = {
   ...statusProvider,
   ...statusComputerUse,
   ...statusUpdate,
+  ...statusHandsFree,
 } as const;

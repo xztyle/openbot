@@ -202,7 +202,12 @@ does not behave as expected.
 Who approves what an agent asks is in [docs/approvals.md](docs/approvals.md): tier 0 runs at once,
 tier 1 goes to the asking agent's manager, tier 2 (money, deletions and other irreversible actions,
 credentials, legal commitments, security) goes to the owner only. Keep a new approval in the lowest
-tier that is safe, and never move money out of the owner's tier.
+tier that is safe, and never move money out of the owner's tier. One exception, only inside a
+Hands-free space (an owner-only space mode, see "Hands-free spaces" in the same file): there nothing
+reaches the owner. Tier-2 approvals, money included, with no spending limit, go to the space's top
+agent. The owner still answers a password request for an account that already exists, and a bank
+approval that needs the owner's phone. A Hands-free space is also isolated: its agents read only
+what the owner set up for that space, enforced in the host.
 
 ## Terms
 

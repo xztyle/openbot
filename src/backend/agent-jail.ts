@@ -165,6 +165,11 @@ export interface AgentJailHost {
   readonly runtimeDirectory: string | undefined;
   /** The port of the egress proxy on 127.0.0.1, the only network of an untrusted agent. */
   readonly untrustedProxyPort?: () => Promise<number>;
+  /**
+   * Whether the agent's space is separate (`hands-free.ts`): its jail has no `_shared` key folder and no
+   * GitHub connection of the owner. Read at each start.
+   */
+  readonly separate?: (agentId: string) => boolean;
 }
 
 export interface AgentJailRequest {
@@ -195,6 +200,14 @@ export interface AgentJailRequest {
    * network of the egress proxy on `proxyPort` alone. See `--untrusted` in `agent-jail.py`.
    */
   readonly untrusted?: boolean;
+}
+
+/** The owner's GitHub connection: the environment of a separate space's agent has none of it. */
+function withoutOwnerConnections(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const kept: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(environment))
+    if (!/^(GH_|GITHUB_)/u.test(name) && name !== "GIT_ASKPASS" && name !== "SSH_AUTH_SOCK") kept[name] = value;
+  return kept;
 }
 
 /** `view` reads without running: the system folders of an untrusted agent. */
@@ -305,7 +318,9 @@ export class AgentJail {
       if (!port) throw new AgentJailUnavailableError("This server has no egress proxy for an untrusted agent.");
       return this.#untrustedPlan(request, port, { own, home, temporary, runtime }, protectedRoots);
     }
-    const linked = await linkHome(this.#host.home, home, protectedRoots);
+    const separate = this.#host.separate?.(request.agentId) === true;
+    // The owner's own home files (git and GitHub settings, dotfiles) are not linked into a separate space.
+    const linked = separate ? [] : await linkHome(this.#host.home, home, protectedRoots);
     for (const root of SYSTEM_READ) for (const path of await uncovered(root, protectedRoots)) add("read", path);
     add("device", "/dev");
     for (const path of SYSTEM_WRITE) add("write", path);
@@ -316,7 +331,8 @@ export class AgentJail {
     for (const path of linked) add("write", path);
     for (const path of request.readRoots) add("read", path);
     add("read", join(this.#host.apiKeysRoot, request.agentId));
-    add("read", join(this.#host.apiKeysRoot, "_shared"));
+    // The shared keys are the owner's: a separate space gets only the ones in its grants.
+    if (!separate) add("read", join(this.#host.apiKeysRoot, "_shared"));
     // The keys given to this agent beyond its own and the shared ones (a space's, a listed one).
     // Never the store's `_vault` folder, or another agent's grants.
     const grants = join(this.#host.apiKeysRoot, "_grants", request.agentId);
@@ -336,7 +352,7 @@ export class AgentJail {
     }
     for (const path of nodeRequires(request.environment.NODE_OPTIONS)) add("read", path);
     // The GitHub connection: `gh` keeps its state in its folder, and git's helper reads the token next to it.
-    const gh = request.environment.GH_CONFIG_DIR;
+    const gh = separate ? undefined : request.environment.GH_CONFIG_DIR;
     if (gh && isAbsolute(gh)) {
       add("write", gh);
       add("read", dirname(gh));
@@ -344,7 +360,8 @@ export class AgentJail {
     const xauthority = request.environment.XAUTHORITY;
     if (xauthority && isAbsolute(xauthority)) add("read", xauthority);
     const kept = await safeRules(rules, protectedRoots);
-    const environment = jailEnvironment(request.environment, this.#host.home, home, temporary, runtime);
+    const kept2 = separate ? withoutOwnerConnections(request.environment) : request.environment;
+    const environment = jailEnvironment(kept2, this.#host.home, home, temporary, runtime);
     return this.#plan(kept, environment, protectedRoots, { home, temporary, runtime }, []);
   }
 
@@ -807,6 +824,7 @@ export function createAgentJail(options: {
   openbotRoot: string;
   downloadsRoot: string;
   untrustedProxyPort?: () => Promise<number>;
+  separate?: (agentId: string) => boolean;
 }): AgentJail | undefined {
   if (options.platform !== "linux" || !agentJailEnabled(options.environment)) return undefined;
   return new AgentJail({
@@ -820,6 +838,7 @@ export function createAgentJail(options: {
     downloadsRoot: options.downloadsRoot,
     runtimeDirectory: options.environment.XDG_RUNTIME_DIR?.trim() || undefined,
     ...(options.untrustedProxyPort ? { untrustedProxyPort: options.untrustedProxyPort } : {}),
+    ...(options.separate ? { separate: options.separate } : {}),
   });
 }
 

@@ -7,6 +7,8 @@ export type VaultItemKind = "login" | "card" | "contact";
 /** The name of the agent that added an item, as it was then. Absent when the user added it. */
 export interface VaultItemOrigin {
   addedBy?: string;
+  /** The space the item is kept for. Absent: the owner's general item, which no separate space reads. */
+  spaceId?: string;
 }
 
 export type VaultCardBrand = "visa" | "mastercard" | "amex" | "discover";

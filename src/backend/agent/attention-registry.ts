@@ -79,7 +79,8 @@ import {
   getString,
   type RequestId,
 } from "../protocol";
-import type { VaultAgentChange, VaultAgentResult, VaultItems } from "../vault-items";
+import type { TrustAuditInput } from "../trust/trust-audit-log";
+import type { VaultAgentChange, VaultAgentResult, VaultItems, VaultScope } from "../vault-items";
 import { type ApprovalAutomationPolicy, NO_APPROVAL_AUTOMATION, shouldAutoApprove } from "./approval-automation";
 import type { ConversationRuntime } from "./conversation-runtime";
 import type { HostedSiteOperationFailed } from "./hosted-site-coordinator";
@@ -277,7 +278,7 @@ function vaultFailure(action: "save" | "delete", failure: PasswordVaultError): D
   );
 }
 
-function vaultResult(value: { status: string } & VaultAgentResult): DynamicToolResult {
+function vaultResult(value: { status: string; next?: string } & VaultAgentResult): DynamicToolResult {
   return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(value) }] };
 }
 
@@ -346,6 +347,23 @@ type AttentionConversation = Pick<
   "agentForThread" | "emitConversation" | "ensureSnapshot" | "publicThreadId"
 >;
 
+/**
+ * What a Hands-free space adds (`docs/approvals.md`, "Hands-free spaces"): the approvals that would
+ * reach the owner go to the space's top agent instead.
+ */
+export interface HandsFreeApprovals {
+  /** Whether the agent's space runs without the owner. */
+  is(agentId: string): boolean;
+  /** The top agent's answer to an approval that the owner would have answered. */
+  decide(input: {
+    agentId: string;
+    requestId: string;
+    title: string;
+    reason: string;
+    evidence: string;
+  }): Effect.Effect<"accept" | "decline" | "cancel">;
+}
+
 export interface AttentionRegistryOptions {
   conversation: AttentionConversation;
   browser: AttentionBrowserHost;
@@ -374,6 +392,12 @@ export interface AttentionRegistryOptions {
   passwordVault?: PasswordVault | null | undefined;
   /** The cards and contact info of the Vault, or null. `fill_card` types a card without the agent reading it. */
   vaultItems?: VaultItems | null | undefined;
+  /** Who reads the Vault for an agent: its space, and whether that space is separate. */
+  vaultScope?(agentId: string): VaultScope;
+  /** Where approvals of a Hands-free space go instead of the owner. */
+  handsFree?: HandsFreeApprovals | undefined;
+  /** One line of the trust audit trail. */
+  record?(entry: TrustAuditInput): void;
   /** The name of an agent now. An item that an agent adds to the Vault keeps it. */
   agentName?(agentId: string): string | undefined;
   /** Adds a note to the chat that an agent changed the Vault. `text` is source text. */
@@ -480,6 +504,9 @@ export class AttentionRegistry {
   readonly #emitRuntimeSnapshot: () => void;
   readonly #passwordVault: PasswordVault | null;
   readonly #vaultItems: VaultItems | null;
+  readonly #vaultScope: (agentId: string) => VaultScope;
+  readonly #handsFree: HandsFreeApprovals | null;
+  readonly #record: (entry: TrustAuditInput) => void;
   readonly #agentName: (agentId: string) => string | undefined;
   readonly #noteVaultChange: (agentId: string, threadId: string, turnId: string, text: string) => void;
   readonly #apiKeys: AgentApiKeys | null;
@@ -513,6 +540,9 @@ export class AttentionRegistry {
     this.#emitRuntimeSnapshot = options.emitRuntimeSnapshot;
     this.#passwordVault = options.passwordVault ?? null;
     this.#vaultItems = options.vaultItems ?? null;
+    this.#vaultScope = options.vaultScope ?? (() => ({ spaceId: "general", isolated: false }));
+    this.#handsFree = options.handsFree ?? null;
+    this.#record = options.record ?? (() => undefined);
     this.#agentName = options.agentName ?? (() => undefined);
     this.#noteVaultChange = options.noteVaultChange ?? (() => undefined);
     this.#apiKeys = options.apiKeys ?? null;
@@ -1439,6 +1469,36 @@ export class AttentionRegistry {
       permissions: kind === "permissions" ? approvalPermissions(request.params) : null,
     };
     if (this.#answerWithoutAsking(client, request, approval)) return;
+    const handsFree = this.#handsFree;
+    if (handsFree?.is(agentId)) {
+      // The top agent answers it, not the owner.
+      Effect.runFork(
+        handsFree
+          .decide({
+            agentId,
+            requestId: String(request.id),
+            title: approvalTitle(approval),
+            reason: approval.reason ?? "",
+            evidence: [approval.command ?? "", approval.cwd ? `In: ${approval.cwd}` : ""].filter(Boolean).join("\n"),
+          })
+          .pipe(
+            Effect.tap((decision) =>
+              Effect.sync(() =>
+                client.respond(
+                  request.id,
+                  approvalReply(
+                    request.method,
+                    request.params,
+                    decision === "accept" ? "accept" : "decline",
+                    "The space's top agent declined this action.",
+                  ),
+                ),
+              ),
+            ),
+          ),
+      );
+      return;
+    }
     this.#approvals.set(request.id, {
       client,
       id: request.id,
@@ -1465,6 +1525,16 @@ export class AttentionRegistry {
     if (request.signal?.aborted) return "cancel" as const;
     const alwaysAsk = options.alwaysAsk || options.ownerOnly;
     if (!alwaysAsk && this.#answersForAgent(approval.agentId)) return "accept" as const;
+    const handsFree = this.#handsFree;
+    // A Hands-free space never asks the owner: the top agent answers (docs/approvals.md).
+    if (handsFree?.is(approval.agentId))
+      return yield* handsFree.decide({
+        agentId: approval.agentId,
+        requestId: String(request.id),
+        title: approvalTitle(approval),
+        reason: approval.reason ?? "",
+        evidence: [approval.command ?? "", approval.cwd ? `In: ${approval.cwd}` : ""].filter(Boolean).join("\n"),
+      });
     const decision = Deferred.makeUnsafe<ToolApprovalDecision>();
     this.#approvals.set(request.id, {
       client,
@@ -1497,6 +1567,31 @@ export class AttentionRegistry {
       yield* this.#hostedSites
         .resolveApproval(prepared.mutation, { client, id: request.id, agentId: prepared.approval.agentId }, "accept")
         .pipe(toAttentionOperationFailed);
+      return;
+    }
+    const handsFree = this.#handsFree;
+    if (handsFree?.is(prepared.approval.agentId)) {
+      // The top agent decides it, not the owner; the wait runs apart, as this call cannot be interrupted.
+      Effect.runFork(
+        handsFree
+          .decide({
+            agentId: prepared.approval.agentId,
+            requestId: String(request.id),
+            title: approvalTitle(prepared.approval),
+            reason: prepared.approval.reason ?? "",
+            evidence: prepared.approval.command ?? "",
+          })
+          .pipe(
+            Effect.flatMap((decision) =>
+              this.#hostedSites.resolveApproval(
+                prepared.mutation,
+                { client, id: request.id, agentId: prepared.approval.agentId },
+                decision === "accept" ? "accept" : "decline",
+              ),
+            ),
+            Effect.catch(() => Effect.void),
+          ),
+      );
       return;
     }
     this.#approvals.set(request.id, {
@@ -1713,7 +1808,8 @@ export class AttentionRegistry {
     const call = yield* attentionStep(() => parseBrowserToolCall("list_vault_items", params.arguments));
     if (call.tool !== "list_vault_items")
       return yield* new AttentionOperationFailed({ cause: new Error("Invalid Vault list request.") });
-    const listed = yield* Effect.result(attentionStep(() => this.#vaultItems?.listForAgent() ?? null));
+    const scope = this.#vaultScope(params.ownerAgentId ?? "");
+    const listed = yield* Effect.result(attentionStep(() => this.#vaultItems?.listForAgent(scope) ?? null));
     if (Result.isFailure(listed)) {
       logger.warn("Unable to list the Vault items", { error: toLogValue(listed.failure.cause) });
       return browserTakeoverError("The Vault could not be read. Ask the user, or use request_takeover.");
@@ -1748,12 +1844,13 @@ export class AttentionRegistry {
     const vault = this.#vaultItems;
     const agentId = params.ownerAgentId;
     if (!vault || !agentId) return undefined;
+    const scope = this.#vaultScope(agentId);
     return {
-      secret: (cardId) => vault.cardSecret(cardId),
-      approved: (cardId, page, frames) => vault.cardFillApproved(cardId, page, frames),
+      secret: (cardId) => vault.cardSecret(cardId, scope),
+      approved: (cardId, page, frames) => vault.cardFillApproved(cardId, page, frames, scope),
       approve: (cardId, page, frames) =>
         Effect.gen({ self: this }, function* () {
-          const card = vault.listForAgent().cards.find(({ id }) => id === cardId);
+          const card = vault.listForAgent(scope).cards.find(({ id }) => id === cardId);
           if (!card) return false;
           const others = frames.filter((frame) => frame !== page);
           const reason = [
@@ -1780,7 +1877,7 @@ export class AttentionRegistry {
             { ownerOnly: true },
           );
           if (decision !== "accept") return false;
-          yield* vault.approveCardFill(cardId, page, frames).pipe(Effect.mapError(browserFailure));
+          yield* vault.approveCardFill(cardId, page, frames, scope).pipe(Effect.mapError(browserFailure));
           return true;
         }),
     };
@@ -1803,7 +1900,7 @@ export class AttentionRegistry {
     if (!vault || !agentId) return browserTakeoverError(VAULT_UNAVAILABLE);
     const change = vaultChange(call.args);
     if (typeof change === "string") return browserTakeoverError(change);
-    const saved = yield* Effect.result(vault.save(change, this.#agentName(agentId)));
+    const saved = yield* Effect.result(vault.save(change, this.#agentName(agentId), this.#vaultScope(agentId)));
     if (Result.isFailure(saved)) return vaultFailure("save", saved.failure);
     const { created, ...item } = saved.success;
     this.#noteVaultChange(
@@ -1813,6 +1910,63 @@ export class AttentionRegistry {
       sourceText(created ? "status.agent.vaultAdded" : "status.agent.vaultUpdated", { name: item.name }),
     );
     return vaultResult({ status: created ? "added" : "updated", ...item });
+  }).bind(this);
+
+  /**
+   * Answers `save_generated_login`: the host makes a strong password, keeps it in the Vault as a new
+   * login and tells the agent only its id. No card and no approval: it is a new account of the
+   * agent's own, and the owner reads about it in the daily summary of a Hands-free space. The browser
+   * types the password from the Vault when the agent calls `submit_secret` with this `loginId`.
+   */
+  readonly saveGeneratedLogin = Effect.fn("AttentionRegistry.saveGeneratedLogin")(function* (
+    this: AttentionRegistry,
+    params: DynamicToolCallParams,
+  ) {
+    const call = yield* attentionStep(() => parseBrowserToolCall("save_generated_login", params.arguments));
+    if (call.tool !== "save_generated_login")
+      return yield* new AttentionOperationFailed({ cause: new Error("Invalid generated login request.") });
+    const vault = this.#vaultItems;
+    const agentId = params.ownerAgentId;
+    if (!vault || !agentId) return browserTakeoverError(VAULT_UNAVAILABLE);
+    const saved = yield* Effect.result(
+      vault.saveGenerated(
+        { origin: call.args.website, username: call.args.username },
+        this.#agentName(agentId),
+        this.#vaultScope(agentId),
+      ),
+    );
+    if (Result.isFailure(saved)) return vaultFailure("save", saved.failure);
+    const { created, ...item } = saved.success;
+    if (created) {
+      const agentName = this.#agentName(agentId);
+      this.#noteVaultChange(
+        agentId,
+        params.threadId,
+        params.turnId,
+        sourceText("status.agent.vaultAdded", { name: item.name }),
+      );
+      this.#record({
+        actor: {
+          kind: "agent",
+          id: agentId,
+          ...(agentName ? { name: agentName } : {}),
+        },
+        category: "secret",
+        action: "vault.generated-login",
+        summary: `Created an account on ${item.name} (${call.args.username})`.slice(0, 480),
+        outcome: "allowed",
+        agentId,
+        threadId: params.threadId,
+        turnId: params.turnId,
+      });
+    }
+    return vaultResult({
+      status: created ? "added" : "exists",
+      ...item,
+      next: created
+        ? "Type the username yourself, then call submit_secret with method=password and loginId set to this id: Atelier types the new password. Never ask for it or write it anywhere."
+        : "A login for this site and username already exists in the Vault. Use its id with submit_secret.",
+    });
   }).bind(this);
 
   /** Answers `delete_vault_item`. The chat shows a note, as for a save. */
@@ -1826,7 +1980,7 @@ export class AttentionRegistry {
     const vault = this.#vaultItems;
     const agentId = params.ownerAgentId;
     if (!vault || !agentId) return browserTakeoverError(VAULT_UNAVAILABLE);
-    const deleted = yield* Effect.result(vault.delete(call.args.id));
+    const deleted = yield* Effect.result(vault.delete(call.args.id, this.#vaultScope(agentId)));
     if (Result.isFailure(deleted)) return vaultFailure("delete", deleted.failure);
     if (deleted.success === null) return browserTakeoverError("No Vault item has this id. Call list_vault_items.");
     this.#noteVaultChange(
@@ -1856,7 +2010,11 @@ export class AttentionRegistry {
     );
     const username = Result.isSuccess(call) && call.success.tool === "submit_secret" ? call.success.args.username : "";
     const saved = yield* Effect.result(
-      vault.saveLogin({ origin, username: username ?? "", password }, this.#agentName(agentId)),
+      vault.saveLogin(
+        { origin, username: username ?? "", password },
+        this.#agentName(agentId),
+        this.#vaultScope(agentId),
+      ),
     );
     if (Result.isFailure(saved)) {
       logger.warn("Unable to save the typed password in the Vault", { error: toLogValue(saved.failure.cause) });
@@ -1889,7 +2047,9 @@ export class AttentionRegistry {
     if (!tab || tab.ownerAgentId !== params.ownerAgentId || tab.ownerThreadId !== params.threadId)
       return browserTakeoverError(sourceText("error.backend.browserTabNotFound"));
     const listed = yield* Effect.result(
-      this.#passwordVault ? this.#passwordVault.loginsFor(tab.url) : Effect.succeed(null),
+      this.#passwordVault
+        ? this.#passwordVault.loginsFor(tab.url, this.#vaultScope(params.ownerAgentId ?? ""))
+        : Effect.succeed(null),
     );
     if (Result.isFailure(listed)) {
       logger.warn("Unable to list the shared logins", { error: toLogValue(listed.failure.cause) });
@@ -2453,17 +2613,18 @@ export class AttentionRegistry {
     // else can carry the value into a URL. In both cases the card lets the user decide.
     if (pending.secret?.agentScriptedOrigin !== false || pending.secret.vaultFillable !== true) return false;
     const kind = request.method === "password" ? "password" : "totp";
+    const scope = this.#vaultScope(pending.request.agentId);
     const found = yield* Effect.result(
       Effect.gen(function* () {
         const call = yield* attentionStep(() => parseBrowserToolCall("submit_secret", pending.params.arguments));
         const loginId = call.tool === "submit_secret" ? call.args.loginId : undefined;
         const candidates = loginId
           ? []
-          : ((yield* vault.loginsFor(request.origin)) ?? []).filter(
+          : ((yield* vault.loginsFor(request.origin, scope)) ?? []).filter(
               (login) => kind === "password" || login.hasOneTimePassword,
             );
         const chosen = loginId ?? (candidates.length === 1 ? candidates[0]?.id : undefined);
-        return chosen ? { loginId: chosen, secret: yield* vault.secretFor(chosen, request.origin, kind) } : null;
+        return chosen ? { loginId: chosen, secret: yield* vault.secretFor(chosen, request.origin, kind, scope) } : null;
       }),
     );
     if (Result.isFailure(found)) {
@@ -2881,6 +3042,12 @@ type ApprovalReply =
   | { decision: "accept" | "decline" };
 
 /** The reply each approval method's provider understands for a decision. */
+/** A short line that names what an approval asks, for the approver agent. */
+function approvalTitle(approval: AgentApproval): string {
+  const first = (approval.reason ?? "").split("\n").find((line) => line.trim() !== "");
+  return (first ?? approval.command ?? "Approval").trim().slice(0, 200);
+}
+
 function approvalReply(
   method: string,
   params: unknown,

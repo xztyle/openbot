@@ -102,6 +102,11 @@ export interface LedgerAgent {
   spaceId?: string | null;
   /** An untrusted agent (`src/backend/untrusted`) reads no key at all: not its own, a grant or a shared one. */
   untrusted?: boolean;
+  /**
+   * The agent's space is separate (`hands-free.ts`): it reads only its own keys, its space's keys, and the
+   * shared keys that the owner listed for the space. No folder or agent grant of the owner reaches it.
+   */
+  separate?: { spaceId: string; allowedKeys: readonly string[] };
 }
 
 interface StoredValue {
@@ -465,6 +470,7 @@ export class SecretLedger {
 
   /** Saves a value: a new key, or a new version of one. Earlier values stay, encrypted. */
   save(scope: string, name: string, value: string, actor: SecretActor, settings: SecretSettings = {}): void {
+    this.#refuseSharedFromSeparate(scope, actor);
     this.#validRef(scope, name);
     const state = this.#load();
     const key = keyOf(scope, name);
@@ -580,6 +586,7 @@ export class SecretLedger {
 
   /** Moves a key to the bin: agents stop reading it at once; it can come back for 30 days. */
   remove(scope: string, name: string, actor: SecretActor): boolean {
+    this.#refuseSharedFromSeparate(scope, actor);
     const state = this.#load();
     const key = keyOf(scope, name);
     const entry = state.secrets[key];
@@ -646,6 +653,15 @@ export class SecretLedger {
     return entry;
   }
 
+  /** An agent of a separate space never writes or removes a shared key: those are the owner's. */
+  #refuseSharedFromSeparate(scope: string, actor: SecretActor): void {
+    if (actor.kind !== "agent" || !actor.id || secretScopeKind(scope) !== "shared") return;
+    if (this.#agents().some((agent) => agent.id === actor.id && agent.separate))
+      throw new SecretLedgerError(
+        "This space keeps its keys apart: save it for yourself (shared off), not for everyone.",
+      );
+  }
+
   #validRef(scope: string, name: string): void {
     if (!NAME_PATTERN.test(name)) throw new SecretLedgerError("Invalid key name.");
     const kind = secretScopeKind(scope);
@@ -666,9 +682,11 @@ export class SecretLedger {
    */
   #allowed(entry: Entry, agentId: string): boolean {
     if (hostOnly(entry)) return false;
-    if (this.#agents().some((agent) => agent.id === agentId && agent.untrusted)) return false;
+    const subject = this.#agents().find((agent) => agent.id === agentId);
+    if (subject?.untrusted) return false;
     const kind = secretScopeKind(entry.scope);
     if (kind === "agent" && entry.scope === agentId) return true;
+    if (subject?.separate) return this.#allowedSeparate(entry, kind, subject.separate);
     if (kind === "shared" && entry.access.everyone) return true;
     const space = this.#agents().find((agent) => agent.id === agentId)?.spaceId ?? null;
     const folders = this.#load().folders ?? {};
@@ -677,6 +695,21 @@ export class SecretLedger {
     if (!space) return false;
     if (kind === "space" && entry.scope === `space:${space}`) return true;
     return lists.some((list) => list.spaces.includes(space));
+  }
+
+  /**
+   * What an agent of a separate space may read besides its own keys: a key of its space, and a shared key
+   * by a name that the owner listed. An agent or folder grant of the owner, another space's key and every
+   * other shared key stay out of reach, whatever their access says.
+   */
+  #allowedSeparate(
+    entry: Entry,
+    kind: ReturnType<typeof secretScopeKind>,
+    separate: { spaceId: string; allowedKeys: readonly string[] },
+  ): boolean {
+    if (kind === "space") return entry.scope === `space:${separate.spaceId}`;
+    if (kind === "shared") return separate.allowedKeys.includes(entry.name);
+    return false;
   }
 
   /** The folders with an access of their own. */
@@ -706,7 +739,9 @@ export class SecretLedger {
     if (this.#expired(entry) || !this.#allowed(entry, agentId)) return null;
     const kind = secretScopeKind(entry.scope);
     if (kind === "agent" && entry.scope === agentId) return join(this.#root, agentId, entry.name);
-    if (kind === "shared" && entry.access.everyone) {
+    // The jail of an agent of a separate space has no `_shared` folder: its listed shared keys are grants.
+    const separate = this.#agents().find((agent) => agent.id === agentId)?.separate;
+    if (kind === "shared" && entry.access.everyone && !separate) {
       // An own key or a grant of the same name comes first, as in `resolveFor`.
       return join(this.#root, SHARED_FOLDER, entry.name);
     }

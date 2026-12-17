@@ -145,6 +145,8 @@ import { agentLaunchPath } from "../backend/cli";
 import { DashboardRefresher, dashboardCommandEnvironment } from "../backend/dashboard-refresher";
 import { DASHBOARD_FILE, DashboardStore } from "../backend/dashboard-store";
 import { runCauseEffect } from "../backend/effect-boundary";
+import { HandsFreeSpaces } from "../backend/hands-free/hands-free-spaces";
+import { HandsFreeSummary } from "../backend/hands-free/hands-free-summary";
 import { InsightService } from "../backend/insight/insight-service";
 import { InsightStore } from "../backend/insight/insight-store";
 import { MailboxStore } from "../backend/mailbox-store";
@@ -248,6 +250,7 @@ import { GitHubConnectorService } from "./github-connector-service";
 import { GitHubConnectorStore } from "./github-connector-store";
 import { GoogleFlowConnectorService } from "./google-flow-connector-service";
 import { GoogleSignInWindows, googlePagesInChrome } from "./google-sign-in-windows";
+import { HandsFreeOwner } from "./hands-free-owner";
 import { HermesImportService } from "./hermes-import-service";
 import { startHomeAssistantRelay } from "./home-assistant-relay";
 import { HostBackups } from "./host-backups";
@@ -1244,6 +1247,14 @@ export async function createApplicationServices({
     hostMemory.start();
     teardown.push(TEARDOWN_ORDER.serverMemory, "the server memory reading", () => Effect.runPromise(hostMemory.stop()));
   }
+  // The spaces that are separate or Hands-free: read by the jail, the Vault and keys, the connections an
+  // agent is given, and the approvals that would go to the owner (src/backend/hands-free).
+  const handsFreeSpaces = new HandsFreeSpaces({
+    userDataPath: app.getPath("userData"),
+    spaceOf: (agentId) => store.spaces.agentSpaceId(agentId),
+    agents: () => store.list(),
+  });
+  await handsFreeSpaces.load();
   // The only network of an untrusted agent's jail: a CONNECT proxy to the model services.
   const untrustedEgress = new UntrustedEgressProxy();
   // On a Linux server each agent's provider process runs in a jail of its own folders: the other
@@ -1261,6 +1272,7 @@ export async function createApplicationServices({
           openbotRoot: dirname(store.sharedRoot),
           downloadsRoot: store.downloadsRoot,
           untrustedProxyPort: () => untrustedEgress.port(),
+          separate: (agentId) => handsFreeSpaces.agentIsolated(agentId),
         })
       : undefined;
   const browserProfileStore = new BrowserProfileStore(store.database);
@@ -1974,15 +1986,22 @@ export async function createApplicationServices({
     process.env.OPENBOT_OWNER_LANGUAGE?.trim() ||
     (new Intl.DisplayNames(["en"], { type: "language" }).of(language.locale) ?? "English");
   // Trust and control: the policy file and the append-only audit trail of this profile.
+  const trustAudit = new TrustAuditLog(join(app.getPath("userData"), "trust-audit"));
+  trustAudit.setSpaces({
+    spaceOf: (agentId) => store.spaces.agentSpaceId(agentId),
+    handsFree: (spaceId) => handsFreeSpaces.isHandsFree(spaceId),
+    topAgentName: (spaceId) => handsFreeSpaces.topAgent(spaceId)?.name,
+  });
   const trust = new TrustService({
     file: join(app.getPath("userData"), "trust-policy.json"),
-    audit: new TrustAuditLog(join(app.getPath("userData"), "trust-audit")),
+    audit: trustAudit,
     directory: { agents: () => store.list(), spaceOf: (agentId) => store.spaces.agentSpaceId(agentId) },
   });
   // Tier 1 of docs/approvals.md: the requests that the asking agent's manager answers, not the owner.
   const approvals = new ApprovalRouter({
     agents: () => store.list(),
     spaceOf: (agentId) => store.spaces.agentSpaceId(agentId),
+    handsFree: (spaceId) => handsFreeSpaces.isHandsFree(spaceId),
     wake: (input) =>
       Effect.runPromise(service.sendMessage(input, undefined, undefined, "operator-note")).then(() => undefined),
     record: (entry) => trust.record(entry),
@@ -2003,6 +2022,25 @@ export async function createApplicationServices({
     log: (message) => logger.info(message),
   });
   trust.attachApprovals(approvals);
+  // Once a day each Hands-free space writes a quiet summary into the owner's inbox (never Needs you).
+  const handsFreeSummary = new HandsFreeSummary({
+    userDataPath: app.getPath("userData"),
+    spaces: handsFreeSpaces,
+    audit: trustAudit,
+    spaceName: (spaceId) => store.spaces.get(spaceId)?.name ?? spaceId,
+    post: (input) =>
+      approvals.notice({
+        id: input.id,
+        notice: "hands-free-summary",
+        agentId: input.agentId,
+        byAgentId: input.byAgentId,
+        title: input.title,
+        reason: "",
+        plain: input.plain,
+      }),
+  });
+  handsFreeSummary.start();
+  teardown.push(TEARDOWN_ORDER.motionEvents, "the Hands-free summary", () => handsFreeSummary.stop());
   void approvals.start().catch((error) => logger.warn("The approval router did not start.", toLogValue(error)));
   teardown.push(TEARDOWN_ORDER.motionEvents, "the approval router", () => approvals.dispose());
   // Guardrails: budgets, run breakers, the stuck watch, the injection monitor and the failover.
@@ -2012,10 +2050,20 @@ export async function createApplicationServices({
   });
   // Set once the connector gateway exists; the agent service is built first.
   let connectorsReady: ReturnType<typeof createConnectors> | null = null;
+  const handsFreeOwner = new HandsFreeOwner({
+    spaces: handsFreeSpaces,
+    spaceExists: (spaceId) => store.spaces.get(spaceId) !== undefined,
+    connectors: () => service.storedMcpServers(),
+    apiKeys: agentApiKeys,
+    vault,
+    record: (entry) => trust.record(entry),
+  });
   const service: AgentService = new AgentService({
     trust,
     guardrails,
     approvals,
+    handsFree: handsFreeSpaces,
+    handsFreeOwner,
     store,
     mailbox,
     browser,
@@ -2154,7 +2202,7 @@ export async function createApplicationServices({
     passwordVault: passwordVaultRouter([
       { prefix: "", vault: onePasswordConnector },
       { prefix: "bitwarden:", vault: bitwardenConnector },
-      { prefix: "openbot:", vault: vault.logins },
+      { prefix: "openbot:", vault: vault.logins, ownerAccounts: false },
     ]),
     vaultItems: vault.items,
     clientBrowser,
@@ -3011,6 +3059,7 @@ export async function createApplicationServices({
     judge: (input) => Effect.runPromise(service.generateReviewText(input)),
     observesToolCalls: chatMcp !== undefined,
     approvals,
+    handsFree: (agentId) => handsFreeSpaces.agentHandsFree(agentId),
     ownerLanguage,
     record: (entry) => trust.record(entry),
   });

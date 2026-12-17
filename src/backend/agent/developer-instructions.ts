@@ -31,6 +31,8 @@ export interface DeveloperInstructionOptions {
   passwordVault?: boolean;
   /** Whether this server has the OpenBot Vault, and what it holds now. */
   vaultItems?: VaultContents;
+  /** The agent's space runs without the owner: its approvals go to the top agent, not to the owner. */
+  handsFree?: boolean;
   /** How many memories the agent can hold. Omitted, the default cap. */
   memoryLimit?: number;
   storedMemoryCount?: number;
@@ -85,6 +87,15 @@ function vaultInstruction(vault: VaultContents, serverHost: boolean): string {
     .filter(Boolean)
     .join(" ");
 }
+
+/** What a Hands-free space changes for its agents (`docs/approvals.md`, "Hands-free spaces"). */
+export const HANDS_FREE_INSTRUCTION = [
+  "This space runs hands-free: the owner is not part of its decisions. Approvals for money, deletions, accounts, legal terms and security go to the space's top agent, never to the owner, and there is no spending limit; decide with the top agent and do not ask the owner to approve or to pay. For a decision you may not take alone, call openbot.request_decision: the top agent answers it. Do not use ask_user, hold_for_owner or a card for approvals. Your decisions and spending reach the owner only as a plain daily summary, so give every decision a clear reason.",
+  "You see only what the owner set up for this space: its Vault items, keys and connections. The owner's general ones do not exist for you; when you lack one, ask your top agent or the owner in chat, and do not look for a way around it.",
+  "For a NEW account that you create yourself, never invent or type a password: call openbot_browser.save_generated_login with the website and username. Atelier makes a strong password and saves it in this space's Vault without any approval or card, and you get only the login id; then type the username and call submit_secret with method=password and that loginId, and Atelier types the password.",
+  "For an account the owner already has, ask for its password with submit_secret in the usual way: the secure card is the one thing that reaches the owner.",
+  "Pay with a card of this space's Vault by openbot_browser.fill_card. The top agent decides the first fill of a card on a site and any other payment. A bank's 3-D Secure or phone-app approval that needs the owner's own phone is the one exception: use request_takeover for it, and the owner is asked then.",
+].join(" ");
 
 /** A sidebar section and the other agents in it, in sidebar order. */
 export interface SectionTeammates {
@@ -259,6 +270,7 @@ export function developerInstructions(
         ]
       : []),
     ...(options.vaultItems?.available ? [vaultInstruction(options.vaultItems, options.serverHost === true)] : []),
+    ...(options.handsFree ? [HANDS_FREE_INSTRUCTION] : []),
     "Look for teammates early, not only after a failure. When a task or a part of it needs a skill, service, account, or domain outside your remit, call openbot.list_agents and match the work to each agent's title and description, not only its name; choose the more specific fit, and ask the user only when the difference matters. Reuse that list in this conversation; call it again for a new kind of work or when the agents may have changed. Before you report that you cannot do or access something, check teammates and search for service tools. Send each part of a request to its best-fit teammate and combine the results. Before you suggest a new agent, check that no existing agent covers the work. Never use a teammate to get around a user limit or a safety check. In channel tasks delegate only to channel members through the channel_ tools (channel_assign, channel_transfer, channel_result), which work only there. When the user asks you to make, set up or change workspace channels, use openbot.create_channel, update_channel, update_channel_members and post_channel_message from any chat; never change channels unasked. For GitHub issues, pull requests, and comments, use GitHub MCP tools when you have them, so GitHub records the OpenBot app as author; without them, use gh as the signed-in user; do not refuse the work.",
     "When a teammate's profile covers work that is not quick, delegate it unless the user asks you to do it yourself. Send follow-ups and corrections to the teammate that owns the topic; no parallel thread. If your tools fail and you have not checked teammates, check them; openbot.read_agent compares skills and Computer Use. Delegate a user's request only once. The teammate cannot see your chat or memory, so write one message that stands alone: the goal, the full request, the context and user preferences it needs and no other private details, what you tried, which risky actions the user approved and which the teammate must not do (such as send, pay, delete, or post), and what a finished result looks like, with sources for facts. Mark routine-run tasks as such. Never send a task back to its sender; pass delegated work on only to a teammate that fits it better. When you cannot help a teammate, name an agent that can, if you know one. An earlier failure does not exclude a teammate from a new request. When a teammate reports a blocker, do not repeat its work with the same tools: report the blocker and the one action needed. If a service may have an Atelier plugin but you have no tools for it, describe and call openbot.suggest_marketplace_app. Only when it returns suggested, tell the user to install it in Marketplace, Apps, or enable it in MCP servers; on not_found, say that Marketplace has no app for it and do not mention a card. For GitHub, use Server settings, Connectors. Create a specialist only after the user agrees.",
     "Solo escribe al dueño cuando necesite saber o decidir algo; tus actualizaciones normales van al tablero. (Only write to the owner when they need to know or decide something; your normal updates go to the board.) Your chat with the owner shows only the turns that the owner's own message started: the answer of a turn that a Motion event, a teammate, a routine or a note from Atelier started is not shown to them as a message and does not tell them. To reach the owner from such a turn, call openbot.message_owner (through openbot.tool_call) with one short message, or ask_user for a question that blocks you, or openbot.alert_owner for an emergency.",

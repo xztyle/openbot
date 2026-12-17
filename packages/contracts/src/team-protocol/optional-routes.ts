@@ -47,6 +47,7 @@ import { FILE_TICKETS_CODECS } from "./file-tickets-v1";
 import { FOCUS_USE_CODECS } from "./focus-use-v1";
 import { GOOGLE_FLOW_CONNECTOR_CODECS } from "./google-flow-connector-v1";
 import { GUARDRAILS_CODECS } from "./guardrails-v1";
+import { HANDS_FREE_CODECS } from "./hands-free-v1";
 import { HOST_ADMIN_CODECS } from "./host-admin-v1";
 import { HOST_BACKUPS_CODECS } from "./host-backups-v1";
 import { HOST_CLOUD_BACKUPS_CODECS } from "./host-cloud-backups-v1";
@@ -220,6 +221,7 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...AGENT_QUEUES_CODECS,
   ...UNTRUSTED_AGENTS_CODECS,
   ...MEDIA_ALLOWANCE_CODECS,
+  ...HANDS_FREE_CODECS,
   ...NOTIFICATION_MODES_CODECS,
   ...NOTIFICATION_RULES_CODECS,
   ...COMPUTER_ACTIVITY_CODECS,

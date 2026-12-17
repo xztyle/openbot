@@ -6,6 +6,7 @@ import { messages as billing } from "./billing";
 import { messages as connector } from "./connector";
 import { messages as efficiency } from "./efficiency";
 import { messages as files } from "./files";
+import { messages as handsFree } from "./handsFree";
 import { messages as insight } from "./insight";
 import { messages as mcp } from "./mcp";
 import { messages as mobileAgent } from "./mobile/agent";
@@ -56,6 +57,7 @@ export const ruMobile = {
   ...trust,
   ...uiBlock,
   ...vault,
+  ...handsFree,
   ...workflow,
   ...workspace,
   ...mobileApp,

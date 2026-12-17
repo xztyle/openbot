@@ -85,6 +85,8 @@ export interface MotionEventsHostOptions {
   observesToolCalls: boolean;
   /** Tier 1 of `docs/approvals.md`: a waiting ticket goes to its agent's manager. Absent: the owner answers all. */
   approvals?: ApprovalRouter | undefined;
+  /** Whether the agent's space is Hands-free: nothing there goes to the owner but a sign-in on an account (`docs/approvals.md`). */
+  handsFree?: ((agentId: string) => boolean) | undefined;
   /** The owner's language, for the plain summary of a ticket. */
   ownerLanguage?: () => string;
   /** One line of the trust audit trail: the owner answered a ticket. */
@@ -328,7 +330,9 @@ export async function startMotionEventsHost(options: MotionEventsHostOptions): P
     const ticket = events.waiting().find((item) => item.issueId === issueId);
     if (!ticket || ticket.approver) return;
     const approvals = options.approvals;
-    if (ticket.asks === "review-escalated" && !ticket.ownerOnly) {
+    // A Hands-free space keeps its tickets from the owner, except a sign-in on an account the owner already has.
+    const ownerOnly = ticket.ownerOnly && !(options.handsFree?.(ticket.agentId) && ticket.ownerOnly !== "credentials");
+    if (ticket.asks === "review-escalated" && !ownerOnly) {
       // Tier 1: the assignee's manager decides an escalated review. With none, and nothing that only
       // the owner may decide, the review closes with notes: accepting changes nothing the owner must see.
       const result = approvals
@@ -372,7 +376,7 @@ export async function startMotionEventsHost(options: MotionEventsHostOptions): P
       );
       return;
     }
-    if (ticket.ownerOnly || !approvals) {
+    if (ownerOnly || !approvals) {
       await events.setApprover(issueId, "owner");
       return;
     }

@@ -239,6 +239,8 @@ export type TeamApiAgents = TeamApiAgentMethods & {
       | "rollbackSettings"
       | "forgetConversation"
       | "portfolio"
+      | "handsFreeOwner"
+      | "spaces"
     >
   >;
 

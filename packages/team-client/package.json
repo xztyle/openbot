@@ -54,6 +54,7 @@
     "./efficiency-port": "./src/efficiency-port.ts",
     "./trust-port": "./src/trust-port.ts",
     "./untrusted-port": "./src/untrusted-port.ts",
+    "./hands-free-port": "./src/hands-free-port.ts",
     "./storage-hygiene-port": "./src/storage-hygiene-port.ts",
     "./browser-profiles-port": "./src/browser-profiles-port.ts",
     "./workflow-client": "./src/workflow-client.ts",

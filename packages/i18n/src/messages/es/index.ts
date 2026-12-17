@@ -24,6 +24,7 @@ import { messages as efficiency } from "./efficiency";
 import { messages as email } from "./email";
 import { messages as extension } from "./extension";
 import { messages as files } from "./files";
+import { messages as handsFree } from "./handsFree";
 import { messages as importAgent } from "./import";
 import { messages as insight } from "./insight";
 import { messages as island } from "./island";
@@ -121,6 +122,7 @@ export const es = {
   ...connector,
   ...secrets,
   ...vault,
+  ...handsFree,
   ...uiBlock,
   ...sitePage,
   ...workspace,

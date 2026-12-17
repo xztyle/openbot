@@ -275,6 +275,7 @@ import { routeFiles } from "./team-api/route-files";
 import { routeFocusUse } from "./team-api/route-focus-use";
 import { routeGoogleFlowConnector } from "./team-api/route-google-flow-connector";
 import { routeGuardrails } from "./team-api/route-guardrails";
+import { routeHandsFree } from "./team-api/route-hands-free";
 import { routeHostAdmin } from "./team-api/route-host-admin";
 import { routeHostBackups } from "./team-api/route-host-backups";
 import { routeHostCloudBackups } from "./team-api/route-host-cloud-backups";
@@ -1320,6 +1321,14 @@ export class TeamApiServer {
       if ((await routeGuardrails(context, this.#options.guardrails)) === "handled") return;
       if ((await routeUntrustedAgents(context, this.#options.agents)) === "handled") return;
       if ((await routeMediaAllowance(context, this.#options.agents)) === "handled") return;
+      if (
+        (await routeHandsFree(
+          context,
+          this.#options.agents.handsFreeOwner ?? undefined,
+          (spaceId) => this.#options.agents.spaces?.store.get(spaceId) !== undefined,
+        )) === "handled"
+      )
+        return;
       if ((await routeMcpChat(context, this.#options.chatMcp)) === "handled") return;
       if ((await routeMcpOAuth(context, this.#options.mcpOAuth)) === "handled") return;
       return this.#json(response, 404, { error: sourceText("error.team.routeNotFound") });

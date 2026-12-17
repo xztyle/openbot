@@ -41,15 +41,40 @@ export class TrustAuditLog {
   /** Every spend line, oldest first, loaded on first use. */
   #spend: TrustAuditEntry[] | null = null;
 
+  /** Names the space of an agent and whether a space is Hands-free, so each line says so. */
+  #spaces: {
+    spaceOf(agentId: string): string;
+    handsFree(spaceId: string): boolean;
+    topAgentName(spaceId: string): string | undefined;
+  } | null = null;
+
   constructor(directory: string, now: () => Date = () => new Date()) {
     this.#directory = directory;
     this.#now = now;
   }
 
+  setSpaces(spaces: {
+    spaceOf(agentId: string): string;
+    handsFree(spaceId: string): boolean;
+    topAgentName(spaceId: string): string | undefined;
+  }): void {
+    this.#spaces = spaces;
+  }
+
   record(input: TrustAuditInput): TrustAuditEntry {
     const at = input.at ?? this.#now().toISOString();
+    const spaceId = input.spaceId ?? (input.agentId && this.#spaces ? this.#spaces.spaceOf(input.agentId) : undefined);
+    const handsFree = spaceId !== undefined && this.#spaces?.handsFree(spaceId) === true;
+    const answeredBy =
+      handsFree && input.answeredByKind === "owner"
+        ? (this.#spaces?.topAgentName(spaceId ?? "") ?? "the space's top agent")
+        : input.answeredBy;
     const entry: TrustAuditEntry = {
       ...input,
+      ...(spaceId ? { spaceId } : {}),
+      ...(handsFree ? { handsFree: true } : {}),
+      // A Hands-free space has no owner answer: an "owner" label there is the top agent's decision.
+      ...(handsFree && input.answeredByKind === "owner" ? { answeredByKind: "agent" as const } : {}),
       id: randomUUID(),
       at,
       action: bounded(input.action, TRUST_AUDIT_TEXT_LIMITS.action),
@@ -60,7 +85,7 @@ export class TrustAuditLog {
         ...(input.actor.name ? { name: bounded(input.actor.name, TRUST_AUDIT_TEXT_LIMITS.name) } : {}),
       },
       ...(input.ticket ? { ticket: bounded(input.ticket, TRUST_AUDIT_TEXT_LIMITS.ticket) } : {}),
-      ...(input.answeredBy ? { answeredBy: bounded(input.answeredBy, TRUST_AUDIT_TEXT_LIMITS.name) } : {}),
+      ...(answeredBy ? { answeredBy: bounded(answeredBy, TRUST_AUDIT_TEXT_LIMITS.name) } : {}),
     };
     try {
       mkdirSync(this.#directory, { recursive: true, mode: 0o700 });

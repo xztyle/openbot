@@ -1,7 +1,7 @@
 # Approvals
 
 The owner's goal is the lowest possible rate of human intervention. Only money and critical or
-irreversible things reach the owner. Everything else is approved automatically, or by the asking
+irreversible things reach the owner (nothing at all, in a [Hands-free space](#hands-free-spaces)). Everything else is approved automatically, or by the asking
 agent's manager in the org chart.
 
 The shared rules are in `packages/contracts/src/agent-approvals.ts`. The manager tier is
@@ -193,6 +193,48 @@ A deletion whose target is not clear is tier 0, unless it names a tier-2 thing. 
 subscription deletes stay with the owner: they change prices and money. Tier-2 deletions also count as
 high-impact actions for the injection monitor. Every deletion is still recorded in the trust audit
 trail.
+
+## Hands-free spaces
+
+An owner-only switch in a space's settings ("Hands-free", "Sin intervención"; desktop, web and phone) makes
+the space run without the owner. The owner confirms it once ("agents will spend money and make decisions
+without asking you"). It overrides the tier-2 rule above, and the rule "money stays in the owner's tier",
+**only inside that space**. Other spaces keep every rule of this file.
+
+- **Who approves.** Everything that would reach the owner goes to the space's top agent: the head of the org
+  chart (`spaceHeadAgent` in `agent-approvals.ts`), else the highest-ranked agent. That covers money (no
+  spending limit), deletions and other irreversible actions, credentials, legal terms, security, media spend,
+  card payments (including the first fill of a card on a site), wallet sends, untrusted-agent escalations and
+  any other card from `AttentionRegistry.awaitToolApproval`, a provider's own approval, a hosted-site approval
+  and `request_decision`. The top agent's own request goes to the next agent in rank (`handsFreeApprovers`); the
+  only agent of a space approves automatically, and the trust log says so. An approver can pass a request up to
+  the next agent but never to the owner ("escalate" has no owner end), and a request nobody answers is asked
+  again, never given to the owner. The seam is `ApprovalRouter` (`handsFree` dependency) and
+  `AttentionRegistry` (`HandsFreeApprovals`). The owner's "Needs you" and "Decided by agents" lists never show
+  a Hands-free space's requests.
+- **Still reaches the owner.** (1) A password request for an account that already exists (`submit_secret`,
+  the secure card). (2) A bank's 3-D Secure or phone-app approval that needs the owner's own phone: the agent
+  uses `request_takeover`. (3) The owner's own chat. Nothing else.
+- **Passwords of new accounts.** For an account that the agent creates, the host makes a strong password
+  (`openbot_browser.save_generated_login`, `VaultService`), keeps it in the space's Vault with no approval and
+  no card, and gives the agent only the login id; `submit_secret` with that `loginId` types it from the Vault.
+  The trust log records "Created an account on ...".
+- **Isolation.** A Hands-free space is isolated (the owner can also isolate a space without Hands-free). Its
+  agents read only what the owner scoped to the space, plus an owner-chosen allow-list of shared keys and
+  connections (`HandsFreeSettings.allowedKeys`, `allowedConnectors`). By default nothing is shared. Enforced in
+  the host: the key ledger (`SecretLedger`: own keys, the space's keys and listed shared keys only, no folder or
+  agent grant, no shared-key writes), the Vault items (logins, cards and contacts carry a `spaceId`; an item with
+  none is the owner's general item, which no isolated agent reads; the owner's 1Password and Bitwarden are never
+  read), the MCP connections an agent is given (`#personalMcp`, so the GitHub and Motion connections too), the
+  agent jail (no `_shared` key folder, no GitHub variables or linked home files), and the tools that reach the
+  owner's own accounts (MCP management, MiniMax, Google Flow).
+- **Cards.** A card is a Vault item scoped to one space. The owner adds it in the space settings (number and
+  security code through the secure input, straight to the Vault). Only agents of that space see or fill it.
+- **Daily summary.** From 08:00 local time each Hands-free space writes one quiet summary into the owner's
+  inbox ("Decided by agents", no sound, never Needs you): the decisions the top agent made for the owner, the
+  money spent with amounts (card payments with their site), the accounts created and the deletions. The source
+  is the trust log (`handsFree` entries); a day with nothing in it writes nothing
+  (`src/backend/hands-free/hands-free-summary.ts`).
 
 ## What the owner sees
 

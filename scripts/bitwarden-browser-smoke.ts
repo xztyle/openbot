@@ -8,6 +8,8 @@ import { passwordVaultRouter } from "../src/backend/password-vault-router";
 import { BitwardenConnectorService } from "../src/main/bitwarden-connector-service";
 import { waitForPresentedFrame } from "./browser-smoke-frames";
 
+/** The owner's general Vault: a space that is not separate. */
+const GENERAL = { spaceId: "general", isolated: false } as const;
 const ORIGIN = "https://authentication.openbot.test";
 const ID = "12345678-1234-1234-1234-123456789abc";
 const PASSWORD = "fixture-bitwarden-password";
@@ -62,7 +64,7 @@ export async function runBitwardenBrowserSmoke(browser: BrowserHost): Promise<vo
   const checks: string[] = [];
   try {
     await runCauseEffect(connector.connect("fixture-session-key"));
-    const logins = await runCauseEffect(vault.loginsFor(ORIGIN));
+    const logins = await runCauseEffect(vault.loginsFor(ORIGIN, GENERAL));
     const login = logins?.[0];
     if (!login || JSON.stringify(logins).includes(PASSWORD) || JSON.stringify(logins).includes(CODE))
       throw new Error("Invalid vault metadata.");
@@ -94,7 +96,7 @@ export async function runBitwardenBrowserSmoke(browser: BrowserHost): Promise<vo
         if (!prepared.vaultFillable || prepared.agentScriptedOrigin)
           throw new Error("Vault fixture is not safe to fill.");
         const value = await runCauseEffect(
-          vault.secretFor(login.id, prepared.request.origin, method === "password" ? "password" : "totp"),
+          vault.secretFor(login.id, prepared.request.origin, method === "password" ? "password" : "totp", GENERAL),
         );
         if (!value || (await runCauseEffect(prepared.submit(value))) !== "submitted")
           throw new Error("Bitwarden fixture did not submit.");
@@ -107,7 +109,7 @@ export async function runBitwardenBrowserSmoke(browser: BrowserHost): Promise<vo
       }
     }
     await runCauseEffect(connector.disconnect());
-    if (await runCauseEffect(vault.secretFor(login.id, ORIGIN, "password")))
+    if (await runCauseEffect(vault.secretFor(login.id, ORIGIN, "password", GENERAL)))
       throw new Error("Disconnected vault returned a password.");
     checks.push("disconnect blocks further reads");
     const directory = join(process.cwd(), ".openbot-build", "bitwarden");

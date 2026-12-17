@@ -1240,6 +1240,7 @@ export const messages = {
   "workspace.agentDecisions.approved": "{manager} aprobó lo que pidió {agent}",
   "workspace.agentDecisions.restricted": "{manager} marcó a {agent} como agente restringido",
   "workspace.agentDecisions.capabilities": "{manager} le dio más permisos a {agent}, un agente restringido",
+  "workspace.agentDecisions.handsFreeSummary": "Resumen diario de {space}",
   "workspace.agentDecisions.declined": "{manager} le dijo que no a {agent}",
   "workspace.agentDecisions.escalated": "{manager} te pasó lo que pidió {agent}",
   "workspace.agentDecisions.note": "Su nota: {note}",

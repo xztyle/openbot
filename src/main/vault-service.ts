@@ -3,7 +3,7 @@
 // info through `VaultItems`; neither port gives an agent a password, a card number or a security code.
 // Agents can also add and change items through `VaultItems`, but cannot set a secret.
 
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   cardBrand,
   VAULT_FILL_SITE_LIMIT,
@@ -23,12 +23,14 @@ import { type SourceMessages, sourceText } from "@openbot/i18n/source";
 import { registerSecretValues } from "@openbot/logging";
 import { Effect } from "effect";
 import { type PasswordVault, PasswordVaultError, websiteMatchesOrigin, websiteUrl } from "../backend/password-vault";
-import type {
-  VaultAgentChange,
-  VaultAgentResult,
-  VaultCardSecret,
-  VaultItems,
-  VaultTypedLogin,
+import {
+  type VaultAgentChange,
+  type VaultAgentResult,
+  type VaultCardSecret,
+  type VaultItems,
+  type VaultScope,
+  type VaultTypedLogin,
+  vaultItemVisible,
 } from "../backend/vault-items";
 import { parseLoginCsv } from "./vault-csv";
 import { decodeVaultSaveInput, vaultWebsite } from "./vault-inputs";
@@ -79,10 +81,43 @@ function loginHost(website: string): string | undefined {
   return websiteUrl(website)?.host.replace(/^www\./u, "");
 }
 
-/** The agent that added an item, kept when the user or another agent changes it. */
-function origin(existing: { addedBy?: string } | undefined, addedBy: string | undefined): { addedBy?: string } {
+/**
+ * The agent that added an item and the space it is kept for, both kept when the user or another agent
+ * changes it. A new item takes `newSpaceId`: the space of a separate space's agent, or none.
+ */
+function origin(
+  existing: { addedBy?: string; spaceId?: string } | undefined,
+  addedBy: string | undefined,
+  newSpaceId?: string,
+): { addedBy?: string; spaceId?: string } {
   const name = existing ? existing.addedBy : addedBy;
-  return name === undefined ? {} : { addedBy: name };
+  const space = existing ? existing.spaceId : newSpaceId;
+  return { ...(name === undefined ? {} : { addedBy: name }), ...(space === undefined ? {} : { spaceId: space }) };
+}
+
+/** The space that a new item of an agent is kept for: its own space when that space is separate. */
+function newItemSpace(scope: VaultScope): string | undefined {
+  return scope.isolated ? scope.spaceId : undefined;
+}
+
+/** Whether the item `id` of any kind is in reach of `scope`. */
+function itemInReach(record: VaultRecord, id: string, scope: VaultScope): boolean {
+  const kept = [...record.logins, ...record.cards, ...record.contacts].find((item) => item.id === id);
+  return kept !== undefined && vaultItemVisible(kept.spaceId, scope);
+}
+
+const PASSWORD_SETS = ["abcdefghijkmnopqrstuvwxyz", "ABCDEFGHJKLMNPQRSTUVWXYZ", "23456789", "!#$%&*+-=?@^_"];
+
+/** 24 characters from a secure source, with at least one of each kind. */
+export function generatePassword(length = 24): string {
+  const all = PASSWORD_SETS.join("");
+  const pick = (set: string) => set[randomInt(set.length)] ?? "";
+  const chars = [...PASSWORD_SETS.map(pick), ...Array.from({ length: length - PASSWORD_SETS.length }, () => pick(all))];
+  for (let index = chars.length - 1; index > 0; index -= 1) {
+    const other = randomInt(index + 1);
+    [chars[index], chars[other]] = [chars[other] ?? "", chars[index] ?? ""];
+  }
+  return chars.join("");
 }
 
 const EMPTY_CONTACT: VaultContactFields = {
@@ -349,12 +384,13 @@ export class VaultService {
   /** The built-in logins, for the password vault router under the `openbot:` prefix. */
   readonly logins: PasswordVault = {
     connected: () => this.#status === "ready" && this.#store.read().logins.length > 0,
-    loginsFor: (origin) =>
+    loginsFor: (origin, scope) =>
       Effect.sync(() => {
         if (this.#status !== "ready") return null;
         return this.#store
           .read()
-          .logins.filter((login) => websiteMatchesOrigin({ url: login.website, autofill: "anywhere" }, origin))
+          .logins.filter((login) => vaultItemVisible(login.spaceId, scope))
+          .filter((login) => websiteMatchesOrigin({ url: login.website, autofill: "anywhere" }, origin))
           .map((login) => ({
             id: login.id,
             title: loginTitle(login.website),
@@ -362,11 +398,12 @@ export class VaultService {
             hasOneTimePassword: Boolean(login.twoStepKey),
           }));
       }),
-    secretFor: (loginId, origin, kind) =>
+    secretFor: (loginId, origin, kind, scope) =>
       Effect.gen({ self: this }, function* () {
         if (this.#status !== "ready") return null;
         const login = this.#store.read().logins.find((item) => item.id === loginId);
-        if (!login || !websiteMatchesOrigin({ url: login.website, autofill: "anywhere" }, origin)) return null;
+        if (!login || !vaultItemVisible(login.spaceId, scope)) return null;
+        if (!websiteMatchesOrigin({ url: login.website, autofill: "anywhere" }, origin)) return null;
         if (kind === "password") return login.password || null;
         // The current code of the saved two-step key. It goes to the page only.
         const key = login.twoStepKey ? parseTwoStepKey(login.twoStepKey) : null;
@@ -382,12 +419,15 @@ export class VaultService {
     this: VaultService,
     change: VaultAgentChange,
     addedBy: string | undefined,
+    scope: VaultScope,
   ) {
     // The change runs inside the store's write, so the result is kept here.
     const outcome: { saved: (VaultAgentResult & { created: boolean }) | null } = { saved: null };
     yield* this.#change((record) => {
+      // An item out of reach of the agent's scope is an item that does not exist for it.
+      if (change.id !== undefined && !itemInReach(record, change.id, scope)) return refuse("error.vault.itemMissing");
       const input = agentSaveInput(record, change);
-      const next = this.#put(record, input, addedBy);
+      const next = this.#put(record, input, addedBy, newItemSpace(scope));
       const named = itemName(next.record, next.id);
       outcome.saved = named && { ...named, created: input.id === null };
       return next.record;
@@ -395,10 +435,14 @@ export class VaultService {
     return outcome.saved ?? (yield* vaultError("error.vault.itemMissing"));
   });
 
-  readonly #agentDelete = Effect.fn("VaultService.agentDelete")(function* (this: VaultService, id: string) {
+  readonly #agentDelete = Effect.fn("VaultService.agentDelete")(function* (
+    this: VaultService,
+    id: string,
+    scope: VaultScope,
+  ) {
     const outcome: { deleted: VaultAgentResult | null } = { deleted: null };
     yield* this.#change((record) => {
-      outcome.deleted = itemName(record, id);
+      outcome.deleted = itemInReach(record, id, scope) ? itemName(record, id) : null;
       return outcome.deleted ? this.#without(record, id) : record;
     });
     return outcome.deleted;
@@ -410,9 +454,11 @@ export class VaultService {
     cardId: string,
     page: string,
     frames: readonly string[],
+    scope: VaultScope,
   ) {
     yield* this.#change((record) => {
       const card = this.#find(record.cards, cardId);
+      if (!vaultItemVisible(card.spaceId, scope)) return refuse("error.vault.itemMissing");
       const sites = card.fillSites ?? [];
       const known = sites.find((entry) => entry.page === page)?.frames ?? [];
       const site = { page, frames: [...new Set([...known, ...frames])] };
@@ -426,6 +472,7 @@ export class VaultService {
     this: VaultService,
     login: VaultTypedLogin,
     addedBy: string | undefined,
+    scope: VaultScope,
   ) {
     const website = vaultWebsite(login.origin);
     if (!website || login.username.length > VAULT_TEXT_LIMIT) return yield* vaultError("error.vault.websiteInvalid");
@@ -436,7 +483,9 @@ export class VaultService {
     yield* this.#change((record) => {
       const matches = record.logins.filter(
         (item) =>
-          item.username === username && websiteMatchesOrigin({ url: item.website, autofill: "anywhere" }, website),
+          vaultItemVisible(item.spaceId, scope) &&
+          item.username === username &&
+          websiteMatchesOrigin({ url: item.website, autofill: "anywhere" }, website),
       );
       // Only a login for this host gets the new password. A login for another host of the site, such as
       // status.example.com for billing.example.com, can be another account: it stays, and this login
@@ -464,7 +513,7 @@ export class VaultService {
             username,
             password: login.password,
             notes: "",
-            ...origin(undefined, addedBy),
+            ...origin(undefined, addedBy, newItemSpace(scope)),
           };
       outcome.saved = {
         id: stored.id,
@@ -481,37 +530,46 @@ export class VaultService {
   /** The cards and contact info, for the browser tools. */
   readonly items: VaultItems = {
     ready: () => this.#status === "ready",
-    hasCards: () => this.#status === "ready" && this.#store.read().cards.length > 0,
-    hasContacts: () => this.#status === "ready" && this.#store.read().contacts.length > 0,
-    listForAgent: () => {
+    hasCards: (scope) =>
+      this.#status === "ready" && this.#store.read().cards.some((card) => vaultItemVisible(card.spaceId, scope)),
+    hasContacts: (scope) =>
+      this.#status === "ready" &&
+      this.#store.read().contacts.some((contact) => vaultItemVisible(contact.spaceId, scope)),
+    listForAgent: (scope) => {
       if (this.#status !== "ready") return { logins: [], cards: [], contacts: [] };
       const record = this.#store.read();
       return {
-        logins: record.logins.map((login) => ({
-          id: login.id,
-          website: login.website,
-          username: login.username,
-          hasTwoStepKey: Boolean(login.twoStepKey),
-          ...origin(login, undefined),
-        })),
-        cards: record.cards.map((card) => ({
-          id: card.id,
-          label: card.label,
-          nameOnCard: card.nameOnCard,
-          brand: cardBrand(card.number),
-          last4: card.number.slice(-4),
-          expiry: `${String(card.expMonth).padStart(2, "0")}/${card.expYear}`,
-          hasSecurityCode: card.securityCode !== "",
-          billingContactId: card.billingContactId,
-          ...origin(card, undefined),
-        })),
-        contacts: record.contacts.map((contact) => ({ ...contact })),
+        logins: record.logins
+          .filter((login) => vaultItemVisible(login.spaceId, scope))
+          .map((login) => ({
+            id: login.id,
+            website: login.website,
+            username: login.username,
+            hasTwoStepKey: Boolean(login.twoStepKey),
+            ...(login.addedBy === undefined ? {} : { addedBy: login.addedBy }),
+          })),
+        cards: record.cards
+          .filter((card) => vaultItemVisible(card.spaceId, scope))
+          .map((card) => ({
+            id: card.id,
+            label: card.label,
+            nameOnCard: card.nameOnCard,
+            brand: cardBrand(card.number),
+            last4: card.number.slice(-4),
+            expiry: `${String(card.expMonth).padStart(2, "0")}/${card.expYear}`,
+            hasSecurityCode: card.securityCode !== "",
+            billingContactId: card.billingContactId,
+            ...(card.addedBy === undefined ? {} : { addedBy: card.addedBy }),
+          })),
+        contacts: record.contacts
+          .filter((contact) => vaultItemVisible(contact.spaceId, scope))
+          .map(({ spaceId: _space, ...contact }) => ({ ...contact })),
       };
     },
-    cardSecret: (cardId): VaultCardSecret | null => {
+    cardSecret: (cardId, scope): VaultCardSecret | null => {
       if (this.#status !== "ready") return null;
       const card = this.#store.read().cards.find((item) => item.id === cardId);
-      return card
+      return card && vaultItemVisible(card.spaceId, scope)
         ? {
             number: card.number,
             securityCode: card.securityCode,
@@ -521,35 +579,159 @@ export class VaultService {
           }
         : null;
     },
-    cardFillApproved: (cardId, page, frames) => {
+    cardFillApproved: (cardId, page, frames, scope) => {
       if (this.#status !== "ready") return false;
-      const site = this.#store
-        .read()
-        .cards.find((item) => item.id === cardId)
-        ?.fillSites?.find((entry) => entry.page === page);
+      const card = this.#store.read().cards.find((item) => item.id === cardId);
+      if (!card || !vaultItemVisible(card.spaceId, scope)) return false;
+      const site = card.fillSites?.find((entry) => entry.page === page);
       return site !== undefined && frames.every((frame) => site.frames.includes(frame));
     },
-    approveCardFill: (cardId, page, frames) => this.#approveCardFill(cardId, page, frames),
-    save: (change, addedBy) => this.#agentSave(change, addedBy),
-    delete: (id) => this.#agentDelete(id),
-    saveLogin: (login, addedBy) => this.#saveTypedLogin(login, addedBy),
+    approveCardFill: (cardId, page, frames, scope) => this.#approveCardFill(cardId, page, frames, scope),
+    save: (change, addedBy, scope) => this.#agentSave(change, addedBy, scope),
+    delete: (id, scope) => this.#agentDelete(id, scope),
+    saveLogin: (login, addedBy, scope) => this.#saveTypedLogin(login, addedBy, scope),
+    saveGenerated: (login, addedBy, scope) => this.#saveGenerated(login, addedBy, scope),
   };
 
+  /**
+   * A new login with a password that the host makes (24 characters from a secure source, with every
+   * kind of character). The agent never reads it: the browser types it from the Vault. A login that
+   * already exists for the site and username is left as it is, and the agent is told so.
+   */
+  readonly #saveGenerated = Effect.fn("VaultService.saveGenerated")(function* (
+    this: VaultService,
+    login: { origin: string; username: string },
+    addedBy: string | undefined,
+    scope: VaultScope,
+  ) {
+    const website = vaultWebsite(login.origin);
+    const username = login.username.trim();
+    if (!website || username.length > VAULT_TEXT_LIMIT) return yield* vaultError("error.vault.websiteInvalid");
+    const password = generatePassword();
+    registerSecretValues([password]);
+    const outcome: { saved: (VaultAgentResult & { created: boolean }) | null } = { saved: null };
+    yield* this.#change((record) => {
+      const existing = record.logins.find(
+        (item) =>
+          vaultItemVisible(item.spaceId, scope) &&
+          item.username === username &&
+          websiteMatchesOrigin({ url: item.website, autofill: "anywhere" }, website),
+      );
+      if (existing) {
+        outcome.saved = { id: existing.id, kind: "login", name: loginTitle(existing.website), created: false };
+        return record;
+      }
+      const host = websiteUrl(website)?.host ?? website;
+      const stored: StoredLogin = {
+        id: randomUUID(),
+        website: host,
+        username,
+        password,
+        notes: "",
+        ...origin(undefined, addedBy, newItemSpace(scope)),
+      };
+      outcome.saved = { id: stored.id, kind: "login", name: loginTitle(stored.website), created: true };
+      return { ...record, logins: replaceOrAdd(record.logins, stored) };
+    });
+    return outcome.saved ?? (yield* vaultError("error.vault.itemMissing"));
+  });
+
+  /** What the Vault keeps for one space, without a secret: for the space's settings. */
+  itemsOfSpace(spaceId: string): VaultItemSummary[] {
+    if (this.#status !== "ready") return [];
+    return summary(this.#store.read()).filter((item) => item.spaceId === spaceId);
+  }
+
+  /** Whether the Vault can keep and read items now. */
+  vaultReady(): boolean {
+    return this.#status === "ready";
+  }
+
+  /**
+   * The owner adds a payment card for one space. The number and the security code come from the
+   * secure input of the owner's own session; no agent reads them (`VaultCardForAgent`). The owner's
+   * own save path decodes and bounds the values.
+   */
+  readonly addSpaceCard = Effect.fn("VaultService.addSpaceCard")(function* (
+    this: VaultService,
+    spaceId: string,
+    card: {
+      label: string;
+      nameOnCard: string;
+      number: string;
+      securityCode: string;
+      expMonth: number;
+      expYear: number;
+    },
+  ) {
+    const input = decodeVaultSaveInput({
+      kind: "card",
+      id: null,
+      label: card.label,
+      nameOnCard: card.nameOnCard,
+      expMonth: card.expMonth,
+      expYear: card.expYear,
+      billingContactId: null,
+      number: card.number,
+      securityCode: card.securityCode,
+    });
+    yield* this.#change((record) => {
+      const next = this.#put(record, input, undefined, spaceId);
+      return next.record;
+    });
+    return this.state();
+  });
+
+  /** The owner removes an item that is kept for `spaceId`. Another item is never removed here. */
+  readonly removeSpaceItem = Effect.fn("VaultService.removeSpaceItem")(function* (
+    this: VaultService,
+    spaceId: string,
+    id: string,
+  ) {
+    yield* this.#change((record) => {
+      const kept = [...record.logins, ...record.cards, ...record.contacts].find((item) => item.id === id);
+      return kept?.spaceId === spaceId ? this.#without(record, id) : refuse("error.vault.itemMissing");
+    });
+    return this.state();
+  });
+
+  /** A space that was deleted takes the items kept for it. */
+  readonly removeSpaceItems = Effect.fn("VaultService.removeSpaceItems")(function* (
+    this: VaultService,
+    spaceId: string,
+  ) {
+    if (this.#status !== "ready") return;
+    yield* this.#change((record) => ({
+      logins: record.logins.filter((item) => item.spaceId !== spaceId),
+      cards: record.cards.filter((item) => item.spaceId !== spaceId),
+      contacts: record.contacts.filter((item) => item.spaceId !== spaceId),
+    }));
+  });
+
   /** `record` with `input` added or changed, and the id of that item. */
-  #put(record: VaultRecord, input: VaultSaveInput, addedBy: string | undefined): { record: VaultRecord; id: string } {
+  #put(
+    record: VaultRecord,
+    input: VaultSaveInput,
+    addedBy: string | undefined,
+    newSpaceId?: string,
+  ): { record: VaultRecord; id: string } {
     switch (input.kind) {
       case "login": {
-        const login = this.#login(record, input, addedBy);
+        const login = this.#login(record, input, addedBy, newSpaceId);
         return { record: { ...record, logins: replaceOrAdd(record.logins, login) }, id: login.id };
       }
       case "card": {
-        const card = this.#card(record, input, addedBy);
+        const card = this.#card(record, input, addedBy, newSpaceId);
         return { record: { ...record, cards: replaceOrAdd(record.cards, card) }, id: card.id };
       }
       case "contact": {
         const { kind: _kind, id, ...fields } = input;
         const existing = id === null ? undefined : this.#find(record.contacts, id);
-        const contact: StoredContact = { ...fields, id: existing?.id ?? randomUUID(), ...origin(existing, addedBy) };
+        const contact: StoredContact = {
+          ...fields,
+          id: existing?.id ?? randomUUID(),
+          ...origin(existing, addedBy, newSpaceId),
+        };
         return { record: { ...record, contacts: replaceOrAdd(record.contacts, contact) }, id: contact.id };
       }
     }
@@ -570,6 +752,7 @@ export class VaultService {
     record: VaultRecord,
     input: Extract<VaultSaveInput, { kind: "login" }>,
     addedBy: string | undefined,
+    newSpaceId?: string,
   ): StoredLogin {
     const existing = input.id === null ? undefined : this.#find(record.logins, input.id);
     const password = input.password ?? existing?.password;
@@ -583,7 +766,7 @@ export class VaultService {
       notes: input.notes,
       password,
       ...(twoStepKey ? { twoStepKey } : {}),
-      ...origin(existing, addedBy),
+      ...origin(existing, addedBy, newSpaceId),
     };
   }
 
@@ -591,6 +774,7 @@ export class VaultService {
     record: VaultRecord,
     input: Extract<VaultSaveInput, { kind: "card" }>,
     addedBy: string | undefined,
+    newSpaceId?: string,
   ): StoredCard {
     const existing = input.id === null ? undefined : this.#find(record.cards, input.id);
     const number = input.number ?? existing?.number;
@@ -610,7 +794,7 @@ export class VaultService {
       securityCode: input.securityCode ?? existing?.securityCode ?? "",
       billingContactId: input.billingContactId,
       ...(fillSites.length > 0 ? { fillSites } : {}),
-      ...origin(existing, addedBy),
+      ...origin(existing, addedBy, newSpaceId),
     };
   }
 

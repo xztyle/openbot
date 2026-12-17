@@ -91,6 +91,8 @@ export interface TrustToolGateOptions {
   guardrails?: GuardrailsService | null;
   /** Tier 1 of `docs/approvals.md`: the asking agent's manager answers. Null: the owner answers all. */
   approvals?: ApprovalRouter | null;
+  /** Whether the agent's space is Hands-free: a decision never goes to the owner's card there. */
+  handsFree?(agentId: string): boolean;
   /** What the last snapshot of a tab says of its page, to tell a checkout's buy step from a country picker. */
   pageFacts?(tabId: string): BrowserPageFacts | null;
   /** The agent's latest words in the turn, the purpose of a call that carries none. */
@@ -690,7 +692,8 @@ export class TrustToolGate {
             [input.title, ...input.options.flatMap((option) => [option.label, option.consequence ?? ""])].join("\n"),
           ));
     const approvals = this.#options.approvals;
-    if (!ownerOnly && approvals) {
+    // A Hands-free space has no owner card: money and the other owner-only classes go to its agents too.
+    if ((!ownerOnly || this.#options.handsFree?.(agentId)) && approvals) {
       this.#decisionViaManager(approvals, client, request, params, agentId, threadId, input);
       return undefined;
     }

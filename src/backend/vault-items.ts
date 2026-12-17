@@ -7,6 +7,21 @@ import type { VaultCardBrand, VaultContactFields, VaultItemKind, VaultItemOrigin
 import type { Effect } from "effect";
 import type { PasswordVaultError } from "./password-vault";
 
+/**
+ * Who reads the Vault: the space of the agent and whether that space is separate (`hands-free.ts`).
+ * An item kept for a space is read only by the agents of that space. An item with no space is the
+ * owner's general one: the agents of a separate space never read it.
+ */
+export interface VaultScope {
+  spaceId: string;
+  isolated: boolean;
+}
+
+/** Whether an item kept for `itemSpaceId` (undefined: general) is in reach of `scope`. */
+export function vaultItemVisible(itemSpaceId: string | undefined, scope: VaultScope): boolean {
+  return itemSpaceId === undefined ? !scope.isolated : itemSpaceId === scope.spaceId;
+}
+
 /** What an agent may see of a login: never the password or the notes. */
 interface VaultLoginForAgent extends VaultItemOrigin {
   id: string;
@@ -81,30 +96,55 @@ export interface VaultTypedLogin {
 export interface VaultItems {
   /** Whether the Vault can be read and changed now. It cannot without OS encryption or with a damaged file. */
   ready(): boolean;
-  /** Whether a card is saved now. Agents are told about card fill only while one is. */
-  hasCards(): boolean;
-  /** Whether contact info is saved now. */
-  hasContacts(): boolean;
-  listForAgent(): { logins: VaultLoginForAgent[]; cards: VaultCardForAgent[]; contacts: VaultContactForAgent[] };
-  /** The values to type for `cardId`, or null when no such card is saved. */
-  cardSecret(cardId: string): VaultCardSecret | null;
+  /** Whether a card is in reach of `scope` now. Agents are told about card fill only while one is. */
+  hasCards(scope: VaultScope): boolean;
+  /** Whether contact info is in reach of `scope` now. */
+  hasContacts(scope: VaultScope): boolean;
+  listForAgent(scope: VaultScope): {
+    logins: VaultLoginForAgent[];
+    cards: VaultCardForAgent[];
+    contacts: VaultContactForAgent[];
+  };
+  /** The values to type for `cardId`, or null when no such card is in reach of `scope`. */
+  cardSecret(cardId: string, scope: VaultScope): VaultCardSecret | null;
   /** Whether the owner let agents fill `cardId` on the HTTPS `page` into fields of each of `frames`. */
-  cardFillApproved(cardId: string, page: string, frames: readonly string[]): boolean;
+  cardFillApproved(cardId: string, page: string, frames: readonly string[], scope: VaultScope): boolean;
   /** Keeps the owner's approval to fill `cardId` on `page` into fields of `frames`. */
-  approveCardFill(cardId: string, page: string, frames: readonly string[]): Effect.Effect<void, PasswordVaultError>;
-  /** Adds or changes an item. `addedBy` is the agent's name, if known; a new item keeps it. */
+  approveCardFill(
+    cardId: string,
+    page: string,
+    frames: readonly string[],
+    scope: VaultScope,
+  ): Effect.Effect<void, PasswordVaultError>;
+  /**
+   * Adds or changes an item. `addedBy` is the agent's name, if known; a new item keeps it. A new item of
+   * an agent of a separate space is kept for that space; a change reaches only items in reach of `scope`.
+   */
   save(
     change: VaultAgentChange,
     addedBy: string | undefined,
+    scope: VaultScope,
   ): Effect.Effect<VaultAgentResult & { created: boolean }, PasswordVaultError>;
-  /** Deletes an item. Null when no item has this id. */
-  delete(id: string): Effect.Effect<VaultAgentResult | null, PasswordVaultError>;
+  /** Deletes an item in reach of `scope`. Null when there is none with this id. */
+  delete(id: string, scope: VaultScope): Effect.Effect<VaultAgentResult | null, PasswordVaultError>;
   /**
-   * Keeps a typed password. A saved login for the same site and username gets the new password;
-   * `changed` is false when it had the same one.
+   * Keeps a typed password. A saved login for the same site and username (in reach of `scope`) gets the
+   * new password; `changed` is false when it had the same one. A new login of a separate space is kept
+   * for that space.
    */
   saveLogin(
     login: VaultTypedLogin,
     addedBy: string | undefined,
+    scope: VaultScope,
   ): Effect.Effect<VaultAgentResult & { created: boolean; changed: boolean }, PasswordVaultError>;
+  /**
+   * Makes a strong password on the host, keeps it as a new login for `login.origin` and `login.username`
+   * and gives back only the login's id. The plaintext never leaves the host: the browser types it from
+   * the Vault (`fill_login`). A login for the same site and username is never changed.
+   */
+  saveGenerated(
+    login: { origin: string; username: string },
+    addedBy: string | undefined,
+    scope: VaultScope,
+  ): Effect.Effect<VaultAgentResult & { created: boolean }, PasswordVaultError>;
 }

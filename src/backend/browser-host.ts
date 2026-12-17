@@ -2392,6 +2392,7 @@ export class BrowserHost {
     list_logins: rejectTakeoverTool,
     list_vault_items: rejectTakeoverTool,
     save_vault_item: rejectTakeoverTool,
+    save_generated_login: rejectTakeoverTool,
     delete_vault_item: rejectTakeoverTool,
   };
 

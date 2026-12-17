@@ -14,6 +14,7 @@ import { agentManagers } from "@openbot/contracts/agent-org";
 import { AGENT_PROVIDERS, agentProviderDescriptor, customAgentIdOfModel } from "@openbot/contracts/agent-providers";
 import { sortConversationMessages } from "@openbot/contracts/conversation-order";
 import { developmentStartingModel } from "@openbot/contracts/development-defaults";
+import type { HandsFreeSettings } from "@openbot/contracts/hands-free";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type {
   AgentAccessLevel,
@@ -183,6 +184,7 @@ import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger } from "@openbot/logging";
 import { classifyFailure } from "@openbot/telemetry";
 import { Cause, Deferred, Effect, Exit, Fiber, Result, Schema, Scope, Semaphore } from "effect";
+import type { HandsFreeOwner } from "../main/hands-free-owner";
 import { AgentMemories } from "./agent/agent-memories";
 import { AgentRemoval, AgentRemovalFailed } from "./agent/agent-removal";
 import { AgentSettingsRefused } from "./agent/agent-settings-refused";
@@ -191,6 +193,7 @@ import { AttachmentGateway } from "./agent/attachment-gateway";
 import {
   type ApprovalResponder,
   AttentionRegistry,
+  type HandsFreeApprovals,
   type LocalAttentionResponse,
   type PromptResponder,
 } from "./agent/attention-registry";
@@ -333,6 +336,7 @@ import { FileReferenceRefused, FileReferenceResolver, fileMentions } from "./fil
 import type { GoogleFlowCli } from "./google-flow/google-flow-cli";
 import { guardrailsRuntime } from "./guardrails/guardrails-runtime";
 import type { GuardrailsService } from "./guardrails/guardrails-service";
+import type { HandsFreeSpaces } from "./hands-free/hands-free-spaces";
 import type { HostMemory } from "./host-memory";
 import type { InsightService } from "./insight/insight-service";
 import type { SignInRegion } from "./kimi-region";
@@ -365,6 +369,7 @@ import type { SidebarLayoutStore } from "./sidebar-layout-store";
 import { agentSeesChannel } from "./spaces/space-scope";
 import { type SpacePurgeCounts, SpaceService } from "./spaces/space-service";
 import { extractJsonObject } from "./structured-output";
+import type { TrustAuditInput } from "./trust/trust-audit-log";
 import type { TrustService } from "./trust/trust-service";
 import { MetaGraph } from "./untrusted/meta-comments";
 import { type OwnerCardInput, type RestrictRequest, UntrustedAgents } from "./untrusted/untrusted-agents";
@@ -420,6 +425,11 @@ interface AgentServiceEvents {
   liveVoice: [event: VoiceLiveEvent, memberId: string | null];
 }
 
+/** The ledger's view of a separate space's settings: the space and the shared keys the owner listed. */
+function separateScope(settings: HandsFreeSettings | null | undefined) {
+  return settings ? { separate: { spaceId: settings.spaceId, allowedKeys: settings.allowedKeys } } : {};
+}
+
 export interface AgentServiceOptions {
   eventCheckReader?: EventCheckReader;
   eventCheckApiReader?: EventCheckApiReader;
@@ -432,6 +442,9 @@ export interface AgentServiceOptions {
   guardrails?: GuardrailsService;
   /** Tier 1 of `docs/approvals.md`: requests that the asking agent's manager answers. */
   approvals?: ApprovalRouter;
+  /** The spaces that are separate or Hands-free: what their agents may use and who approves for the owner. */
+  handsFree?: HandsFreeSpaces;
+  handsFreeOwner?: HandsFreeOwner;
   store: AgentStore;
   mailbox: MailboxStore;
   browser: AgentBrowserHost;
@@ -637,6 +650,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly untrusted: UntrustedAgents;
   /** The owner's standing permission for paid media, and the scope of the requests they made. */
   readonly mediaAllowance: MediaAllowance;
+  /** The spaces that are separate or Hands-free (`hands-free.ts`). Null where the host has none. */
+  readonly handsFree: HandsFreeSpaces | null;
+  /** What the owner does with the privacy modes of a space (`src/main/hands-free-owner.ts`). */
+  readonly handsFreeOwner: HandsFreeOwner | null;
   /** The spaces, and the space of each agent and channel. Agents see and reach only their own space. */
   readonly spaces: SpaceService;
   /** The owner's loops (pipelines) of each space, their items, experiments and decisions. */
@@ -1056,6 +1073,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       isStopping: () => this.#stopping,
     });
     this.mediaAllowance = new MediaAllowance({ userDataPath: store.database.userDataPath });
+    this.handsFree = options.handsFree ?? null;
+    this.handsFreeOwner = options.handsFreeOwner ?? null;
+    // A change of a space's privacy moves who reads each key and which connections each session has.
+    this.handsFree?.onChanged(() => {
+      try {
+        options.agentApiKeys?.ledger.project();
+      } catch (error) {
+        this.#emitError("hands_free_keys_failed", error);
+      }
+      Effect.runFork(this.#mcp.changed().pipe(Effect.ignore));
+    });
     this.untrusted = new UntrustedAgents({
       userDataPath: store.database.userDataPath,
       agents: () => this.#store.list(),
@@ -1377,6 +1405,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       emitRuntimeSnapshot: () => this.#emitRuntimeSnapshot(),
       ...(options.passwordVault === undefined ? {} : { passwordVault: options.passwordVault }),
       ...(options.vaultItems === undefined ? {} : { vaultItems: options.vaultItems }),
+      vaultScope: (agentId) => ({
+        spaceId: store.spaces.agentSpaceId(agentId),
+        isolated: this.handsFree?.agentIsolated(agentId) === true,
+      }),
+      ...(options.handsFree && options.approvals
+        ? { handsFree: this.#handsFreeApprovals(options.handsFree, options.approvals) }
+        : {}),
+      ...(options.trust ? { record: (entry: TrustAuditInput) => options.trust?.record(entry) } : {}),
       agentName: (agentId) => store.list().find((candidate) => candidate.id === agentId)?.name,
       // The router is made later; a note comes only from a tool call, after both exist.
       noteVaultChange: (agentId, threadId, turnId, text) => this.#tools.postVaultNote(agentId, threadId, turnId, text),
@@ -1500,11 +1536,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       mcpProxyFingerprint: (configs) => this.#mcp.proxyFingerprint(configs).pipe(toMcpOperationError),
       ...(credentials.agentEnvironment ? { agentEnvironment: credentials.agentEnvironment } : {}),
       passwordVaultConnected: () => options.passwordVault?.connected() ?? false,
-      vaultItems: () => ({
-        available: options.vaultItems?.ready() ?? false,
-        cards: options.vaultItems?.hasCards() ?? false,
-        contacts: options.vaultItems?.hasContacts() ?? false,
-      }),
+      vaultItems: (agentId) => {
+        const scope = {
+          spaceId: store.spaces.agentSpaceId(agentId),
+          isolated: this.handsFree?.agentIsolated(agentId) === true,
+        };
+        return {
+          available: options.vaultItems?.ready() ?? false,
+          cards: options.vaultItems?.hasCards(scope) ?? false,
+          contacts: options.vaultItems?.hasContacts(scope) ?? false,
+        };
+      },
+      handsFree: (agentId) => this.handsFree?.agentHandsFree(agentId) === true,
       // Only a server has a memory reading.
       serverHost: hostMemory !== null,
       sectionTeammates: (agentId) => this.sectionTeammates(agentId),
@@ -2179,6 +2222,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         name: agent.name,
         spaceId: store.spaces.agentSpaceId(agent.id) || null,
         ...(this.untrusted.isUntrusted(agent.id) ? { untrusted: true } : {}),
+        ...separateScope(this.handsFree?.scopeOf(agent.id)),
       })),
     );
     this.secrets.setRequests({
@@ -2314,6 +2358,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       trust: options.trust ?? null,
       guardrails: options.guardrails ?? null,
       approvals: options.approvals ?? null,
+      handsFree: options.handsFree ?? null,
       summarizePurpose: async (agentId, prompt) =>
         (await Effect.runPromise(this.generateReviewText({ agentId, important: false, prompt }))).text,
       ownerLanguage: () => this.ownerLanguage(),
@@ -3413,6 +3458,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       );
   }
 
+  /**
+   * The owner's approvals of a Hands-free space, answered by its top agent through the approval router
+   * (`docs/approvals.md`). A decline, and a request that ends with no answer, both say no.
+   */
+  #handsFreeApprovals(handsFree: HandsFreeSpaces, approvals: ApprovalRouter): HandsFreeApprovals {
+    return {
+      is: (agentId) => handsFree.agentHandsFree(agentId),
+      decide: (input) =>
+        approvals
+          .awaitAnswer({
+            id: `hf:${input.agentId}:${input.requestId}`,
+            source: "gate",
+            askerId: input.agentId,
+            title: input.title,
+            reason: input.reason,
+            evidence: input.evidence,
+          })
+          .pipe(Effect.map((outcome) => (outcome.answer === "accept" ? ("accept" as const) : ("decline" as const)))),
+    };
+  }
+
   enabledMcpServers(threadId?: string): McpServerConfig[] {
     return this.#mcp.enabled(threadId);
   }
@@ -3453,7 +3519,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   #personalMcp(threadId: string | undefined, configs: readonly McpServerConfig[]): McpServerConfig[] {
     const agent = this.mcpAgentForThread(threadId);
-    return configs.flatMap((config) => this.personalMcpServer(config, agent) ?? []);
+    // A separate space gets only the connections the owner listed for it (hands-free.ts).
+    const scope = agent ? (this.handsFree?.scopeOf(agent.id) ?? null) : null;
+    const allowed = scope ? configs.filter((config) => scope.allowedConnectors.includes(config.id)) : configs;
+    return allowed.flatMap((config) => this.personalMcpServer(config, agent) ?? []);
   }
 
   /**

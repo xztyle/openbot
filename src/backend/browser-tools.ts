@@ -313,6 +313,15 @@ const BROWSER_TOOL_DEFINITIONS = [
     },
   }),
   browserTool({
+    name: "save_generated_login",
+    description:
+      "Only for a NEW account that you create yourself on a site. Atelier makes a strong password, keeps it in this space's Vault as a new login for the website and username, and returns only the login's id: you never see the password and need no approval. Then type the username yourself and call submit_secret with method=password and that loginId, and Atelier types the password. For an account the owner already has, never use this: ask for its password with submit_secret instead.",
+    shape: {
+      website: z.string().min(1).max(VAULT_TEXT_LIMIT).describe("The HTTPS address of the sign-up or sign-in page."),
+      username: z.string().min(1).max(VAULT_TEXT_LIMIT).describe("The username or email of the new account."),
+    },
+  }),
+  browserTool({
     name: "delete_vault_item",
     description:
       "Delete a login, card or contact from the Atelier Vault by its id from list_vault_items (not from list_logins). A card that uses a deleted contact for billing keeps no billing address. This cannot be undone: ask first unless you added the item or the user asked for the delete.",

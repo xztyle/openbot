@@ -80,6 +80,47 @@ export function approverCandidates(
 }
 
 /**
+ * The head of a space's org chart: of the agents at the top level, the one with the most agents under
+ * it (the first one on a tie). Null for a space with no agent. Hands-free spaces send to it what would
+ * go to the owner (`docs/approvals.md`, "Hands-free spaces").
+ */
+export function spaceHeadAgent(agents: readonly AgentReportingFields[]): string | null {
+  return spaceTopAgent(agents, agentManagers(agents), "");
+}
+
+/**
+ * The approvers of a request in a Hands-free space, nearest first. The asker's managers and the top
+ * agent come first, as in `approverCandidates`; then every other agent, highest rank first (nearest
+ * the top, then the most agents under it), so the owner is never needed: when the asker is the top
+ * agent, the next one in rank decides. Empty only when the asker is the one agent of the space.
+ */
+export function handsFreeApprovers(
+  agents: readonly AgentReportingFields[],
+  askerId: string,
+  exclude: readonly string[] = [],
+): string[] {
+  const first = approverCandidates(agents, askerId, exclude);
+  const managers = agentManagers(agents);
+  const depth = (id: string) => {
+    let steps = 0;
+    for (let current = managers.get(id) ?? null; current && steps < 64; current = managers.get(current) ?? null)
+      steps += 1;
+    return steps;
+  };
+  const under = new Map<string, number>();
+  for (const agent of agents)
+    for (let current = managers.get(agent.id) ?? null, steps = 0; current && steps < 64; steps += 1) {
+      under.set(current, (under.get(current) ?? 0) + 1);
+      current = managers.get(current) ?? null;
+    }
+  const skip = new Set([askerId, ...exclude, ...first]);
+  const rest = agents
+    .filter((agent) => !skip.has(agent.id))
+    .sort((a, b) => depth(a.id) - depth(b.id) || (under.get(b.id) ?? 0) - (under.get(a.id) ?? 0));
+  return [...first, ...rest.map((agent) => agent.id)];
+}
+
+/**
  * The top agent of a space: of the agents at the top level, the one with the most agents under it;
  * the first one in `agents` on a tie. The asker never is its own top agent.
  */
@@ -189,12 +230,14 @@ export interface AgentApproval {
   /**
    * Set on an FYI with no request behind it: `restricted` when the agent `approverId` made the agent
    * `askerId` untrusted, `capabilities` when it gave that untrusted agent more of the safe capabilities.
-   * A client that does not know it shows the row as an approval.
+   * `hands-free-summary` is the daily summary of a Hands-free space: `title` is the space's name and
+   * `plain` holds its four lines (decisions, money, accounts, deletions). A client that does not know
+   * it shows the row as an approval.
    */
   notice?: AgentApprovalNotice;
 }
 
-export const AGENT_APPROVAL_NOTICES = ["restricted", "capabilities"] as const;
+export const AGENT_APPROVAL_NOTICES = ["restricted", "capabilities", "hands-free-summary"] as const;
 export type AgentApprovalNotice = (typeof AGENT_APPROVAL_NOTICES)[number];
 
 /** How many decisions the owner and the agents took in one week. */

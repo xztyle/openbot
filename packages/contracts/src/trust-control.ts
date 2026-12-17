@@ -352,6 +352,8 @@ export interface TrustAuditEntry {
   answeredByKind?: "owner" | "agent";
   /** A manager sent the request up to the owner instead of answering it. */
   escalated?: boolean;
+  /** The entry is from a Hands-free space: an agent decided in the owner's place (`hands-free.ts`). */
+  handsFree?: boolean;
 }
 
 export const TRUST_AUDIT_TEXT_LIMITS = { action: 120, summary: 500, name: 120, ticket: 64 } as const;
@@ -377,7 +379,8 @@ export function isTrustAuditEntry(value: unknown): value is TrustAuditEntry {
     (value.ticket === undefined || isBoundedString(value.ticket, TRUST_AUDIT_TEXT_LIMITS.ticket)) &&
     (value.answeredBy === undefined || isBoundedString(value.answeredBy, TRUST_AUDIT_TEXT_LIMITS.name)) &&
     (value.answeredByKind === undefined || value.answeredByKind === "owner" || value.answeredByKind === "agent") &&
-    (value.escalated === undefined || typeof value.escalated === "boolean")
+    (value.escalated === undefined || typeof value.escalated === "boolean") &&
+    (value.handsFree === undefined || typeof value.handsFree === "boolean")
   );
 }
 

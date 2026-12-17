@@ -74,6 +74,7 @@ import {
   stageFlowInputs,
 } from "../google-flow/google-flow-tools";
 import type { GuardrailsService } from "../guardrails/guardrails-service";
+import type { HandsFreeSpaces } from "../hands-free/hands-free-spaces";
 import type { LoopService } from "../loops/loop-service";
 import type { MailboxStore } from "../mailbox-store";
 import { agentMcpServers } from "../mcp-provider-shapes";
@@ -534,6 +535,8 @@ export interface OpenBotToolRouterOptions {
   guardrails?: GuardrailsService | null | undefined;
   /** Tier 1 of `docs/approvals.md`: requests that the asking agent's manager answers. */
   approvals?: ApprovalRouter | null | undefined;
+  /** The spaces that run without the owner: a decision there never goes to the owner's card. */
+  handsFree?: HandsFreeSpaces | null | undefined;
   /** Atelier's one plain line about a call that the agent did not explain, for its approval card. */
   summarizePurpose?: ((agentId: string, prompt: string) => Promise<string | null>) | undefined;
   /** The language the owner reads, such as "Spanish". */
@@ -645,6 +648,7 @@ export class OpenBotToolRouter {
   readonly #trust: TrustToolGate | null;
   readonly #guardrails: GuardrailsService | null;
   readonly #approvals: ApprovalRouter | null;
+  readonly #handsFree: HandsFreeSpaces | null;
   readonly #untrusted: UntrustedAgents | null;
   /** The rest of each set of paid media generations (MiniMax, Google Flow) that the owner approved. */
   readonly #mediaGrants = new MediaGrants();
@@ -739,6 +743,7 @@ export class OpenBotToolRouter {
           messagingThread: (threadId) => options.messaging.linkForThread(threadId) !== null,
           guardrails: options.guardrails ?? null,
           approvals: options.approvals ?? null,
+          handsFree: (agentId) => options.handsFree?.agentHandsFree(agentId) === true,
           pageFacts: (tabId) => options.browser.pageFacts?.(tabId) ?? null,
           agentWords: (agentId, turnId) => latestAgentWords(options.conversation, agentId, turnId),
           ...(options.summarizePurpose ? { summarizePurpose: options.summarizePurpose } : {}),
@@ -747,6 +752,7 @@ export class OpenBotToolRouter {
       : null;
     this.#guardrails = options.guardrails ?? null;
     this.#approvals = options.approvals ?? null;
+    this.#handsFree = options.handsFree ?? null;
     this.#untrusted = options.untrusted ?? null;
     this.#interruptTool = new AgentInterruptTool({
       store: options.store,
@@ -761,6 +767,29 @@ export class OpenBotToolRouter {
         interrupt: (agentId, turnId, mayStop) => options.hooks.interrupt(agentId, turnId, mayStop),
       },
     });
+  }
+
+  /**
+   * The refusal of a tool that reaches an owner's connection from a separate space (`hands-free.ts`): the
+   * owner's MCP servers, MiniMax with the owner's key, and Google Flow. Null when the call may go on.
+   */
+  #separateRefusal(params: DynamicToolCallParams): OpenBotToolResponse | null {
+    const agentId = this.#conversation.agentForThread(params.threadId);
+    const scope = agentId ? this.#handsFree?.scopeOf(agentId) : null;
+    if (!scope) return null;
+    if (isMcpServerTool(params.tool))
+      return openBotToolFailure(
+        "This space is kept separate: the owner sets up its connections in the space settings. Do not add, change or list them.",
+      );
+    if (isGoogleFlowTool(params.tool) && !scope.allowedConnectors.includes("google-flow"))
+      return openBotToolFailure(
+        "This space is kept separate and the owner did not give it Google Flow. Ask the owner in chat if you need it.",
+      );
+    if (isMediaTool(params.tool) && !scope.allowedKeys.includes(MINIMAX_KEY_NAME))
+      return openBotToolFailure(
+        "This space is kept separate and the owner did not give it the MiniMax key. Ask the owner in chat if you need it.",
+      );
+    return null;
   }
 
   /** The untrusted agent that sent a request, by the thread it names, or null. */
@@ -1026,6 +1055,8 @@ export class OpenBotToolRouter {
                   return yield* this.#attention.listVaultItems(params);
                 case "save_vault_item":
                   return yield* this.#attention.saveVaultItem(params);
+                case "save_generated_login":
+                  return yield* this.#attention.saveGeneratedLogin(params);
                 case "delete_vault_item":
                   return yield* this.#attention.deleteVaultItem(params);
                 default: {
@@ -1086,6 +1117,12 @@ export class OpenBotToolRouter {
             }
             if (toolRequest.params.tool === "acknowledge_request") {
               this.#acknowledgeRequest(client, toolRequest, toolRequest.params);
+              return;
+            }
+            // A separate space reaches only what the owner listed for it (`hands-free.ts`).
+            const separated = this.#separateRefusal(toolRequest.params);
+            if (separated) {
+              if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, separated);
               return;
             }
             // A Google Flow generation spends the owner's Flow credits or allowance: the same rule as MiniMax.

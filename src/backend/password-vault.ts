@@ -3,6 +3,7 @@
 
 import { type Effect, Schema } from "effect";
 import { getDomain } from "tldts";
+import type { VaultScope } from "./vault-items";
 
 /**
  * Where a saved website may be filled, as 1Password's autofill behavior says:
@@ -33,8 +34,11 @@ export class PasswordVaultError extends Schema.TaggedError<PasswordVaultError>()
 export interface PasswordVault {
   /** Whether a vault is connected now. Agents are told about the vault only while it is. */
   connected(): boolean;
-  /** The logins saved for `origin`, or null while no vault is connected. */
-  loginsFor(origin: string): Effect.Effect<VaultLogin[] | null, PasswordVaultError>;
+  /**
+   * The logins saved for `origin` that are in reach of `scope`, or null while no vault is connected.
+   * The agents of a separate space read only the logins kept for their space.
+   */
+  loginsFor(origin: string, scope: VaultScope): Effect.Effect<VaultLogin[] | null, PasswordVaultError>;
   /**
    * The password or the current one-time code of `loginId`, or null when that login is not saved for
    * `origin` or has no such value. The answer goes to the browser only, never to an agent.
@@ -43,6 +47,7 @@ export interface PasswordVault {
     loginId: string,
     origin: string,
     kind: "password" | "totp",
+    scope: VaultScope,
   ): Effect.Effect<string | null, PasswordVaultError>;
 }
 

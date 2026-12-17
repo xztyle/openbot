@@ -148,6 +148,8 @@ interface AcpTurn {
   toolNames: Map<string, string>;
   /** The ACP `kind` of each tool call; a later update can omit it. */
   toolKinds: Map<string, string>;
+  /** Tool calls whose permission question was answered "allow", by the id of the question's own row. */
+  approvedToolCalls: Set<string>;
   /** The latest durable shape of each tool call until ACP reports its terminal status. */
   toolItems: Map<string, ThreadItem>;
   /** The user stopped the turn. */
@@ -1860,6 +1862,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       messages: [],
       toolNames: new Map(),
       toolKinds: new Map(),
+      approvedToolCalls: new Set(),
       toolItems: new Map(),
       stopped: false,
       completing: false,
@@ -2152,7 +2155,21 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       turn.toolNames.set(update.toolCallId, name);
       const toolKind = update.kind ?? turn.toolKinds.get(update.toolCallId) ?? "other";
       turn.toolKinds.set(update.toolCallId, toolKind);
-      const status = update.status ?? turn.toolItems.get(update.toolCallId)?.status;
+      let status = update.status ?? turn.toolItems.get(update.toolCallId)?.status;
+      // Antigravity asks its permission question under one tool name (`create_file`) and runs the step
+      // under another (`write_to_file`). It matches the two by name, so the question's row never
+      // pairs with the step and, at the end of the turn, is closed as "approved but never executed"
+      // although the step ran and finished on its own row. A failure like that on an approved row,
+      // when a finished step of the same kind stands in the turn, is not a failed tool.
+      const strandedApproval =
+        update.sessionUpdate === "tool_call_update" &&
+        update.status === "failed" &&
+        update.rawOutput === STRANDED_APPROVAL_OUTPUT &&
+        turn.approvedToolCalls.has(update.toolCallId) &&
+        turn.messages.some(
+          (message) => message.type === "toolCall" && message.status === "completed" && message.toolKind === toolKind,
+        );
+      if (strandedApproval) status = "completed";
       const item: ThreadItem = {
         ...(turn.toolItems.get(update.toolCallId) ?? {}),
         id: update.toolCallId,
@@ -2161,11 +2178,11 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         toolKind,
         ...(status === undefined ? {} : { status }),
         arguments: update.rawInput ?? turn.toolItems.get(update.toolCallId)?.arguments,
-        result: update.rawOutput ?? turn.toolItems.get(update.toolCallId)?.result,
+        result: strandedApproval ? undefined : (update.rawOutput ?? turn.toolItems.get(update.toolCallId)?.result),
       };
       turn.toolItems.set(update.toolCallId, item);
       this.emit("notification", {
-        method: update.status === "completed" || update.status === "failed" ? "item/completed" : "item/started",
+        method: status === "completed" || status === "failed" ? "item/completed" : "item/started",
         params: {
           threadId: thread.id,
           turnId: turn.id,
@@ -2173,7 +2190,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
           item,
         },
       });
-      if (update.status === "completed" || update.status === "failed") {
+      if (status === "completed" || status === "failed") {
         turn.messages.push(item);
         turn.toolItems.delete(update.toolCallId);
       }
@@ -2442,6 +2459,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         result.decision === "approved" ||
         (isRecord(result.permissions) && Object.keys(result.permissions).length > 0));
     const option = bestPermissionOption(params.options, accepted);
+    if (option && accepted) turn?.approvedToolCalls.add(params.toolCall.toolCallId);
     return option
       ? { outcome: { outcome: "selected", optionId: option.optionId } }
       : { outcome: { outcome: "cancelled" } };
@@ -2600,6 +2618,9 @@ const promptBlocksEffect = Effect.fn("AcpAgentClient.promptBlocks")(function* (p
   }
   return blocks;
 });
+
+/** What Antigravity's server writes on a permission row that no step paired with at the end of a turn. */
+const STRANDED_APPROVAL_OUTPUT = "Tool call was approved but never executed.";
 
 function printableInput(value: unknown): string | null {
   if (isString(value)) return value;

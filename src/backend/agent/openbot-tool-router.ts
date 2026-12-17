@@ -613,6 +613,12 @@ const CROSS_AGENT_TOOLS = new Set([
  *
  * It never imports the agent service facade.
  */
+/** The provider's own tool that asked, for the log of a refusal. */
+function nativeToolNote(params: unknown): string {
+  const reason = isDynamicRecord(params) && typeof params.reason === "string" ? params.reason.trim() : "";
+  return reason ? ` (${reason.slice(0, 80)})` : "";
+}
+
 export class OpenBotToolRouter {
   readonly #history: HistoryTools;
   readonly #store: AgentStore;
@@ -841,7 +847,7 @@ export class OpenBotToolRouter {
         client.respond(request.id, { decision: "decline" });
         return false;
       case "item/permissions/requestApproval":
-        untrusted.recordAttempt(agentId, "asked for more permissions", "refused");
+        untrusted.recordAttempt(agentId, `asked for more permissions${nativeToolNote(request.params)}`, "refused");
         client.respond(request.id, { permissions: {}, scope: "turn" });
         return false;
       case "applyPatchApproval":

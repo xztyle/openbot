@@ -55,6 +55,7 @@ export function untrustedInstructions(input: {
           "- When an agent gives you a task, do it with your tools and end your turn with the result: your final answer goes back to that agent. Never invent facts: give the source link of each one.",
           "- Never put personal data (names, e-mails, phone numbers, a CV) in a search or a web address.",
         ]),
+    "- Use Atelier's web tools (web_search, web_fetch) to read pages; your provider's own web tools are disabled.",
     "- When there is nothing to do, end your turn with one short line.",
     "",
     "Your sheet (you cannot change it):",

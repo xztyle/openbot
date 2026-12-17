@@ -2411,6 +2411,17 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       const option = params.options.find((candidate) => candidate.kind === "allow_once");
       if (option) return { outcome: { outcome: "selected", optionId: option.optionId } };
     }
+    // An untrusted agent's own tools reach the host through the OpenBot MCP server, and the router
+    // checks each call there (its policy, the parent's approval). The provider's permission question for
+    // one of them is answered here; anything else (shell, file edits, its own web fetch) goes on to
+    // the router, which refuses it.
+    if (thread?.untrustedTools && kind === "permissions") {
+      const own = [namedTitle, turn?.toolNames.get(params.toolCall.toolCallId)].some((name) =>
+        namesUntrustedTool(thread.untrustedTools ?? [], name),
+      );
+      const option = own ? params.options.find((candidate) => candidate.kind === "allow_once") : undefined;
+      if (option) return { outcome: { outcome: "selected", optionId: option.optionId } };
+    }
     const requestedPermissions = kind === "permissions" ? { [params.toolCall.kind ?? "file-system"]: true } : null;
     const result = yield* this.#waitForUser(
       thread?.activeTurn,
@@ -2535,6 +2546,17 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   #requireConnection(): ClientSideConnection {
     return this.#transport.requireConnection();
   }
+}
+
+/**
+ * Whether a permission title names one of the untrusted agent's tools on the `openbot` MCP server.
+ * ACP providers name an MCP tool `<server>_<tool>` (Gemini may add an `mcp_` prefix); the title can
+ * carry its arguments after `: `. The match is exact on the whole name, so a native tool never passes.
+ */
+function namesUntrustedTool(tools: readonly string[], title: string | null | undefined): boolean {
+  if (!title) return false;
+  const name = (title.split(": ", 1)[0] ?? "").trim().replace(/^Run /, "").replace(/\?$/, "").replace(/^mcp_/, "");
+  return tools.some((tool) => [`openbot_${tool}`, `openbot__${tool}`, `openbot.${tool}`].includes(name));
 }
 
 function runsTitledTool(thread: AcpThread, title: string | null | undefined): boolean {

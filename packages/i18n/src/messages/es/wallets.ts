@@ -101,4 +101,5 @@ export const messages = {
   "wallets.view.updated": "Actualizado {time}",
   "wallets.view.loadFailed": "No se pudo leer esta billetera. Inténtalo en un momento.",
   "wallets.view.networkFailed": "{network} no respondió, así que no se muestran sus saldos.",
+  "wallets.view.activityFailed": "El historial de {network} no está disponible ahora.",
 } as const satisfies PartialTranslation<typeof source>;

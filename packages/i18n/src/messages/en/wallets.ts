@@ -101,4 +101,5 @@ export const messages = defineMessages("wallets", {
   "wallets.view.updated": "Updated {time}",
   "wallets.view.loadFailed": "Could not read this wallet. Try again in a moment.",
   "wallets.view.networkFailed": "{network} did not answer, so its balances are not shown.",
+  "wallets.view.activityFailed": "The history of {network} is not available right now.",
 });

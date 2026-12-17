@@ -95,10 +95,12 @@ export function WalletView(props: WalletViewProps): JSX.Element {
   const total = createMemo(() => (props.portfolio ? walletTotalFor(props.portfolio, network()) : null));
   const assets = createMemo(() => (props.portfolio ? walletAssetsFor(props.portfolio, network(), showEmpty()) : []));
   const items = createMemo(() => (props.activity ? walletActivityFor(props.activity, network()) : []));
+  // The networks that did not answer for the tab that shows: the assets tab names the balances, the
+  // activity tab the history.
   const failedNetworks = createMemo(() =>
-    [...(props.portfolio?.failed ?? []), ...(props.activity?.failed ?? [])]
-      .filter((entry, index, all) => all.findIndex((other) => other.networkId === entry.networkId) === index)
-      .filter((entry) => network() === "all" || entry.networkId === network()),
+    ((tab() === "assets" ? props.portfolio?.failed : props.activity?.failed) ?? []).filter(
+      (entry) => network() === "all" || entry.networkId === network(),
+    ),
   );
   const usd = (value: number) => format.currencyUsd(value);
 
@@ -212,7 +214,9 @@ export function WalletView(props: WalletViewProps): JSX.Element {
               <For each={failedNetworks()} keyed={(entry) => entry.networkId}>
                 {(entry) => (
                   <p class="wallet-note" role="status">
-                    {t("wallets.view.networkFailed", { network: networkName(entry().networkId) })}
+                    {tab() === "assets"
+                      ? t("wallets.view.networkFailed", { network: networkName(entry().networkId) })
+                      : t("wallets.view.activityFailed", { network: networkName(entry().networkId) })}
                   </p>
                 )}
               </For>

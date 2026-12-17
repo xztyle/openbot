@@ -231,14 +231,16 @@ export function WalletScreen() {
         </View>
       ) : null}
 
-      {portfolio?.failed.map((entry) => (
+      {(tab === "assets" ? portfolio?.failed : activity?.failed)?.map((entry) => (
         <Typography.Paragraph
           key={entry.networkId}
           accessibilityRole="alert"
           className="text-warning-text"
           style={typeScale.small}
         >
-          {t("wallets.view.networkFailed", { network: networkName(entry.networkId) })}
+          {tab === "assets"
+            ? t("wallets.view.networkFailed", { network: networkName(entry.networkId) })
+            : t("wallets.view.activityFailed", { network: networkName(entry.networkId) })}
         </Typography.Paragraph>
       ))}
 

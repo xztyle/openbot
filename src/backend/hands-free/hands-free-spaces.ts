@@ -96,6 +96,14 @@ export class HandsFreeSpaces {
     return this.#state.spaces[spaceId]?.handsFree === true;
   }
 
+  /**
+   * Whether money moves after outside research get a second agent's check
+   * (`docs/untrusted-agents.md`). On unless the owner turned it off for the space.
+   */
+  checkOutsideResearch(agentId: string): boolean {
+    return this.#state.spaces[this.#spaceOf(agentId)]?.checkOutsideResearch !== false;
+  }
+
   agentIsolated(agentId: string): boolean {
     return this.isIsolated(this.#spaceOf(agentId));
   }
@@ -130,7 +138,9 @@ export class HandsFreeSpaces {
         : {}),
     };
     if (!next.handsFree) delete next.handsFreeSince;
-    if (!next.isolated && !next.handsFree) delete this.#state.spaces[next.spaceId];
+    if (next.checkOutsideResearch !== false) delete next.checkOutsideResearch;
+    if (!next.isolated && !next.handsFree && next.checkOutsideResearch !== false)
+      delete this.#state.spaces[next.spaceId];
     else this.#state.spaces[next.spaceId] = next;
     const snapshot = structuredClone(this.#state);
     Effect.runFork(this.#store.update(() => snapshot));

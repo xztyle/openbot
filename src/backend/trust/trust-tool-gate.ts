@@ -31,6 +31,7 @@ import { MoneyApprovals, moneyDigest, moneyEffect } from "../guardrails/money-ap
 import { guardrailToolCall } from "../guardrails/tool-fingerprint";
 import { REQUEST_DECISION_ACTIONS, requestDecisionToolSchema } from "../openbot-tools";
 import type { AppServerRequest, DynamicToolCallParams, DynamicToolResult } from "../protocol";
+import { type CrossCheck, crossDeclineMessage } from "../untrusted/cross-check";
 import { approvalPurposePrompt, generatedPurpose, purposeLine, toolInputPurpose } from "./approval-purpose";
 import {
   type BrowserPageFacts,
@@ -77,6 +78,8 @@ export interface TrustAttention {
   ): void;
   /** Ends a waiting approval as unanswered: a money approval that expired. */
   cancelRequest(client: TrustClient, requestId: string | number): void;
+  /** The request goes to the owner even in a Hands-free space: no second agent could check it. */
+  markOwnerRequired?(requestId: string | number): void;
 }
 
 export interface TrustToolGateOptions {
@@ -93,6 +96,8 @@ export interface TrustToolGateOptions {
   approvals?: ApprovalRouter | null;
   /** Whether the agent's space is Hands-free: a decision never goes to the owner's card there. */
   handsFree?(agentId: string): boolean;
+  /** The second agent's check of a money or irreversible action after outside research. */
+  crossCheck?: CrossCheck | null;
   /** What the last snapshot of a tab says of its page, to tell a checkout's buy step from a country picker. */
   pageFacts?(tabId: string): BrowserPageFacts | null;
   /** The agent's latest words in the turn, the purpose of a call that carries none. */
@@ -384,6 +389,23 @@ export class TrustToolGate {
     const money = isMoney(action);
     const digest = money ? moneyDigest(action) : null;
     if (digest && this.#money.consume(subject.agentId, digest)) return { allowed: true as const };
+    // Money and the owner-only actions (deletions of crucial things, ads): after outside research a
+    // second agent checks them first, in a Hands-free space too (docs/untrusted-agents.md).
+    const cross = this.#options.crossCheck;
+    if (cross && (money || this.#trust.approverFor(action) === "owner")) {
+      const second = yield* cross.check({
+        agentId: subject.agentId,
+        turnId: subject.turnId,
+        callId: String(request.id),
+        kind: action.label,
+        title: `${action.label}: ${action.summary}`,
+        reason: purpose ?? "",
+        detail: action.summary,
+      });
+      if (second.kind === "decline")
+        return { allowed: false as const, message: crossDeclineMessage(action.label, second) };
+      if (second.kind === "owner") this.#attention.markOwnerRequired?.(request.id);
+    }
     const gated = money && guard?.allowed && guard.tainted ? withoutSurface(action) : action;
     let accepted = false;
     const approve = (reason: string) =>

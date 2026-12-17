@@ -80,6 +80,7 @@ import {
   type RequestId,
 } from "../protocol";
 import type { TrustAuditInput } from "../trust/trust-audit-log";
+import type { CrossCheck, CrossCheckInput, CrossOutcome } from "../untrusted/cross-check";
 import type { VaultAgentChange, VaultAgentResult, VaultItems, VaultScope } from "../vault-items";
 import { type ApprovalAutomationPolicy, NO_APPROVAL_AUTOMATION, shouldAutoApprove } from "./approval-automation";
 import type { ConversationRuntime } from "./conversation-runtime";
@@ -396,6 +397,8 @@ export interface AttentionRegistryOptions {
   vaultScope?(agentId: string): VaultScope;
   /** Where approvals of a Hands-free space go instead of the owner. */
   handsFree?: HandsFreeApprovals | undefined;
+  /** The second agent's check of a money move after outside research (`docs/untrusted-agents.md`). */
+  crossCheck?: CrossCheck | undefined;
   /** One line of the trust audit trail. */
   record?(entry: TrustAuditInput): void;
   /** The name of an agent now. An item that an agent adds to the Vault keeps it. */
@@ -506,6 +509,12 @@ export class AttentionRegistry {
   readonly #vaultItems: VaultItems | null;
   readonly #vaultScope: (agentId: string) => VaultScope;
   readonly #handsFree: HandsFreeApprovals | null;
+  readonly #crossCheck: CrossCheck | null;
+  /**
+   * Requests that go to the owner even in a Hands-free space: no second agent could check them after
+   * outside research. Taken out by the request's own approval card.
+   */
+  readonly #ownerRequired = new Set<string>();
   readonly #record: (entry: TrustAuditInput) => void;
   readonly #agentName: (agentId: string) => string | undefined;
   readonly #noteVaultChange: (agentId: string, threadId: string, turnId: string, text: string) => void;
@@ -542,6 +551,7 @@ export class AttentionRegistry {
     this.#vaultItems = options.vaultItems ?? null;
     this.#vaultScope = options.vaultScope ?? (() => ({ spaceId: "general", isolated: false }));
     this.#handsFree = options.handsFree ?? null;
+    this.#crossCheck = options.crossCheck ?? null;
     this.#record = options.record ?? (() => undefined);
     this.#agentName = options.agentName ?? (() => undefined);
     this.#noteVaultChange = options.noteVaultChange ?? (() => undefined);
@@ -1526,8 +1536,10 @@ export class AttentionRegistry {
     const alwaysAsk = options.alwaysAsk || options.ownerOnly;
     if (!alwaysAsk && this.#answersForAgent(approval.agentId)) return "accept" as const;
     const handsFree = this.#handsFree;
-    // A Hands-free space never asks the owner: the top agent answers (docs/approvals.md).
-    if (handsFree?.is(approval.agentId))
+    const ownerRequired = this.#ownerRequired.delete(String(request.id));
+    // A Hands-free space never asks the owner: the top agent answers (docs/approvals.md). The one
+    // exception is a money move after outside research that no second agent could check.
+    if (handsFree?.is(approval.agentId) && !ownerRequired)
       return yield* handsFree.decide({
         agentId: approval.agentId,
         requestId: String(request.id),
@@ -1550,6 +1562,31 @@ export class AttentionRegistry {
     this.#emit({ type: "approval", approval });
     return yield* Deferred.await(decision);
   }).bind(this);
+
+  /**
+   * The second agent's check of a money move whose turn outside content fed (`docs/untrusted-agents.md`).
+   * On `owner` no second agent exists: the request is marked, and the owner decides it even in a
+   * Hands-free space. The caller then asks its usual approval with the same request.
+   */
+  readonly secondCheck = Effect.fn("AttentionRegistry.secondCheck")(function* (
+    this: AttentionRegistry,
+    request: AppServerRequest,
+    check: Omit<CrossCheckInput, "callId">,
+  ) {
+    const cross = this.#crossCheck;
+    if (!cross) {
+      const clear: CrossOutcome = { kind: "clear" };
+      return clear;
+    }
+    const outcome = yield* cross.check({ ...check, callId: String(request.id) });
+    if (outcome.kind === "owner") this.markOwnerRequired(request.id);
+    return outcome;
+  }).bind(this);
+
+  /** The request goes to the owner even in a Hands-free space (no second agent could check it). */
+  markOwnerRequired(requestId: string | number): void {
+    this.#ownerRequired.add(String(requestId));
+  }
 
   readonly surfaceHostedSiteApproval = Effect.fn("AttentionRegistry.surfaceHostedSiteApproval")(function* (
     this: AttentionRegistry,
@@ -1859,6 +1896,15 @@ export class AttentionRegistry {
               ? [sourceText("status.agent.vaultCardFillFrames", { origins: others.join(", ") })]
               : []),
           ].join(" ");
+          const second = yield* this.secondCheck(request, {
+            agentId,
+            turnId: params.turnId,
+            kind: "card fill",
+            title: reason,
+            reason,
+            detail: reason,
+          });
+          if (second.kind === "decline") return false;
           const decision = yield* this.awaitToolApproval(
             client,
             request,

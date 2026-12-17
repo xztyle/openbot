@@ -2005,6 +2005,7 @@ export async function createApplicationServices({
     agents: () => store.list(),
     spaceOf: (agentId) => store.spaces.agentSpaceId(agentId),
     handsFree: (spaceId) => handsFreeSpaces.isHandsFree(spaceId),
+    untrusted: (agentId) => service.untrusted.isUntrusted(agentId),
     wake: (input) =>
       Effect.runPromise(service.sendMessage(input, undefined, undefined, "operator-note")).then(() => undefined),
     record: (entry) => trust.record(entry),

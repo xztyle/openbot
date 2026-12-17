@@ -31,7 +31,7 @@ import {
   VAULT_CHANGE_ITEM_TYPE,
   workspaceAccessEnforced,
 } from "@openbot/contracts/ipc";
-import { isString } from "@openbot/contracts/runtime-values";
+import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import {
   isUiBlockId,
   normalizeUiBlockSpec,
@@ -138,6 +138,7 @@ import { agentSeesChannel, crossSpaceRefusal } from "../spaces/space-scope";
 import type { StoredStateFailure } from "../stored-state-effects";
 import type { TrustService } from "../trust/trust-service";
 import { TRUST_CHECK_METHOD, TrustToolGate, trustCardText, withEscalation } from "../trust/trust-tool-gate";
+import type { CrossCheck } from "../untrusted/cross-check";
 import type { GrantRequest, RestrictRequest, UntrustedAgents } from "../untrusted/untrusted-agents";
 import type { WalletService } from "../wallets/wallet-service";
 import { WALLET_TOOL_NAMES } from "../wallets/wallet-tool-schemas";
@@ -538,6 +539,8 @@ export interface OpenBotToolRouterOptions {
   guardrails?: GuardrailsService | null | undefined;
   /** Tier 1 of `docs/approvals.md`: requests that the asking agent's manager answers. */
   approvals?: ApprovalRouter | null | undefined;
+  /** The second agent's check of a money move after outside research (`docs/untrusted-agents.md`). */
+  crossCheck?: CrossCheck | null | undefined;
   /** The space wallets for the wallet tools (`docs/wallets.md`); absent, the tools answer that this host has none. */
   wallets?: (() => WalletService | null) | undefined;
   /** The spaces that run without the owner: a decision there never goes to the owner's card. */
@@ -751,6 +754,7 @@ export class OpenBotToolRouter {
           listTabs: () => options.browser.listTabs(),
           messagingThread: (threadId) => options.messaging.linkForThread(threadId) !== null,
           guardrails: options.guardrails ?? null,
+          crossCheck: options.crossCheck ?? null,
           approvals: options.approvals ?? null,
           handsFree: (agentId) => options.handsFree?.agentHandsFree(agentId) === true,
           pageFacts: (tabId) => options.browser.pageFacts?.(tabId) ?? null,
@@ -814,8 +818,12 @@ export class OpenBotToolRouter {
   }
 
   /**
-   * Every request of an untrusted agent, whatever its provider: its own capability tools run on the
-   * host; a command, a file change, more permissions, a question or any other tool is refused.
+   * Every request of an untrusted agent, whatever its provider (`docs/untrusted-agents.md`). Its own
+   * capability tools run on the host: reading and reporting are free. Anything else it tries is caught:
+   * a command, a file change or more permissions are refused (its jail would stop them anyway) and
+   * logged; another tool of Atelier needs the approval of its parent, who sees the action and the agent's
+   * reason. Answers true when the parent approved a tool call and it goes on through the usual path (its
+   * own gates still apply); false when it was answered here.
    */
   readonly #handleUntrusted = Effect.fn("OpenBotToolRouter.handleUntrusted")(function* (
     this: OpenBotToolRouter,
@@ -824,38 +832,123 @@ export class OpenBotToolRouter {
     agentId: string,
   ) {
     const untrusted = this.#untrusted;
-    if (!untrusted) return;
+    if (!untrusted) return false;
     const refused = "Not available to this agent.";
     switch (request.method) {
       case "item/commandExecution/requestApproval":
       case "item/fileChange/requestApproval":
+        untrusted.recordAttempt(agentId, `tried to run a command or change a file (${request.method})`, "refused");
         client.respond(request.id, { decision: "decline" });
-        return;
+        return false;
       case "item/permissions/requestApproval":
+        untrusted.recordAttempt(agentId, "asked for more permissions", "refused");
         client.respond(request.id, { permissions: {}, scope: "turn" });
-        return;
+        return false;
       case "applyPatchApproval":
       case "execCommandApproval":
+        untrusted.recordAttempt(agentId, `tried to run a command or change a file (${request.method})`, "refused");
         client.respond(request.id, { decision: { denied: { rejection: refused } } });
-        return;
+        return false;
       case "item/tool/call": {
         const params = request.params;
-        if (!isDynamicToolCall(params) || params.namespace !== "openbot") {
+        if (!isDynamicToolCall(params)) {
           client.respond(request.id, openBotToolFailure(refused));
-          return;
+          return false;
         }
+        const own =
+          params.namespace === "openbot" && untrusted.tools(agentId).some((tool) => tool.name === params.tool);
+        if (!own) return yield* this.#askParentForTool(client, request, params, agentId);
         const result = yield* Effect.promise(() =>
           untrusted
             .callTool(agentId, params.tool, params.arguments)
             .catch(() => ({ ok: false, text: "The tool failed. Try again later." })),
         );
-        if (request.signal?.aborted || !client.running) return;
+        if (request.signal?.aborted || !client.running) return false;
         client.respond(request.id, result.ok ? openBotToolResult(result.text) : openBotToolFailure(result.text));
-        return;
+        return false;
       }
       default:
         client.respondError(request.id, { code: -32601, message: refused });
+        return false;
     }
+  });
+
+  /**
+   * A restricted agent calls a tool that is not one of its own. Its parent decides: the agent that
+   * restricted or created it, else its manager, else (Hands-free) the space's top agent, else the owner.
+   * An approved call goes on through the usual path, whose own gates (money, deletions, the second check
+   * after outside research) still apply; a declined one answers the agent.
+   */
+  readonly #askParentForTool = Effect.fn("OpenBotToolRouter.askParentForTool")(function* (
+    this: OpenBotToolRouter,
+    client: AgentClient,
+    request: AppServerRequest,
+    params: DynamicToolCallParams,
+    agentId: string,
+  ) {
+    const untrusted = this.#untrusted;
+    if (!untrusted) return false;
+    const label = `${params.namespace ?? "openbot"}.${params.tool}`;
+    const args = isDynamicRecord(params.arguments) ? params.arguments : {};
+    const stated = [args.reason, args.purpose, args.why].find((value) => typeof value === "string" && value.trim());
+    const reason = typeof stated === "string" ? stated.trim().slice(0, 400) : "The agent gave no reason.";
+    const detail = `${label} ${JSON.stringify(args)}`.slice(0, 1_500);
+    const name = this.#store.list().find((agent) => agent.id === agentId)?.name ?? agentId;
+    const decline = (by: string | null, note: string) => {
+      untrusted.recordAttempt(agentId, `tried ${label}`, "declined", by ?? undefined);
+      if (!request.signal?.aborted && client.running)
+        client.respond(
+          request.id,
+          openBotToolFailure(
+            `Your parent did not approve ${label}.${note ? ` Note: ${note}` : ""} You only read and report: do not try it again or another way.`,
+          ),
+        );
+      return false;
+    };
+    let by: string | null = null;
+    let owner = !this.#approvals;
+    if (this.#approvals) {
+      const outcome = yield* withAbortSignal(
+        this.#approvals.awaitAnswer({
+          id: `untrusted:${agentId}:${String(request.id)}`,
+          source: "gate",
+          askerId: agentId,
+          title: `${name} wants to use ${label}`,
+          reason,
+          evidence: detail,
+          rule: { mode: "parent", parentId: untrusted.parentFor(agentId) ?? undefined },
+        }),
+        request.signal,
+      );
+      if (request.signal?.aborted) return yield* Effect.interrupt;
+      if (outcome.answer === "decline") return decline(outcome.byName, outcome.note);
+      if (outcome.answer === "accept") by = outcome.byName;
+      else owner = true;
+    }
+    if (owner) {
+      // Nobody above it can decide: the owner does (a Hands-free space never gets here with no agent).
+      const answer = yield* this.#attention.awaitToolApproval(
+        client,
+        request,
+        {
+          requestId: request.id,
+          agentId,
+          threadId: this.#conversation.publicThreadId(agentId, params.threadId),
+          turnId: params.turnId,
+          kind: "permissions",
+          command: detail,
+          cwd: null,
+          reason: `${name} is a restricted agent that only reads and reports. It wants to use ${label}. ${reason}`,
+          grantRoot: null,
+          permissions: null,
+        },
+        { ownerOnly: true },
+      );
+      if (answer !== "accept") return decline("the owner", "");
+      by = "the owner";
+    }
+    untrusted.recordAttempt(agentId, `tried ${label}`, "approved", by ?? undefined);
+    return true;
   });
 
   readonly handle = Effect.fn("OpenBotToolRouter.handle")(function* (
@@ -916,7 +1009,8 @@ export class OpenBotToolRouter {
       });
     return yield* Effect.gen({ self: this }, function* () {
       const untrustedAgent = this.#untrustedAgentOf(request);
-      if (untrustedAgent) return yield* this.#handleUntrusted(client, request, untrustedAgent);
+      // Reading and reporting are its own; anything else needs its parent. An approved call goes on below.
+      if (untrustedAgent && !(yield* this.#handleUntrusted(client, request, untrustedAgent))) return;
       switch (request.method) {
         case "item/commandExecution/requestApproval":
           if (yield* this.#answeredMoneyCommand(client, request)) return;
@@ -1305,8 +1399,20 @@ export class OpenBotToolRouter {
       service,
       audit,
       approve: (card) =>
-        this.#attention
-          .awaitToolApproval(
+        Effect.gen({ self: this }, function* () {
+          // After outside research (a restricted agent's report in this turn) a second agent checks the
+          // send first, in a Hands-free space too (docs/untrusted-agents.md).
+          const second = yield* this.#attention.secondCheck(request, {
+            agentId,
+            turnId: params.turnId,
+            kind: "wallet send",
+            title: card.title,
+            reason: card.reason,
+            detail: card.evidence,
+          });
+          if (second.kind === "decline")
+            return { answer: "decline", byName: second.byName, note: second.note } satisfies WalletDecision;
+          const answer = yield* this.#attention.awaitToolApproval(
             client,
             request,
             {
@@ -1323,8 +1429,9 @@ export class OpenBotToolRouter {
             },
             // Money is the owner's: no manager and no full access answers it.
             { ownerOnly: true },
-          )
-          .pipe(Effect.map((answer): WalletDecision => ({ answer }))),
+          );
+          return { answer } satisfies WalletDecision;
+        }),
     });
     return result ?? openBotToolFailure("That wallet tool is not available.");
   });
@@ -1495,6 +1602,24 @@ export class OpenBotToolRouter {
       reservation,
       note,
     });
+    // After outside research a second agent checks the spend before anything else, even the owner's own
+    // allowance (docs/untrusted-agents.md); the owner decides when none can.
+    const second = yield* this.#attention.secondCheck(request, {
+      agentId,
+      turnId: params.turnId,
+      kind: "media",
+      title: `${card.label}: ${card.batch} ${card.kind}`,
+      reason: card.purpose,
+      detail: mediaEvidence(card, this.#ownerRequest(agentId, params.turnId, starters)),
+    });
+    if (second.kind === "decline")
+      return {
+        decision: "decline",
+        reservation: null,
+        note: "",
+        byManager: second.byName,
+        managerNote: second.note,
+      } satisfies MediaCover;
     if (ownerAskedForMedia(card.kind, card.ownerAsked, starters)) return allowed("");
     if (this.#mediaGrants.consume(agentId, card.set, card.count)) return allowed("");
     const chain = this.#coveredByOwnerRequest(agentId, params.turnId, card, starters);

@@ -27,6 +27,18 @@ export class HandsFreeOwner {
   save(settings: HandsFreeSettings, by: string): HandsFreeView {
     const before = this.#options.spaces.settings(settings.spaceId);
     const saved = this.#options.spaces.save(settings);
+    if ((before.checkOutsideResearch !== false) !== (saved.checkOutsideResearch !== false))
+      this.#options.record({
+        actor: { kind: "person", name: by },
+        category: "policy",
+        action: "space.checkOutsideResearch",
+        summary:
+          saved.checkOutsideResearch === false
+            ? "Second check of money moves after outside research turned off"
+            : "Second check of money moves after outside research turned on",
+        outcome: "changed",
+        spaceId: saved.spaceId,
+      });
     if (before.handsFree !== saved.handsFree || before.isolated !== saved.isolated)
       this.#options.record({
         actor: { kind: "person", name: by },

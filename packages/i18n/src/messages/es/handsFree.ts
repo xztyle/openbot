@@ -9,6 +9,9 @@ export const messages = {
     "Los agentes de aquí solo usan de la Bóveda lo que pertenece a este espacio. Nada de tus otros espacios ni de tu Bóveda general les llega.",
   "handsFree.mode.title": "Sin intervención",
   "handsFree.mode.description": "Los agentes deciden y gastan sin preguntarte. Recibes un breve resumen al día.",
+  "handsFree.check.title": "Revisar los movimientos de dinero basados en investigación externa",
+  "handsFree.check.description":
+    "Cuando un agente va a gastar dinero o hacer algo que no se puede deshacer justo después de leer el informe de un ayudante que navegó por la web, un segundo agente lo revisa antes. También se aplica si Sin intervención está activo.",
   "handsFree.mode.lead": "Agente principal: {name}.",
   "handsFree.mode.noLead": "Este espacio aún no tiene agentes. Añade uno primero, para que alguien pueda decidir.",
   "handsFree.mode.on": "Sin intervención está activo. Los agentes de aquí no te piden aprobaciones.",

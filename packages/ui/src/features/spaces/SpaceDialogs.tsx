@@ -74,7 +74,13 @@ export function SpaceDialog(props: SpaceDialogProps): JSX.Element {
   /** The modes shown: the owner's unsaved change, or what the host holds. */
   const modes = (): SpacePrivacyModes => {
     const held = props.privacy?.view?.settings;
-    return state.modes ?? { isolated: held?.isolated ?? false, handsFree: held?.handsFree ?? false };
+    return (
+      state.modes ?? {
+        isolated: held?.isolated ?? false,
+        handsFree: held?.handsFree ?? false,
+        checkOutsideResearch: held?.checkOutsideResearch !== false,
+      }
+    );
   };
 
   function close(open: boolean): void {

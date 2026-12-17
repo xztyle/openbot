@@ -85,6 +85,7 @@ import type {
   ProviderHistoryRequest,
   ReadProviderHistory,
 } from "./provider-history";
+import { untrustedBridgeSession } from "./untrusted/untrusted-bridge-link";
 import { TimeoutError } from "./with-timeout";
 
 /** How long the second `session/load` waits after a failure that lists the sessions (OpenCode). */
@@ -193,6 +194,8 @@ interface AcpThread {
   computerUse: boolean;
   /** Whether any user MCP servers (beyond the OpenBot bridge) were attached to this session. */
   hasUserMcpServers: boolean;
+  /** An untrusted agent's tool names (`src/backend/untrusted`): the session gets nothing else. */
+  untrustedTools: string[] | undefined;
   idleRelease: ReturnType<typeof setTimeout> | null;
   /** Also set when the session was loaded only for a read. */
   idleSince: number;
@@ -201,7 +204,7 @@ interface AcpThread {
 /** What a closed idle session needs to be loaded again. Completed history lives in storage. */
 type ReleasedAcpThread = Pick<
   AcpThread,
-  "cwd" | "developerInstructions" | "dynamicTools" | "workspaceRoots" | "computerUse" | "mcpChatId"
+  "cwd" | "developerInstructions" | "dynamicTools" | "workspaceRoots" | "computerUse" | "mcpChatId" | "untrustedTools"
 >;
 
 /** Persistence hooks for provider history. The database owns the data; ACP only streams it. */
@@ -417,7 +420,16 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     // An agent that cannot close a session and load it again would keep its MCP servers or lose it.
     canRelease: () =>
       this.#loadsSessions && Boolean(this.#initialization?.agentCapabilities?.sessionCapabilities?.close),
-    snapshot: ({ cwd, developerInstructions, dynamicTools, workspaceRoots, computerUse, mcpChatId }) => ({
+    snapshot: ({
+      cwd,
+      developerInstructions,
+      dynamicTools,
+      workspaceRoots,
+      computerUse,
+      mcpChatId,
+      untrustedTools,
+    }) => ({
+      untrustedTools,
       cwd,
       developerInstructions,
       dynamicTools,
@@ -436,6 +448,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
           runtimeWorkspaceRoots: released.workspaceRoots,
           computerUse: released.computerUse,
           mcpChatId: released.mcpChatId,
+          ...(released.untrustedTools ? { untrustedTools: released.untrustedTools } : {}),
         },
         true,
       ),
@@ -1319,6 +1332,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const cwd = yield* providerSync(() => requiredString(params, "cwd"));
     const dynamicTools = getArray(params, "dynamicTools").filter(isDynamicToolNamespace);
     const computerUse = computerUseParam(params);
+    // An untrusted agent's session (`src/backend/untrusted`): only OpenBot's capability tools, no user
+    // MCP server, no Computer Use. Its bridge is reached through the egress proxy, the only port its jail opens.
+    const untrustedTools = getArray(params, "untrustedTools").filter(isString);
+    const untrusted = isRecord(params) && Array.isArray(params.untrustedTools);
     let threadRef: AcpThread | null = null;
     let retained = false;
     return yield* Effect.acquireUseRelease(
@@ -1349,7 +1366,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
                 yield* Effect.result(
                   usableMcpServers(
                     agentMcpServers(
-                      this.options.mcpServers?.(getString(params, "mcpChatId") ?? undefined) ?? [],
+                      untrusted ? [] : (this.options.mcpServers?.(getString(params, "mcpChatId") ?? undefined) ?? []),
                       computerUse,
                     ),
                     this.options.mcpToolRuntimes?.(),
@@ -1359,7 +1376,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
               ),
             );
             this.options.reportMcpDrops?.(this.provider, handoff.dropped);
-            const mcpServers = [...handoff.servers, ...mcp.servers];
+            const session = untrusted ? yield* providerSync(() => untrustedBridgeSession(mcp)) : mcp;
+            const mcpServers = [...handoff.servers, ...session.servers];
             if (resume && requestedThreadId) {
               const response = providerResult(
                 yield* Effect.result(
@@ -1391,7 +1409,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
               promptsSinceInstructions: 0,
               configOptions,
               currentModelId,
-              mcp,
+              mcp: session,
+              untrustedTools: untrusted ? untrustedTools : undefined,
               activeTurn: null,
               needsResume: false,
               dynamicTools,
@@ -1771,6 +1790,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
           runtimeWorkspaceRoots: thread.workspaceRoots,
           computerUse: thread.computerUse,
           model: thread.currentModelId,
+          ...(thread.untrustedTools ? { untrustedTools: thread.untrustedTools } : {}),
         },
         true,
       );

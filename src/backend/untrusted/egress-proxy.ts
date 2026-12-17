@@ -1,6 +1,13 @@
-import { createServer, type Server } from "node:http";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import { connect, type Socket } from "node:net";
 import { createOpenBotLogger } from "@openbot/logging";
+import { isRegisteredBridgePort, setUntrustedProxyPort } from "./untrusted-bridge-link";
 
 const logger = createOpenBotLogger("untrusted-egress");
 
@@ -19,7 +26,52 @@ export const UNTRUSTED_EGRESS_HOSTS: readonly string[] = [
   "chatgpt.com",
   "api.openai.com",
   "auth.openai.com",
+  // Gemini (Antigravity): Google's sign-in, Code Assist and model APIs.
+  "accounts.google.com",
+  "oauth2.googleapis.com",
+  "www.googleapis.com",
+  "cloudcode-pa.googleapis.com",
+  "daily-cloudcode-pa.googleapis.com",
+  "generativelanguage.googleapis.com",
+  "codeassist.google.com",
+  // OpenCode, Grok, Cursor and Kimi: their own model services.
+  "opencode.ai",
+  "api.x.ai",
+  "api.cursor.sh",
+  "api2.cursor.sh",
+  "api.moonshot.ai",
+  "api.kimi.com",
+  // More hosts for a provider the owner runs, comma separated. Never a general site.
+  ...(process.env.OPENBOT_UNTRUSTED_EGRESS_EXTRA ?? "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter((host) => /^[a-z0-9.-]+$/u.test(host)),
 ];
+
+/**
+ * A request that is not a CONNECT. Only `/bridge/<port>/...` of a registered bridge is forwarded (the
+ * tools of an agent on an ACP provider); anything else is refused.
+ */
+function forwardBridge(request: IncomingMessage, response: ServerResponse): boolean {
+  const path = (request.url ?? "").replace(/^http:\/\/127\.0\.0\.1:\d+/u, "");
+  const match = /^\/bridge\/(\d{1,5})(\/mcp(?:[/?].*)?)$/u.exec(path);
+  const port = match ? Number.parseInt(match[1] ?? "", 10) : Number.NaN;
+  if (!match || !isRegisteredBridgePort(port)) return false;
+  const upstream = httpRequest(
+    { host: "127.0.0.1", port, path: match[2] ?? "/mcp", method: request.method, headers: request.headers },
+    (reply) => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(response);
+    },
+  );
+  upstream.on("error", () => {
+    if (!response.headersSent) response.writeHead(502);
+    response.end();
+  });
+  response.on("close", () => upstream.destroy());
+  request.pipe(upstream);
+  return true;
+}
 
 /** Whether `host:port` is a model service an untrusted agent may reach. */
 export function untrustedEgressAllowed(
@@ -49,6 +101,7 @@ export class UntrustedEgressProxy {
   port(): Promise<number> {
     this.#port ??= new Promise<number>((resolve, reject) => {
       const server = createServer((request, response) => {
+        if (forwardBridge(request, response)) return;
         logger.warn("An untrusted agent's process sent a plain request. Refused.", { method: request.method });
         response.writeHead(403).end();
       });
@@ -85,8 +138,10 @@ export class UntrustedEgressProxy {
       server.on("error", reject);
       server.listen(0, "127.0.0.1", () => {
         const address = server.address();
-        if (address && typeof address === "object") resolve(address.port);
-        else reject(new Error("The egress proxy has no port."));
+        if (address && typeof address === "object") {
+          setUntrustedProxyPort(address.port);
+          resolve(address.port);
+        } else reject(new Error("The egress proxy has no port."));
       });
       server.unref();
       this.#server = server;
@@ -98,6 +153,7 @@ export class UntrustedEgressProxy {
     for (const socket of this.#sockets) socket.destroy();
     this.#sockets.clear();
     this.#server?.close();
+    setUntrustedProxyPort(null);
     this.#server = null;
     this.#port = null;
   }

@@ -6,8 +6,23 @@ import { CODEX_TOOLS_OFF_FEATURES } from "../agent/profile-generation";
 import type { AgentProvider } from "../agent-client";
 import type { UntrustedRestriction } from "./untrusted-agents";
 
-/** The providers whose tools Atelier can narrow to the host's capability tools. Any other one does not start. */
-export const UNTRUSTED_PROVIDERS: readonly AgentProvider[] = ["claude", "codex"];
+/**
+ * The providers whose tools Atelier can narrow to the host's capability tools. Claude and Codex have
+ * their own switches; every ACP provider (Gemini, OpenCode, Grok, Cursor, Cline, Kimi, and Devin) runs in its own jailed process with only the OpenBot MCP bridge and no user MCP server
+ * (`acp-client.ts`, `untrustedTools`). Any other one does not start. MiniMax stays out: its process
+ * holds the host key proxy's address, which the untrusted jail cannot reach.
+ */
+export const UNTRUSTED_PROVIDERS: readonly AgentProvider[] = [
+  "claude",
+  "codex",
+  "antigravity",
+  "opencode",
+  "grok",
+  "cursor",
+  "cline",
+  "kimi",
+  "devin",
+];
 
 /** The thread values that an untrusted session never gets: memories, teammates, workspace sandbox, other tools. */
 const DROPPED = ["memoryContext", "sectionTeammates", "workspaceOnly", "config", "dynamicTools", "jailReadRoots"];
@@ -17,7 +32,12 @@ const DROPPED = ["memoryContext", "sectionTeammates", "workspaceOnly", "config",
  * would get. Every provider gets the same tools in the `openbot` namespace (the host runs them) and
  * the untrusted instructions instead of OpenBot's; Claude reads `untrustedTools` (no built-in tool, no
  * setting file, no MCP server but OpenBot's); Codex gets every built-in feature off, no web search, no
- * MCP server and no approvals. The jail is the backstop under all of it (`agent-jail.ts`).
+ * MCP server and no approvals. An ACP provider (Gemini and the rest) gets the same tools through its
+ * MCP bridge, which is moved onto the egress proxy (`untrusted-bridge-link.ts`); its own tools (shell,
+ * file edits, its own web fetch) ask for permission, and `OpenBotToolRouter.#handleUntrusted`
+ * refuses every such request; what asks nothing still runs inside the jail, which allows no program but
+ * the provider's, no write outside its own folders and no network but the proxy. The jail is the backstop
+ * under all of it (`agent-jail.ts`).
  */
 export function untrustedThreadParams(
   params: DynamicRecord,

@@ -20,6 +20,12 @@ export interface HandsFreeSettings {
   handsFree: boolean;
   /** When Hands-free was switched on (ISO time). Absent while it is off. */
   handsFreeSince?: string;
+  /**
+   * "Check money moves based on outside research": a money or irreversible action of an agent whose
+   * turn a restricted agent's report fed needs a second agent's approval first (`docs/untrusted-agents.md`).
+   * On unless it is `false`. Both modes above leave it as it is.
+   */
+  checkOutsideResearch?: boolean;
 }
 
 export interface HandsFreeView {
@@ -44,6 +50,8 @@ export function normalizeHandsFreeSettings(value: unknown): HandsFreeSettings | 
     isolated: handsFree || value.isolated === true,
     handsFree,
     ...(handsFree && since && sinceText ? { handsFreeSince: sinceText } : {}),
+    // Only an explicit false turns the check off: an older client that sends no value keeps it on.
+    ...(value.checkOutsideResearch === false ? { checkOutsideResearch: false } : {}),
   };
 }
 

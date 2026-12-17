@@ -11,6 +11,8 @@ import { useText } from "../../text";
 export interface SpacePrivacyModes {
   isolated: boolean;
   handsFree: boolean;
+  /** "Check money moves based on outside research": on by default. */
+  checkOutsideResearch: boolean;
 }
 
 export interface SpacePrivacySectionProps {
@@ -67,6 +69,14 @@ export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Elemen
           label={t("handsFree.mode.title")}
           description={`${t("handsFree.mode.description")} ${leadLine()}`.trim()}
         />
+        <SwitchField
+          class="settings-modal-row"
+          checked={props.modes.checkOutsideResearch}
+          disabled={!editable()}
+          onChange={(checkOutsideResearch: boolean) => props.onChange({ ...props.modes, checkOutsideResearch })}
+          label={t("handsFree.check.title")}
+          description={t("handsFree.check.description")}
+        />
       </ItemGroup>
       <Show when={!props.owner}>
         <p class="ui-field-description">{t("handsFree.ownerOnly")}</p>
@@ -93,7 +103,7 @@ export function SpacePrivacySection(props: SpacePrivacySectionProps): JSX.Elemen
         onCancel={() => setConfirm(false)}
         onConfirm={() => {
           setConfirm(false);
-          props.onChange({ isolated: true, handsFree: true });
+          props.onChange({ ...props.modes, isolated: true, handsFree: true });
         }}
       />
     </fieldset>

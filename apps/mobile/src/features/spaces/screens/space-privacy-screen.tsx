@@ -174,6 +174,18 @@ export function SpacePrivacyScreen() {
             </SettingsRow>
           </SettingsSection>
 
+          <SettingsSection footer={t("handsFree.check.description")}>
+            <SettingsRow disclosure={false}>
+              <SettingsSwitch
+                label={t("handsFree.check.title")}
+                value={settings.checkOutsideResearch !== false}
+                disabled={locked}
+                dark={dark}
+                onValueChange={(on) => change((current) => ({ ...current, checkOutsideResearch: on }))}
+              />
+            </SettingsRow>
+          </SettingsSection>
+
           {settings.isolated ? (
             <SettingsSection>
               <SettingsRow onPress={() => pushGuarded({ pathname: "/(app)/business/secrets", params: { serverId } })}>

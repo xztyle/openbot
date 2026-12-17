@@ -6,6 +6,7 @@ import { Button, Typography } from "heroui-native";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { HUE_LABELS } from "@/features/agents/components/agent-appearance-picker";
+import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceBadge } from "@/features/spaces/components/space-badge";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
@@ -16,6 +17,7 @@ import { showsOnline } from "@/features/workspace/model/server-status";
 import { SheetFormField } from "@/shared/components/sheet-form-field";
 import { SheetSaveAction } from "@/shared/components/sheet-save-action";
 import { SheetScrollView } from "@/shared/components/sheet-scroll-view";
+import { pushGuarded } from "@/shared/lib/app-navigation";
 import { haptics } from "@/shared/lib/haptics";
 import { useText } from "@/shared/lib/text";
 
@@ -28,6 +30,9 @@ export function SpaceEditScreen() {
   const [serverId] = useState(() => params.serverId ?? workspace().activeServer.id);
   const spaceId = params.spaceId;
   const spaces = useServerSpaces(serverId);
+  const isOwner = useMobileWorkspaceSelector(
+    (current) => current.servers.find((item) => item.id === serverId)?.role === "owner",
+  );
   const existing = spaceId ? spaces.data.spaces.find((space) => space.id === spaceId) : undefined;
   const online = useMobileWorkspaceSelector((current) =>
     current.servers.some((server) => server.id === serverId && showsOnline(server)),
@@ -236,6 +241,27 @@ export function SpaceEditScreen() {
           {t("workspace.spaces.colorHint")}
         </Typography.Paragraph>
       </View>
+
+      {existing ? (
+        <SettingsSection>
+          <SettingsRow
+            onPress={() =>
+              pushGuarded({ pathname: "/space-switcher/privacy", params: { serverId, spaceId: existing.id } })
+            }
+          >
+            <Typography.Paragraph>{t("handsFree.open")}</Typography.Paragraph>
+          </SettingsRow>
+          {isOwner ? (
+            <SettingsRow
+              onPress={() =>
+                pushGuarded({ pathname: "/space-switcher/wallets", params: { serverId, spaceId: existing.id } })
+              }
+            >
+              <Typography.Paragraph>{t("wallets.title")}</Typography.Paragraph>
+            </SettingsRow>
+          ) : null}
+        </SettingsSection>
+      ) : null}
 
       {error ? (
         <Typography.Paragraph accessibilityRole="alert" className="px-1 text-danger-text">

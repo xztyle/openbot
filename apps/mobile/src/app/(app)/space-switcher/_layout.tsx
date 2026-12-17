@@ -31,6 +31,8 @@ export default function SpaceSwitcherLayout() {
     >
       <Stack.Screen name="index" options={{ title: t("workspace.spaces.label") }} />
       <Stack.Screen name="edit" options={{ title: t("workspace.spaces.editTitle") }} />
+      <Stack.Screen name="privacy" options={{ title: t("handsFree.open") }} />
+      <Stack.Screen name="wallets" options={{ title: t("wallets.title") }} />
       <Stack.Screen name="move" options={{ title: t("workspace.spaces.moveToSpace") }} />
       <Stack.Screen name="delete" options={{ title: t("workspace.spaces.delete") }} />
     </Stack>

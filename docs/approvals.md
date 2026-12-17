@@ -178,6 +178,21 @@ A restricted agent's message to another agent (`agent.message`) is decided by wh
   approver minutes. Draft-only (`owner-final`) stays with the owner.
 - The same draft proposed again while one still waits (a routine) is not a second draft or card.
 
+## Wallets
+
+Crypto wallets that the owner gives to the agents of a space (`openbot.wallet_send`,
+`wallet_sign_and_send`, `src/backend/wallets/`, [wallets](wallets.md)) move real money, so every send or
+signature is tier 2. The host tests it on the network first; a test that fails sends nothing and asks
+nobody. Then it asks through `AttentionRegistry.awaitToolApproval` with `ownerOnly`: the owner's card
+shows the agent's reason, the amount, the token, the US dollar estimate when a public price is known,
+the destination, the network fee, and what a contract call does in plain words (a spending permission
+says if it is unlimited; an unknown function says it is unknown). No manager and no full-access mode
+answers it. In a Hands-free space the same call reaches the space's top agent, as every owner approval
+there does. The optional daily limit of a wallet (in US dollars) refuses a send over it before any
+card. Every send, declined send and refusal is a `spend` line of the trust log with the amount, the
+token, the destination and the transaction hash; the key is never in it. The agent's wallet tools exist
+only for an agent that the owner assigned a wallet, and only in that wallet's space.
+
 ## Deletions
 
 A deletion goes to a tier by what it deletes, not by the word "delete" (`deletionTier` and

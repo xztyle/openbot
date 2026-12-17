@@ -1243,6 +1243,27 @@ to MiniMax with the request; a path outside the workspace is refused. `openbot.l
 `openbot.minimax_quota` only read the voice list and the plan's remaining usage. MiniMax's terms apply:
 <https://platform.minimax.io/>.
 
+### Space wallets
+
+The owner can give the agents of a space an Ethereum-style or a Solana wallet (see
+[wallets](docs/wallets.md)). The private key or recovery phrase is encrypted in
+`<userData>/wallets`, which no agent can open, and it is never sent to an agent, a model, a log or an
+export; the owner's one-time "show" is the only way it leaves the host, and only to the owner's own
+screen. Each wallet makes these outbound calls from the host, with the wallet's public address and no
+other user data:
+
+- JSON RPC calls to the network provider: by default `ethereum-rpc.publicnode.com` (Ethereum),
+  `mainnet.base.org` (Base), `arb1.arbitrum.io` (Arbitrum) and `api.mainnet-beta.solana.com` (Solana),
+  or the address the owner set for that wallet. They read balances, test a transfer, and send a
+  signed transaction. A signed transaction is public on the chain by nature. The provider sees the
+  host's IP address and the addresses it asks about.
+- `api.coingecko.com`: the public price of a coin or token, for the US dollar estimate on a card and
+  for the daily limit. The request names the coin or the token's contract, never a wallet.
+- `eth.blockscout.com` (and `base.blockscout.com`, `arbitrum.blockscout.com`): the recent transactions
+  of a wallet's public address, when an agent asks for its history.
+
+Nothing is sent until an agent uses a wallet tool or the owner opens the Wallets section.
+
 ### Google Flow
 
 On a server whose image has gflow-cli (an unofficial command-line tool for Google Flow), the owner can

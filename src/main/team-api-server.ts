@@ -328,6 +328,7 @@ import { routeStorageHygiene } from "./team-api/route-storage-hygiene";
 import { routeTeam } from "./team-api/route-team";
 import { routeTrustControl } from "./team-api/route-trust-control";
 import { routeUntrustedAgents } from "./team-api/route-untrusted-agents";
+import { routeWallets } from "./team-api/route-wallets";
 import { routeWebPush } from "./team-api/route-web-push";
 import { routeWorkflows } from "./team-api/route-workflows";
 import { routeWorkspace } from "./team-api/route-workspace";
@@ -1321,6 +1322,7 @@ export class TeamApiServer {
       if ((await routeGuardrails(context, this.#options.guardrails)) === "handled") return;
       if ((await routeUntrustedAgents(context, this.#options.agents)) === "handled") return;
       if ((await routeMediaAllowance(context, this.#options.agents)) === "handled") return;
+      if ((await routeWallets(context, this.#options.agents.wallets)) === "handled") return;
       if (
         (await routeHandsFree(
           context,

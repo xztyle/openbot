@@ -24,6 +24,7 @@ import { messages as errorTeam } from "./error/team";
 import { messages as errorUpdate } from "./error/update";
 import { messages as errorVault } from "./error/vault";
 import { messages as errorVoice } from "./error/voice";
+import { messages as errorWallets } from "./error/wallets";
 import { messages as errorWorkflow } from "./error/workflow";
 import { messages as statusAgent } from "./status/agent";
 import { messages as statusComputerUse } from "./status/computerUse";
@@ -33,6 +34,7 @@ import { messages as statusMessaging } from "./status/messaging";
 import { messages as statusProvider } from "./status/provider";
 import { messages as statusRemote } from "./status/remote";
 import { messages as statusUpdate } from "./status/update";
+import { messages as statusWallets } from "./status/wallets";
 
 export const source = {
   ...errorKind,
@@ -57,6 +59,7 @@ export const source = {
   ...errorImport,
   ...errorUpdate,
   ...errorVault,
+  ...errorWallets,
   ...errorSpace,
   ...errorMcp,
   ...errorConnector,
@@ -69,5 +72,6 @@ export const source = {
   ...statusProvider,
   ...statusComputerUse,
   ...statusUpdate,
+  ...statusWallets,
   ...statusHandsFree,
 } as const;

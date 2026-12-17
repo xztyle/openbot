@@ -24,6 +24,7 @@ import { messages as errorTeam } from "./error/team";
 import { messages as errorUpdate } from "./error/update";
 import { messages as errorVault } from "./error/vault";
 import { messages as errorVoice } from "./error/voice";
+import { messages as errorWallets } from "./error/wallets";
 import { messages as errorWorkflow } from "./error/workflow";
 import { messages as statusAgent } from "./status/agent";
 import { messages as statusComputerUse } from "./status/computerUse";
@@ -33,6 +34,7 @@ import { messages as statusMessaging } from "./status/messaging";
 import { messages as statusProvider } from "./status/provider";
 import { messages as statusRemote } from "./status/remote";
 import { messages as statusUpdate } from "./status/update";
+import { messages as statusWallets } from "./status/wallets";
 
 /** Text the main process, a host or the team client sends as English and a screen translates. */
 export const source = {
@@ -59,6 +61,7 @@ export const source = {
   ...errorUpdate,
   ...errorVault,
   ...errorSpace,
+  ...errorWallets,
   ...errorMcp,
   ...errorConnector,
   ...errorStorage,
@@ -71,4 +74,5 @@ export const source = {
   ...statusComputerUse,
   ...statusUpdate,
   ...statusHandsFree,
+  ...statusWallets,
 } as const;

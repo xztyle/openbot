@@ -393,6 +393,7 @@
     "@lydell/node-pty": "1.1.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@muse-code/sdk": "1.4.12",
+    "@noble/curves": "2.4.0",
     "@noble/hashes": "catalog:",
     "@norbert_bodziony/bloub": "catalog:",
     "@openbot/brand": "workspace:*",
@@ -406,6 +407,7 @@
     "@openbot/user-errors": "workspace:*",
     "@openpanel/web": "catalog:",
     "@paper-design/shaders": "catalog:",
+    "@scure/bip39": "1.6.0",
     "@solidjs/web": "catalog:",
     "@speed-highlight/core": "catalog:",
     "@tanstack/virtual-core": "catalog:",
@@ -428,6 +430,7 @@
     "solid-recharts": "catalog:",
     "solid-sonner": "catalog:",
     "tldts": "7.4.19",
+    "viem": "2.58.13",
     "ws": "8.22.0",
     "yaml": "catalog:",
     "zod": "catalog:"

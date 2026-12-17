@@ -60,6 +60,7 @@ import { messages as uiBlock } from "./uiBlock";
 import { messages as update } from "./update";
 import { messages as usage } from "./usage";
 import { messages as vault } from "./vault";
+import { messages as wallets } from "./wallets";
 import { messages as webClient } from "./webClient";
 import { messages as window } from "./window";
 import { messages as workflow } from "./workflow";
@@ -130,4 +131,5 @@ export const es = {
   ...portfolio,
   ...storageHygiene,
   ...trust,
+  ...wallets,
 } as const satisfies PartialTranslation<AppMessages>;

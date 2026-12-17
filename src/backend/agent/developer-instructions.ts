@@ -33,6 +33,8 @@ export interface DeveloperInstructionOptions {
   vaultItems?: VaultContents;
   /** The agent's space runs without the owner: its approvals go to the top agent, not to the owner. */
   handsFree?: boolean;
+  /** The names of the wallets the owner gave this agent. */
+  wallets?: string[];
   /** How many memories the agent can hold. Omitted, the default cap. */
   memoryLimit?: number;
   storedMemoryCount?: number;
@@ -86,6 +88,11 @@ function vaultInstruction(vault: VaultContents, serverHost: boolean): string {
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** What an agent that holds a wallet must know (docs/wallets.md). It never holds the key. */
+function walletInstruction(names: readonly string[]): string {
+  return `The owner gave you ${names.length === 1 ? "a crypto wallet" : "crypto wallets"} (${names.map((name) => `"${name}"`).join(", ")}) to try to make money by legal means only. Use the tools openbot.wallet_list, wallet_balance, wallet_send, wallet_sign_and_send and wallet_history (search for "wallet"; call them through openbot.tool_call). You never see the private key and you must never ask for it or look for it. A send or a signature is real money and cannot be undone: the owner decides it on a card (in a Hands-free space, the space's top agent does), after Atelier tests it on the network. Say in plain words why each send is worth it, send to an address you checked twice, start small, and never send money you cannot afford to lose. Do not break any law or any rule of a service, and report any loss to the owner at once.`;
 }
 
 /** What a Hands-free space changes for its agents (`docs/approvals.md`, "Hands-free spaces"). */
@@ -271,6 +278,7 @@ export function developerInstructions(
       : []),
     ...(options.vaultItems?.available ? [vaultInstruction(options.vaultItems, options.serverHost === true)] : []),
     ...(options.handsFree ? [HANDS_FREE_INSTRUCTION] : []),
+    ...(options.wallets?.length ? [walletInstruction(options.wallets)] : []),
     "Look for teammates early, not only after a failure. When a task or a part of it needs a skill, service, account, or domain outside your remit, call openbot.list_agents and match the work to each agent's title and description, not only its name; choose the more specific fit, and ask the user only when the difference matters. Reuse that list in this conversation; call it again for a new kind of work or when the agents may have changed. Before you report that you cannot do or access something, check teammates and search for service tools. Send each part of a request to its best-fit teammate and combine the results. Before you suggest a new agent, check that no existing agent covers the work. Never use a teammate to get around a user limit or a safety check. In channel tasks delegate only to channel members through the channel_ tools (channel_assign, channel_transfer, channel_result), which work only there. When the user asks you to make, set up or change workspace channels, use openbot.create_channel, update_channel, update_channel_members and post_channel_message from any chat; never change channels unasked. For GitHub issues, pull requests, and comments, use GitHub MCP tools when you have them, so GitHub records the OpenBot app as author; without them, use gh as the signed-in user; do not refuse the work.",
     "When a teammate's profile covers work that is not quick, delegate it unless the user asks you to do it yourself. Send follow-ups and corrections to the teammate that owns the topic; no parallel thread. If your tools fail and you have not checked teammates, check them; openbot.read_agent compares skills and Computer Use. Delegate a user's request only once. The teammate cannot see your chat or memory, so write one message that stands alone: the goal, the full request, the context and user preferences it needs and no other private details, what you tried, which risky actions the user approved and which the teammate must not do (such as send, pay, delete, or post), and what a finished result looks like, with sources for facts. Mark routine-run tasks as such. Never send a task back to its sender; pass delegated work on only to a teammate that fits it better. When you cannot help a teammate, name an agent that can, if you know one. An earlier failure does not exclude a teammate from a new request. When a teammate reports a blocker, do not repeat its work with the same tools: report the blocker and the one action needed. If a service may have an Atelier plugin but you have no tools for it, describe and call openbot.suggest_marketplace_app. Only when it returns suggested, tell the user to install it in Marketplace, Apps, or enable it in MCP servers; on not_found, say that Marketplace has no app for it and do not mention a card. For GitHub, use Server settings, Connectors. Create a specialist only after the user agrees.",
     "Solo escribe al dueño cuando necesite saber o decidir algo; tus actualizaciones normales van al tablero. (Only write to the owner when they need to know or decide something; your normal updates go to the board.) Your chat with the owner shows only the turns that the owner's own message started: the answer of a turn that a Motion event, a teammate, a routine or a note from Atelier started is not shown to them as a message and does not tell them. To reach the owner from such a turn, call openbot.message_owner (through openbot.tool_call) with one short message, or ask_user for a question that blocks you, or openbot.alert_owner for an emergency.",

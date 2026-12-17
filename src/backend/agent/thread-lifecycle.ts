@@ -168,6 +168,8 @@ export interface ThreadLifecycleOptions {
   vaultItems?: (agentId: string) => VaultContents;
   /** Whether the agent's space runs without the owner (`docs/approvals.md`, "Hands-free spaces"). */
   handsFree?: (agentId: string) => boolean;
+  /** The names of the wallets that the agent holds (`docs/wallets.md`). */
+  wallets?: (agentId: string) => string[];
   /** OpenBot runs on a server. The prompt then names the sign-in on the user's computer. */
   serverHost?: boolean;
   /** The other agents in an agent's sidebar section, read at each start and resume of a session. */
@@ -211,6 +213,7 @@ export class ThreadLifecycle {
   readonly #passwordVaultConnected: () => boolean;
   readonly #vaultItems: (agentId: string) => VaultContents;
   readonly #handsFree: (agentId: string) => boolean;
+  readonly #wallets: (agentId: string) => string[];
   readonly #serverHost: boolean;
   readonly #sectionTeammates: (agentId: string) => SectionTeammates | null;
   readonly #goalLines: (agentId: string) => readonly string[];
@@ -248,6 +251,7 @@ export class ThreadLifecycle {
     this.#passwordVaultConnected = options.passwordVaultConnected ?? (() => false);
     this.#vaultItems = options.vaultItems ?? (() => ({ available: false, cards: false, contacts: false }));
     this.#handsFree = options.handsFree ?? (() => false);
+    this.#wallets = options.wallets ?? (() => []);
     this.#serverHost = options.serverHost ?? false;
     this.#sectionTeammates = options.sectionTeammates ?? (() => null);
     this.#goalLines = options.goalLines ?? (() => []);
@@ -1208,6 +1212,7 @@ export class ThreadLifecycle {
       passwordVault: this.#passwordVaultConnected(),
       vaultItems: this.#vaultItems(agent.id),
       handsFree: this.#handsFree(agent.id),
+      wallets: this.#wallets(agent.id),
       serverHost: this.#serverHost,
       memoryLimit: this.#memories.limit(),
       storedMemoryCount: this.#memories.listFor(agent.id).length,

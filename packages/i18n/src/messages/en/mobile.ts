@@ -34,6 +34,7 @@ import { messages as storageHygiene } from "./storageHygiene";
 import { messages as trust } from "./trust";
 import { messages as uiBlock } from "./uiBlock";
 import { messages as vault } from "./vault";
+import { messages as wallets } from "./wallets";
 import { messages as workflow } from "./workflow";
 import { messages as workspace } from "./workspace";
 
@@ -54,6 +55,7 @@ export const enMobile = {
   ...secrets,
   ...storageHygiene,
   ...trust,
+  ...wallets,
   ...uiBlock,
   ...vault,
   ...handsFree,

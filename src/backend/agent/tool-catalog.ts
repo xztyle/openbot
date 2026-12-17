@@ -4,6 +4,7 @@ import { z } from "zod";
 import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "../browser-tools";
 import { OPENBOT_DYNAMIC_TOOLS, OPENBOT_TOOL_DEFINITIONS } from "../openbot-tools";
 import type { DynamicToolCallParams } from "../protocol";
+import { WALLET_TOOL_NAMES } from "../wallets/wallet-tool-schemas";
 import { advertisedJsonSchema } from "./advertised-json-schema";
 import { toolGuidance } from "./tool-guidance";
 
@@ -40,8 +41,15 @@ const DIRECT_NAMES = new Set([
  * give a complete, stable list without schemas; the group form keeps each name qualified and does not
  * repeat the namespace for each tool.
  */
+// The wallet tools exist only for the agents that hold a wallet, so the list every agent reads leaves them out.
 const INITIAL_TOOL_CATALOG = [OPENBOT_DYNAMIC_TOOLS, ...BROWSER_DYNAMIC_TOOLS]
-  .map((namespace) => `${namespace.name}.{${namespace.tools.map((tool) => tool.name).join(", ")}}`)
+  .map(
+    (namespace) =>
+      `${namespace.name}.{${namespace.tools
+        .map((tool) => tool.name)
+        .filter((name) => !WALLET_TOOL_NAMES.has(name))
+        .join(", ")}}`,
+  )
   .join("; ");
 const qualifiedName = z.string().trim().min(1).max(160);
 const searchQuery = z.string().trim().min(1).max(200);
@@ -273,7 +281,9 @@ function toolGuidanceFor(entries: readonly (typeof BUILTIN_TOOL_CATALOG)[number]
   return [...new Set(entries.map((entry) => toolGuidance(entry.namespace, entry.tool, agent)))].filter(Boolean);
 }
 
-export function discoverTools(params: DynamicToolCallParams, agent: AgentSummary) {
+/** `hasWallets`: the agent holds a wallet, so the wallet tools show in its search and descriptions. */
+export function discoverTools(params: DynamicToolCallParams, agent: AgentSummary, hasWallets = false) {
+  const visible = (entry: CatalogEntry) => hasWallets || !WALLET_TOOL_NAMES.has(entry.tool);
   if (params.tool === "tool_search") {
     const parsed = searchSchema.safeParse(params.arguments);
     if (!parsed.success)
@@ -284,19 +294,20 @@ export function discoverTools(params: DynamicToolCallParams, agent: AgentSummary
       query.toLowerCase(),
     );
     const terms = new Set(queries.flatMap(words));
-    const matches = BUILTIN_TOOL_CATALOG.map((entry, index) => {
-      const nameWords = new Set(words(entry.name));
-      const descriptionWords = new Set(words(entry.description));
-      const exact = queries.some((query) => query === entry.name || query === entry.tool);
-      // A strong result matches each word of its tool name. Namespace words, such as "browser", match a whole
-      // namespace, and one shared verb, such as "read", matches many unrelated tools.
-      const strong = exact || words(entry.tool).every((word) => terms.has(word));
-      const score = [...terms].reduce(
-        (sum, term) => sum + (nameWords.has(term) ? 3 : descriptionWords.has(term) ? 1 : 0),
-        0,
-      );
-      return { entry, index, exact, strong, score };
-    })
+    const matches = BUILTIN_TOOL_CATALOG.filter(visible)
+      .map((entry, index) => {
+        const nameWords = new Set(words(entry.name));
+        const descriptionWords = new Set(words(entry.description));
+        const exact = queries.some((query) => query === entry.name || query === entry.tool);
+        // A strong result matches each word of its tool name. Namespace words, such as "browser", match a whole
+        // namespace, and one shared verb, such as "read", matches many unrelated tools.
+        const strong = exact || words(entry.tool).every((word) => terms.has(word));
+        const score = [...terms].reduce(
+          (sum, term) => sum + (nameWords.has(term) ? 3 : descriptionWords.has(term) ? 1 : 0),
+          0,
+        );
+        return { entry, index, exact, strong, score };
+      })
       .filter((result) => result.exact || result.score > 0)
       .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || a.index - b.index);
     const found = matches.slice(0, parsed.data.limit ?? 5);
@@ -322,7 +333,8 @@ export function discoverTools(params: DynamicToolCallParams, agent: AgentSummary
     throw new ToolDiscoveryError(
       'tool_describe needs names, up to ten qualified tool names, such as {"names":["openbot.create_agent"]}.',
     );
-  const entries = [...new Set(describeNames(parsed.data).map(requireTool))];
+  const entries = [...new Set(describeNames(parsed.data).map(requireTool))].filter(visible);
+  if (entries.length === 0) throw unknownToolError(describeNames(parsed.data)[0] ?? "");
   return {
     tools: entries.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     guidance: toolGuidanceFor(entries, agent),

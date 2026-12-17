@@ -12,6 +12,7 @@ import { PORTFOLIO_ROUTES } from "./portfolio-v1";
 import { TRUST_CONTROL_ROUTES } from "./trust-control-v1";
 import { UNTRUSTED_AGENTS_ROUTES } from "./untrusted-agents-v1";
 import { decodeTeamProtocolV2Json, type TeamProtocolV2Json } from "./v2";
+import { WALLETS_ROUTES } from "./wallets-v1";
 
 /**
  * The owner routes of a fork host that the desktop sends through main to a joined server: sleep,
@@ -32,6 +33,7 @@ export const FORK_OWNER_ROUTES: ReadonlySet<string> = new Set<string>([
   ...Object.values(MEDIA_ALLOWANCE_ROUTES),
   ...Object.values(HANDS_FREE_ROUTES),
   ...Object.values(NOTIFICATION_MODES_ROUTES),
+  ...Object.values(WALLETS_ROUTES),
 ]);
 
 /**

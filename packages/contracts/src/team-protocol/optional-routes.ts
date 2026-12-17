@@ -102,6 +102,7 @@ import { STORAGE_DISK_CODECS } from "./storage-disk-v1";
 import { STORAGE_HYGIENE_CODECS } from "./storage-hygiene-v1";
 import { TRUST_CONTROL_CODECS } from "./trust-control-v1";
 import { UNTRUSTED_AGENTS_CODECS } from "./untrusted-agents-v1";
+import { WALLETS_CODECS } from "./wallets-v1";
 import { WEB_PUSH_CODECS } from "./web-push-v1";
 import { WEBHOOK_TESTS_CODECS } from "./webhook-tests-v1";
 import { WORKFLOWS_CODECS } from "./workflows-v1";
@@ -220,6 +221,7 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...GUARDRAILS_CODECS,
   ...AGENT_QUEUES_CODECS,
   ...UNTRUSTED_AGENTS_CODECS,
+  ...WALLETS_CODECS,
   ...MEDIA_ALLOWANCE_CODECS,
   ...HANDS_FREE_CODECS,
   ...NOTIFICATION_MODES_CODECS,

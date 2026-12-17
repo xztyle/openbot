@@ -31,6 +31,8 @@ import { startSecretUpkeep } from "../backend/secret-upkeep";
 import { SecurityAuditLog } from "../backend/security-audit-log";
 import { TrustAuditLog } from "../backend/trust/trust-audit-log";
 import { TrustService } from "../backend/trust/trust-service";
+import { WalletService } from "../backend/wallets/wallet-service";
+import { WalletStore } from "../backend/wallets/wallet-store";
 import { WorkflowRunStore } from "../backend/workflows/workflow-run-store";
 import { WorkflowStore } from "../backend/workflows/workflow-store";
 import { WorkflowTriggers, workflowScheduleDueAt } from "../backend/workflows/workflow-triggers";
@@ -2058,8 +2060,36 @@ export async function createApplicationServices({
     vault,
     record: (entry) => trust.record(entry),
   });
+  // The space wallets: keys are encrypted under `<userData>/wallets`, a folder no agent can open.
+  const walletStore = new WalletStore(join(app.getPath("userData"), "wallets"));
+  try {
+    walletStore.registerSecrets();
+  } catch (error) {
+    logger.warn("The wallets store could not be opened.", toLogValue(error));
+  }
+  const wallets = new WalletService({
+    store: walletStore,
+    spaceOf: (agentId) => store.spaces.agentSpaceId(agentId),
+    agentsOf: (spaceId) =>
+      store.spaces
+        .rows(spaceId)
+        .filter((row) => row.kind === "agent")
+        .map((row) => row.itemId),
+    spaceExists: (spaceId) => store.spaces.get(spaceId) !== undefined,
+    audit: (line) =>
+      trust.record({
+        actor: { kind: "person", name: "Owner" },
+        category: line.category,
+        action: line.action,
+        summary: line.summary,
+        outcome: line.category === "policy" ? "changed" : "allowed",
+        platform: "wallet",
+        spaceId: line.spaceId,
+      }),
+  });
   const service: AgentService = new AgentService({
     trust,
+    wallets,
     guardrails,
     approvals,
     handsFree: handsFreeSpaces,

@@ -376,6 +376,7 @@ import { type OwnerCardInput, type RestrictRequest, UntrustedAgents } from "./un
 import { UNTRUSTED_PROVIDERS } from "./untrusted/untrusted-thread";
 import { WebReader } from "./untrusted/web-read";
 import type { VaultItems } from "./vault-items";
+import type { WalletService } from "./wallets/wallet-service";
 import type { WorkflowRunEnd } from "./workflows/workflows";
 import { WorkspaceInsights, type WorkspaceInsightsOptions } from "./workspace-insights";
 import {
@@ -445,6 +446,8 @@ export interface AgentServiceOptions {
   /** The spaces that are separate or Hands-free: what their agents may use and who approves for the owner. */
   handsFree?: HandsFreeSpaces;
   handsFreeOwner?: HandsFreeOwner;
+  /** The space wallets and their agent tools (`docs/wallets.md`). */
+  wallets?: WalletService;
   store: AgentStore;
   mailbox: MailboxStore;
   browser: AgentBrowserHost;
@@ -654,6 +657,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly handsFree: HandsFreeSpaces | null;
   /** What the owner does with the privacy modes of a space (`src/main/hands-free-owner.ts`). */
   readonly handsFreeOwner: HandsFreeOwner | null;
+  /** The space wallets (`docs/wallets.md`). Null where the host has none. */
+  readonly wallets: WalletService | null;
   /** The spaces, and the space of each agent and channel. Agents see and reach only their own space. */
   readonly spaces: SpaceService;
   /** The owner's loops (pipelines) of each space, their items, experiments and decisions. */
@@ -1075,6 +1080,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.mediaAllowance = new MediaAllowance({ userDataPath: store.database.userDataPath });
     this.handsFree = options.handsFree ?? null;
     this.handsFreeOwner = options.handsFreeOwner ?? null;
+    this.wallets = options.wallets ?? null;
     // A change of a space's privacy moves who reads each key and which connections each session has.
     this.handsFree?.onChanged(() => {
       try {
@@ -1548,6 +1554,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         };
       },
       handsFree: (agentId) => this.handsFree?.agentHandsFree(agentId) === true,
+      wallets: (agentId) => options.wallets?.forAgent(agentId).map((wallet) => wallet.name) ?? [],
       // Only a server has a memory reading.
       serverHost: hostMemory !== null,
       sectionTeammates: (agentId) => this.sectionTeammates(agentId),
@@ -1641,6 +1648,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       stopAgent: (agentId) => this.stopForDeletion(agentId),
       deleteAgent: (agentId) => this.deleteAgent(agentId),
       purgeSpaceData: (spaceId) => this.#purgeSpaceData(spaceId, options.approvals),
+      walletCount: (spaceId) => options.wallets?.countIn(spaceId) ?? 0,
       recordDeleted: (summary) =>
         options.trust?.record({
           actor: { kind: "person", name: "Owner" },
@@ -2359,6 +2367,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       guardrails: options.guardrails ?? null,
       approvals: options.approvals ?? null,
       handsFree: options.handsFree ?? null,
+      wallets: () => options.wallets ?? null,
       summarizePurpose: async (agentId, prompt) =>
         (await Effect.runPromise(this.generateReviewText({ agentId, important: false, prompt }))).text,
       ownerLanguage: () => this.ownerLanguage(),

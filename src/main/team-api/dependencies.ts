@@ -241,6 +241,7 @@ export type TeamApiAgents = TeamApiAgentMethods & {
       | "portfolio"
       | "handsFreeOwner"
       | "spaces"
+      | "wallets"
     >
   >;
 

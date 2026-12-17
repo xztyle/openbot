@@ -139,6 +139,9 @@ import type { StoredStateFailure } from "../stored-state-effects";
 import type { TrustService } from "../trust/trust-service";
 import { TRUST_CHECK_METHOD, TrustToolGate, trustCardText, withEscalation } from "../trust/trust-tool-gate";
 import type { GrantRequest, RestrictRequest, UntrustedAgents } from "../untrusted/untrusted-agents";
+import type { WalletService } from "../wallets/wallet-service";
+import { WALLET_TOOL_NAMES } from "../wallets/wallet-tool-schemas";
+import { handleWalletTool, type WalletAuditEntry, type WalletDecision } from "../wallets/wallet-tools";
 import type { SharePreviewDrawer } from "../workspace-thumbnails";
 import { AgentInterruptTool } from "./agent-interrupt-tool";
 import type { AgentMemories } from "./agent-memories";
@@ -535,6 +538,8 @@ export interface OpenBotToolRouterOptions {
   guardrails?: GuardrailsService | null | undefined;
   /** Tier 1 of `docs/approvals.md`: requests that the asking agent's manager answers. */
   approvals?: ApprovalRouter | null | undefined;
+  /** The space wallets for the wallet tools (`docs/wallets.md`); absent, the tools answer that this host has none. */
+  wallets?: (() => WalletService | null) | undefined;
   /** The spaces that run without the owner: a decision there never goes to the owner's card. */
   handsFree?: HandsFreeSpaces | null | undefined;
   /** Atelier's one plain line about a call that the agent did not explain, for its approval card. */
@@ -633,6 +638,8 @@ export class OpenBotToolRouter {
   readonly #localSkillTools: (() => LocalSkillTools) | undefined;
   readonly #routineFlowTools: (() => RoutineFlowTools) | undefined;
   readonly #loops: (() => LoopService | null) | undefined;
+  readonly #wallets: (() => WalletService | null) | undefined;
+  readonly #trustLog: TrustService | null;
   readonly #orderCards: (() => OrderCardsPort | null) | undefined;
   readonly #wideResearch: WideResearch | null;
   readonly #mail: (() => AgentMailPort | null) | undefined;
@@ -694,6 +701,8 @@ export class OpenBotToolRouter {
     this.#localSkillTools = options.localSkillTools;
     this.#routineFlowTools = options.routineFlowTools;
     this.#loops = options.loops;
+    this.#wallets = options.wallets;
+    this.#trustLog = options.trust ?? null;
     this.#orderCards = options.orderCards;
     this.#wideResearch = options.wideResearch ?? null;
     this.#mail = options.mail;
@@ -940,7 +949,11 @@ export class OpenBotToolRouter {
               const agentId = this.#conversation.agentForThread(params.threadId);
               if (!agentId) throw new Error("The calling Atelier agent is unknown.");
               try {
-                const result = discoverTools(params, this.#requireAgent(agentId));
+                const result = discoverTools(
+                  params,
+                  this.#requireAgent(agentId),
+                  this.#wallets?.()?.hasWallets(agentId) === true,
+                );
                 client.respond(request.id, openBotToolResult(result));
               } catch (error) {
                 // Only ToolDiscoveryError text is written for the agent; it names no argument value.
@@ -1125,6 +1138,12 @@ export class OpenBotToolRouter {
               if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, separated);
               return;
             }
+            // A wallet send moves the owner's money: a tier-2 card for the owner, or the top agent of a Hands-free space.
+            if (WALLET_TOOL_NAMES.has(toolRequest.params.tool)) {
+              const result = yield* this.#walletTool(client, toolRequest, toolRequest.params);
+              if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, result);
+              return;
+            }
             // A Google Flow generation spends the owner's Flow credits or allowance: the same rule as MiniMax.
             if (isGoogleFlowTool(toolRequest.params.tool)) {
               const result = yield* this.#googleFlowTool(client, toolRequest, toolRequest.params);
@@ -1245,6 +1264,67 @@ export class OpenBotToolRouter {
     }
     this.#attention.surfaceUiBlock(client, request, { blockId, spec });
   }
+
+  /**
+   * The wallet tools (`docs/wallets.md`). Only an agent that the owner assigned a wallet gets an answer.
+   * A send or a signature is a tier-2 request: the owner's card (`ownerOnly`), which a Hands-free space
+   * hands to its top agent inside `AttentionRegistry.awaitToolApproval`. The key never reaches this layer.
+   */
+  readonly #walletTool = Effect.fn("OpenBotToolRouter.walletTool")(function* (
+    this: OpenBotToolRouter,
+    client: AgentClient,
+    request: AppServerRequest,
+    params: DynamicToolCallParams,
+  ) {
+    const agentId = this.#conversation.agentForThread(params.threadId);
+    if (!agentId) throw new Error("The calling Atelier agent is unknown.");
+    const service = this.#wallets?.() ?? null;
+    if (!service || !service.hasWallets(agentId))
+      return openBotToolFailure(
+        "No wallet is assigned to you. Only the owner can give you one, in the space settings.",
+      );
+    const agentName = this.#requireAgent(agentId).name;
+    const spaceId = this.#store.spaces.agentSpaceId(agentId);
+    const audit = (entry: WalletAuditEntry) => {
+      this.#trustLog?.record({
+        ...entry,
+        actor: { kind: "agent", id: agentId, name: agentName },
+        platform: "wallet",
+        agentId,
+        spaceId,
+        threadId: this.#conversation.publicThreadId(agentId, params.threadId),
+        turnId: params.turnId,
+      });
+    };
+    const result = yield* handleWalletTool(params.tool, params.arguments, {
+      agentId,
+      agentName,
+      service,
+      audit,
+      approve: (card) =>
+        this.#attention
+          .awaitToolApproval(
+            client,
+            request,
+            {
+              requestId: request.id,
+              agentId,
+              threadId: this.#conversation.publicThreadId(agentId, params.threadId),
+              turnId: params.turnId,
+              kind: "permissions",
+              command: card.command,
+              cwd: null,
+              reason: card.reason,
+              grantRoot: null,
+              permissions: null,
+            },
+            // Money is the owner's: no manager and no full access answers it.
+            { ownerOnly: true },
+          )
+          .pipe(Effect.map((answer): WalletDecision => ({ answer }))),
+    });
+    return result ?? openBotToolFailure("That wallet tool is not available.");
+  });
 
   /**
    * A MiniMax image, video or speech generation (docs/approvals.md, "Media generation"). It runs at

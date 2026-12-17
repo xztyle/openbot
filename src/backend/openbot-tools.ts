@@ -72,6 +72,7 @@ import {
   webhookEventTypeZodSchema,
   webhookFiltersZodSchema,
 } from "./routine-tool-schema";
+import { WALLET_TOOL_DEFINITIONS } from "./wallets/wallet-tool-schemas";
 
 interface OpenBotToolDefinition {
   name: string;
@@ -654,6 +655,7 @@ export const OPENBOT_TOOL_DEFINITIONS: readonly OpenBotToolDefinition[] = [
   ...EVENT_CHECK_TOOL_DEFINITIONS,
   ...CHANNEL_ADMIN_TOOL_DEFINITIONS,
   ...MINIMAX_MEDIA_TOOL_DEFINITIONS,
+  ...WALLET_TOOL_DEFINITIONS,
   ...GOOGLE_FLOW_TOOL_DEFINITIONS,
   ...CHANNEL_TOOL_DEFINITIONS,
   ...MESSAGING_TOOL_DEFINITIONS,

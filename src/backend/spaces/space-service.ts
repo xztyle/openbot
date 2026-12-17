@@ -35,6 +35,8 @@ export interface SpaceServiceOptions {
    * vault keys and the approvals that wait in it. Safe to run again.
    */
   purgeSpaceData?: (spaceId: string) => Effect.Effect<SpacePurgeCounts, unknown>;
+  /** How many wallets a space holds. A space with wallets is not deleted: its money would be lost. */
+  walletCount?: (spaceId: string) => number;
   /** One line of the audit trail for a space that was deleted with everything in it. */
   recordDeleted?: (summary: SpaceDeletedSummary) => void;
   /** After each change that a reader can see. */
@@ -297,6 +299,8 @@ export class SpaceService {
     const store = this.#options.store;
     if (spaceId === GENERAL_SPACE_ID) throw new SpaceRejectedError(sourceText("error.backend.spaceGeneralKept"));
     this.#requireSpace(spaceId);
+    if ((this.#options.walletCount?.(spaceId) ?? 0) > 0)
+      throw new SpaceRejectedError(sourceText("error.wallets.spaceHasWallets"));
     if (moveTo !== undefined) {
       if (moveTo === spaceId) throw new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty"));
       this.#requireSpace(moveTo);
@@ -321,6 +325,8 @@ export class SpaceService {
       const space = yield* this.#check(() => {
         if (spaceId === GENERAL_SPACE_ID) throw new SpaceRejectedError(sourceText("error.backend.spaceGeneralKept"));
         if (moveTo !== undefined) throw new SpaceRejectedError(sourceText("error.backend.spaceNotEmpty"));
+        if ((this.#options.walletCount?.(spaceId) ?? 0) > 0)
+          throw new SpaceRejectedError(sourceText("error.wallets.spaceHasWallets"));
         return this.#requireSpace(spaceId);
       });
       const agentIds = this.#options.agentIds().filter((id) => store.agentSpaceId(id) === spaceId);

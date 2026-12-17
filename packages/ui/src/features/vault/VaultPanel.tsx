@@ -83,6 +83,14 @@ export interface VaultPanelProps {
   onReset: () => Promise<void>;
   /** Where the menus open, so they stay inside the settings page. */
   menuMount?: HTMLElement | undefined;
+  /** The spaces an item can belong to. With none, the "Belongs to" field is not shown. */
+  spaces?: readonly VaultSpace[] | undefined;
+}
+
+/** A space as the "Belongs to" field lists it. */
+export interface VaultSpace {
+  id: string;
+  name: string;
 }
 
 type Filter = VaultItemKind | "all";
@@ -123,7 +131,7 @@ const NEW_TITLE = {
 } as const satisfies Record<VaultItemKind, AppTextKey>;
 
 /** Brand names are not translated. */
-const BRAND_NAME: Record<VaultCardBrand, string> = {
+export const BRAND_NAME: Record<VaultCardBrand, string> = {
   visa: "Visa",
   mastercard: "Mastercard",
   amex: "American Express",
@@ -162,7 +170,7 @@ const COUNTRY_CODES = [
 const digitsOf = (value: string) => value.replace(/\D/gu, "");
 
 const twoDigits = (value: number) => String(value).padStart(2, "0");
-const expiryText = (month: number, year: number) => `${twoDigits(month)}/${twoDigits(year % 100)}`;
+export const expiryText = (month: number, year: number) => `${twoDigits(month)}/${twoDigits(year % 100)}`;
 
 /** `MM/YY` or `MM/YYYY`, or null when the text is not a date. */
 function parseExpiry(text: string): { month: number; year: number } | null {
@@ -183,6 +191,7 @@ type LoginDraft = {
   twoStepKey: string;
   /** The user removed the saved two-step key. */
   removeTwoStepKey: boolean;
+  spaceId: string;
 };
 type CardDraft = {
   kind: "card";
@@ -194,8 +203,9 @@ type CardDraft = {
   billingContactId: string;
   /** The sites where agents can fill the card with no approval. The user can only remove one. */
   fillSites: string[];
+  spaceId: string;
 };
-type ContactDraft = { kind: "contact" } & VaultContactFields;
+type ContactDraft = { kind: "contact"; spaceId: string } & VaultContactFields;
 type Draft = LoginDraft | CardDraft | ContactDraft;
 
 const EMPTY_CONTACT: VaultContactFields = {
@@ -213,6 +223,7 @@ const EMPTY_CONTACT: VaultContactFields = {
 
 /** The secret fields of a saved item start empty: the user reveals or replaces them. */
 function draftOf(kind: VaultItemKind, item: VaultItemSummary | null): Draft {
+  const spaceId = item?.spaceId ?? "";
   if (kind === "login")
     return item?.kind === "login"
       ? {
@@ -223,8 +234,18 @@ function draftOf(kind: VaultItemKind, item: VaultItemSummary | null): Draft {
           password: "",
           twoStepKey: "",
           removeTwoStepKey: false,
+          spaceId,
         }
-      : { kind, website: "", username: "", notes: "", password: "", twoStepKey: "", removeTwoStepKey: false };
+      : {
+          kind,
+          website: "",
+          username: "",
+          notes: "",
+          password: "",
+          twoStepKey: "",
+          removeTwoStepKey: false,
+          spaceId,
+        };
   if (kind === "card")
     return item?.kind === "card"
       ? {
@@ -236,6 +257,7 @@ function draftOf(kind: VaultItemKind, item: VaultItemSummary | null): Draft {
           securityCode: "",
           billingContactId: item.billingContactId ?? "",
           fillSites: item.fillSites,
+          spaceId,
         }
       : {
           kind,
@@ -246,12 +268,13 @@ function draftOf(kind: VaultItemKind, item: VaultItemSummary | null): Draft {
           securityCode: "",
           billingContactId: "",
           fillSites: [],
+          spaceId,
         };
   if (item?.kind === "contact") {
-    const { id: _id, kind: _kind, ...fields } = item;
-    return { kind, ...fields };
+    const { id: _id, kind: _kind, addedBy: _by, spaceId: _space, ...fields } = item;
+    return { kind, spaceId, ...fields };
   }
-  return { kind, ...EMPTY_CONTACT };
+  return { kind, spaceId, ...EMPTY_CONTACT };
 }
 
 /** Whether a draft has the fields that the item needs. A saved secret counts as present. */
@@ -270,10 +293,13 @@ function draftReady(draft: Draft, saved: VaultItemSummary | null): boolean {
 
 /** An empty secret field keeps the saved value. */
 function saveInput(draft: Draft, id: string | null): VaultSaveInput {
+  // "" is the owner's general item: no space in particular.
+  const spaceId = draft.spaceId === "" ? null : draft.spaceId;
   if (draft.kind === "login")
     return {
       kind: "login",
       id,
+      spaceId,
       website: draft.website.trim(),
       username: draft.username.trim(),
       notes: draft.notes,
@@ -292,6 +318,7 @@ function saveInput(draft: Draft, id: string | null): VaultSaveInput {
     return {
       kind: "card",
       id,
+      spaceId,
       label: draft.label.trim(),
       nameOnCard: draft.nameOnCard.trim(),
       expMonth: expiry.month,
@@ -302,8 +329,8 @@ function saveInput(draft: Draft, id: string | null): VaultSaveInput {
       fillSites: draft.fillSites,
     };
   }
-  const { kind: _kind, ...fields } = draft;
-  return { kind: "contact", id, ...fields };
+  const { kind: _kind, spaceId: _space, ...fields } = draft;
+  return { kind: "contact", id, spaceId, ...fields };
 }
 
 function itemMatches(item: VaultItemSummary, query: string): boolean {
@@ -358,8 +385,15 @@ export function VaultPanel(props: VaultPanelProps) {
     return contactLine(item) || item.email || item.phone;
   };
   // An item that an agent added names the agent, so the user can find what agents saved.
+  const spaceName = (item: VaultItemSummary) => props.spaces?.find((space) => space.id === item.spaceId)?.name;
   const itemSummary = (item: VaultItemSummary) =>
-    [itemDetail(item), item.addedBy ? t("vault.addedBy", { agent: item.addedBy }) : ""].filter(Boolean).join(" · ");
+    [
+      itemDetail(item),
+      spaceName(item) ? t("vault.belongsToSpace", { space: spaceName(item) ?? "" }) : "",
+      item.addedBy ? t("vault.addedBy", { agent: item.addedBy }) : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
   const ready = () => props.state.status === "ready";
   const contacts = () => props.state.items.filter((item): item is VaultContactSummary => item.kind === "contact");
@@ -592,12 +626,13 @@ export function VaultPanel(props: VaultPanelProps) {
       </Show>
       <Show when={ui.editing}>
         {(editing) => (
-          <ItemDialog
+          <VaultItemDialog
             kind={editing().kind}
             item={editing().item}
             contacts={contacts()}
             countries={countries()}
             contactLine={contactLine}
+            spaces={props.spaces ?? []}
             title={editingTitle(editing())}
             onSave={(input) => props.onSave(input)}
             onReveal={props.onReveal}
@@ -896,6 +931,8 @@ function SecretInput(props: {
   field: VaultSecretField;
   value: string;
   saved: boolean;
+  /** False where the saved value cannot be shown (the web client and the phone): the field only replaces it. */
+  canReveal: boolean;
   maxlength: number;
   inputMode?: "numeric";
   placeholder?: string;
@@ -928,7 +965,7 @@ function SecretInput(props: {
       hide();
       return;
     }
-    if (props.saved && props.value === "") {
+    if (props.canReveal && props.saved && props.value === "") {
       setRevealing(true);
       try {
         setRevealed(await props.onReveal());
@@ -957,30 +994,52 @@ function SecretInput(props: {
           props.onChange(next);
         }}
       />
-      <IconButton
-        label={t(shown() ? SECRET_TEXT[props.field].hide : SECRET_TEXT[props.field].show)}
-        variant="ghost"
-        disabled={revealing()}
-        onClick={() => void toggle()}
-      >
-        <Show when={shown()} fallback={<Eye />}>
-          <EyeOff />
-        </Show>
-      </IconButton>
+      <Show when={props.canReveal || props.value !== ""}>
+        <IconButton
+          label={t(shown() ? SECRET_TEXT[props.field].hide : SECRET_TEXT[props.field].show)}
+          variant="ghost"
+          disabled={revealing()}
+          onClick={() => void toggle()}
+        >
+          <Show when={shown()} fallback={<Eye />}>
+            <EyeOff />
+          </Show>
+        </IconButton>
+      </Show>
     </div>
   );
 }
 
-/** Add or edit one item in a dialog. */
-function ItemDialog(props: {
+/**
+ * The one field that decides which space an item belongs to: every kind of item has it. "All spaces" is
+ * the owner's general item. A space kept separate reads only the items that belong to it.
+ */
+function BelongsToField(props: { value: string; spaces: readonly VaultSpace[]; onChange: (spaceId: string) => void }) {
+  const { t } = useText();
+  return (
+    <Field label={t("vault.field.belongsTo")} description={t("vault.belongsToHint")} class="vault-wide">
+      <NativeSelect value={props.value} onChange={(event) => props.onChange(event.currentTarget.value)}>
+        <option value="">{t("vault.belongsToAll")}</option>
+        <For each={props.spaces}>{(space) => <option value={space.id}>{space.name}</option>}</For>
+      </NativeSelect>
+    </Field>
+  );
+}
+
+/**
+ * Add or edit one item in a dialog. The keys screen of the web client and the phone reuses it for cards,
+ * with no `onReveal`: a saved number is then never shown, only replaced.
+ */
+export function VaultItemDialog(props: {
   kind: VaultItemKind;
   item: VaultItemSummary | null;
   title: string;
   contacts: readonly VaultContactSummary[];
   countries: readonly { code: string; name: string }[];
   contactLine: (contact: VaultContactFields) => string;
+  spaces: readonly VaultSpace[];
   onSave: (input: VaultSaveInput) => Promise<void>;
-  onReveal: (request: VaultSecretRequest) => Promise<string>;
+  onReveal?: ((request: VaultSecretRequest) => Promise<string>) | undefined;
   onClose: () => void;
 }) {
   const { t, errorDetails } = useText();
@@ -1015,8 +1074,10 @@ function ItemDialog(props: {
     saved: saved(field),
     onReveal: () => {
       const item = props.item;
-      return item ? props.onReveal({ id: item.id, field }) : Promise.resolve("");
+      const reveal = props.onReveal;
+      return item && reveal ? reveal({ id: item.id, field }) : Promise.resolve("");
     },
+    canReveal: props.onReveal !== undefined,
     onRevealFailed: (error: unknown) => setFailure(errorDetails(error, t("vault.revealFailed"))),
   });
 
@@ -1148,21 +1209,23 @@ function ItemDialog(props: {
                 onChange={(securityCode) => set(card(), { securityCode })}
               />
             </Field>
-            <Field label={t("vault.field.billing")} class="vault-wide">
-              <NativeSelect
-                value={card().billingContactId}
-                onChange={(event) => set(card(), { billingContactId: event.currentTarget.value })}
-              >
-                <option value="">{t("vault.billingNone")}</option>
-                <For each={props.contacts}>
-                  {(contact) => (
-                    <option value={contact.id}>
-                      {[contact.label || contact.fullName, props.contactLine(contact)].filter(Boolean).join(" · ")}
-                    </option>
-                  )}
-                </For>
-              </NativeSelect>
-            </Field>
+            <Show when={props.contacts.length > 0}>
+              <Field label={t("vault.field.billing")} class="vault-wide">
+                <NativeSelect
+                  value={card().billingContactId}
+                  onChange={(event) => set(card(), { billingContactId: event.currentTarget.value })}
+                >
+                  <option value="">{t("vault.billingNone")}</option>
+                  <For each={props.contacts}>
+                    {(contact) => (
+                      <option value={contact.id}>
+                        {[contact.label || contact.fullName, props.contactLine(contact)].filter(Boolean).join(" · ")}
+                      </option>
+                    )}
+                  </For>
+                </NativeSelect>
+              </Field>
+            </Show>
             <Show when={card().fillSites.length > 0}>
               <fieldset class="vault-wide vault-fill-sites">
                 <legend class="ui-label">{t("vault.field.fillSites")}</legend>
@@ -1291,6 +1354,15 @@ function ItemDialog(props: {
       onSubmit={() => void submit()}
     >
       {fields()}
+      <Show when={props.spaces.length > 0}>
+        <div class="vault-fields">
+          <BelongsToField
+            value={draft().spaceId}
+            spaces={props.spaces}
+            onChange={(spaceId) => setDraft((current): Draft => ({ ...current, spaceId }))}
+          />
+        </div>
+      </Show>
     </FormDialog>
   );
 }

@@ -3,6 +3,7 @@ import {
   type SecretActor,
   type SecretAuditAction,
   type SecretAuditRow,
+  type SecretCard,
   type SecretFolderAccess,
   type SecretRequest,
   type SecretSummary,
@@ -45,6 +46,37 @@ export function createMockSecretVault(options: { agentIds: readonly string[]; sp
     },
   ];
   const folders = new Map<string, SecretFolderAccess>();
+  const cards = new Map<string, SecretCard>([
+    [
+      "card-1",
+      {
+        id: "card-1",
+        label: "Company card",
+        nameOnCard: "Alejandro Cruz",
+        brand: "visa",
+        last4: "4242",
+        expMonth: 8,
+        expYear: 2029,
+      },
+    ],
+    ...(space
+      ? ([
+          [
+            "card-2",
+            {
+              id: "card-2",
+              label: "Ads budget",
+              nameOnCard: "Alejandro Cruz",
+              brand: "mastercard",
+              last4: "1881",
+              expMonth: 3,
+              expYear: 2028,
+              spaceId: space,
+            },
+          ],
+        ] as const)
+      : []),
+  ]);
   const keyOf = (scope: string, name: string) => `${scope}/${name}`;
   const log = (secret: MockSecret, action: SecretAuditAction, actor: SecretActor, detail?: string) => {
     secret.audit.unshift({ at: Date.now(), action, actor, ...(detail ? { detail } : {}) });
@@ -166,6 +198,8 @@ export function createMockSecretVault(options: { agentIds: readonly string[]; sp
           ),
           requests: [...requests],
           folders: [...folders.values()],
+          cards: [...cards.values()],
+          cardsReady: true,
         };
       case "detail": {
         const secret = get(input.scope, input.name);
@@ -336,6 +370,25 @@ export function createMockSecretVault(options: { agentIds: readonly string[]; sp
             log(secret, "access-changed", owner, `folder ${input.folder}`);
         return done;
       }
+      case "card-save": {
+        const id = input.id ?? `card-${cards.size + 1}`;
+        const before = cards.get(id);
+        const digits = input.number?.replace(/\D/gu, "") ?? "";
+        cards.set(id, {
+          id,
+          label: input.label,
+          nameOnCard: input.nameOnCard,
+          brand: digits.startsWith("4") ? "visa" : (before?.brand ?? "mastercard"),
+          last4: digits ? digits.slice(-4) : (before?.last4 ?? "0000"),
+          expMonth: input.expMonth,
+          expYear: input.expYear,
+          ...(input.spaceId === null ? {} : { spaceId: input.spaceId }),
+        });
+        return done;
+      }
+      case "card-remove":
+        cards.delete(input.id);
+        return done;
       case "approve": {
         const index = requests.findIndex((request) => request.requestId === input.requestId);
         if (index >= 0) requests.splice(index, 1);

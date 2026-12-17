@@ -3,6 +3,7 @@ import { defineMessages } from "../../message";
 /** Space wallets: crypto wallets that the owner gives to the agents of a space. */
 export const messages = defineMessages("wallets", {
   "wallets.title": "Wallets",
+  "wallets.open": "Manage wallets",
   "wallets.subtitle": "Crypto wallets that the agents of this space can use. The keys stay on your server.",
   "wallets.info":
     "Every send needs your yes on a card. In a Hands-free space, the space's top agent decides. Agents never see a key.",

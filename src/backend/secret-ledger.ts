@@ -104,9 +104,9 @@ export interface LedgerAgent {
   untrusted?: boolean;
   /**
    * The agent's space is separate (`hands-free.ts`): it reads only its own keys, its space's keys, and the
-   * shared keys that the owner listed for the space. No folder or agent grant of the owner reaches it.
+   * shared keys that list the space in their access. No folder or agent grant of the owner reaches it.
    */
-  separate?: { spaceId: string; allowedKeys: readonly string[] };
+  separate?: { spaceId: string };
 }
 
 interface StoredValue {
@@ -699,17 +699,20 @@ export class SecretLedger {
 
   /**
    * What an agent of a separate space may read besides its own keys: a key of its space, and a shared key
-   * by a name that the owner listed. An agent or folder grant of the owner, another space's key and every
+   * that lists the space in its access. An agent or folder grant of the owner, another space's key and every
    * other shared key stay out of reach, whatever their access says.
    */
-  #allowedSeparate(
-    entry: Entry,
-    kind: ReturnType<typeof secretScopeKind>,
-    separate: { spaceId: string; allowedKeys: readonly string[] },
-  ): boolean {
+  #allowedSeparate(entry: Entry, kind: ReturnType<typeof secretScopeKind>, separate: { spaceId: string }): boolean {
     if (kind === "space") return entry.scope === `space:${separate.spaceId}`;
-    if (kind === "shared") return separate.allowedKeys.includes(entry.name);
+    // A shared key reaches the space only when the key's own "who can use it" lists the space.
+    if (kind === "shared") return entry.access.spaces.includes(separate.spaceId);
     return false;
+  }
+
+  /** Whether the shared key `name` lists `spaceId` among its spaces: the one place the owner scopes a key. */
+  sharedKeyReachesSpace(name: string, spaceId: string): boolean {
+    const entry = this.#load().secrets[keyOf("shared", name)];
+    return entry !== undefined && !this.#expired(entry) && entry.access.spaces.includes(spaceId);
   }
 
   /** The folders with an access of their own. */

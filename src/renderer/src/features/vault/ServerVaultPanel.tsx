@@ -1,4 +1,4 @@
-import { VaultPanel } from "@openbot/ui/features/vault/VaultPanel";
+import { VaultPanel, type VaultSpace } from "@openbot/ui/features/vault/VaultPanel";
 import { useText } from "@openbot/ui/text";
 import { onSettled, Show } from "solid-js";
 import { actionToast } from "../../action-toast";
@@ -7,6 +7,8 @@ import type { VaultStore } from "./stores/vault-store";
 export interface ServerVaultOptions {
   /** The Vault of this computer. A joined server has none here. */
   store: VaultStore;
+  /** The spaces an item can belong to. */
+  spaces?: (() => readonly VaultSpace[]) | undefined;
 }
 
 /**
@@ -40,6 +42,7 @@ export function ServerVaultPanel(props: ServerVaultOptions & { menuMount: HTMLEl
           onImportCsv={props.store.importCsv}
           onReset={props.store.reset}
           menuMount={props.menuMount}
+          spaces={props.spaces?.()}
         />
       )}
     </Show>

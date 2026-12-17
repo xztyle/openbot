@@ -235,16 +235,19 @@ without asking you"). It overrides the tier-2 rule above, and the rule "money st
   no card, and gives the agent only the login id; `submit_secret` with that `loginId` types it from the Vault.
   The trust log records "Created an account on ...".
 - **Isolation.** A Hands-free space is isolated (the owner can also isolate a space without Hands-free). Its
-  agents read only what the owner scoped to the space, plus an owner-chosen allow-list of shared keys and
-  connections (`HandsFreeSettings.allowedKeys`, `allowedConnectors`). By default nothing is shared. Enforced in
-  the host: the key ledger (`SecretLedger`: own keys, the space's keys and listed shared keys only, no folder or
-  agent grant, no shared-key writes), the Vault items (logins, cards and contacts carry a `spaceId`; an item with
-  none is the owner's general item, which no isolated agent reads; the owner's 1Password and Bitwarden are never
-  read), the MCP connections an agent is given (`#personalMcp`, so the GitHub and Motion connections too), the
-  agent jail (no `_shared` key folder, no GitHub variables or linked home files), and the tools that reach the
-  owner's own accounts (MCP management, MiniMax, Google Flow).
-- **Cards.** A card is a Vault item scoped to one space. The owner adds it in the space settings (number and
-  security code through the secure input, straight to the Vault). Only agents of that space see or fill it.
+  agents read only what belongs to the space, and the Vault is the one place that says so: every item has a
+  "Belongs to" (a space, or all spaces), set in the Vault's own add and edit forms, and a shared key lists the
+  spaces that may use it in its own access. The space's settings hold only the two switches and a link to the
+  Vault. Enforced in the host: the key ledger (`SecretLedger`: own keys, the space's keys and shared keys that
+  list the space, no folder or agent grant, no shared-key writes), the Vault items (logins, cards and contacts
+  carry a `spaceId`; an item with none is the owner's general item, which no isolated agent reads; the owner's
+  1Password and Bitwarden are never read), the MCP connections an agent is given (none, `#personalMcp`, so the
+  GitHub and Motion connections too), the agent jail (no `_shared` key folder, no GitHub variables or linked
+  home files), and the tools that reach the owner's own accounts (MCP management, Google Flow; MiniMax only when
+  its key lists the space).
+- **Cards.** A card is a Vault item that belongs to one space. The owner adds it in the Vault (the keys screen on
+  the web and the phone, the Vault settings on the desktop) with its "Belongs to" field; the number and security
+  code go through the secure input, straight to the Vault. Only agents of that space see or fill it.
 - **Daily summary.** From 08:00 local time each Hands-free space writes one quiet summary into the owner's
   inbox ("Decided by agents", no sound, never Needs you): the decisions the top agent made for the owner, the
   money spent with amounts (card payments with their site), the accounts created and the deletions. The source

@@ -1,9 +1,12 @@
 import {
   type SecretActor,
+  type SecretCard,
   type SecretRequest,
   type SecretVaultCall,
   type SecretVaultResult,
   secretScopeKind,
+  type VaultSaveInput,
+  type VaultState,
   type WorkspaceSecret,
   type WorkspaceSecretInput,
   type WorkspaceSecretSaveInput,
@@ -23,6 +26,13 @@ export interface SecretRequestHooks {
   approve(requestId: string, decision: "accept" | "decline"): Promise<void>;
 }
 
+/** The cards of the host's Vault, which the keys screen lists and changes as the owner. */
+export interface SecretCardHooks {
+  state(): VaultState;
+  save(input: VaultSaveInput): Promise<unknown>;
+  remove(id: string): Promise<unknown>;
+}
+
 /**
  * The Secrets view of the workspace: the keys of the agent key store, for the server owner and the
  * admins only. The list never holds a value; `read` gives one value when the person asks for it.
@@ -34,6 +44,7 @@ export class WorkspaceSecretsService {
 
   readonly #spaceExists: (spaceId: string) => boolean;
   #requests: SecretRequestHooks | null = null;
+  #cards: SecretCardHooks | null = null;
 
   constructor(
     keys: AgentApiKeys | null,
@@ -47,6 +58,66 @@ export class WorkspaceSecretsService {
 
   setRequests(hooks: SecretRequestHooks): void {
     this.#requests = hooks;
+  }
+
+  setCards(hooks: SecretCardHooks): void {
+    this.#cards = hooks;
+  }
+
+  /** The cards of the Vault, never a number or a security code. */
+  #cardList(): { cards: SecretCard[]; cardsReady: boolean } | Record<string, never> {
+    if (!this.#cards) return {};
+    const state = this.#cards.state();
+    const cards: SecretCard[] = [];
+    for (const item of state.items)
+      if (item.kind === "card")
+        cards.push({
+          id: item.id,
+          label: item.label,
+          nameOnCard: item.nameOnCard,
+          brand: item.brand,
+          last4: item.last4,
+          expMonth: item.expMonth,
+          expYear: item.expYear,
+          // A card of a space that is gone belongs to nobody in particular again, so it is shown as general.
+          ...(item.spaceId !== undefined && this.#spaceExists(item.spaceId) ? { spaceId: item.spaceId } : {}),
+        });
+    return { cards, cardsReady: state.status === "ready" };
+  }
+
+  async #saveCard(call: Extract<SecretVaultCall, { kind: "card-save" }>): Promise<void> {
+    const cards = this.#cards;
+    if (!cards || cards.state().status !== "ready") throw new SecretVaultRefused(sourceText("error.vault.unavailable"));
+    if (call.spaceId !== null && !this.#spaceExists(call.spaceId))
+      throw new SecretVaultRefused(sourceText("error.vault.itemMissing"));
+    const existing = call.id === null ? undefined : cards.state().items.find((item) => item.id === call.id);
+    if (call.id !== null && existing?.kind !== "card")
+      throw new SecretVaultRefused(sourceText("error.vault.itemMissing"));
+    // The host checks the number and the code again before it keeps them (`decodeVaultSaveInput`); what
+    // it refuses is a sentence for the person.
+    await cards
+      .save({
+        kind: "card",
+        id: call.id,
+        spaceId: call.spaceId,
+        label: call.label,
+        nameOnCard: call.nameOnCard,
+        expMonth: call.expMonth,
+        expYear: call.expYear,
+        billingContactId: existing?.kind === "card" ? existing.billingContactId : null,
+        number: call.number,
+        securityCode: call.securityCode,
+      })
+      .catch((error: unknown) => {
+        throw new SecretVaultRefused(error instanceof Error ? error.message : sourceText("error.vault.unavailable"));
+      });
+  }
+
+  async #removeCard(id: string): Promise<void> {
+    const cards = this.#cards;
+    if (!cards || cards.state().items.find((item) => item.id === id)?.kind !== "card")
+      throw new SecretVaultRefused(sourceText("error.vault.itemMissing"));
+    await cards.remove(id);
   }
 
   #store(): AgentApiKeys {
@@ -106,6 +177,7 @@ export class WorkspaceSecretsService {
             trash: ledger.trash(),
             requests: this.#requests?.list() ?? [],
             folders: ledger.folders(),
+            ...this.#cardList(),
           };
         case "detail":
           return { kind: "detail", detail: ledger.detail(call.scope, call.name) };
@@ -143,6 +215,12 @@ export class WorkspaceSecretsService {
           return { kind: "done" };
         case "folder":
           ledger.setFolderAccess(call.folder, call.agents, call.spaces, actor);
+          return { kind: "done" };
+        case "card-save":
+          await this.#saveCard(call);
+          return { kind: "done" };
+        case "card-remove":
+          await this.#removeCard(call.id);
           return { kind: "done" };
         case "approve":
           if (!this.#requests) throw new Error(sourceText("error.backend.apiKeySaveFailed"));

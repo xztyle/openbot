@@ -151,8 +151,6 @@ export type WorkspaceDialog =
   | { kind: "space-delete"; spaceId: string }
   /** The crypto wallets of a space and the agents that may use them (owner only). */
   | { kind: "space-wallets"; spaceId: string }
-  /** The privacy and independence settings of a space (Separate, Hands-free, its Vault). */
-  | { kind: "space-privacy"; spaceId: string }
   /** Moves agents or channels to another space. */
   | { kind: "space-move"; agentIds: string[]; channelIds: string[] };
 

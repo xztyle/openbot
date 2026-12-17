@@ -45,6 +45,7 @@ import { MemberAvatar } from "../workspace/WorkspaceAvatar";
 import { WorkspacePaneHeader } from "../workspace/WorkspacePaneHeader";
 import { WorkspaceSelect } from "../workspace/WorkspaceSelect";
 import type { WorkspaceMember } from "../workspace/workspace-types";
+import { SecretCards } from "./SecretCards";
 import { AccessLists, SecretDetail } from "./SecretDetail";
 import { SecretTypeIcon, StatusBadge, useSecretText } from "./SecretParts";
 import {
@@ -367,6 +368,18 @@ export function SecretsVault(props: SecretsVaultProps): JSX.Element {
                       )}
                     </For>
                   </Show>
+                </Show>
+                <Show when={overview().cards}>
+                  {(cards) => (
+                    <SecretCards
+                      cards={cards()}
+                      ready={overview().cardsReady !== false}
+                      spaces={props.spaces}
+                      owner={props.owner}
+                      call={props.call}
+                      refresh={props.refresh}
+                    />
+                  )}
                 </Show>
                 <Trash items={overview().trash} owner={props.owner} call={props.call} refresh={props.refresh} />
                 <SettingsGroup title={t("secrets.transfer.title")} description={t("secrets.transfer.description")}>

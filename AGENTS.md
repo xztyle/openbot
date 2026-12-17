@@ -207,7 +207,9 @@ Hands-free space (an owner-only space mode, see "Hands-free spaces" in the same 
 reaches the owner. Tier-2 approvals, money included, with no spending limit, go to the space's top
 agent. The owner still answers a password request for an account that already exists, and a bank
 approval that needs the owner's phone. A Hands-free space is also isolated: its agents read only
-what the owner set up for that space, enforced in the host.
+the Vault items that belong to that space, enforced in the host. The Vault is the one place that decides
+what belongs to a space (the "Belongs to" field of every item, and a key's own list of spaces); the space's
+settings hold only the two modes.
 
 ## Terms
 

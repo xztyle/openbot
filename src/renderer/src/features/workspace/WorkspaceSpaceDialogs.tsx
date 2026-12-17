@@ -1,67 +1,53 @@
-import type { HandsFreeCardInput, HandsFreeSettings, HandsFreeView } from "@openbot/contracts/hands-free";
+import type { HandsFreeView } from "@openbot/contracts/hands-free";
 import type { HandsFreeCalls } from "@openbot/team-client/hands-free-port";
-import { DeleteSpaceDialog, MoveToSpaceDialog, SpaceDialog } from "@openbot/ui/features/spaces/SpaceDialogs";
-import { SpacePrivacyDialog } from "@openbot/ui/features/spaces/SpacePrivacyDialog";
+import {
+  DeleteSpaceDialog,
+  MoveToSpaceDialog,
+  SpaceDialog,
+  type SpaceDialogPrivacy,
+} from "@openbot/ui/features/spaces/SpaceDialogs";
 import { useText } from "@openbot/ui/text";
-import { createEffect, createMemo, createStore, Match, Switch, untrack } from "solid-js";
+import { createMemo, createStore, Match, Switch, untrack } from "solid-js";
 import { SpaceWallets } from "./WorkspaceSpaceWallets";
 import { useWorkspace } from "./workspace-context";
 import { conversationName } from "./workspace-model";
 
-/** The privacy dialog of one space: loads its view, and saves through the host's calls. */
-function SpacePrivacy(props: { spaceId: string; onClose: () => void }) {
-  const { t } = useText();
+/**
+ * The privacy modes of one space, for its settings dialog: loads what the host holds and saves a change
+ * as the owner. Null calls (`ws.env.handsFree`) mean the host has no privacy section, so the dialog shows none.
+ */
+function createSpacePrivacy(spaceId: string | null): SpaceDialogPrivacy | undefined {
   const ws = useWorkspace();
-  const [state, setState] = createStore<{ view: HandsFreeView | null; busy: boolean; error: string | null }>({
-    view: null,
-    busy: false,
-    error: null,
-  });
+  const [state, setState] = createStore<{ view: HandsFreeView | null }>({ view: null });
   const calls = (): HandsFreeCalls | undefined => ws.env.handsFree?.();
-  const run = async (action: (calls: HandsFreeCalls) => Promise<HandsFreeView>) => {
-    const current = calls();
-    if (!current) return false;
-    setState((draft) => {
-      draft.busy = true;
-      draft.error = null;
-    });
-    try {
-      const view = await action(current);
+  if (!spaceId || !calls()) return undefined;
+  void calls()
+    ?.get(spaceId)
+    .then((view) =>
       setState((draft) => {
         draft.view = view;
-      });
-      return true;
-    } catch (error) {
-      const missing = error instanceof Error && /\b404\b|not found/iu.test(error.message);
-      setState((draft) => {
-        draft.error = t(missing ? "handsFree.unsupported" : "handsFree.saveFailed");
-      });
-      return false;
-    } finally {
-      setState((draft) => {
-        draft.busy = false;
-      });
-    }
+      }),
+    )
+    // A host that answers no leaves the section out of the dialog: nothing to show or change there.
+    .catch(() => undefined);
+  return {
+    get view() {
+      return state.view;
+    },
+    owner: ws.env.reader().role === "owner",
+    onSave: async (modes) => {
+      const current = calls();
+      const held = state.view?.settings;
+      if (!current || !held) return;
+      await current.save({ ...held, ...modes });
+    },
+    onOpenVault: ws.viewAvailable("secrets")
+      ? () => {
+          ws.openDialog(null);
+          ws.openView("secrets");
+        }
+      : undefined,
   };
-  createEffect(
-    () => props.spaceId,
-    (spaceId) => void run((current) => current.get(spaceId)),
-  );
-  return (
-    <SpacePrivacyDialog
-      open
-      view={state.view}
-      busy={state.busy}
-      error={state.error}
-      owner={ws.env.reader().role === "owner"}
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
-      onSave={(settings: HandsFreeSettings) => void run((current) => current.save(settings))}
-      onAddCard={(card: HandsFreeCardInput) => run((current) => current.addCard(card))}
-      onRemoveItem={(itemId) => void run((current) => current.removeItem(props.spaceId, itemId))}
-    />
-  );
 }
 
 /**
@@ -87,23 +73,20 @@ export function WorkspaceSpaceDialogs() {
       <Match
         when={(() => {
           const current = dialog();
-          return current?.kind === "space-privacy" ? current : undefined;
-        })()}
-      >
-        {(current) => <SpacePrivacy spaceId={untrack(() => current().spaceId)} onClose={close} />}
-      </Match>
-      <Match
-        when={(() => {
-          const current = dialog();
           return current?.kind === "space-edit" ? current : undefined;
         })()}
       >
         {(current) => {
           const spaceId = untrack(() => current().spaceId);
           const space = untrack(() => (spaceId ? ws.spaces.space(spaceId) : undefined));
+          const privacy = untrack(() => createSpacePrivacy(spaceId));
           return (
             <SpaceDialog
               open
+              privacy={privacy}
+              onWallets={
+                spaceId && ws.env.wallets?.() ? () => ws.openDialog({ kind: "space-wallets", spaceId }) : undefined
+              }
               initial={space ? { name: space.name, icon: space.icon, hue: space.hue } : null}
               onOpenChange={(open) => {
                 if (!open) close();

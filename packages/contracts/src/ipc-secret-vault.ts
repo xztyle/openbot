@@ -3,6 +3,7 @@
 // client only in the answer to the owner's `reveal`; every other answer holds names and metadata.
 
 import { integerInRange, isBoundedString, isIdentifier } from "./ipc-bounded-values";
+import type { VaultCardBrand } from "./ipc-vault";
 import { WORKSPACE_SECRET_NAME_PATTERN, WORKSPACE_SECRET_VALUE_LIMIT } from "./ipc-workspace-fleet";
 import { type DynamicRecord, isDynamicRecord, isString } from "./runtime-values";
 
@@ -27,6 +28,7 @@ export const SECRET_VAULT_LIMITS = {
   requests: 200,
   detail: 300,
   folders: 500,
+  cards: 500,
   passphraseMin: 8,
   passphrase: 256,
   bundle: 8 * 1024 * 1024,
@@ -176,8 +178,27 @@ export interface SecretFolderAccess {
   spaces: string[];
 }
 
+/**
+ * A payment card of the Vault as the keys screen lists it: never the number or the security code, only
+ * the last four digits. `spaceId` is the space it belongs to; absent, it belongs to the owner in general.
+ */
+export interface SecretCard {
+  id: string;
+  label: string;
+  nameOnCard: string;
+  brand: VaultCardBrand | null;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  spaceId?: string;
+}
+
 export interface SecretOverview {
   secrets: SecretSummary[];
+  /** The cards of the host's Vault. A host from before cards in this screen sends none. */
+  cards?: SecretCard[];
+  /** False when the host cannot keep cards (no secure storage). Absent with `cards`. */
+  cardsReady?: boolean;
   trash: TrashedSecret[];
   requests: SecretRequest[];
   /** Folders with an access of their own. A host from before folder access sends none. */
@@ -226,7 +247,24 @@ export type SecretVaultCall =
   | { kind: "import"; bundle: string; passphrase: string }
   | { kind: "fill"; requestId: string; value: string }
   | { kind: "approve"; requestId: string; decision: "accept" | "decline" }
-  | { kind: "folder"; folder: string; agents: string[]; spaces: string[] };
+  | { kind: "folder"; folder: string; agents: string[]; spaces: string[] }
+  /**
+   * Keeps a card for a space, or for the owner in general (`spaceId` null). A new card when `id` is null.
+   * The number and the security code travel only here, from the secure input; a null one keeps the saved
+   * value. They never come back.
+   */
+  | {
+      kind: "card-save";
+      id: string | null;
+      spaceId: string | null;
+      label: string;
+      nameOnCard: string;
+      number: string | null;
+      securityCode: string | null;
+      expMonth: number;
+      expYear: number;
+    }
+  | { kind: "card-remove"; id: string };
 
 export type SecretVaultResult =
   | ({ kind: "overview" } & SecretOverview)
@@ -245,6 +283,8 @@ export function secretVaultCallIsOwnerOnly(call: SecretVaultCall): boolean {
     case "purge":
     case "approve":
     case "folder":
+    case "card-save":
+    case "card-remove":
       return true;
     case "update":
       return call.access !== undefined;
@@ -444,10 +484,40 @@ export function parseSecretVaultCall(value: unknown): SecretVaultCall {
         spaces: idList(value.spaces, SECRET_VAULT_LIMITS.spaces),
       };
     }
+    case "card-save": {
+      const { number, securityCode } = value;
+      if (
+        !(value.id === null || isIdentifier(value.id)) ||
+        !(value.spaceId === null || isIdentifier(value.spaceId)) ||
+        !isBoundedString(value.label, CARD_TEXT_LIMIT) ||
+        !isBoundedString(value.nameOnCard, CARD_TEXT_LIMIT) ||
+        !(number === null || (isString(number) && number.length <= 32)) ||
+        !(securityCode === null || (isString(securityCode) && securityCode.length <= 8)) ||
+        !integerInRange(value.expMonth, 1, 12) ||
+        !integerInRange(value.expYear, 2000, 2099)
+      )
+        fail();
+      return {
+        kind: "card-save",
+        id: value.id,
+        spaceId: value.spaceId,
+        label: value.label.trim(),
+        nameOnCard: value.nameOnCard.trim(),
+        number,
+        securityCode,
+        expMonth: value.expMonth,
+        expYear: value.expYear,
+      };
+    }
+    case "card-remove":
+      if (!isIdentifier(value.id)) fail();
+      return { kind: "card-remove", id: value.id };
     default:
       return fail();
   }
 }
+
+const CARD_TEXT_LIMIT = 120;
 
 function isPassphrase(value: unknown): value is string {
   return (
@@ -591,6 +661,33 @@ function decodeFolderAccess(value: unknown): SecretFolderAccess {
   }
 }
 
+const isCardBrand = (value: unknown): value is VaultCardBrand =>
+  value === "visa" || value === "mastercard" || value === "amex" || value === "discover";
+
+function decodeCard(item: unknown): SecretCard {
+  if (
+    !isDynamicRecord(item) ||
+    !isIdentifier(item.id) ||
+    !isString(item.label) ||
+    !isString(item.nameOnCard) ||
+    !isString(item.last4) ||
+    !(item.brand === null || isCardBrand(item.brand)) ||
+    !integerInRange(item.expMonth, 1, 12) ||
+    !integerInRange(item.expYear, 2000, 2099)
+  )
+    invalid();
+  return {
+    id: item.id,
+    label: item.label,
+    nameOnCard: item.nameOnCard,
+    brand: item.brand,
+    last4: item.last4,
+    expMonth: item.expMonth,
+    expYear: item.expYear,
+    ...present("spaceId", isIdentifier(item.spaceId) ? item.spaceId : undefined),
+  };
+}
+
 function list<T>(value: unknown, maximum: number, decode: (item: unknown) => T): T[] {
   if (!Array.isArray(value) || value.length > maximum) invalid();
   return value.map(decode);
@@ -607,6 +704,11 @@ export function decodeSecretVaultResult(value: unknown): SecretVaultResult {
         secrets: list(value.secrets, SECRET_VAULT_LIMITS.secrets, decodeSummary),
         trash: list(value.trash, SECRET_VAULT_LIMITS.trash, decodeTrashed),
         requests: list(value.requests, SECRET_VAULT_LIMITS.requests, decodeRequest),
+        ...present(
+          "cards",
+          value.cards === undefined ? undefined : list(value.cards, SECRET_VAULT_LIMITS.cards, decodeCard),
+        ),
+        ...present("cardsReady", typeof value.cardsReady === "boolean" ? value.cardsReady : undefined),
         ...present(
           "folders",
           value.folders === undefined

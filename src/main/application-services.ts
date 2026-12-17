@@ -403,6 +403,7 @@ import {
   UpdateService,
 } from "./update-service";
 import { listSiblingOpenBotInstances } from "./update-sibling-instances";
+import { decodeVaultSaveInput } from "./vault-inputs";
 import { VaultService } from "./vault-service";
 import { VaultStore } from "./vault-store";
 import { VoiceApiKeyStore } from "./voice-api-key-store";
@@ -2055,9 +2056,6 @@ export async function createApplicationServices({
   const handsFreeOwner = new HandsFreeOwner({
     spaces: handsFreeSpaces,
     spaceExists: (spaceId) => store.spaces.get(spaceId) !== undefined,
-    connectors: () => service.storedMcpServers(),
-    apiKeys: agentApiKeys,
-    vault,
     record: (entry) => trust.record(entry),
   });
   // The space wallets: keys are encrypted under `<userData>/wallets`, a folder no agent can open.
@@ -2235,6 +2233,12 @@ export async function createApplicationServices({
       { prefix: "openbot:", vault: vault.logins, ownerAccounts: false },
     ]),
     vaultItems: vault.items,
+    // The keys screen lists the Vault's cards and keeps them for a space; the host decodes what it gets.
+    vaultCards: {
+      state: () => vault.state(),
+      save: (input) => Effect.runPromise(vault.save(decodeVaultSaveInput(input))),
+      remove: (id) => Effect.runPromise(vault.delete(id)),
+    },
     clientBrowser,
     agentApiKeys,
     googleFlow: googleFlowCli,

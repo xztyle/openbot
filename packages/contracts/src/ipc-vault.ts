@@ -86,32 +86,43 @@ export interface VaultState {
   items: VaultItemSummary[];
 }
 
+/**
+ * Which space an item belongs to, the one place that decides it. Omitted keeps the saved space (a new item
+ * belongs to nobody in particular); `null` makes it the owner's general item; an id gives it to that space.
+ * A separate space reads only the items that belong to it.
+ */
+export interface VaultItemSpaceInput {
+  spaceId?: string | null | undefined;
+}
+
 /** A new item when `id` is null. A null secret keeps the saved value. */
-export type VaultSaveInput =
-  | {
-      kind: "login";
-      id: string | null;
-      website: string;
-      username: string;
-      notes: string;
-      password: string | null;
-      /** A TOTP setup key or `otpauth://totp/` link. Omitted keeps the saved key, and "" removes it. */
-      twoStepKey?: string | undefined;
-    }
-  | {
-      kind: "card";
-      id: string | null;
-      label: string;
-      nameOnCard: string;
-      expMonth: number;
-      expYear: number;
-      billingContactId: string | null;
-      number: string | null;
-      securityCode: string | null;
-      /** The approved sites to keep. A site can only be removed here; omitted keeps them all. */
-      fillSites?: string[] | undefined;
-    }
-  | ({ kind: "contact"; id: string | null } & VaultContactFields);
+export type VaultSaveInput = VaultItemSpaceInput &
+  (
+    | {
+        kind: "login";
+        id: string | null;
+        website: string;
+        username: string;
+        notes: string;
+        password: string | null;
+        /** A TOTP setup key or `otpauth://totp/` link. Omitted keeps the saved key, and "" removes it. */
+        twoStepKey?: string | undefined;
+      }
+    | {
+        kind: "card";
+        id: string | null;
+        label: string;
+        nameOnCard: string;
+        expMonth: number;
+        expYear: number;
+        billingContactId: string | null;
+        number: string | null;
+        securityCode: string | null;
+        /** The approved sites to keep. A site can only be removed here; omitted keeps them all. */
+        fillSites?: string[] | undefined;
+      }
+    | ({ kind: "contact"; id: string | null } & VaultContactFields)
+  );
 
 export interface VaultSecretRequest {
   id: string;

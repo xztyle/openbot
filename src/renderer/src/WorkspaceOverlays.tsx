@@ -49,6 +49,7 @@ import { usePlanLimitRows } from "./features/usage/plan-limit-rows";
 import { createVaultStore } from "./features/vault/stores/vault-store";
 import { desktopVaultCalls } from "./features/vault/vault-port";
 import { useWindowPage } from "./features/window/window-page-context";
+import { useOptionalWorkspace } from "./features/workspace/workspace-context";
 import { useGlobalSearchSources } from "./global-search-sources";
 import { RemoteDesktopWorkspace, SettingsModal } from "./lazy-views";
 import { useNavigation } from "./navigation";
@@ -433,6 +434,10 @@ function ServerSettings(props: { connectors: ConnectorRegistry }) {
   });
   /** The Vault of this computer. A joined server keeps its Vault on its host. */
   const vault = createVaultStore(desktopVaultCalls());
+  // The spaces an item of the Vault can belong to, when a workspace with spaces is mounted.
+  const workspace = useOptionalWorkspace();
+  const vaultSpaces = () =>
+    workspace?.spaces.available() ? workspace.spaces.list().map(({ id, name }) => ({ id, name })) : [];
   // The workspace belongs to the selected server. For another server, the switch comes first and
   // the agent is published for the scope it lands in; a message there opens as its agent's chat.
   const openOnServer = (server: ServerSummary, agentId: string, open: () => void) => {
@@ -718,7 +723,7 @@ function ServerSettings(props: { connectors: ConnectorRegistry }) {
               ? { store: browserProfiles(), listAgents: () => appPort().agent.listAgents(server().id) }
               : undefined
           }
-          vault={server().kind === "local" ? { store: vault } : undefined}
+          vault={server().kind === "local" ? { store: vault, spaces: vaultSpaces } : undefined}
         />
       )}
     </Show>

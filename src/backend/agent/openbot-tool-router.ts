@@ -788,13 +788,16 @@ export class OpenBotToolRouter {
     if (!scope) return null;
     if (isMcpServerTool(params.tool))
       return openBotToolFailure(
-        "This space is kept separate: the owner sets up its connections in the space settings. Do not add, change or list them.",
+        "This space is kept separate: it has none of the owner's connections. Do not add, change or list them.",
       );
-    if (isGoogleFlowTool(params.tool) && !scope.allowedConnectors.includes("google-flow"))
+    if (isGoogleFlowTool(params.tool))
       return openBotToolFailure(
         "This space is kept separate and the owner did not give it Google Flow. Ask the owner in chat if you need it.",
       );
-    if (isMediaTool(params.tool) && !scope.allowedKeys.includes(MINIMAX_KEY_NAME))
+    if (
+      isMediaTool(params.tool) &&
+      this.#apiKeys?.ledger.sharedKeyReachesSpace(MINIMAX_KEY_NAME, scope.spaceId) !== true
+    )
       return openBotToolFailure(
         "This space is kept separate and the owner did not give it the MiniMax key. Ask the owner in chat if you need it.",
       );

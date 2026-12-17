@@ -125,6 +125,12 @@ function vaultTwoStepKey(value: unknown): string | undefined {
  */
 export function decodeVaultSaveInput(value: unknown): VaultSaveInput {
   if (!isObject(value)) throw new Error("Invalid Vault item.");
+  const spaceId = value.spaceId === undefined || value.spaceId === null ? value.spaceId : id(value.spaceId);
+  const item = decodeVaultItem(value);
+  return spaceId === undefined ? item : { ...item, spaceId };
+}
+
+function decodeVaultItem(value: DynamicRecord): VaultSaveInput {
   const itemId = id(value.id);
   switch (value.kind) {
     case "login": {

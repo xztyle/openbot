@@ -19,7 +19,6 @@ import {
   Kanban,
   KeyRound,
   LayoutDashboard,
-  Lock,
   MessageSquareText,
   MessagesSquare,
   Network,
@@ -33,7 +32,6 @@ import {
   Target,
   Trash2,
   UserAvatar,
-  Wallet,
   Workflow,
 } from "@openbot/ui";
 import {
@@ -213,26 +211,6 @@ export function WebPhoneShell(props: WebPhoneShellProps) {
               icon: <Pencil aria-hidden="true" />,
               onSelect: () => ws.openDialog({ kind: "space-edit", spaceId: current }),
             },
-            ...(ws.env.wallets?.()
-              ? [
-                  {
-                    id: "wallets-space",
-                    label: t("wallets.title"),
-                    icon: <Wallet aria-hidden="true" />,
-                    onSelect: () => ws.openDialog({ kind: "space-wallets", spaceId: current }),
-                  },
-                ]
-              : []),
-            ...(ws.env.handsFree?.()
-              ? [
-                  {
-                    id: "privacy-space",
-                    label: t("handsFree.open"),
-                    icon: <Lock aria-hidden="true" />,
-                    onSelect: () => ws.openDialog({ kind: "space-privacy", spaceId: current }),
-                  },
-                ]
-              : []),
             // The rail's row menu has it on a computer; a phone has no rail.
             {
               id: "delete-space",

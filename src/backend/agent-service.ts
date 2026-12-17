@@ -385,7 +385,7 @@ import {
   resolveSharedFile,
   resolveWorkspaceFile,
 } from "./workspace-paths";
-import { WorkspaceSecretsService } from "./workspace-secrets";
+import { type SecretCardHooks, WorkspaceSecretsService } from "./workspace-secrets";
 import type { SharePreviewDrawer } from "./workspace-thumbnails";
 
 const logger = createOpenBotLogger("agent-service");
@@ -426,9 +426,9 @@ interface AgentServiceEvents {
   liveVoice: [event: VoiceLiveEvent, memberId: string | null];
 }
 
-/** The ledger's view of a separate space's settings: the space and the shared keys the owner listed. */
+/** The ledger's view of a separate space's settings: the space. Its keys are scoped in the Vault. */
 function separateScope(settings: HandsFreeSettings | null | undefined) {
-  return settings ? { separate: { spaceId: settings.spaceId, allowedKeys: settings.allowedKeys } } : {};
+  return settings ? { separate: { spaceId: settings.spaceId } } : {};
 }
 
 export interface AgentServiceOptions {
@@ -571,6 +571,8 @@ export interface AgentServiceOptions {
   passwordVault?: PasswordVault | null;
   /** The cards and contact info of the Vault, or `null`. The browser fills cards from it. */
   vaultItems?: VaultItems | null;
+  /** The Vault's cards for the keys screen (`WorkspaceSecretsService`), or null when the host keeps none. */
+  vaultCards?: SecretCardHooks | null;
   /** Shared Chrome tabs of connected extension sessions, or `null`. */
   clientBrowser?: ClientBrowser | null;
   /** Where the API keys that users enter through `request_api_key` are saved, or `null`. */
@@ -2233,6 +2235,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ...separateScope(this.handsFree?.scopeOf(agent.id)),
       })),
     );
+    if (options.vaultCards) this.secrets.setCards(options.vaultCards);
     this.secrets.setRequests({
       list: () => this.#attention.secretRequests(),
       fill: (requestId, value) => Effect.runPromise(this.#attention.fillSecretRequest(requestId, value)),
@@ -3528,9 +3531,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   #personalMcp(threadId: string | undefined, configs: readonly McpServerConfig[]): McpServerConfig[] {
     const agent = this.mcpAgentForThread(threadId);
-    // A separate space gets only the connections the owner listed for it (hands-free.ts).
+    // A separate space gets none of the owner's connections (hands-free.ts).
     const scope = agent ? (this.handsFree?.scopeOf(agent.id) ?? null) : null;
-    const allowed = scope ? configs.filter((config) => scope.allowedConnectors.includes(config.id)) : configs;
+    const allowed = scope ? [] : configs;
     return allowed.flatMap((config) => this.personalMcpServer(config, agent) ?? []);
   }
 

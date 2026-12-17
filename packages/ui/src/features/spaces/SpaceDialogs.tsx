@@ -1,3 +1,4 @@
+import type { HandsFreeView } from "@openbot/contracts/hands-free";
 import type { AvatarHue } from "@openbot/contracts/ipc";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, createStore, createUniqueId, For, Show } from "solid-js";
@@ -8,10 +9,12 @@ import { ConfirmDialog } from "../../confirm-dialog";
 import { Field, Input } from "../../form";
 import { FormDialog } from "../../form-dialog";
 import { SmilePlus } from "../../icons";
+import { SettingsSection } from "../../settings";
 import { useText } from "../../text";
 import { AVATAR_HUE_LABEL } from "../agents/avatar-hue-label";
 import { EmojiPickerPopover } from "../workspace/emoji-picker-lazy";
 import { WorkspaceSelect } from "../workspace/WorkspaceSelect";
+import { type SpacePrivacyModes, SpacePrivacySection } from "./SpacePrivacySection";
 import { SpaceMark } from "./SpaceRail";
 
 /** The most characters of a space name. The host keeps the same limit. */
@@ -23,6 +26,17 @@ export interface SpaceDraft {
   hue: AvatarHue | null;
 }
 
+/** The privacy section of a space's settings. Absent: the host has none, or the space is new. */
+export interface SpaceDialogPrivacy {
+  /** The modes the host holds; null while they load. */
+  view: HandsFreeView | null;
+  owner: boolean;
+  /** Called by Save, only when the owner changed a mode. A rejected promise shows its message. */
+  onSave: (modes: SpacePrivacyModes) => Promise<void>;
+  /** Goes to the Vault, where each item says which space it belongs to. */
+  onOpenVault?: (() => void) | undefined;
+}
+
 export interface SpaceDialogProps {
   open: boolean;
   /** The space to change; null makes a new one. */
@@ -30,9 +44,14 @@ export interface SpaceDialogProps {
   onOpenChange: (open: boolean) => void;
   /** A rejected promise shows its message in the dialog. */
   onSave: (draft: SpaceDraft) => Promise<void> | void;
+  privacy?: SpaceDialogPrivacy | undefined;
+  /** Opens the space's wallets. Absent unless the reader owns a host that has them. */
+  onWallets?: (() => void) | undefined;
 }
 
 interface DialogState extends SpaceDraft {
+  /** The modes the owner changed and has not saved; null while untouched. */
+  modes: SpacePrivacyModes | null;
   emojiOpen: boolean;
   busy: boolean;
   error: string | null;
@@ -45,6 +64,7 @@ export function SpaceDialog(props: SpaceDialogProps): JSX.Element {
     name: initial?.name ?? "",
     icon: initial?.icon ?? null,
     hue: initial?.hue ?? null,
+    modes: null,
     emojiOpen: false,
     busy: false,
     error: null,
@@ -52,6 +72,11 @@ export function SpaceDialog(props: SpaceDialogProps): JSX.Element {
   const [state, setState] = createStore<DialogState>(fresh());
   const ids = `space-dialog-${createUniqueId()}`;
   const valid = () => state.name.trim().length > 0;
+  /** The modes shown: the owner's unsaved change, or what the host holds. */
+  const modes = (): SpacePrivacyModes => {
+    const held = props.privacy?.view?.settings;
+    return state.modes ?? { isolated: held?.isolated ?? false, handsFree: held?.handsFree ?? false };
+  };
 
   function close(open: boolean): void {
     if (open) setState(() => fresh());
@@ -73,6 +98,7 @@ export function SpaceDialog(props: SpaceDialogProps): JSX.Element {
     });
     try {
       await props.onSave({ name: state.name.trim(), icon: state.icon, hue: state.hue });
+      if (state.modes) await props.privacy?.onSave(state.modes);
       props.onOpenChange(false);
     } catch (error) {
       setState((draft) => {
@@ -201,6 +227,31 @@ export function SpaceDialog(props: SpaceDialogProps): JSX.Element {
           {t("workspace.spaces.colorHint")}
         </div>
       </fieldset>
+      <Show when={props.privacy}>
+        {(privacy) => (
+          <SpacePrivacySection
+            view={privacy().view}
+            modes={modes()}
+            owner={privacy().owner}
+            busy={state.busy}
+            onChange={(next) =>
+              setState((draft) => {
+                draft.modes = next;
+              })
+            }
+            onOpenVault={privacy().onOpenVault}
+          />
+        )}
+      </Show>
+      <Show when={props.onWallets !== undefined}>
+        <SettingsSection title={t("wallets.title")} description={t("wallets.subtitle")}>
+          <div>
+            <Button type="button" variant="outline" size="sm" onClick={() => props.onWallets?.()}>
+              {t("wallets.open")}
+            </Button>
+          </div>
+        </SettingsSection>
+      </Show>
     </FormDialog>
   );
 }

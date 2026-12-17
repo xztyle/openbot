@@ -7,6 +7,7 @@ import {
   type SecretAccess,
   type SecretActor,
   type SecretAuditAction,
+  type SecretCard,
   type SecretDetail,
   type SecretFolderAccess,
   type SecretHealth,
@@ -62,6 +63,7 @@ import { checkDeviceUnlock } from "@/features/app-lock/model/app-lock";
 import { HeaderAddAction } from "@/features/servers/components/header-add-action";
 import { SettingsSwitch } from "@/features/settings/components/settings-controls";
 import { isDarkTheme } from "@/features/settings/model/appearance";
+import { CardModal, CardsTab } from "@/features/vault/components/vault-cards";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
 import {
   type MobileAgent,
@@ -76,7 +78,7 @@ import { isAndroid, isIOS } from "@/shared/lib/platform";
 import { currentText, useText } from "@/shared/lib/text";
 import { typeScale } from "@/shared/lib/type-scale";
 
-type VaultTab = "secrets" | "requests" | "trash";
+type VaultTab = "secrets" | "cards" | "requests" | "trash";
 type ScopeFilter = "all" | "shared" | "space" | "agent";
 
 const REVEAL_SECONDS = 10;
@@ -301,6 +303,8 @@ export function SecretsVaultScreen() {
 
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
+  /** The card being added (card null) or changed; null while no card form is open. */
+  const [cardForm, setCardForm] = useState<{ card: SecretCard | null } | null>(null);
   const [selectedRef, setSelectedRef] = useState<{ scope: string; name: string } | null>(null);
 
   const prevServerIdRef = useRef(serverId);
@@ -315,6 +319,7 @@ export function SecretsVaultScreen() {
     setLoadError(null);
     setSelectedRef(null);
     setCreateOpen(false);
+    setCardForm(null);
   }, [serverId]);
 
   useEffect(() => {
@@ -421,6 +426,7 @@ export function SecretsVaultScreen() {
   const secrets = overview?.secrets ?? [];
   const requests = overview?.requests ?? [];
   const trash = overview?.trash ?? [];
+  const cards = overview?.cards;
   const folderAccessList = overview?.folders ?? [];
 
   const knownFolders = useMemo(() => collectKnownFolders(secrets), [secrets]);
@@ -488,13 +494,17 @@ export function SecretsVaultScreen() {
 
   const tabItems: { id: VaultTab; label: string; count: number }[] = [
     { id: "secrets", label: t("secrets.stat.total"), count: secrets.length },
+    ...(cards ? [{ id: "cards" as const, label: t("secrets.cards.title"), count: cards.length }] : []),
     { id: "requests", label: t("secrets.requests.title"), count: requests.length },
     { id: "trash", label: t("secrets.trash.title"), count: trash.length },
   ];
 
   return (
     <KeyboardAvoidingView className="flex-1 bg-background" behavior={isIOS ? "padding" : undefined}>
-      <HeaderAddAction label={t("secrets.new")} onPress={() => setCreateOpen(true)} />
+      <HeaderAddAction
+        label={tab === "cards" ? t("secrets.cards.add") : t("secrets.new")}
+        onPress={() => (tab === "cards" ? setCardForm({ card: null }) : setCreateOpen(true))}
+      />
 
       <ScrollView
         className="flex-1"
@@ -770,6 +780,15 @@ export function SecretsVaultScreen() {
               </View>
             )}
           </View>
+        ) : tab === "cards" && cards ? (
+          <CardsTab
+            cards={cards}
+            ready={overview?.cardsReady !== false}
+            isOwner={isOwner}
+            spaces={spaceList}
+            onAdd={() => setCardForm({ card: null })}
+            onOpen={(card) => setCardForm({ card })}
+          />
         ) : tab === "requests" ? (
           <RequestsTab
             requests={requests}
@@ -788,6 +807,18 @@ export function SecretsVaultScreen() {
           />
         )}
       </ScrollView>
+
+      <CardModal
+        visible={cardForm !== null}
+        card={cardForm?.card ?? null}
+        spaces={spaceList}
+        callVault={callVault}
+        onClose={() => setCardForm(null)}
+        onSaved={() => {
+          setCardForm(null);
+          void loadOverview(true);
+        }}
+      />
 
       <CreateSecretModal
         visible={createOpen}

@@ -28,21 +28,24 @@ export function createMockVault(): OpenBotDesktopApi["vault"] {
   };
   const summary = (input: VaultSaveInput, id: string): VaultItemSummary => {
     const saved = secrets.get(id) ?? {};
+    // "Belongs to": a string puts the item in that space; null or omitted leaves it general.
+    const space = typeof input.spaceId === "string" ? { spaceId: input.spaceId } : {};
     if (input.kind === "login") {
       if (input.password !== null) saved.password = input.password;
       secrets.set(id, saved);
-      const { password: _password, twoStepKey, ...login } = input;
-      return { ...login, id, hasPassword: Boolean(saved.password), hasTwoStepKey: Boolean(twoStepKey) };
+      const { password: _password, twoStepKey, spaceId: _space, ...login } = input;
+      return { ...login, id, hasPassword: Boolean(saved.password), hasTwoStepKey: Boolean(twoStepKey), ...space };
     }
     if (input.kind === "card") {
       if (input.number !== null) saved.number = input.number.replace(/\D/gu, "");
       if (input.securityCode !== null) saved.securityCode = input.securityCode;
       secrets.set(id, saved);
-      const { number: _number, securityCode: _securityCode, fillSites = [], ...card } = input;
+      const { number: _number, securityCode: _securityCode, fillSites = [], spaceId: _space, ...card } = input;
       const number = saved.number ?? "";
-      return { ...card, id, brand: brandOf(number), last4: number.slice(-4), fillSites };
+      return { ...card, id, brand: brandOf(number), last4: number.slice(-4), fillSites, ...space };
     }
-    return { ...input, id };
+    const { spaceId: _space, ...contact } = input;
+    return { ...contact, id, ...space };
   };
   return {
     list: async () => state,

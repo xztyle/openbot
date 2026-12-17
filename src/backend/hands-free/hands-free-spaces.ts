@@ -130,8 +130,7 @@ export class HandsFreeSpaces {
         : {}),
     };
     if (!next.handsFree) delete next.handsFreeSince;
-    if (!next.isolated && !next.handsFree && next.allowedKeys.length === 0 && next.allowedConnectors.length === 0)
-      delete this.#state.spaces[next.spaceId];
+    if (!next.isolated && !next.handsFree) delete this.#state.spaces[next.spaceId];
     else this.#state.spaces[next.spaceId] = next;
     const snapshot = structuredClone(this.#state);
     Effect.runFork(this.#store.update(() => snapshot));

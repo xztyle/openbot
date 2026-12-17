@@ -3,6 +3,7 @@ import type { messages as source } from "../en/wallets";
 
 export const messages = {
   "wallets.title": "Billeteras",
+  "wallets.open": "Gestionar billeteras",
   "wallets.subtitle":
     "Billeteras cripto que pueden usar los agentes de este espacio. Las claves se quedan en tu servidor.",
   "wallets.info":

@@ -284,7 +284,11 @@ export class VaultService {
   }
 
   readonly save = Effect.fn("VaultService.save")(function* (this: VaultService, input: VaultSaveInput) {
-    yield* this.#change((record) => this.#put(record, input, undefined).record);
+    yield* this.#change((record) => {
+      const next = this.#put(record, input, undefined);
+      // The owner's "Belongs to": omitted keeps the saved space, null makes the item general.
+      return input.spaceId === undefined ? next.record : this.#belongTo(next.record, next.id, input.spaceId);
+    });
     return this.state();
   });
 
@@ -636,65 +640,6 @@ export class VaultService {
     return outcome.saved ?? (yield* vaultError("error.vault.itemMissing"));
   });
 
-  /** What the Vault keeps for one space, without a secret: for the space's settings. */
-  itemsOfSpace(spaceId: string): VaultItemSummary[] {
-    if (this.#status !== "ready") return [];
-    return summary(this.#store.read()).filter((item) => item.spaceId === spaceId);
-  }
-
-  /** Whether the Vault can keep and read items now. */
-  vaultReady(): boolean {
-    return this.#status === "ready";
-  }
-
-  /**
-   * The owner adds a payment card for one space. The number and the security code come from the
-   * secure input of the owner's own session; no agent reads them (`VaultCardForAgent`). The owner's
-   * own save path decodes and bounds the values.
-   */
-  readonly addSpaceCard = Effect.fn("VaultService.addSpaceCard")(function* (
-    this: VaultService,
-    spaceId: string,
-    card: {
-      label: string;
-      nameOnCard: string;
-      number: string;
-      securityCode: string;
-      expMonth: number;
-      expYear: number;
-    },
-  ) {
-    const input = decodeVaultSaveInput({
-      kind: "card",
-      id: null,
-      label: card.label,
-      nameOnCard: card.nameOnCard,
-      expMonth: card.expMonth,
-      expYear: card.expYear,
-      billingContactId: null,
-      number: card.number,
-      securityCode: card.securityCode,
-    });
-    yield* this.#change((record) => {
-      const next = this.#put(record, input, undefined, spaceId);
-      return next.record;
-    });
-    return this.state();
-  });
-
-  /** The owner removes an item that is kept for `spaceId`. Another item is never removed here. */
-  readonly removeSpaceItem = Effect.fn("VaultService.removeSpaceItem")(function* (
-    this: VaultService,
-    spaceId: string,
-    id: string,
-  ) {
-    yield* this.#change((record) => {
-      const kept = [...record.logins, ...record.cards, ...record.contacts].find((item) => item.id === id);
-      return kept?.spaceId === spaceId ? this.#without(record, id) : refuse("error.vault.itemMissing");
-    });
-    return this.state();
-  });
-
   /** A space that was deleted takes the items kept for it. */
   readonly removeSpaceItems = Effect.fn("VaultService.removeSpaceItems")(function* (
     this: VaultService,
@@ -725,7 +670,7 @@ export class VaultService {
         return { record: { ...record, cards: replaceOrAdd(record.cards, card) }, id: card.id };
       }
       case "contact": {
-        const { kind: _kind, id, ...fields } = input;
+        const { kind: _kind, id, spaceId: _space, ...fields } = input;
         const existing = id === null ? undefined : this.#find(record.contacts, id);
         const contact: StoredContact = {
           ...fields,
@@ -735,6 +680,19 @@ export class VaultService {
         return { record: { ...record, contacts: replaceOrAdd(record.contacts, contact) }, id: contact.id };
       }
     }
+  }
+
+  /** `record` with the item `id` kept for `spaceId`, or for nobody in particular when it is null. */
+  #belongTo(record: VaultRecord, id: string, spaceId: string | null): VaultRecord {
+    const move = <T extends { id: string; spaceId?: string }>(items: readonly T[]): T[] =>
+      items.map((item) => {
+        if (item.id !== id) return item;
+        const moved = { ...item };
+        if (spaceId === null) delete moved.spaceId;
+        else Object.assign(moved, { spaceId });
+        return moved;
+      });
+    return { logins: move(record.logins), cards: move(record.cards), contacts: move(record.contacts) };
   }
 
   #without(record: VaultRecord, id: string): VaultRecord {

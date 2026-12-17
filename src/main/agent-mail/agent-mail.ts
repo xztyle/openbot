@@ -31,7 +31,7 @@ import { isMissingFileError } from "../../backend/file-errors";
 import { readBodyWithin } from "../http-body";
 import type { SecretCipher } from "../provider-credential-store";
 import { mailIsMarkdown, renderMarkdownMail } from "./agent-mail-html";
-import { asksToOptOut, inboundMailNote, optOutFooter, replySubject } from "./agent-mail-text";
+import { asksToOptOut, inboundMailNote, looksLikeAccountMail, optOutFooter, replySubject } from "./agent-mail-text";
 
 const logger = createOpenBotLogger("agent-mail");
 
@@ -462,12 +462,16 @@ export class AgentMail {
     };
     const optedOut = asksToOptOut(mail);
     // An out-of-office, a bounce or a newsletter is kept out of the agent's chat: answering it loops.
-    if (!mail.automated) {
+    // A sign-up or verification mail is automated too, but an agent waits for its code or link.
+    const accountMail = mail.automated && looksLikeAccountMail(mail);
+    if (!mail.automated || accountMail) {
       await this.#hooks.deliver({
         agentId: mailbox.agentId,
-        text: inboundMailNote({ mail, threadId: thread.id, optedOut, followUp: known !== null }),
+        text: inboundMailNote({ mail, threadId: thread.id, optedOut, followUp: known !== null, accountMail }),
         clientMessageId: deliveryId,
       });
+    }
+    if (!mail.automated) {
       try {
         const from = mail.from.name ? `${mail.from.name} <${mail.from.address}>` : mail.from.address;
         this.#hooks.loopCard({

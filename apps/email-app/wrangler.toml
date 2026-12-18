@@ -15,6 +15,9 @@ preview_urls = false
 # them. Set them on the first deploy, or to change them:
 #   bunx wrangler deploy --keep-vars --var HOST_INBOX_URL:https://connect.<domain>/hooks/mail_… \
 #     --var SENDER_DOMAINS:aprendivo.com
+# RESEND_DOMAINS (optional, comma-separated) sends mail from those domains through Resend instead of
+# Email Sending, whose free plan reaches only verified addresses. It needs the secret RESEND_API_KEY
+# (`wrangler secret put RESEND_API_KEY`, a sending-only key for those domains).
 
 # Cloudflare Email Sending. Set the secret with `wrangler secret put MAIL_SECRET`.
 [[send_email]]

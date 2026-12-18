@@ -7,6 +7,7 @@ import {
   signAgentMail,
   verifyAgentMail,
 } from "@openbot/contracts/agent-mail";
+import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { inboundMail } from "./inbound";
 
 /** The `send_email` binding of Cloudflare Email Sending, as far as this Worker uses it. */
@@ -29,7 +30,40 @@ export interface Env {
   /** The domains the host may send from, comma-separated, such as `aprendivo.com,delynith.com`. */
   SENDER_DOMAINS: string;
   EMAIL: MailSender;
+  /** A Resend sending key (secret). With `RESEND_DOMAINS`, mail from those domains goes out through Resend. */
+  RESEND_API_KEY?: string;
+  /** The sender domains that send through Resend, comma-separated. The others use Email Sending. */
+  RESEND_DOMAINS?: string;
 }
+
+/** A `fetch` for calls out of the Worker; tests pass their own. */
+export type OutFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+const RESEND_TIMEOUT_MS = 15_000;
+
+/** One mail through Resend's API. Email Sending on the free plan reaches only verified addresses. */
+export const resendSender = (apiKey: string, fetcher: OutFetch = (url, init) => fetch(url, init)): MailSender => ({
+  async send(message) {
+    const response = await fetcher("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        from: message.from.name ? `${message.from.name} <${message.from.email}>` : message.from.email,
+        to: [message.to],
+        subject: message.subject,
+        text: message.text,
+        ...(message.html ? { html: message.html } : {}),
+        ...(message.headers ? { headers: message.headers } : {}),
+      }),
+      signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+    });
+    const result = await response.json().catch(() => null);
+    const answer = isDynamicRecord(result) ? result : {};
+    if (!response.ok)
+      throw Object.assign(new Error("resend"), { code: `resend_${String(answer.name ?? response.status)}` });
+    return typeof answer.id === "string" ? { messageId: answer.id } : {};
+  },
+});
 
 /** The parts of Email Routing's message that the Worker uses. */
 export interface IncomingMail {
@@ -106,12 +140,24 @@ function json(status: number, value: unknown): Response {
   });
 }
 
-function senderDomains(env: Env): Set<string> {
+function domainList(value: string | undefined): Set<string> {
   return new Set(
-    env.SENDER_DOMAINS.split(",")
+    (value ?? "")
+      .split(",")
       .map((domain) => domain.trim().toLowerCase())
       .filter(Boolean),
   );
+}
+
+function senderDomains(env: Env): Set<string> {
+  return domainList(env.SENDER_DOMAINS);
+}
+
+/** Resend for the domains set up there when its key is set, Email Sending otherwise. */
+function senderFor(domain: string, env: Env): MailSender {
+  return env.RESEND_API_KEY && domainList(env.RESEND_DOMAINS).has(domain)
+    ? resendSender(env.RESEND_API_KEY)
+    : env.EMAIL;
 }
 
 /** The headers of one outbound mail: threading for a reply, an unsubscribe for a first contact. */
@@ -144,7 +190,7 @@ export async function handleSend(request: Request, env: Env): Promise<Response> 
   const domain = mail.from.address.split("@")[1] ?? "";
   if (!senderDomains(env).has(domain)) return json(403, { error: "sender_domain" });
   try {
-    const result = await env.EMAIL.send({
+    const result = await senderFor(domain, env).send({
       to: mail.to,
       from: { email: mail.from.address, ...(mail.from.name ? { name: mail.from.name } : {}) },
       subject: mail.subject,

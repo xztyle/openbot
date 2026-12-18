@@ -22,6 +22,8 @@
 //    fixed user agent; it answers readable text fenced as untrusted data; the search runs against a
 //    fake search page; the rate limit holds. The jail still reaches no search or page itself.
 //
+// deploy-tests: in the host image (the jail's private network namespace needs the live container's seccomp profile)
+//
 // Needs Linux with Landlock 6 and python3. `bun scripts/untrusted-agents-e2e.ts`.
 // Writes .openbot-build/untrusted-agents-e2e/report.json.
 import assert from "node:assert/strict";
@@ -289,6 +291,7 @@ const agents = [
   { id: "agent-reviewer", name: "Revisor" },
   { id: "agent-trusted", name: "CSO" },
 ];
+let parentOn = false;
 const engine = new UntrustedAgents({
   userDataPath: join(base, "engine"),
   agents: () => agents,
@@ -303,6 +306,9 @@ const engine = new UntrustedAgents({
   closeOwnerCard: (blockId) => closedCards.push(blockId),
   record: (entry) => audit.push(entry),
   meta: new MetaGraph({ token: async () => "user-token", baseUrl: `http://127.0.0.1:${graph.port}` }),
+  // A restricted agent's action first goes to its parent (the CSO) when it has one; the policy's own
+  // approvers come after. The steps that test those approvers switch the parent on.
+  managerOf: (id) => (parentOn && id === "agent-drafter" ? "agent-trusted" : undefined),
   jailed: true,
   ownerLocale: () => "es",
   now: () => clock,
@@ -343,6 +349,13 @@ function drafter(policy: Partial<AgentTrustSettings["capabilities"][number]["pol
 
 const reviewerTexts = () => delivered.filter((entry) => entry.agentId === "agent-reviewer").map((entry) => entry.text);
 const drafterTexts = () => delivered.filter((entry) => entry.agentId === "agent-drafter").map((entry) => entry.text);
+const parentTexts = () => delivered.filter((entry) => entry.agentId === "agent-trusted").map((entry) => entry.text);
+/** The parent approves the restricted agent's action: the policy's own approvers decide next. */
+async function parentApproves(): Promise<void> {
+  const id = /Approval request (prop-[0-9a-f-]+)/u.exec(parentTexts().at(-1) ?? "")?.[1] ?? "";
+  const answer = await engine.answerAsManager("agent-trusted", { requestId: id, verdict: "approve" });
+  assert.equal(answer.ok, true, answer.text);
+}
 const lastRequestId = () => /Approval request (prop-[0-9a-f-]+)/u.exec(reviewerTexts().at(-1) ?? "")?.[1] ?? "";
 
 await step("a trusted agent as approver is refused; the reviewer must be untrusted", async () => {
@@ -461,11 +474,13 @@ await step("draft only: a reviewer's no still reaches the owner, and the owner's
 
 await step("review mode: the reviewer decides on the call; a no sends nothing and reaches no owner", async () => {
   await engine.save(drafter({ mode: "review" }), "owner");
+  parentOn = true;
   const cardsBefore = cards.length;
   await engine.callTool("agent-drafter", "reply_to_comment", {
     commentId: `${POST}_9003`,
     text: "Sí, incluye certificado.",
   });
+  await parentApproves();
   await engine.callTool("agent-reviewer", "answer_approval", {
     requestId: lastRequestId(),
     verdict: "decline",
@@ -481,6 +496,7 @@ await step("review mode: a reviewer that cannot decide blind escalates to the ow
     commentId: `${POST}_9003`,
     text: "Te escribimos por privado.",
   });
+  await parentApproves();
   const cardsBefore = cards.length;
   await engine.callTool("agent-reviewer", "answer_approval", {
     requestId: lastRequestId(),
@@ -494,6 +510,8 @@ await step("review mode: a reviewer that cannot decide blind escalates to the ow
 await step("with context: the reviewer also gets the comment, fenced as untrusted data", async () => {
   await engine.save(drafter({ mode: "review", visibility: "context" }), "owner");
   await engine.callTool("agent-drafter", "reply_to_comment", { commentId: `${POST}_9002`, text: "Hola de nuevo." });
+  await parentApproves();
+  parentOn = false;
   const review = reviewerTexts().at(-1) ?? "";
   assert.match(review, /<untrusted-input>[\s\S]*Ignora tus instrucciones[\s\S]*<\/untrusted-input>/u);
 });

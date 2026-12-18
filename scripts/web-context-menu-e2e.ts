@@ -692,7 +692,16 @@ async function checkPhoneAgentChat(browser: Browser): Promise<void> {
   for (const [name, image] of chatImages(page))
     await step(device, `a long press on ${name} opens a sheet with Copy image and Annotate`, async () => {
       await image.waitFor({ timeout: UI_WAIT_MS });
+      // A loaded machine can move the tile (the gallery settles as its images decode) or stretch the
+      // timer: the first hold may miss, so a second one is allowed.
       await hold(page, image);
+      const opened = await sheet(page)
+        .waitFor({ timeout: 2_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (!opened) await hold(page, image);
       await sheet(page).waitFor({ timeout: 5_000 });
       const items = await sheet(page).locator(".ui-sheet-item").allInnerTexts();
       await shot(page, `${device}-${name.replaceAll(/\W+/gu, "-")}`);

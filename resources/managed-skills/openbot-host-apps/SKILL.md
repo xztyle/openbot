@@ -39,7 +39,7 @@ Defaults are 1 GB of memory and 1 CPU per app, at most 4 GB and 4 CPUs, 20 apps,
 ## Environment and secrets
 
 - `appctl env set <name> LOG_LEVEL=debug` sets plain settings. `appctl env list <name>` shows names only; values are never shown.
-- A name that contains KEY, TOKEN, SECRET, PASSWORD, AUTH, COOKIE, or SESSION is a secret. Only the user sets those, on the host. Ask the user to add it and say the exact variable name your app reads. Never ask the user to paste a secret into the chat.
+- A name that contains KEY, TOKEN, SECRET, PASSWORD, AUTH, COOKIE, or SESSION is a secret. `appctl env set` refuses it. If you already hold the value as a saved key (an agent API key you saved, or a key the owner granted to you), set it yourself without ever seeing it: `appctl env-set-from-key <app> <ENV_NAME> <KEY_NAME> [--restart]`. For example `appctl env-set-from-key x402 CDP_API_KEY_SECRET CDP_API_KEY_SECRET --restart`. The host reads your key and puts it on the app; the value never reaches the chat or the command. It works when your space is Hands-free or the app was deployed from your own space (redeploy an older app once so the host knows its space), and only with your own keys. Otherwise, or if you do not hold the key, ask the user to add it and say the exact variable name your app reads. Never ask the user to paste a secret into the chat.
 - A change to the environment takes effect after `appctl restart <name> --recreate`.
 
 ## Databases

@@ -595,7 +595,34 @@ export class VaultService {
     delete: (id, scope) => this.#agentDelete(id, scope),
     saveLogin: (login, addedBy, scope) => this.#saveTypedLogin(login, addedBy, scope),
     saveGenerated: (login, addedBy, scope) => this.#saveGenerated(login, addedBy, scope),
+    saveTwoStepKey: (loginId, key, scope) => this.#saveTwoStepKey(loginId, key, scope),
   };
+
+  /**
+   * Keeps the two-step setup key that a page showed on the login `loginId`, which the agent made or may
+   * see. The key is checked as a TOTP key and never goes back to the agent: the browser types the
+   * current code from the Vault (`submit_secret` with method=authenticator and this login).
+   */
+  readonly #saveTwoStepKey = Effect.fn("VaultService.saveTwoStepKey")(function* (
+    this: VaultService,
+    loginId: string,
+    key: string,
+    scope: VaultScope,
+  ) {
+    const normalized = normalizeTwoStepKey(key);
+    if (!normalized) return yield* vaultError("error.vault.twoStepKeyInvalid");
+    registerSecretValues([key, normalized]);
+    const outcome: { saved: (VaultAgentResult & { created: boolean }) | null } = { saved: null };
+    yield* this.#change((record) => {
+      const existing = record.logins.find((item) => item.id === loginId && vaultItemVisible(item.spaceId, scope));
+      // A login of the owner that already has a key keeps it: an agent may add a key to its own logins or
+      // to one with none, never swap the key that guards the owner's account.
+      if (!existing || (existing.twoStepKey && existing.addedBy === undefined)) return record;
+      outcome.saved = { id: existing.id, kind: "login", name: loginTitle(existing.website), created: false };
+      return { ...record, logins: replaceOrAdd(record.logins, { ...existing, twoStepKey: normalized }) };
+    });
+    return outcome.saved ?? (yield* vaultError("error.vault.itemMissing"));
+  });
 
   /**
    * A new login with a password that the host makes (24 characters from a secure source, with every

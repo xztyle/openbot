@@ -1179,6 +1179,7 @@ export class OpenBotToolRouter {
                   const result = yield* this.#browser.handleDynamicTool(params, {
                     onUserControl: userControl,
                     cardVault: this.#attention.cardVault(client, toolRequest, params),
+                    twoStepVault: this.#attention.twoStepVault(params),
                   });
                   return params.tool === "list_tabs"
                     ? withClientTabs(result, this.#clientBrowser, this.#chromeRequesters(agentId, params.turnId))

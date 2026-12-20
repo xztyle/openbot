@@ -14,6 +14,14 @@ export interface BrowserDynamicToolHooks {
   onUserControl?: (tabId: string) => Effect.Effect<DynamicToolResult>;
   /** The saved cards that `fill_card` types. With none, `fill_card` fills nothing. */
   cardVault?: BrowserCardVault | undefined;
+  /** Where `save_two_step_key_from_page` keeps a setup key. With none, the tool fails. */
+  twoStepVault?: BrowserTwoStepVault | undefined;
+}
+
+/** The Vault logins that can take a two-step setup key. The key goes to the host only, never to the agent. */
+export interface BrowserTwoStepVault {
+  /** Keeps `key` on the login `loginId`. Gives the login's name. Fails when the login is not in reach or the key is not an authenticator key. */
+  save(loginId: string, key: string): Effect.Effect<{ name: string }, BrowserOperationError>;
 }
 
 /** The saved cards that `fill_card` types, and the owner's approval of each page that they go to. */

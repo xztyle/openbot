@@ -77,6 +77,7 @@ import {
 } from "./browser-fill-fields";
 import { describeBrowserTarget, stopLoadingAndWait, waitForLoading } from "./browser-navigation";
 import { BrowserPageRequests } from "./browser-page-requests";
+import { allowedFrames, framePasswordNodes } from "./browser-password-frames";
 import { createFramePacer } from "./browser-screencast-pacing";
 import { BROWSER_SCOPE_HINT, BROWSER_VALUE_NOT_JSON, BROWSER_VALUE_TOO_LARGE } from "./model-text-limit";
 import type { VaultCardSecret } from "./vault-items";
@@ -316,7 +317,7 @@ export interface BrowserScreenshotRegion {
 const PASSWORD_FIELD_WAIT_MS = 3_500;
 const PASSWORD_FIELD_POLL_MS = 300;
 const NO_PASSWORD_FIELD_MESSAGE =
-  "No visible password field on this page (checked the page, frames of this site and open shadow roots). If the page first asks for an email or username, fill it and press its Continue button, then call submit_secret again once the password field shows. If the sign-up form opens only after a click, click it first. If the field is in a frame from another site, navigate this tab to that frame's own address. Take a fresh snapshot to see the page.";
+  "No visible password field on this page (checked the page, frames of this site and open shadow roots). If the page first asks for an email or username, fill it and press its Continue button, then call submit_secret again once the password field shows. If the sign-up form opens only after a click, click it first. A field in a frame of the same site (such as login.example.com inside www.example.com) is found too; a field in a frame from another site is never typed into: navigate this tab to that frame's own address. Take a fresh snapshot to see the page.";
 
 export class BrowserCdpEngine {
   readonly #contents: WebContents;
@@ -385,11 +386,14 @@ export class BrowserCdpEngine {
       Effect.gen({ self: this }, function* () {
         const inputs: Array<{ backendNodeId: number; sessionId?: string | undefined; frameId?: string | undefined }> =
           [];
+        // The origins that may hold the value: the page's own, and those of its frames on the same site
+        // (login.example.com inside www.example.com). A frame of any other site is never typed into.
+        const origins = [...new Set([origin, ...(yield* this.#sameSiteFrameOrigins(send, origin)).values()])];
         if (targets.length === 0) {
           // No target: find the password field and its confirm field, waiting a moment for a step that is still drawing.
           const until = Date.now() + PASSWORD_FIELD_WAIT_MS;
           for (;;) {
-            inputs.push(...(yield* this.#detectPasswordFields(send)));
+            inputs.push(...(yield* this.#detectPasswordFields(send, origin)));
             if (inputs.length > 0 || Date.now() >= until) break;
             yield* Effect.sleep(PASSWORD_FIELD_POLL_MS);
           }
@@ -420,8 +424,8 @@ export class BrowserCdpEngine {
             );
           const valid = yield* callOn(
             node,
-            `function(origin, input) { return this.isConnected && this.ownerDocument.defaultView !== null && this.ownerDocument.location.origin === origin && (!input || (this.localName === 'input' && !this.disabled && !this.readOnly && ['password','text','tel','number'].includes(this.type))); }`,
-            [origin, inputs.includes(node)],
+            `function(origins, input) { return this.isConnected && this.ownerDocument.defaultView !== null && origins.includes(this.ownerDocument.location.origin) && (!input || (this.localName === 'input' && !this.disabled && !this.readOnly && ['password','text','tel','number'].includes(this.type))); }`,
+            [origins, inputs.includes(node)],
           ).pipe(
             Effect.catch(() =>
               browserFailure(
@@ -502,7 +506,7 @@ export class BrowserCdpEngine {
           if (posts !== true) fields.password = fields.oneTimeCode = false;
         }
         if (fields.password || fields.passwordViaGet) fields.problem = null;
-        return { inputs, button, fingerprints, fields };
+        return { inputs, button, fingerprints, fields, origins };
       }),
     );
     if (generation !== this.#navigationGeneration)
@@ -524,8 +528,8 @@ export class BrowserCdpEngine {
                 const valid = yield* this.#callOnNode(
                   send,
                   node.backendNodeId,
-                  `function(origin, input) { return this.isConnected && this.ownerDocument.location?.origin === origin && (!input || (!this.disabled && !this.readOnly)); }`,
-                  [origin, nodes.inputs.includes(node)],
+                  `function(origins, input) { return this.isConnected && origins.includes(this.ownerDocument.location?.origin) && (!input || (!this.disabled && !this.readOnly)); }`,
+                  [nodes.origins, nodes.inputs.includes(node)],
                   undefined,
                   frameId,
                 );
@@ -538,11 +542,11 @@ export class BrowserCdpEngine {
                 yield* this.#callOnNode(
                   send,
                   node.backendNodeId,
-                  `function(origin) {
-                if (!this.isConnected || this.ownerDocument.location?.origin !== origin || this.disabled || this.readOnly) throw new Error('Authentication target changed.');
+                  `function(origins) {
+                if (!this.isConnected || !origins.includes(this.ownerDocument.location?.origin) || this.disabled || this.readOnly) throw new Error('Authentication target changed.');
                 this.select();
               }`,
-                  [origin],
+                  [nodes.origins],
                   undefined,
                   node.frameId,
                 );
@@ -559,11 +563,11 @@ export class BrowserCdpEngine {
                 yield* this.#callOnNode(
                   send,
                   nodes.button.backendNodeId,
-                  `function(origin, expected) {
+                  `function(origins, expected) {
                 return new Promise((resolve, reject) => {
                   const finish = (error) => { observer.disconnect(); clearTimeout(timer); error ? reject(new Error(error)) : resolve(); };
                   const check = () => {
-                    if (!this.isConnected || this.ownerDocument.location?.origin !== origin || JSON.stringify(${fingerprintFields}) !== expected) return finish('Authentication target changed.');
+                    if (!this.isConnected || !origins.includes(this.ownerDocument.location?.origin) || JSON.stringify(${fingerprintFields}) !== expected) return finish('Authentication target changed.');
                     if (!this.disabled && this.getAttribute('aria-disabled') !== 'true') finish();
                   };
                   const observer = new MutationObserver(check);
@@ -573,7 +577,7 @@ export class BrowserCdpEngine {
                   check();
                 });
               }`,
-                  [origin, nodes.fingerprints.at(-1)],
+                  [nodes.origins, nodes.fingerprints.at(-1)],
                 );
                 const point = yield* this.#elementPointEffect(send, nodes.button.backendNodeId, true);
                 if (generation !== this.#navigationGeneration)
@@ -2864,8 +2868,66 @@ export class BrowserCdpEngine {
     );
   });
 
+  /**
+   * The frames of this tab's own session whose origin is another one of the same site as `origin`, such
+   * as `login.example.com` in a page of `www.example.com`: frame id to origin. A frame of another site is
+   * left out, and so is anything below it.
+   */
+  readonly #sameSiteFrameOrigins = Effect.fn("BrowserCdp.sameSiteFrameOrigins")(function* (
+    this: BrowserCdpEngine,
+    send: SendCommand,
+    origin: string,
+  ): Effect.fn.Return<Map<string, string>, BrowserOperationError> {
+    const tree = yield* send("Page.getFrameTree", {}).pipe(Effect.catch(() => Effect.succeed({})));
+    return allowedFrames(origin, tree);
+  });
+
+  /**
+   * The password fields in frames of the same site as `origin` whose document the page's own script cannot
+   * read (a frame of another origin). Read through the debugger; only visible, enabled fields count.
+   */
+  readonly #detectFramePasswordFields = Effect.fn("BrowserCdp.detectFramePasswordFields")(function* (
+    this: BrowserCdpEngine,
+    send: SendCommand,
+    origin: string,
+  ): Effect.fn.Return<Array<{ backendNodeId: number; frameId: string }>, BrowserOperationError> {
+    const frames = yield* this.#sameSiteFrameOrigins(send, origin);
+    if (frames.size < 2) return [];
+    const document = yield* send("DOM.getDocument", { depth: -1, pierce: true });
+    const candidates = framePasswordNodes(document, frames);
+    const usable: Array<{ backendNodeId: number; frameId: string }> = [];
+    for (const node of candidates) {
+      const ok = yield* this.#callOnNode(
+        send,
+        node.backendNodeId,
+        `function() {
+          if (!this.isConnected || this.disabled || this.readOnly || this.getClientRects().length === 0) return false;
+          const style = this.ownerDocument.defaultView?.getComputedStyle(this);
+          return !style || (style.visibility !== 'hidden' && style.display !== 'none');
+        }`,
+        [],
+        undefined,
+        node.frameId,
+      ).pipe(Effect.catch(() => Effect.succeed(false)));
+      if (ok === true) usable.push(node);
+    }
+    // One document's fields only, the last two of it: a password and its confirm field.
+    const first = usable[0];
+    if (!first) return [];
+    return usable.filter((node) => node.frameId === first.frameId).slice(-2);
+  });
+
   /** The password fields that `DETECT_PASSWORD_FIELDS_SCRIPT` finds, with the frame of each. */
   readonly #detectPasswordFields = Effect.fn("BrowserCdp.detectPasswordFields")(function* (
+    this: BrowserCdpEngine,
+    send: SendCommand,
+    origin: string,
+  ): Effect.fn.Return<Array<{ backendNodeId: number; frameId?: string | undefined }>, BrowserOperationError> {
+    const inPage = yield* this.#detectOwnPasswordFields(send);
+    return inPage.length > 0 ? inPage : yield* this.#detectFramePasswordFields(send, origin);
+  });
+
+  readonly #detectOwnPasswordFields = Effect.fn("BrowserCdp.detectOwnPasswordFields")(function* (
     this: BrowserCdpEngine,
     send: SendCommand,
   ): Effect.fn.Return<Array<{ backendNodeId: number; frameId?: string | undefined }>, BrowserOperationError> {

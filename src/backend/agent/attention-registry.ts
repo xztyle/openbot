@@ -67,7 +67,7 @@ import type { AgentClient } from "../agent-client";
 import { clientRunsJailed } from "../agent-jail";
 import { type BrowserOperationError, browserFailure } from "../browser-effects";
 import type { PreparedBrowserSecret } from "../browser-host";
-import type { BrowserCardVault } from "../browser-tool-actions";
+import type { BrowserCardVault, BrowserTwoStepVault } from "../browser-tool-actions";
 import { type BrowserToolArguments, parseBrowserToolCall } from "../browser-tools";
 import { causeHelpers } from "../effect-boundary";
 import type { PasswordVault, PasswordVaultError } from "../password-vault";
@@ -1946,6 +1946,48 @@ export class AttentionRegistry {
   }
 
   /**
+   * Where `save_two_step_key_from_page` keeps the setup key that the page showed: on a login of this
+   * agent's Vault. The key goes from the browser to the Vault and never to the agent.
+   */
+  twoStepVault(params: DynamicToolCallParams): BrowserTwoStepVault | undefined {
+    const vault = this.#vaultItems;
+    const agentId = params.ownerAgentId;
+    if (!vault || !agentId) return undefined;
+    const scope = this.#vaultScope(agentId);
+    return {
+      save: (loginId, key) =>
+        vault.saveTwoStepKey(loginId, key, scope).pipe(
+          Effect.mapError((failure) => browserFailure(failure.cause)),
+          Effect.tap((saved) =>
+            Effect.sync(() => {
+              this.#noteVaultChange(
+                agentId,
+                params.threadId,
+                params.turnId,
+                sourceText("status.agent.vaultUpdated", { name: saved.name }),
+              );
+              this.#record({
+                actor: {
+                  kind: "agent",
+                  id: agentId,
+                  ...(this.#agentName(agentId) ? { name: this.#agentName(agentId) } : {}),
+                },
+                category: "secret",
+                action: "vault.two-step-key",
+                summary: `Added an authenticator key to the login ${saved.name}`.slice(0, 480),
+                outcome: "allowed",
+                agentId,
+                threadId: params.threadId,
+                turnId: params.turnId,
+              });
+            }),
+          ),
+          Effect.map((saved) => ({ name: saved.name })),
+        ),
+    };
+  }
+
+  /**
    * Answers `save_vault_item`: adds or changes contact info, or changes the fields of a login or a card
    * that are not secret. The user does not approve it: the chat shows a note, and a new item keeps the
    * agent's name.
@@ -2722,6 +2764,10 @@ export class AttentionRegistry {
       logger.warn("Unable to fill from the shared vault", { error: toLogValue(found.failure.cause) });
       return noCard ? refuse("Atelier could not read the saved login. Try submit_secret again in a moment.") : false;
     }
+    if (noCard && !found.success?.secret && kind === "totp")
+      return refuse(
+        "That login has no authenticator key for this site yet (or it is not a login of this site in this space's Vault). Open the site's authenticator setup, point save_two_step_key_from_page at the text key with this loginId, then call submit_secret with method=authenticator again.",
+      );
     if (noCard && !found.success?.secret)
       return refuse(
         "No saved login with that loginId fits this site in this space's Vault. Call list_logins on this tab for the right id, or save_generated_login for a new account, then call submit_secret again.",

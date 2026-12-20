@@ -147,4 +147,13 @@ export interface VaultItems {
     addedBy: string | undefined,
     scope: VaultScope,
   ): Effect.Effect<VaultAgentResult & { created: boolean }, PasswordVaultError>;
+  /**
+   * Keeps a two-step setup key (base32 or an `otpauth://totp/` link, as a site shows it) on the login
+   * `loginId` in reach of `scope`, replacing any key it had. The key never goes back to the agent.
+   */
+  saveTwoStepKey(
+    loginId: string,
+    key: string,
+    scope: VaultScope,
+  ): Effect.Effect<VaultAgentResult & { created: boolean }, PasswordVaultError>;
 }

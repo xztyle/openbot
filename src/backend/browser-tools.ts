@@ -209,7 +209,7 @@ const browserStepSchema = z.discriminatedUnion("action", [
 export type BrowserStep = z.infer<typeof browserStepSchema>;
 
 const SUBMIT_SECRET_DESCRIPTION =
-  "Type a password or a sign-in code into the page without you ever seeing it, and submit. For a NEW account: call save_generated_login, type the username or email yourself, then call submit_secret with just {tabId, method:\"password\", loginId}. Atelier finds the password field (and its confirm field) by itself, types the saved password, and presses Enter; nothing else is needed, and no owner card appears in a Hands-free space. Pass targets (an array of target objects) only to pick a field yourself, always required for otp and authenticator; pass submitTarget (one target object) to click a button instead of pressing Enter. The password field must be visible: if the page asks for the email first, finish that step, then call this. For a code, take a fresh snapshot first and identify password, email/SMS code or authenticator-app code from the page; select any login-method option first; a card asks the user unless loginId or secretKey is given. Never pass a secret as an argument. A password field in a frame from another site cannot be filled: navigate this tab to the frame's address and call again. Solve a CAPTCHA yourself. Not for a bank's 3-D Secure payment code. Fill saved cards with fill_card.";
+  "Type a password or a sign-in code into the page without you ever seeing it, and submit. For a NEW account: call save_generated_login, type the username or email yourself, then call submit_secret with just {tabId, method:\"password\", loginId}. Atelier finds the password field (and its confirm field) by itself, types the saved password, and presses Enter; nothing else is needed, and no owner card appears in a Hands-free space. Pass targets (an array of target objects) only to pick a field yourself, always required for otp and authenticator; pass submitTarget (one target object) to click a button instead of pressing Enter. The password field must be visible: if the page asks for the email first, finish that step, then call this. For a code, take a fresh snapshot first and identify password, email/SMS code or authenticator-app code from the page; select any login-method option first; a card asks the user unless loginId or secretKey is given. Never pass a secret as an argument. A password field in a frame of the same site (login.example.com inside www.example.com) is filled too; one in a frame from another site never is: navigate this tab to that frame's own address and call again. For two-step verification on a new account: choose the authenticator-app option at sign-up, open its text key (not the QR picture), call save_two_step_key_from_page with the key's ref and the loginId, then call submit_secret with method=authenticator, that loginId and the code field in targets; do the same at every later sign-in that asks for a code. If the site insists on a phone number or SMS, stop and report it: you have no phone. Solve a CAPTCHA yourself. Not for a bank's 3-D Secure payment code. Fill saved cards with fill_card.";
 
 const SUBMIT_SECRET_USAGE =
   'submit_secret takes {"tabId":"<tab id>","method":"password","loginId":"<id from save_generated_login or list_logins>"}. Optional: "targets" (an ARRAY of target objects, such as [{"kind":"ref","ref":"e12","revision":3}]; leave it out for a password and Atelier finds the field), "submission" ("click" with "submitTarget", "enter" or "on_input"; default enter), "submitTarget" (one target object). Codes need method "otp" or "authenticator", "targets" and "digits". Use openbot.tool_describe with name openbot_browser.submit_secret for the full schema.';
@@ -404,6 +404,23 @@ const BROWSER_TOOL_DEFINITIONS = [
           "The environment variable name of the key, such as ALPACA_API_SECRET: A-Z, 0-9 and _, up to 64 characters.",
         ),
       shared: z.boolean().optional().describe("True (the default) for every agent of the server; false for you only."),
+      timeoutMs: timeout,
+    },
+  }),
+  browserTool({
+    name: "save_two_step_key_from_page",
+    description: [
+      'Turn on authenticator-app two-step verification for an account you made yourself: store the setup key that the site shows (the text under or beside its QR code, often behind a link such as "Can\'t scan?", "Enter code manually" or "Setup key") on that account\'s saved login in the Atelier Vault. The key never reaches you: Atelier reads the element, checks that it is a valid authenticator key, saves it on the login and returns only the login\'s name.',
+      "Take a fresh snapshot first and point the target at the element that shows the key, with its ref. Never target it by its text. A QR picture alone cannot be read: open the text-key option of the page first.",
+      "Then take a fresh snapshot, find the field that asks for the 6-digit code and call submit_secret with method=authenticator, that loginId and targets set to that field: Atelier types the current code, so the site accepts the new authenticator. Do this once to finish setup, and again at each later sign-in that asks for a code. Save the site's backup codes with save_secret_from_page, never in chat or notes.",
+      "From then on the tab's snapshots, titles and addresses show [saved secret] in its place, and screenshots and evaluate are unavailable until the page navigates. The snapshot you took before still holds the key: do not repeat, quote, log or remember it. Phone-number (SMS) verification cannot be done: you have no phone.",
+    ].join(" "),
+    shape: {
+      tabId,
+      target: browserTargetSchema,
+      loginId: identifier.describe(
+        "The id of the saved login of this account, from save_generated_login or list_logins.",
+      ),
       timeoutMs: timeout,
     },
   }),

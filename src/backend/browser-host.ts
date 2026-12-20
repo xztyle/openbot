@@ -2261,6 +2261,42 @@ export class BrowserHost {
           .pipe(Effect.mapError((failure) => browserFailure(failure.cause)));
         return textResult({ status: "saved", name: saved.name, path: saved.path, shared, snapshot });
       }),
+    save_two_step_key_from_page: ({ args }, params, hooks) =>
+      Effect.gen({ self: this }, function* () {
+        yield* browserSync(() => this.#requireToolTab(params, args.tabId));
+        const vault = hooks.twoStepVault;
+        if (!vault)
+          return yield* browserFailure(
+            new Error("No Vault is available here, so Atelier cannot keep an authenticator key. Ask the user."),
+          );
+        const tab = yield* this.#requireTab(args.tabId);
+        if (tab.secret) return yield* browserFailure(new Error(sourceText("error.backend.authActive")));
+        let value = "";
+        const snapshot = yield* this.#runAction(
+          args.tabId,
+          "save_two_step_key_from_page",
+          args.target,
+          (current, deadline) =>
+            Effect.gen(function* () {
+              value = yield* current.engine.readSecret(args.target, deadline);
+              if (value.length < PAGE_SECRET_MIN_LENGTH || Buffer.byteLength(value) > 1024)
+                return yield* browserFailure(
+                  new Error(
+                    'The target does not show an authenticator setup key. Point it at the text key itself (often under the QR code, behind a link such as "Can\'t scan?"), not at the QR picture or the page.',
+                  ),
+                );
+              current.savedSecret = true;
+            }),
+          browserToolTimeout(args.timeoutMs),
+        );
+        const saved = yield* vault.save(args.loginId, value);
+        return textResult({
+          status: "saved",
+          login: saved.name,
+          snapshot,
+          next: "Take a fresh snapshot, find the field that asks for the authenticator code, then call submit_secret with method=authenticator, this loginId and that field in targets.",
+        });
+      }),
     wait_for: ({ args }, params) =>
       Effect.gen({ self: this }, function* () {
         const tabId = args.tabId;

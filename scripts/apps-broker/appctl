@@ -9,6 +9,8 @@ import argparse
 import http.client
 import json
 import os
+import re
+import secrets
 import socket
 import sys
 import time
@@ -44,6 +46,29 @@ def call(method, path, body=None, query=None):
     if response.status >= 400:
         sys.exit(f"appctl: {payload.get('error', 'request failed')}")
     return payload
+
+
+def agent_identity():
+    """The calling agent and the folder only it can write (its jail folder), from its jailed HOME/TMPDIR."""
+    for name in ("HOME", "TMPDIR", "XDG_RUNTIME_DIR"):
+        match = re.match(r"^(.*/agent-jail/([A-Za-z0-9][A-Za-z0-9_-]*))(?:/|$)", os.environ.get(name, ""))
+        if match:
+            return match.group(2), match.group(1)
+    return None, None
+
+
+def prove_agent():
+    """Leaves a fresh random nonce in the agent's own folder; the broker checks it on the host."""
+    agent, folder = agent_identity()
+    if not agent:
+        sys.exit("appctl: env-set-from-key works only from an agent's own shell (no agent folder found).")
+    nonce = secrets.token_hex(16)
+    try:
+        with open(os.path.join(folder, "appctl-proof"), "w") as handle:
+            handle.write(nonce)
+    except OSError as err:
+        sys.exit(f"appctl: cannot write the identity proof in the agent folder: {err}")
+    return agent, nonce
 
 
 def out(value, as_json, text=None):
@@ -135,6 +160,11 @@ def build_parser():
     eu = es.add_parser("unset")
     eu.add_argument("app")
     eu.add_argument("name")
+    ek = sub.add_parser("env-set-from-key", help="set a secret env var from a key you already hold (value never shown)")
+    ek.add_argument("app")
+    ek.add_argument("env_name", metavar="ENV_NAME")
+    ek.add_argument("key_name", metavar="KEY_NAME")
+    ek.add_argument("--restart", action="store_true", help="recreate the app so the new value applies")
     j = sub.add_parser("job", help="follow a deploy job")
     j.add_argument("id")
     j.add_argument("--wait", type=int, default=0)
@@ -171,6 +201,7 @@ HELP = """appctl: deploy and operate apps and databases on the OpenBot host
   appctl list | status <app> | logs <app> [--tail N] [--since 10m] [--build]
   appctl restart <app> [--recreate] | stop <app> | start <app> | rollback <app>
   appctl env list|set|unset <app> ...
+  appctl env-set-from-key <app> <ENV_NAME> <KEY_NAME> [--restart]   (secret from your own saved key)
   appctl delete <app> --confirm <app>
   appctl db create <name> [--engine postgres|mariadb|redis]
   appctl db list | status <name> | query <name> "<sql>" | backup <name>
@@ -232,6 +263,12 @@ def main():
             out(call("POST", f"/apps/{args.app}/env", {"set": pairs}), True)
         else:
             out(call("DELETE", f"/apps/{args.app}/env", {"name": args.name}), True)
+    elif c == "env-set-from-key":
+        agent, proof = prove_agent()
+        body = {"env": args.env_name, "key": args.key_name, "agent": agent, "proof": proof}
+        if args.restart:
+            body["restart"] = True
+        out(call("POST", f"/apps/{args.app}/env-from-key", body), True)
     elif c == "db":
         x = args.db_cmd
         if x == "list":

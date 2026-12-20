@@ -51,6 +51,14 @@ CF_API = "https://api.cloudflare.com/client/v4"
 # Apps from before the private flag existed that stay off public DNS unless published explicitly.
 LEGACY_PRIVATE = {"porttest", "tts-gateway"}
 APP_UID = 10001
+# The OpenBot user-data folder as the host sees it. Agent keys, agent jail folders, the space index
+# and the Hands-free settings live here. Read-only for the broker, never written.
+USERDATA = Path(os.environ.get("APPS_USERDATA", "/opt/openbot/data/.config/OpenBot"))
+KEYS_ROOT = Path(os.environ.get("APPS_KEYS_ROOT", str(USERDATA / "agent-api-keys")))
+JAIL_ROOT = Path(os.environ.get("APPS_JAIL_ROOT", str(USERDATA / "agent-jail")))
+HANDS_FREE_FILE = Path(os.environ.get("APPS_HANDS_FREE_FILE", str(USERDATA / "hands-free-v1.json")))
+PROOF_FILE = "appctl-proof"
+PROOF_MAX_AGE_S = 120
 OWNER_UID = int(os.environ.get("APPS_SOCKET_UID", "1000"))
 
 DEFAULT_CONFIG = {
@@ -85,6 +93,9 @@ CLOUDFLARE_RANGES = """173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,28}[a-z0-9]$")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+KEY_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+PROOF_RE = re.compile(r"^[0-9a-f]{32}$")
 USER_ONLY_ENV_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PRIVATE|CREDENTIAL|AUTH|COOKIE|SESSION", re.I)
 RESERVED_ENV = {"PORT", "DATABASE_URL", "REDIS_URL", "PATH", "HOME", "HOSTNAME"}
 RESERVED_NAMES = {"www", "api", "admin", "mail", "signal", "turn", "bots", "dl", "app", "apps", "dashboard", "root"}
@@ -903,6 +914,7 @@ def deploy(name, opts):
             app = read_json(app_path(name)) or {"name": name, "dbs": [], "events": [], "private": False}
             if "private" in opts:
                 app["private"] = opts["private"]
+            app["source"] = str(real)
             app["port"] = int(pick(opts, manifest, "port", app.get("port", 3000)))
             app["health"] = pick(opts, manifest, "health", app.get("health", "")) or ""
             app["memory_mb"] = int(pick(opts, manifest, "memory_mb", app.get("memory_mb", cfg["default_memory_mb"])))
@@ -1172,6 +1184,146 @@ def env_set(name, pairs, admin=False):
     event(app, "environment changed: " + ", ".join(sorted(pairs)))
     write_json(app_path(name), app)
     return {"names": sorted(values), "note": "Run `appctl restart <app> --recreate` (or redeploy) to apply."}
+
+
+# ---- secrets from an agent's own keys ----------------------------------------------------------
+#
+# An agent that already holds a key (saved with request_api_key or as an agent API key, or a space
+# key the owner granted to it) can put it on an app without the value passing through the model:
+# `appctl env-set-from-key <app> <ENV_NAME> <KEY_NAME>`. The broker reads the key file itself.
+#
+# Who is calling is not known from the socket (every agent shares it), so the client proves it:
+# the agent jail lets an agent write only its own folder `agent-jail/<agentId>/`, so a fresh random
+# nonce found in `agent-jail/<agentId>/appctl-proof` shows that the caller runs as that agent. Only
+# that agent's own keys and the keys granted to it are read. A forged agent id fails the proof.
+
+
+def verify_agent(agent, proof):
+    if not isinstance(agent, str) or not AGENT_ID_RE.match(agent) or agent.startswith("_"):
+        raise ApiError("This command works only from an agent's own shell (no agent id).", 403)
+    if not isinstance(proof, str) or not PROOF_RE.match(proof):
+        raise ApiError("Missing identity proof; update appctl.", 403)
+    path = JAIL_ROOT / agent / PROOF_FILE
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise ApiError("Could not verify which agent is calling (proof file not found).", 403) from None
+    try:
+        st = os.fstat(fd)
+        content = os.read(fd, 64).decode("ascii", "replace").strip()
+    finally:
+        os.close(fd)
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    if not secrets.compare_digest(content, proof) or time.time() - st.st_mtime > PROOF_MAX_AGE_S:
+        raise ApiError("Could not verify which agent is calling.", 403)
+
+
+def agent_space(agent):
+    """(space id, slug) of an agent from the host's space index; `general` when it has none."""
+    index = read_json(DATA_ROOT / "Spaces" / "index.json", {}) or {}
+    shared = (index.get("agents") or {}).get(agent) or index.get("general") or ""
+    parts = Path(str(shared)).parts  # ('/', 'data', 'OpenBot', 'Spaces', <slug>, 'Shared')
+    slug = parts[4] if len(parts) > 4 and parts[3] == "Spaces" else "general"
+    for space in index.get("spaces") or []:
+        if space.get("slug") == slug:
+            return str(space.get("spaceId") or slug), slug
+    return slug, slug
+
+
+def space_is_hands_free(space_id):
+    state = read_json(HANDS_FREE_FILE, {}) or {}
+    settings = (state.get("spaces") or {}).get(space_id)
+    return isinstance(settings, dict) and settings.get("handsFree") is True
+
+
+def app_space_slug(app):
+    """The space an app was deployed from (its source folder under Spaces/<slug>), if known."""
+    source = app.get("source")
+    if not source:
+        return None
+    try:
+        rel = Path(source).resolve().relative_to((DATA_ROOT / "Spaces").resolve())
+    except (ValueError, OSError):
+        return None
+    return rel.parts[0] if rel.parts else None
+
+
+def find_agent_key(agent, key):
+    """The file of one key the agent may read: its own, then one granted to it. Never `_shared`/`_vault`."""
+    root = KEYS_ROOT.resolve()
+    for folder in (KEYS_ROOT / agent, KEYS_ROOT / "_grants" / agent):
+        path = folder / key
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            continue
+        inside = real.relative_to(root).parts if root in real.parents else ()
+        if inside and inside[0] != "_vault" and real.is_file():
+            return real
+    return None
+
+
+def audit_secret_set(entry):
+    """One JSON line per secret set from a key: app, env name, key name, agent. Never a value."""
+    try:
+        path = LOGS / "env-from-key.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as out:
+            out.write(json.dumps({"at": iso(), **entry}) + "\n")
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def env_set_from_key(name, body):
+    app = get_app(name)
+    env = body.get("env")
+    key = body.get("key")
+    agent = body.get("agent")
+    if not isinstance(env, str) or not ENV_NAME_RE.match(env):
+        raise ApiError("env must be a variable name such as MY_SECRET (A-Z, 0-9, underscore).")
+    if not isinstance(key, str) or not KEY_NAME_RE.match(key):
+        raise ApiError("key must be the name of one of your saved keys, such as CDP_API_KEY_SECRET.")
+    verify_agent(agent, body.get("proof"))
+    space_id, slug = agent_space(agent)
+    hands_free = space_is_hands_free(space_id)
+    owner_slug = app_space_slug(app)
+    if hands_free:
+        if owner_slug and owner_slug != slug:
+            raise ApiError(f"{name} belongs to another space ({owner_slug}); ask the owner to set {env}.", 403)
+    elif owner_slug != slug:
+        raise ApiError(
+            f"{name} is not an app of your space and your space is not Hands-free, so only the owner sets "
+            f"{env}: `printf %s \"$V\" | sudo python3 /opt/openbot/apps/appsd.py env-set {name} {env}`.",
+            403,
+        )
+    path = find_agent_key(agent, key)
+    if not path:
+        raise ApiError(f"You have no saved key named {key} (own keys and keys granted to you only).", 404)
+    try:
+        value = path.read_text().rstrip("\r\n")
+    except OSError:
+        raise ApiError(f"Could not read the key {key}.", 500) from None
+    if not value:
+        raise ApiError(f"The key {key} is empty.")
+    with Held(f"env:{name}"):
+        env_set(name, {env: value}, admin=True)
+        app = get_app(name)
+        event(app, f"secret {env} set from the key {key} of {agent}")
+        write_json(app_path(name), app)
+    del value
+    say(f"env-from-key: app={name} env={env} key={key} agent={agent} space={slug} hands_free={hands_free}")
+    audit_secret_set({"app": name, "env": env, "key": key, "agent": agent, "space": slug, "hands_free": hands_free})
+    result = {"app": name, "env": env, "key": key, "set": True}
+    if body.get("restart"):
+        result["status"] = app_action(name, "recreate")
+        result["note"] = "The app was recreated and now uses the new value."
+    else:
+        result["note"] = "Run `appctl restart <app> --recreate` to apply."
+    return result
 
 
 def env_unset(name, key):
@@ -1559,6 +1711,8 @@ def route(method, segs, query, body):
                 return env_set(name, pairs)
             if method == "DELETE":
                 return env_unset(name, body.get("name", ""))
+        if rest == ["env-from-key"] and method == "POST":
+            return env_set_from_key(name, body)
         if rest in (["publish"], ["unpublish"]) and method == "POST":
             return set_visibility(name, rest[0] == "unpublish")
         if len(rest) == 1 and method == "POST" and rest[0] in ("stop", "start", "restart", "recreate", "rollback"):

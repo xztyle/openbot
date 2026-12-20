@@ -16,6 +16,7 @@ os.environ["APPS_DATA_ROOT"] = str(ROOT / "data" / "OpenBot")
 os.environ["APPS_BACKUPS"] = str(ROOT / "backups")
 os.environ["APPS_NGINX_CONF"] = str(ROOT / "nginx.conf")
 os.environ["APPS_CF_TOKEN_FILE"] = str(ROOT / "cloudflare-dns.env")
+os.environ["APPS_USERDATA"] = str(ROOT / "userdata")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import appsd  # noqa: E402
@@ -280,6 +281,115 @@ class Routes(unittest.TestCase):
 
     def test_overview(self):
         self.assertIn("memory_budget_mb", appsd.route("GET", ["overview"], {}, {}))
+
+
+class EnvFromKey(unittest.TestCase):
+    AGENT = "agent-aaaa1111-0000-0000-0000-000000000001"
+    OTHER = "agent-bbbb2222-0000-0000-0000-000000000002"
+    VALUE = "s3cr3t-value-not-for-logs"
+
+    def setUp(self):
+        user = Path(os.environ["APPS_USERDATA"])
+        self.keys = user / "agent-api-keys"
+        (self.keys / self.AGENT).mkdir(parents=True, exist_ok=True)
+        (self.keys / self.OTHER).mkdir(parents=True, exist_ok=True)
+        (self.keys / "_grants" / self.AGENT).mkdir(parents=True, exist_ok=True)
+        (self.keys / "_shared").mkdir(parents=True, exist_ok=True)
+        (self.keys / "_vault").mkdir(parents=True, exist_ok=True)
+        (self.keys / self.AGENT / "MY_KEY").write_text(self.VALUE + "\n")
+        (self.keys / self.OTHER / "THEIR_KEY").write_text("other-value")
+        (self.keys / "_shared" / "SHARED_KEY").write_text("shared-value")
+        (self.keys / "_grants" / self.AGENT / "SPACE_KEY").write_text("space-value")
+        for agent in (self.AGENT, self.OTHER):
+            (user / "agent-jail" / agent).mkdir(parents=True, exist_ok=True)
+        data = Path(os.environ["APPS_DATA_ROOT"])
+        (data / "Spaces").mkdir(parents=True, exist_ok=True)
+        appsd.write_json(data / "Spaces" / "index.json", {
+            "version": 1,
+            "general": "/data/OpenBot/Spaces/general/Shared",
+            "spaces": [
+                {"spaceId": "general", "slug": "general"},
+                {"spaceId": "sp1", "slug": "money"},
+                {"spaceId": "sp2", "slug": "other"},
+            ],
+            "agents": {self.AGENT: "/data/OpenBot/Spaces/money/Shared", self.OTHER: "/data/OpenBot/Spaces/other/Shared"},
+        })
+        self.set_hands_free(True)
+        make_app("fromkey")
+
+    def set_hands_free(self, on):
+        appsd.write_json(appsd.HANDS_FREE_FILE, {"version": 1, "spaces": {"sp1": {"spaceId": "sp1", "handsFree": on}}})
+
+    def proof(self, agent=None, nonce="0123456789abcdef0123456789abcdef", write=True):
+        agent = agent or self.AGENT
+        if write:
+            (appsd.JAIL_ROOT / agent / appsd.PROOF_FILE).write_text(nonce)
+        return {"agent": agent, "proof": nonce}
+
+    def call(self, key="MY_KEY", env="MY_SECRET", **kw):
+        body = {"env": env, "key": key, **self.proof(**kw)}
+        return appsd.route("POST", ["apps", "fromkey", "env-from-key"], {}, body)
+
+    def stored(self):
+        return appsd.read_json(appsd.env_path("fromkey"), {})
+
+    def test_hands_free_sets_own_key_and_never_returns_the_value(self):
+        result = self.call()
+        self.assertTrue(result["set"])
+        self.assertEqual(self.stored()["MY_SECRET"], self.VALUE)
+        self.assertNotIn(self.VALUE, json.dumps(result))
+        self.assertNotIn(self.VALUE, json.dumps(appsd.read_json(appsd.app_path("fromkey"))))
+        log = (appsd.LOGS / "env-from-key.jsonl").read_text()
+        self.assertIn("MY_KEY", log)
+        self.assertNotIn(self.VALUE, log)
+
+    def test_grant_is_allowed(self):
+        self.call(key="SPACE_KEY")
+        self.assertEqual(self.stored()["MY_SECRET"], "space-value")
+
+    def test_shared_and_other_agents_keys_are_refused(self):
+        for key in ("SHARED_KEY", "THEIR_KEY"):
+            with self.assertRaises(appsd.ApiError, msg=key) as ctx:
+                self.call(key=key)
+            self.assertEqual(ctx.exception.status, 404)
+
+    def test_forged_agent_id_fails_the_proof(self):
+        # The caller claims OTHER but can only write its own folder, so OTHER has no proof file.
+        with self.assertRaises(appsd.ApiError) as ctx:
+            self.call(agent=self.OTHER, write=False)
+        self.assertEqual(ctx.exception.status, 403)
+
+    def test_wrong_nonce_and_replay_fail(self):
+        self.proof()
+        with self.assertRaises(appsd.ApiError):
+            appsd.route("POST", ["apps", "fromkey", "env-from-key"], {}, {
+                "env": "A_B", "key": "MY_KEY", "agent": self.AGENT, "proof": "f" * 32})
+        self.call()
+        with self.assertRaises(appsd.ApiError):  # the proof file is single use
+            self.call(write=False)
+
+    def test_not_hands_free_needs_the_apps_own_space(self):
+        self.set_hands_free(False)
+        with self.assertRaises(appsd.ApiError) as ctx:
+            self.call()
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertIn("only the owner", str(ctx.exception))
+        make_app("fromkey", source=str(Path(os.environ["APPS_DATA_ROOT"]) / "Spaces" / "money" / "Shared" / "apps" / "x"))
+        self.call()
+        self.assertIn("MY_SECRET", self.stored())
+
+    def test_hands_free_cannot_touch_an_app_of_another_space(self):
+        make_app("fromkey", source=str(Path(os.environ["APPS_DATA_ROOT"]) / "Spaces" / "other" / "Shared" / "apps" / "x"))
+        with self.assertRaises(appsd.ApiError) as ctx:
+            self.call()
+        self.assertEqual(ctx.exception.status, 403)
+
+    def test_bad_names(self):
+        for env in ("PORT", "lower", "OPENBOT_X"):
+            with self.assertRaises(appsd.ApiError, msg=env):
+                self.call(env=env)
+        with self.assertRaises(appsd.ApiError):
+            self.call(key="../MY_KEY")
 
 
 if __name__ == "__main__":

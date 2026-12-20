@@ -71,6 +71,27 @@ Without the file nothing is sent to Cloudflare and `appctl status` shows `dns: p
   from Cloudflare ranges and loopback.
 - Secret environment values (names with KEY, TOKEN, SECRET, PASSWORD, AUTH, COOKIE, SESSION) are
   user-only: `printf %s "$VALUE" | sudo python3 /opt/openbot/apps/appsd.py env-set <app> <NAME>`.
+  The exception is a key the agent already holds (next section).
+
+## Secrets from an agent's own key
+
+`appctl env-set-from-key <app> <ENV_NAME> <KEY_NAME> [--restart]` puts a key the agent already saved
+(agent API key, or a space key granted to it) on an app as a secret env var. The value never passes
+through the model or the command line: the broker reads the key file on the host
+(`/opt/openbot/data/.config/OpenBot/agent-api-keys/<agentId>/<KEY_NAME>`, then `_grants/<agentId>/`;
+never `_shared`, `_vault` or another agent's folder) and sets it as the root `env-set` does.
+
+- Identity: the socket is shared, so `appctl` proves who it is. It writes a fresh random nonce to
+  `agent-jail/<agentId>/appctl-proof` (the only folder the jail lets that agent write), and the broker
+  checks the file on the host (single use, 2 minutes). A forged agent id has no such file.
+- Allowed when the agent's space is Hands-free (not for an app known to belong to another space), or
+  when the app was deployed from the agent's own space folder (`Spaces/<slug>/`, recorded as `source`
+  at deploy; apps deployed before this feature have none until redeployed). Otherwise the owner-only
+  rule applies, with an error that says so.
+- `--restart` recreates the app so the value applies.
+- Each use goes to the broker journal and `/opt/openbot/apps/logs/env-from-key.jsonl` (app, env name,
+  key name, agent, space; never the value) and to the app's events.
+- Needs the agent jail (it is always on unless `OPENBOT_AGENT_JAIL=off`).
 
 ## Public TCP ports (host-owned)
 

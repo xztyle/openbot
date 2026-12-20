@@ -142,7 +142,21 @@ async function openDemo(
     },
     { title: IFRAME_TITLE, ready: LANDING_PREVIEW_READY_MESSAGE, start: LANDING_PREVIEW_START_MESSAGE },
   );
-  await page.locator('.landing-app-preview[data-preview-state="shown"]').waitFor({ timeout: LOAD_TIMEOUT_MS });
+  // The development server may restart the demo page while it optimises its dependencies, and a load
+  // that starts before that can miss the ready message. If the demo has not shown, load it again.
+  const shown = page.locator('.landing-app-preview[data-preview-state="shown"]');
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await shown.waitFor({ timeout: LOAD_TIMEOUT_MS / 3 });
+      break;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await page.evaluate((selector) => {
+        const frame = document.querySelector<HTMLIFrameElement>(selector);
+        if (frame) frame.src = "/app-preview";
+      }, IFRAME);
+    }
+  }
   lastDemoPage = page;
   return { page, app: page.frameLocator(IFRAME), errors };
 }

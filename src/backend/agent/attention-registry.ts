@@ -2691,13 +2691,19 @@ export class AttentionRegistry {
     };
     // A script the agent ran on this site can read what is filled, and a field built for something
     // else can carry the value into a URL. In both cases the card lets the user decide.
-    if (pending.secret?.vaultFillable !== true)
+    // Nobody sees a card here, so a form with no method (a script-driven sign-up form) is let through.
+    const secretInfo = pending.secret;
+    const fillable = noCard
+      ? (secretInfo?.vaultFillableAnyForm ?? secretInfo?.vaultFillable) === true
+      : secretInfo?.vaultFillable === true;
+    if (!secretInfo || !fillable)
       return noCard
         ? refuse(
-            "Atelier found no password field to fill on this page. Take a fresh snapshot, open the sign-in step that shows the password field, and call submit_secret again.",
+            secretInfo?.fieldProblem ??
+              "Atelier cannot type this secret into the field you named. Leave targets out for a password and Atelier finds the password field itself; for a code, take a fresh snapshot and name the code field.",
           )
         : false;
-    if (pending.secret.agentScriptedOrigin !== false && !noCard) return false;
+    if (secretInfo.agentScriptedOrigin !== false && !noCard) return false;
     const kind = request.method === "password" ? "password" : "totp";
     const scope = this.#vaultScope(pending.request.agentId);
     const found = yield* Effect.result(

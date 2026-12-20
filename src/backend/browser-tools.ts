@@ -80,19 +80,28 @@ function browserTool<const Name extends string, Shape extends z.ZodRawShape>(def
   name: Name;
   description: string;
   shape: Shape;
+  /** Maps the slips a model makes with this tool's arguments to the real shape, before validation. */
+  normalize?: (value: DynamicRecord) => DynamicRecord;
+  /** Added to the error of an invalid call: what a valid call looks like. */
+  usage?: string;
 }) {
   const schema = z.strictObject(definition.shape);
   return {
-    ...definition,
+    name: definition.name,
+    description: definition.description,
+    shape: definition.shape,
     schema,
-    parse(value: unknown) {
+    parse(input: unknown) {
+      const value = definition.normalize && isDynamicRecord(input) ? definition.normalize(input) : input;
       const result = schema.safeParse(value);
       if (result.success) return { tool: definition.name, args: result.data };
       // A timeout above the limit waits the longest time the tool allows, instead of failing the step.
       const clamped = clampedTimeouts(value, result.error);
       const retried = clamped ? schema.safeParse(clamped) : undefined;
       if (retried?.success) return { tool: definition.name, args: retried.data };
-      throw new Error(`Invalid browser tool arguments: ${z.prettifyError(result.error)}${targetHint(result.error)}`);
+      throw new Error(
+        `Invalid browser tool arguments: ${z.prettifyError(result.error)}${targetHint(result.error)}${definition.usage ? `\n${definition.usage}` : ""}`,
+      );
     },
   };
 }
@@ -199,6 +208,52 @@ const browserStepSchema = z.discriminatedUnion("action", [
 
 export type BrowserStep = z.infer<typeof browserStepSchema>;
 
+const SUBMIT_SECRET_DESCRIPTION =
+  "Type a password or a sign-in code into the page without you ever seeing it, and submit. For a NEW account: call save_generated_login, type the username or email yourself, then call submit_secret with just {tabId, method:\"password\", loginId}. Atelier finds the password field (and its confirm field) by itself, types the saved password, and presses Enter; nothing else is needed, and no owner card appears in a Hands-free space. Pass targets (an array of target objects) only to pick a field yourself, always required for otp and authenticator; pass submitTarget (one target object) to click a button instead of pressing Enter. The password field must be visible: if the page asks for the email first, finish that step, then call this. For a code, take a fresh snapshot first and identify password, email/SMS code or authenticator-app code from the page; select any login-method option first; a card asks the user unless loginId or secretKey is given. Never pass a secret as an argument. A password field in a frame from another site cannot be filled: navigate this tab to the frame's address and call again. Solve a CAPTCHA yourself. Not for a bank's 3-D Secure payment code. Fill saved cards with fill_card.";
+
+const SUBMIT_SECRET_USAGE =
+  'submit_secret takes {"tabId":"<tab id>","method":"password","loginId":"<id from save_generated_login or list_logins>"}. Optional: "targets" (an ARRAY of target objects, such as [{"kind":"ref","ref":"e12","revision":3}]; leave it out for a password and Atelier finds the field), "submission" ("click" with "submitTarget", "enter" or "on_input"; default enter), "submitTarget" (one target object). Codes need method "otp" or "authenticator", "targets" and "digits". Use openbot.tool_describe with name openbot_browser.submit_secret for the full schema.';
+
+/** The slips that `normalizeSubmitSecret` repairs: the other keys pass through as they are. */
+interface SubmitSecretSlips {
+  target?: unknown;
+  field?: unknown;
+  passwordTarget?: unknown;
+  targets?: unknown;
+  method?: unknown;
+  submission?: unknown;
+  submitTarget?: unknown;
+}
+
+const lowerEnum = (value: unknown) =>
+  typeof value === "string" ? value.trim().toLowerCase().replaceAll("-", "_") : value;
+
+/** Models send one target as `target`, a bare object, or a string, and write enum values in capitals. */
+function normalizeSubmitSecret(input: DynamicRecord): DynamicRecord {
+  const { target, field, passwordTarget, ...rest }: SubmitSecretSlips & DynamicRecord = input;
+  const single = [target, field, passwordTarget].find(isDynamicRecord);
+  const given = rest.targets;
+  const list = Array.isArray(given) ? given : isDynamicRecord(given) ? [given] : single ? [single] : undefined;
+  const method = lowerEnum(rest.method);
+  const submitTarget = rest.submitTarget;
+  const asked = lowerEnum(rest.submission);
+  // Click needs a button and the other two forbid one: the call means what its arguments show.
+  const submission =
+    submitTarget !== undefined && asked !== "on_input"
+      ? "click"
+      : asked === "click" || asked === undefined
+        ? "enter"
+        : asked;
+  const { targets: _targets, submitTarget: _submit, ...others } = rest;
+  return {
+    ...others,
+    method,
+    submission,
+    ...(list && list.length > 0 ? { targets: list } : {}),
+    ...(submitTarget !== undefined && submission === "click" ? { submitTarget } : {}),
+  };
+}
+
 const BROWSER_TOOL_DEFINITIONS = [
   browserTool({
     name: "open",
@@ -225,8 +280,9 @@ const BROWSER_TOOL_DEFINITIONS = [
   }),
   browserTool({
     name: "submit_secret",
-    description:
-      "Request the secret card for the active authentication step discovered in a fresh page snapshot. Identify password, email/SMS code, or authenticator-app code from the page instructions before calling. Select any login-method option first. The user authorizes one fill-and-submit action to the shown HTTPS origin. Never pass a secret as an argument. Use takeover if the method or (without loginId) code length is unclear, for nonnumeric/recovery codes, passkeys, or bank app approval. Solve a CAPTCHA yourself. Not for a bank's 3-D Secure payment code. Fill saved cards with fill_card.",
+    description: SUBMIT_SECRET_DESCRIPTION,
+    usage: SUBMIT_SECRET_USAGE,
+    normalize: normalizeSubmitSecret,
     shape: {
       tabId,
       method: z
@@ -238,8 +294,9 @@ const BROWSER_TOOL_DEFINITIONS = [
         .array(browserTargetSchema)
         .min(1)
         .max(12)
+        .optional()
         .describe(
-          "Only the active step: one password/whole-code field, or all single-digit fields in entry order. On a sign-up form, pass the password field and its confirm field (Confirm, Repeat); the same password goes into both, and a confirm field of the named password field is filled when you pass only the password. Use fresh snapshot refs; exclude username fields.",
+          'Optional for method=password: leave it out and Atelier finds the visible password field itself, in the page, in frames of the same site and in open shadow roots, plus the confirm-password field of a sign-up form (it gets the same password). Otherwise pass an array of target objects (never a single object), from a fresh snapshot, such as [{"kind":"ref","ref":"e12","revision":3}]. Required for otp and authenticator: the one whole-code field, or all single-digit fields in entry order. Never include username or email fields.',
         ),
       digits: z
         .number()
@@ -252,18 +309,19 @@ const BROWSER_TOOL_DEFINITIONS = [
         ),
       submission: z
         .enum(["click", "enter", "on_input"])
+        .optional()
         .describe(
-          "Use click with submitTarget when the page has a Continue, Verify, Next, or Sign in button, even if disabled before entry. Atelier fills the fields then clicks that button. Use enter only for a form submitted by Enter. on_input ONLY fills fields; use it only when the site explicitly submits on the final digit without a button. It does not find or click a button.",
+          "Optional. Default: click when you pass submitTarget, else enter (Atelier fills the fields, then presses Enter in the last one). click needs submitTarget, the Continue, Verify, Next, Sign in or Create account button, even if it is disabled before entry. on_input ONLY fills the fields: use it only when the site submits by itself on the final digit.",
         ),
       submitTarget: browserTargetSchema
         .optional()
         .describe(
-          "Required with click: the active step’s Continue, Verify, Next, or Sign in button from the same fresh snapshot. A currently disabled button can become enabled after entry.",
+          "The active step’s Continue, Verify, Next, Sign in or Create account button from the same fresh snapshot, as one target object. A currently disabled button can become enabled after entry. It must be in the main page, not in a frame: for a form in a frame, leave it out and Atelier presses Enter.",
         ),
       loginId: identifier
         .optional()
         .describe(
-          "For password or authenticator: the id of a saved login from list_logins. Atelier fills its password or current code without asking the user. With it and one code field, omit digits: the saved code sets the length.",
+          "For password or authenticator: the id of a saved login from list_logins or save_generated_login. Atelier fills its password or current code without asking the user. With it and one code field, omit digits: the saved code sets the length.",
         ),
       secretKey: z
         .string()

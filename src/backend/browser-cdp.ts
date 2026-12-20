@@ -260,6 +260,47 @@ const CONFIRM_PASSWORD_SCRIPT = `function() {
   return null;
 }`;
 
+/**
+ * The password field of a sign-up or sign-in step, found without a target: visible, enabled password
+ * fields of the page, of open shadow roots and of frames of the same site. One group of fields (a form,
+ * or a document or shadow root with no form) is chosen: one with two or more fields (a password and its
+ * confirm field), else the first with `autocomplete="new-password"`, else the first. Returns the fields
+ * (the last two of a larger group) each followed by the frame element that holds it, or null.
+ */
+const DETECT_PASSWORD_FIELDS_SCRIPT = `(function() {
+  const found = [];
+  const visible = (field) => {
+    if (field.getClientRects().length === 0) return false;
+    const style = field.ownerDocument.defaultView?.getComputedStyle(field);
+    return !style || (style.visibility !== 'hidden' && style.display !== 'none');
+  };
+  let budget = 20000;
+  const collect = (root, depth) => {
+    for (const field of root.querySelectorAll('input[type="password"]')) {
+      if (!field.disabled && !field.readOnly && visible(field)) found.push(field);
+    }
+    for (const element of root.querySelectorAll('*')) {
+      if (--budget < 0) return;
+      if (element.shadowRoot) collect(element.shadowRoot, depth);
+      if (depth < 4 && (element.localName === 'iframe' || element.localName === 'frame')) {
+        try { if (element.contentDocument) collect(element.contentDocument, depth + 1); } catch (error) {}
+      }
+    }
+  };
+  collect(document, 0);
+  if (found.length === 0) return null;
+  const groups = new Map();
+  for (const field of found) {
+    const key = field.form ?? field.getRootNode();
+    groups.set(key, [...(groups.get(key) ?? []), field]);
+  }
+  const all = [...groups.values()];
+  const newPassword = (field) => (field.getAttribute('autocomplete') ?? '').toLowerCase().split(/\\s+/).includes('new-password');
+  const group = all.find((fields) => fields.length >= 2) ?? all.find((fields) => fields.some(newPassword)) ?? all[0];
+  const chosen = group.slice(-2);
+  return chosen.flatMap((field) => [field, field.ownerDocument.defaultView?.frameElement ?? null]);
+})()`;
+
 /** Ctrl or Meta: either one is the command modifier, whichever system the client runs. */
 const COMMAND_MODIFIERS = 2 | 4;
 
@@ -270,6 +311,12 @@ export interface BrowserScreenshotRegion {
   width: number;
   height: number;
 }
+
+/** How long a password step with no field yet is waited for: the page may still draw it. */
+const PASSWORD_FIELD_WAIT_MS = 3_500;
+const PASSWORD_FIELD_POLL_MS = 300;
+const NO_PASSWORD_FIELD_MESSAGE =
+  "No visible password field on this page (checked the page, frames of this site and open shadow roots). If the page first asks for an email or username, fill it and press its Continue button, then call submit_secret again once the password field shows. If the sign-up form opens only after a click, click it first. If the field is in a frame from another site, navigate this tab to that frame's own address. Take a fresh snapshot to see the page.";
 
 export class BrowserCdpEngine {
   readonly #contents: WebContents;
@@ -318,7 +365,14 @@ export class BrowserCdpEngine {
        * submission would put the value in a URL. The fingerprint check of `enter` keeps this true until
        * the fill; the label text is read here only.
        */
-      fields: { password: boolean; oneTimeCode: boolean };
+      fields: {
+        password: boolean;
+        oneTimeCode: boolean;
+        /** Every field is a password field and the only problem is a form that may send by GET to this site. */
+        passwordViaGet: boolean;
+        /** Why the fields do not fit a password, for the agent, or null. */
+        problem: string | null;
+      };
     },
     BrowserOperationError
   > {
@@ -329,65 +383,115 @@ export class BrowserCdpEngine {
     const fingerprint = `function() { return JSON.stringify(${fingerprintFields}); }`;
     const nodes = yield* this.#leaseEffect((send) =>
       Effect.gen({ self: this }, function* () {
-        const inputs = [];
+        const inputs: Array<{ backendNodeId: number; sessionId?: string | undefined; frameId?: string | undefined }> =
+          [];
+        if (targets.length === 0) {
+          // No target: find the password field and its confirm field, waiting a moment for a step that is still drawing.
+          const until = Date.now() + PASSWORD_FIELD_WAIT_MS;
+          for (;;) {
+            inputs.push(...(yield* this.#detectPasswordFields(send)));
+            if (inputs.length > 0 || Date.now() >= until) break;
+            yield* Effect.sleep(PASSWORD_FIELD_POLL_MS);
+          }
+          if (inputs.length === 0) return yield* browserFailure(new Error(NO_PASSWORD_FIELD_MESSAGE));
+        }
         for (const target of targets) inputs.push(yield* this.#resolveElementEffect(send, target, Date.now() + 10_000));
         const named = inputs[0];
-        if (password && inputs.length === 1 && named && !named.sessionId) {
+        if (password && targets.length === 1 && named && !named.sessionId) {
           const confirm = yield* this.#confirmPasswordField(send, named.backendNodeId);
           if (confirm !== null) inputs.push({ backendNodeId: confirm });
         }
-        const button = submitTarget
+        const button:
+          | { backendNodeId: number; sessionId?: string | undefined; frameId?: string | undefined }
+          | undefined = submitTarget
           ? yield* this.#resolveElementEffect(send, submitTarget, Date.now() + 10_000)
           : undefined;
+        const callOn = (
+          node: { backendNodeId: number; frameId?: string | undefined },
+          declaration: string,
+          args: unknown[],
+        ) => this.#callOnNode(send, node.backendNodeId, declaration, args, undefined, node.frameId);
         for (const node of [...inputs, ...(button ? [button] : [])]) {
           if (node.sessionId)
-            return yield* browserFailure(new Error("Use takeover for authentication inside a frame."));
-          const valid = yield* this.#callOnNode(
-            send,
-            node.backendNodeId,
-            `function(origin, input) { return this.isConnected && this.ownerDocument === document && location.origin === origin && (!input || (this.localName === 'input' && !this.disabled && !this.readOnly && ['password','text','tel','number'].includes(this.type))); }`,
+            return yield* browserFailure(
+              new Error(
+                "That field is in a frame from another site, which Atelier cannot type into. Navigate this tab to the frame's own address (its src) and call submit_secret again.",
+              ),
+            );
+          const valid = yield* callOn(
+            node,
+            `function(origin, input) { return this.isConnected && this.ownerDocument.defaultView !== null && this.ownerDocument.location.origin === origin && (!input || (this.localName === 'input' && !this.disabled && !this.readOnly && ['password','text','tel','number'].includes(this.type))); }`,
             [origin, inputs.includes(node)],
+          ).pipe(
+            Effect.catch(() =>
+              browserFailure(
+                new Error(
+                  "The field or button is gone or in a frame from another site. Take a fresh snapshot (or leave targets out for a password) and call submit_secret again.",
+                ),
+              ),
+            ),
           );
-          if (valid !== true) return yield* browserFailure(new Error("Authentication target is unavailable."));
+          if (valid !== true)
+            return yield* browserFailure(
+              new Error(
+                inputs.includes(node)
+                  ? "That target is not an enabled text or password field of this page, or it is in a frame from another site. Take a fresh snapshot, or leave targets out and Atelier finds the password field."
+                  : "The submit target is not on this page's own site. Take a fresh snapshot, or leave submitTarget out to press Enter.",
+              ),
+            );
         }
         if (new Set(inputs.map((node) => node.backendNodeId)).size !== inputs.length)
           return yield* browserFailure(new Error("Authentication fields must be distinct."));
         const fingerprints: string[] = [];
         for (const node of [...inputs, ...(button ? [button] : [])]) {
-          const value = yield* this.#callOnNode(send, node.backendNodeId, fingerprint, []);
+          const value = yield* callOn(node, fingerprint, []);
           if (!isString(value)) return yield* browserFailure(new Error("Authentication target is unavailable."));
           fingerprints.push(value);
         }
         // A native submission that could send the value in a URL: a form whose effective method is not
         // POST (a form with no method is GET), or a submitter in it that overrides to GET. A field with
         // no form is sent only by the page's own script.
-        const fields = { password: inputs.length > 0, oneTimeCode: inputs.length > 0 };
+        const fields: { password: boolean; oneTimeCode: boolean; passwordViaGet: boolean; problem: string | null } = {
+          password: inputs.length > 0,
+          oneTimeCode: inputs.length > 0,
+          passwordViaGet: inputs.length > 0,
+          problem: null,
+        };
         for (const node of inputs) {
-          const kind = yield* this.#callOnNode(
-            send,
-            node.backendNodeId,
+          const kind = yield* callOn(
+            node,
             `function() {
               const form = this.form;
               const overrides = (element) => element.hasAttribute('formmethod') && element.getAttribute('formmethod').trim().toLowerCase() !== 'post';
               const posts = !form || (form.method === 'post' && ![...form.elements].some(overrides));
+              // A GET form that stays on this site: its script usually takes over (most sign-up forms have no method at all).
+              let sameSite = false;
+              try { sameSite = !form || (new URL(form.action, this.ownerDocument.baseURI).origin === this.ownerDocument.location.origin && ![...form.elements].some((element) => element.hasAttribute('formaction') && new URL(element.getAttribute('formaction'), this.ownerDocument.baseURI).origin !== this.ownerDocument.location.origin)); } catch (error) {}
               const words = (text) => text.replace(/([a-z])([A-Z0-9])/g, '$1 $2').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
               const labelledBy = (this.getAttribute('aria-labelledby') ?? '').split(/\\s+/).map((id) => (id && this.getRootNode().getElementById?.(id)?.textContent) || '');
               const named = words([this.id, this.name, this.getAttribute('aria-label') ?? '', this.getAttribute('placeholder') ?? '', this.title, ...[...(this.labels ?? [])].map((label) => label.textContent ?? ''), ...labelledBy].join(' '));
               const codeWord = /totp|\\b(?:otp|2fa|mfa)+(?:code|token|pin)?\\b|\\bauthenticator\\b|\\bauthentication ?(?:app|code)\\b|\\bone ?time ?(?:code|password|passcode|pin)\\b|\\bverification ?code\\b|\\btwo ?(?:factor|step)\\b|\\bmulti ?factor\\b/;
               const authenticatorForm = () => { const text = words(this.form?.innerText ?? ''); return /\\bauthenticator\\b|\\bauthentication ?app\\b|\\btotp\\b/.test(text) && !/\\be ?mail(?:ed)?\\b|\\bsms\\b|\\btext (?:message|messaged)\\b|\\btexted\\b/.test(text); };
               const oneTimeCode = (this.getAttribute('autocomplete') ?? '').toLowerCase().split(/\\s+/).includes('one-time-code') || (['text', 'tel', 'number'].includes(this.type) && (codeWord.test(named) || (/\\b(?:pass)?code\\b/.test(named) && authenticatorForm())) && !/backup|recovery|mail|phone|sms|name|label|promo|coupon|voucher|discount|gift|invite|referral|zip|postal|country|card|cvc|cvv|csc/.test(named));
-              return { password: this.type === 'password', oneTimeCode, posts };
+              return { password: this.type === 'password', oneTimeCode, posts, sameSite, type: this.type };
             }`,
             [],
           );
-          const posts = isDynamicRecord(kind) && kind.posts === true;
-          fields.password &&= isDynamicRecord(kind) && kind.password === true && posts;
-          fields.oneTimeCode &&= isDynamicRecord(kind) && kind.oneTimeCode === true && posts;
+          const record = isDynamicRecord(kind) ? kind : {};
+          const posts = record.posts === true;
+          const getKeepsSite = posts || record.sameSite === true;
+          if (record.password !== true && fields.problem === null)
+            fields.problem = `The target is an input of type ${isString(record.type) ? record.type : "unknown"}, not a password field. Leave targets out and Atelier finds the password field itself.`;
+          if (!getKeepsSite && fields.problem === null)
+            fields.problem =
+              "That password field is in a form that sends its fields to another site, so Atelier will not type into it. Check that this is the sign-up or sign-in page of the site itself.";
+          fields.password &&= record.password === true && posts;
+          fields.oneTimeCode &&= record.oneTimeCode === true && posts;
+          fields.passwordViaGet &&= record.password === true && getKeepsSite;
         }
         if (button) {
-          const posts = yield* this.#callOnNode(
-            send,
-            button.backendNodeId,
+          const posts = yield* callOn(
+            button,
             `function() {
               if (!this.form) return true;
               if (this.hasAttribute('formmethod')) return this.getAttribute('formmethod').trim().toLowerCase() === 'post';
@@ -397,6 +501,7 @@ export class BrowserCdpEngine {
           );
           if (posts !== true) fields.password = fields.oneTimeCode = false;
         }
+        if (fields.password || fields.passwordViaGet) fields.problem = null;
         return { inputs, button, fingerprints, fields };
       }),
     );
@@ -410,13 +515,19 @@ export class BrowserCdpEngine {
               if (generation !== this.#navigationGeneration)
                 return yield* browserFailure(new Error("Authentication page changed."));
               for (const [index, node] of [...nodes.inputs, ...(nodes.button ? [nodes.button] : [])].entries()) {
-                if ((yield* this.#callOnNode(send, node.backendNodeId, fingerprint, [])) !== nodes.fingerprints[index])
+                const frameId = node.frameId;
+                if (
+                  (yield* this.#callOnNode(send, node.backendNodeId, fingerprint, [], undefined, frameId)) !==
+                  nodes.fingerprints[index]
+                )
                   return yield* browserFailure(new Error("Authentication target changed."));
                 const valid = yield* this.#callOnNode(
                   send,
                   node.backendNodeId,
-                  `function(origin, input) { return this.isConnected && this.ownerDocument === document && location.origin === origin && (!input || (!this.disabled && !this.readOnly)); }`,
+                  `function(origin, input) { return this.isConnected && this.ownerDocument.location?.origin === origin && (!input || (!this.disabled && !this.readOnly)); }`,
                   [origin, nodes.inputs.includes(node)],
+                  undefined,
+                  frameId,
                 );
                 if (valid !== true) return yield* browserFailure(new Error("Authentication target changed."));
               }
@@ -428,10 +539,12 @@ export class BrowserCdpEngine {
                   send,
                   node.backendNodeId,
                   `function(origin) {
-                if (!this.isConnected || this.ownerDocument !== document || location.origin !== origin || this.disabled || this.readOnly) throw new Error('Authentication target changed.');
+                if (!this.isConnected || this.ownerDocument.location?.origin !== origin || this.disabled || this.readOnly) throw new Error('Authentication target changed.');
                 this.select();
               }`,
                   [origin],
+                  undefined,
+                  node.frameId,
                 );
                 if (generation !== this.#navigationGeneration)
                   return yield* browserFailure(new Error("Authentication page changed."));
@@ -450,7 +563,7 @@ export class BrowserCdpEngine {
                 return new Promise((resolve, reject) => {
                   const finish = (error) => { observer.disconnect(); clearTimeout(timer); error ? reject(new Error(error)) : resolve(); };
                   const check = () => {
-                    if (!this.isConnected || this.ownerDocument !== document || location.origin !== origin || JSON.stringify(${fingerprintFields}) !== expected) return finish('Authentication target changed.');
+                    if (!this.isConnected || this.ownerDocument.location?.origin !== origin || JSON.stringify(${fingerprintFields}) !== expected) return finish('Authentication target changed.');
                     if (!this.disabled && this.getAttribute('aria-disabled') !== 'true') finish();
                   };
                   const observer = new MutationObserver(check);
@@ -471,7 +584,7 @@ export class BrowserCdpEngine {
                 if (!last) return yield* browserFailure(new Error("Authentication target changed."));
                 // An input handler can change the form after the fill; the click branch checks the same.
                 if (
-                  (yield* this.#callOnNode(send, last.backendNodeId, fingerprint, [])) !==
+                  (yield* this.#callOnNode(send, last.backendNodeId, fingerprint, [], undefined, last.frameId)) !==
                   nodes.fingerprints[nodes.inputs.length - 1]
                 )
                   return yield* browserFailure(new Error("Authentication target changed."));
@@ -503,6 +616,8 @@ export class BrowserCdpEngine {
               node.backendNodeId,
               `function() { this.value = ''; return this.value === ''; }`,
               [],
+              undefined,
+              node.frameId,
             ).pipe(Effect.catch(() => Effect.succeed(false)));
             if (cleared !== true) return false;
           }
@@ -2749,6 +2864,52 @@ export class BrowserCdpEngine {
     );
   });
 
+  /** The password fields that `DETECT_PASSWORD_FIELDS_SCRIPT` finds, with the frame of each. */
+  readonly #detectPasswordFields = Effect.fn("BrowserCdp.detectPasswordFields")(function* (
+    this: BrowserCdpEngine,
+    send: SendCommand,
+  ): Effect.fn.Return<Array<{ backendNodeId: number; frameId?: string | undefined }>, BrowserOperationError> {
+    const contextId = yield* automationContextId(send);
+    const evaluated = yield* send("Runtime.evaluate", {
+      expression: DETECT_PASSWORD_FIELDS_SCRIPT,
+      contextId,
+      returnByValue: false,
+    });
+    const arrayId = stringValue(recordValue(evaluated.result)?.objectId);
+    if (!arrayId) return [];
+    const objectIds: string[] = [arrayId];
+    return yield* Effect.gen({ self: this }, function* () {
+      const listed = yield* send("Runtime.getProperties", { objectId: arrayId, ownProperties: true });
+      const items = new Map<number, string>();
+      for (const property of Array.isArray(listed.result) ? listed.result.filter(isRecord) : []) {
+        const index = Number(stringValue(property.name));
+        const objectId = stringValue(recordValue(property.value)?.objectId);
+        if (Number.isInteger(index) && objectId) {
+          items.set(index, objectId);
+          objectIds.push(objectId);
+        }
+      }
+      const fields: Array<{ backendNodeId: number; frameId?: string | undefined }> = [];
+      for (const index of [...items.keys()].filter((key) => key % 2 === 0).sort((a, b) => a - b)) {
+        const described = yield* send("DOM.describeNode", { objectId: items.get(index) });
+        const backendNodeId = numberValue(recordValue(described.node)?.backendNodeId);
+        if (!backendNodeId) continue;
+        const frameObject = items.get(index + 1);
+        const frameId = frameObject
+          ? stringValue(recordValue((yield* send("DOM.describeNode", { objectId: frameObject })).node)?.frameId)
+          : "";
+        fields.push({ backendNodeId, ...(frameId ? { frameId } : {}) });
+      }
+      return fields;
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          for (const objectId of objectIds) yield* send("Runtime.releaseObject", { objectId }).pipe(Effect.ignore);
+        }).pipe(Effect.orDie),
+      ),
+    );
+  });
+
   /** The confirm field of the password field, by `CONFIRM_PASSWORD_SCRIPT`, or null. */
   readonly #confirmPasswordField = Effect.fn("BrowserCdp.confirmPasswordField")(function* (
     this: BrowserCdpEngine,
@@ -2780,8 +2941,12 @@ export class BrowserCdpEngine {
     declaration: string,
     args: unknown[],
     sessionId?: string,
+    /** The frame that holds the node, when it is not the page's own: the node resolves in that frame's world. */
+    frameId?: string,
   ): Effect.fn.Return<unknown, BrowserOperationError> {
-    const executionContextId = yield* automationContextId(send, sessionId);
+    const executionContextId = frameId
+      ? yield* frameAutomationContextId(send, frameId, sessionId)
+      : yield* automationContextId(send, sessionId);
     const resolved = yield* send("DOM.resolveNode", { backendNodeId, executionContextId }, sessionId);
     const objectId = stringValue(recordValue(resolved.object)?.objectId);
     if (!objectId) return yield* browserFailure(new Error("Element is no longer attached to the document."));

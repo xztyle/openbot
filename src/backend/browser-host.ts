@@ -348,6 +348,13 @@ export interface PreparedBrowserSecret {
    * chose for something else, such as a search box, could put the value in a URL the agent reads.
    */
   vaultFillable: boolean;
+  /**
+   * Password only: like `vaultFillable`, but a form with no method, or with GET to the same site, counts.
+   * Most sign-up forms are script-driven and have no method attribute. Used only where nobody can see a card.
+   */
+  vaultFillableAnyForm?: boolean;
+  /** Why the fields do not fit the secret, in words for the agent; null when they do. */
+  fieldProblem?: string | null;
   /** `saved`: OpenBot filled a saved value (Vault login or Secrets key), not the user's card. */
   submit(
     secret: string,
@@ -1468,14 +1475,30 @@ export class BrowserHost {
     yield* browserSync(() => this.#requireIsolatedFromConnectedTabs(tab, url.origin));
     if (args.method !== "password" && args.digits < 4)
       return yield* browserFailure(new Error(sourceText("error.backend.authDigitsRange")));
-    if (
-      // A password has one field, or two on a sign-up form: the password and its confirm field.
-      (args.method === "password"
-        ? args.targets.length > 2
-        : args.targets.length !== 1 && args.targets.length !== args.digits) ||
-      (args.submission === "click") !== Boolean(args.submitTarget)
-    )
-      return yield* browserFailure(new Error("Invalid authentication targets."));
+    const targets = args.targets ?? [];
+    const submission = args.submission ?? (args.submitTarget ? "click" : "enter");
+    if (args.method !== "password" && targets.length === 0)
+      return yield* browserFailure(
+        new Error(
+          'A code needs targets: an array with the whole-code field, or every digit field in order, such as [{"kind":"ref","ref":"e12","revision":3}] from a fresh snapshot.',
+        ),
+      );
+    if (args.method === "password" ? targets.length > 2 : targets.length !== 1 && targets.length !== args.digits)
+      return yield* browserFailure(
+        new Error(
+          args.method === "password"
+            ? "A password has one field, or two on a sign-up form (the password and its confirm field). Leave targets out and Atelier finds them."
+            : `targets has ${targets.length} fields, but the code has ${args.digits} digits: pass one whole-code field, or one field for each digit.`,
+        ),
+      );
+    if ((submission === "click") !== Boolean(args.submitTarget))
+      return yield* browserFailure(
+        new Error(
+          submission === "click"
+            ? "submission click needs submitTarget: the Continue, Next or Create account button as one target object. Or leave submission out and Atelier presses Enter."
+            : "submitTarget goes with submission click. Leave it out to press Enter, or set submission to click.",
+        ),
+      );
     const protection = { origin: url.origin, submitted: false, replaced: false, running: false };
     tab.secret = protection;
     stopCookieBanners(tab.contents);
@@ -1490,13 +1513,7 @@ export class BrowserHost {
             tab.diagnostics.clearDiagnostics();
             return yield* boundEngineOperation(
               tab,
-              tab.engine.prepareSecret(
-                args.targets,
-                url.origin,
-                args.submission,
-                args.submitTarget,
-                args.method === "password",
-              ),
+              tab.engine.prepareSecret(targets, url.origin, submission, args.submitTarget, args.method === "password"),
               10_000,
               "Authentication target resolution timed out.",
               keepQueueBlocked,
@@ -1517,6 +1534,9 @@ export class BrowserHost {
           args.method === "password"
             ? entry.fields.password
             : args.method === "authenticator" && entry.fields.oneTimeCode,
+        // A form without a method sends by GET unless the page's script stops it, as most sign-up forms do.
+        vaultFillableAnyForm: args.method === "password" && (entry.fields.password || entry.fields.passwordViaGet),
+        fieldProblem: entry.fields.problem,
         cancel: () => {
           if (tab.secret === protection && !protection.submitted) {
             tab.secret = undefined;
@@ -1532,7 +1552,7 @@ export class BrowserHost {
             yield* browserSync(() => this.#requireIsolatedFromConnectedTabs(tab, url.origin));
             // A saved authenticator code has the length of its key, which a page often does not state.
             // One field takes the whole code; digit fields keep their count.
-            const length = saved && args.method === "authenticator" && args.targets.length === 1 ? "4,12" : args.digits;
+            const length = saved && args.method === "authenticator" && targets.length === 1 ? "4,12" : args.digits;
             if (args.method !== "password" && !new RegExp(`^[0-9]{${length}}$`, "u").test(secret))
               return yield* browserFailure(new Error(sourceText("error.backend.authDigitsRequired")));
             protection.submitted = true;
@@ -1633,7 +1653,16 @@ export class BrowserHost {
           this.#emitChanged();
           // A busy tab is worth another try; the agent needs to know which it is.
           if (operationFailure.cause instanceof BrowserTabBusy) return yield* browserFailure(operationFailure.cause);
-          return yield* browserFailure(new Error("Secure authentication is unavailable. Use browser takeover."));
+          // Nothing secret exists before the fill, so the reason is safe for the agent and tells it what to change.
+          const reason =
+            operationFailure.cause instanceof Error && operationFailure.cause.message
+              ? operationFailure.cause.message
+              : "Atelier could not prepare the sign-in on this page.";
+          return yield* browserFailure(
+            new Error(
+              `${reason} Secure sign-in did not start and the tab is unchanged: take a fresh snapshot and call submit_secret again.`,
+            ),
+          );
         }),
       ),
     );

@@ -3,8 +3,13 @@ import { impactOf, untrustedNote } from "../guardrails/injection-guard";
 import { MAIL_TOOL_DEFINITIONS, parseMailToolCall } from "./mail-tools";
 
 describe("mail tools", () => {
-  it("are the reply and the first mail", () => {
-    expect(MAIL_TOOL_DEFINITIONS.map((definition) => definition.name)).toEqual(["email_reply", "email_send"]);
+  it("are the reply, the first mail and the two inbox reads", () => {
+    expect(MAIL_TOOL_DEFINITIONS.map((definition) => definition.name).sort()).toEqual([
+      "email_list",
+      "email_read",
+      "email_reply",
+      "email_send",
+    ]);
   });
 
   it("parse a call and name what to correct", () => {

@@ -2,6 +2,7 @@ import type { PartialTranslation } from "../../message";
 import type { AppMessages } from "../en/index";
 import { messages as account } from "./account";
 import { messages as agent } from "./agent";
+import { messages as agentMail } from "./agentMail";
 import { messages as agentSettings } from "./agentSettings";
 import { messages as agentTemplate } from "./agentTemplate";
 import { messages as app } from "./app";
@@ -132,4 +133,5 @@ export const es = {
   ...storageHygiene,
   ...trust,
   ...wallets,
+  ...agentMail,
 } as const satisfies PartialTranslation<AppMessages>;

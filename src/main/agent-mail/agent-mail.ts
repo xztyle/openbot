@@ -15,6 +15,13 @@ import {
 } from "@openbot/contracts/agent-mail";
 import { isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import { WEBHOOK_DELIVERY_ID_HEADER } from "@openbot/contracts/signal-protocol/webhook-route";
+import type {
+  AgentMailReadList,
+  AgentMailReadMailbox,
+  AgentMailReadMessage,
+  AgentMailReadOpen,
+  AgentMailReadThread,
+} from "@openbot/contracts/team-protocol/agent-mail-read-v1";
 import {
   AGENT_MAILBOX_LIMIT,
   AGENT_MAILBOX_NAME_LIMIT,
@@ -45,6 +52,7 @@ import {
   looksLikeAccountMail,
   optOutFooter,
   replySubject,
+  senderUnconfirmed,
   UNTRUSTED_MAIL_NOTICE,
 } from "./agent-mail-text";
 
@@ -469,6 +477,86 @@ export class AgentMail {
         };
       }),
     };
+  }
+
+  // --- Read-only look for the owner and the admins (`agent-mail-read-v1`) ---
+
+  #readMailbox(mailbox: StoredMailbox, visible: (agentId: string) => boolean): AgentMailReadMailbox | null {
+    const agent = this.#hooks.agent(mailbox.agentId);
+    if (!agent || !visible(mailbox.agentId)) return null;
+    return {
+      id: mailbox.id,
+      address: mailbox.address,
+      agentId: mailbox.agentId,
+      agentName: agent.name.slice(0, 200),
+      spaceId: agent.spaceId.slice(0, 128),
+    };
+  }
+
+  #threadSummary(thread: StoredThread): AgentMailReadThread {
+    const last = thread.messages.at(-1);
+    const snippet = (last?.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 200);
+    return {
+      id: thread.id,
+      peer: thread.peer.slice(0, 254),
+      subject: thread.subject.slice(0, 300),
+      snippet,
+      lastAt: last?.at ?? thread.updatedAt,
+      lastDirection: last ? last.direction : "none",
+      messages: thread.messages.length,
+      olderDropped: thread.olderDropped,
+    };
+  }
+
+  /**
+   * The threads of one mailbox for the owner's view, newest first. `visible` says which agents the
+   * caller may see: any other mailbox is as good as missing. It never marks a thread read: `readAt` is
+   * the agent's own.
+   */
+  viewThreads(
+    input: { mailboxId: string; query?: string | undefined; limit?: number | undefined },
+    visible: (agentId: string) => boolean,
+  ): AgentMailReadList | null {
+    const stored = this.#state.mailboxes.find((item) => item.id === input.mailboxId);
+    const mailbox = stored ? this.#readMailbox(stored, visible) : null;
+    if (!mailbox) return null;
+    const words = (input.query ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+    const matching = this.#state.threads
+      .filter((thread) => thread.mailboxId === mailbox.id)
+      .filter((thread) => {
+        if (words.length === 0) return true;
+        const hay =
+          `${thread.subject}\n${thread.peer}\n${thread.messages.map((message) => message.text).join("\n")}`.toLowerCase();
+        return words.every((word) => hay.includes(word));
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return {
+      mailbox,
+      total: matching.length,
+      threads: matching
+        .slice(0, Math.min(Math.max(input.limit ?? 50, 1), 100))
+        .map((thread) => this.#threadSummary(thread)),
+    };
+  }
+
+  /** One thread with its kept messages, oldest first, for the owner's view. Plain text only. */
+  viewThread(threadId: string, visible: (agentId: string) => boolean): AgentMailReadOpen | null {
+    const thread = this.#state.threads.find((item) => item.id === threadId);
+    const stored = thread ? this.#state.mailboxes.find((item) => item.id === thread.mailboxId) : undefined;
+    const mailbox = stored ? this.#readMailbox(stored, visible) : null;
+    if (!thread || !mailbox) return null;
+    const messageList: AgentMailReadMessage[] = thread.messages.map((message) => ({
+      direction: message.direction,
+      from: message.from.slice(0, 320),
+      to: message.to.slice(0, 320),
+      subject: message.subject.slice(0, 300),
+      at: message.at,
+      text: message.text.slice(0, MESSAGE_TEXT_LIMIT),
+      truncated: message.truncated,
+      senderUnconfirmed: message.direction === "in" && message.auth !== null && senderUnconfirmed(message.auth),
+      attachments: message.attachments.slice(0, 50).map((file) => ({ name: file.name.slice(0, 255), size: file.size })),
+    }));
+    return { mailbox, thread: this.#threadSummary(thread), messageList };
   }
 
   #serialize<T>(work: () => Promise<T>): Promise<T> {

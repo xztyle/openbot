@@ -27,6 +27,7 @@ export const messages = defineMessages("workspace", {
   "workspace.routines.agent": "Agent",
   "workspace.view.agents": "Between agents",
   "workspace.view.secrets": "Keys and passwords",
+  "workspace.view.mail": "Mail",
   "workspace.view.wallet": "Wallet",
   "workspace.view.noMatch": "No matches",
   "workspace.view.noMatchHint": "Try another search or filter.",

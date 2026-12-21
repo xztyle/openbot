@@ -1,0 +1,449 @@
+/* The Mail view: a read-only look at an agent's mailbox. The list and the open conversation sit side
+   by side where there is room, and one at a time on a phone. */
+
+.agent-mail {
+  container: agent-mail / inline-size;
+}
+
+.agent-mail-body {
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-mail-list-pane,
+.agent-mail-thread-pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+/* Narrow: the list, or the open conversation. */
+.agent-mail[data-thread] .agent-mail-list-pane {
+  display: none;
+}
+
+.agent-mail:not([data-thread]) .agent-mail-thread-pane {
+  display: none;
+}
+
+@container agent-mail (min-width: 760px) {
+  .agent-mail-body {
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  }
+
+  .agent-mail[data-thread] .agent-mail-list-pane,
+  .agent-mail:not([data-thread]) .agent-mail-thread-pane {
+    display: flex;
+  }
+
+  .agent-mail-list-pane {
+    border-right: 1px solid var(--ws-line);
+  }
+
+  .agent-mail-back {
+    display: none;
+  }
+}
+
+.agent-mail-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--openbot-space-2);
+  padding: var(--openbot-space-3) var(--openbot-space-4) var(--openbot-space-2);
+}
+
+.agent-mail-toolbar .agent-mail-search {
+  min-width: 140px;
+  flex: 1 1 160px;
+  margin-left: 0;
+}
+
+.agent-mail-picker {
+  max-width: 100%;
+}
+
+.agent-mail-owner {
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--openbot-space-1-5);
+  padding: 0 var(--openbot-space-4) var(--openbot-space-2);
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-md);
+}
+
+.agent-mail-owner > svg {
+  width: var(--openbot-icon-sm);
+  height: var(--openbot-icon-sm);
+  flex: none;
+}
+
+.agent-mail-owner-link {
+  min-width: 0;
+  max-width: 100%;
+  margin-left: calc(-1 * var(--openbot-space-1));
+}
+
+.agent-mail-owner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-mail-list-scroll,
+.agent-mail-thread-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.agent-mail-total {
+  margin: 0;
+  padding: var(--openbot-space-1) var(--openbot-space-4);
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+}
+
+.agent-mail-threads {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  flex-direction: column;
+  list-style: none;
+}
+
+/* A row is a ghost button: the rules below take back the button's own height, centering and corners. */
+.agent-mail .agent-mail-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--openbot-space-3);
+  border: 0;
+  border-bottom: 1px solid var(--ws-line);
+  border-radius: 0;
+  padding: var(--openbot-space-3) var(--openbot-space-4);
+  font: inherit;
+  font-weight: inherit;
+  text-align: left;
+  white-space: normal;
+}
+
+.agent-mail .agent-mail-row:hover {
+  background: var(--openbot-bg-control-hover);
+}
+
+.agent-mail .agent-mail-row[aria-current="true"] {
+  background: var(--openbot-bg-control-active);
+}
+
+.agent-mail .agent-mail-row:focus-visible {
+  outline: 2px solid var(--openbot-border-focus);
+  outline-offset: -2px;
+}
+
+.agent-mail-row-direction {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--openbot-radius-pill);
+  background: var(--openbot-bg-control);
+  color: var(--openbot-text-muted);
+}
+
+.agent-mail-row-direction[data-direction="in"] {
+  color: var(--openbot-text-secondary);
+}
+
+.agent-mail-row-direction > svg {
+  width: var(--openbot-icon-sm);
+  height: var(--openbot-icon-sm);
+}
+
+.agent-mail-row-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--openbot-space-0-5);
+}
+
+.agent-mail-row-top,
+.agent-mail-row-bottom {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--openbot-space-2);
+}
+
+.agent-mail-row-peer {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--openbot-text-primary);
+  font-size: var(--openbot-text-lg);
+  font-weight: var(--openbot-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-mail-row-time {
+  flex: none;
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-mail-row-subject {
+  overflow: hidden;
+  color: var(--openbot-text-primary);
+  font-size: var(--openbot-text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-mail-row-snippet {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-mail-row-count {
+  flex: none;
+  min-width: 20px;
+  border-radius: var(--openbot-radius-pill);
+  background: var(--openbot-bg-control);
+  padding: 0 var(--openbot-space-1-5);
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.agent-mail-pick {
+  margin: auto;
+}
+
+.agent-mail-thread {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.agent-mail-thread-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--openbot-space-2);
+  border-bottom: 1px solid var(--ws-line);
+  padding: var(--openbot-space-3) var(--openbot-space-4);
+}
+
+.agent-mail-thread-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--openbot-space-0-5);
+}
+
+.agent-mail-thread-subject {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--openbot-text-primary);
+  font-size: var(--openbot-text-lg);
+  font-weight: var(--openbot-weight-semibold);
+}
+
+.agent-mail-thread-peer {
+  overflow: hidden;
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-mail-thread-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbot-space-3);
+  padding: var(--openbot-space-4);
+}
+
+.agent-mail-note,
+.agent-mail-safe,
+.agent-mail-cut {
+  margin: 0;
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+}
+
+.agent-mail-note {
+  border-radius: var(--openbot-radius-md);
+  background: var(--openbot-bg-control);
+  padding: var(--openbot-space-2) var(--openbot-space-3);
+  font-size: var(--openbot-text-md);
+}
+
+.agent-mail-safe {
+  text-align: center;
+}
+
+.agent-mail-message {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--openbot-space-2);
+  border: 1px solid var(--ws-line);
+  border-radius: var(--openbot-radius-lg);
+  background: var(--openbot-bg-surface);
+  padding: var(--openbot-space-3) var(--openbot-space-4);
+}
+
+.agent-mail-message[data-direction="out"] {
+  background: transparent;
+}
+
+.agent-mail-message-head {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--openbot-space-2) var(--openbot-space-3);
+}
+
+.agent-mail-message-meta {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: var(--openbot-space-0-5);
+  margin: 0;
+  font-size: var(--openbot-text-md);
+}
+
+.agent-mail-message-meta > div {
+  display: flex;
+  min-width: 0;
+  gap: var(--openbot-space-2);
+}
+
+.agent-mail-message-meta dt {
+  width: 3em;
+  flex: none;
+  color: var(--openbot-text-muted);
+}
+
+.agent-mail-message-meta dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--openbot-text-primary);
+}
+
+.agent-mail-message-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--openbot-space-1);
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+}
+
+.agent-mail-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--openbot-space-2);
+  margin: 0;
+  border-radius: var(--openbot-radius-md);
+  background: var(--openbot-warning-soft);
+  padding: var(--openbot-space-2) var(--openbot-space-3);
+  color: var(--openbot-warning-text);
+  font-size: var(--openbot-text-md);
+}
+
+.agent-mail-warning > svg {
+  width: var(--openbot-icon-sm);
+  height: var(--openbot-icon-sm);
+  flex: none;
+  margin-top: 1px;
+}
+
+/* A stranger's text: plain, with its own line breaks, long words and addresses broken to fit. */
+.agent-mail-text {
+  overflow-wrap: anywhere;
+  color: var(--openbot-text-primary);
+  font-size: var(--openbot-text-lg);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.agent-mail-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openbot-space-1);
+  border-top: 1px solid var(--ws-line);
+  padding-top: var(--openbot-space-2);
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-md);
+}
+
+.agent-mail-attachments ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--openbot-space-1) var(--openbot-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-mail-attachments li {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--openbot-space-1);
+  color: var(--openbot-text-secondary);
+}
+
+.agent-mail-attachments li > svg {
+  width: var(--openbot-icon-sm);
+  height: var(--openbot-icon-sm);
+  flex: none;
+}
+
+.agent-mail-attachment-name {
+  overflow-wrap: anywhere;
+}
+
+@keyframes agent-mail-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.agent-mail-spin {
+  animation: agent-mail-spin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-mail-spin {
+    animation: none;
+  }
+}

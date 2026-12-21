@@ -245,6 +245,7 @@ import { routeAgentHidden, visibleSnapshot } from "./team-api/route-agent-hidden
 import { routeAgentImport } from "./team-api/route-agent-import";
 import { routeAgentInstall } from "./team-api/route-agent-install";
 import { routeAgentLearning } from "./team-api/route-agent-learning";
+import { routeAgentMailRead } from "./team-api/route-agent-mail-read";
 import { routeAgentMailboxes } from "./team-api/route-agent-mailboxes";
 import { routeAgentMemoryPage } from "./team-api/route-agent-memories";
 import { routeAgentMemoryLimit } from "./team-api/route-agent-memory-limit";
@@ -1287,6 +1288,7 @@ export class TeamApiServer {
       if ((await routeOwnerAway(context, this.#options.ownerAway)) === "handled") return;
       if ((await routeConnectorAccess(context, this.#options.connectorAccess)) === "handled") return;
       if ((await routeAgentMailboxes(context, this.#options.agentMailboxes)) === "handled") return;
+      if ((await routeAgentMailRead(context, this.#options.agentMailboxes)) === "handled") return;
       if ((await routeHostBackups(context, this.#options.hostBackups)) === "handled") return;
       if ((await routeHostCloudBackups(context, this.#options.cloudBackups)) === "handled") return;
       if ((await routePushNotifications(context, this.#options.pushNotifications)) === "handled") return;

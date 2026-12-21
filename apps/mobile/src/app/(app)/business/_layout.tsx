@@ -91,6 +91,8 @@ export default function BusinessStackLayout() {
       <Stack.Screen name="workflows" dangerouslySingular options={{ title: t("workflow.canvas.switcher.label") }} />
       <Stack.Screen name="secrets" dangerouslySingular options={{ title: t("workspace.view.secrets") }} />
       <Stack.Screen name="wallet" dangerouslySingular options={{ title: t("workspace.view.wallet") }} />
+      <Stack.Screen name="mail" dangerouslySingular options={{ title: t("workspace.view.mail") }} />
+      <Stack.Screen name="mail-thread" options={{ title: t("workspace.view.mail") }} />
     </Stack>
   );
 }

@@ -37,6 +37,7 @@ export type WorkspaceMoreView =
   | "routines"
   | "secrets"
   | "wallet"
+  | "mail"
   | "reviews"
   | "portfolio"
   | "loops"
@@ -55,6 +56,7 @@ export const WORKSPACE_MORE_VIEW_SEGMENTS = {
   routines: "routines",
   secrets: "secrets",
   wallet: "wallet",
+  mail: "mail",
   reviews: "reviews",
   portfolio: "portfolio",
   loops: "loops",
@@ -74,6 +76,7 @@ const MORE_VIEWS: readonly WorkspaceMoreView[] = [
   "routines",
   "secrets",
   "wallet",
+  "mail",
   "reviews",
   "portfolio",
   "loops",

@@ -19,6 +19,7 @@ import {
   Kanban,
   KeyRound,
   LayoutDashboard,
+  Mail,
   MessageSquareText,
   MessagesSquare,
   Network,
@@ -291,6 +292,13 @@ export function WebPhoneShell(props: WebPhoneShellProps) {
         label: t("workspace.view.wallet"),
         icon: <Wallet />,
         onSelect: () => openView("wallet"),
+      });
+    if (ws.viewAvailable("mail"))
+      rows.push({
+        id: "mail",
+        label: t("workspace.view.mail"),
+        icon: <Mail />,
+        onSelect: () => openView("mail"),
       });
     if (ws.viewAvailable("reviews"))
       rows.push({

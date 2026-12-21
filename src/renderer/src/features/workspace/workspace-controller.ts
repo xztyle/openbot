@@ -47,6 +47,7 @@ import {
 import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import type { AppTextKey } from "@openbot/i18n";
 import type { HandsFreeCalls } from "@openbot/team-client/hands-free-port";
+import type { HostMailReadCalls } from "@openbot/team-client/host-feature-clients";
 import type { WalletCalls } from "@openbot/team-client/wallets-port";
 import type { AgentProfile } from "@openbot/ui/data";
 import type { SidebarAgentState } from "@openbot/ui/features/sidebar/sidebar-types";
@@ -83,6 +84,7 @@ import type { ConnectorAccessStore } from "./connector-access-store";
 import type { OwnerAwayStore } from "./owner-away-store";
 import { createWorkspaceFrecency } from "./workspace-frecency";
 import { createWorkspaceLater } from "./workspace-later";
+import { createWorkspaceMailboxes } from "./workspace-mailboxes";
 import { createWorkspaceMarks } from "./workspace-marks";
 import {
   AGENT_DM_PREFIX,
@@ -311,6 +313,8 @@ export interface WorkspaceEnvironment {
   handsFree?: (() => HandsFreeCalls | undefined) | undefined;
   /** The wallet calls of the host (`wallets-v1`), for the owner. Absent: no Wallets entry. */
   wallets?: (() => WalletCalls | undefined) | undefined;
+  /** The read-only mail calls of the host (`agent-mail-read-v1`), for the owner and the admins. Absent: no Mail view. */
+  mailRead?: (() => HostMailReadCalls | undefined) | undefined;
   /** Opens Server settings > Storage, where the cleanup rules are. */
   openStorageRules?: (() => void) | undefined;
   /** Opens the plan's usage and limits page of the server, for Money. Absent where the shell has none. */
@@ -413,6 +417,7 @@ const SAVED_VIEWS: readonly WorkspaceView[] = [
   "routines",
   "secrets",
   "wallet",
+  "mail",
   "reviews",
   "portfolio",
   "loops",
@@ -827,6 +832,12 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
   /** The wallets of the space that shows: the Wallet view is offered only when there is one. */
   const wallets = createWorkspaceWallets({
     calls: () => env.wallets?.(),
+    space: () => (spaces.available() ? spaces.current() : null),
+    ready: () => channels.supported() && env.connectionReady(),
+  });
+  /** The mailboxes of the space that shows: the Mail view is offered only when there is one. */
+  const mailboxes = createWorkspaceMailboxes({
+    store: () => (env.mailRead?.() ? env.agentMailboxes : undefined),
     space: () => (spaces.available() ? spaces.current() : null),
     ready: () => channels.supported() && env.connectionReady(),
   });
@@ -1967,6 +1978,8 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     if (view === "money") return env.secrets?.() === true;
     // The owner's: a space that holds at least one wallet. The list is the wallet routes' own answer.
     if (view === "wallet") return Boolean(env.wallets?.()) && wallets.list().length > 0;
+    // The owner's and the admins': a space with at least one mailbox, read through the mail routes.
+    if (view === "mail") return Boolean(env.mailRead?.()) && mailboxes.list().length > 0;
     if (view === "reviews") return Boolean(env.efficiency?.());
     if (view === "portfolio") return Boolean(env.portfolio?.());
     if (view === "loops") return Boolean(channels.port().agent.workspaceLoops);
@@ -2895,6 +2908,7 @@ export function createWorkspaceController(env: WorkspaceEnvironment) {
     directory,
     spaces,
     wallets,
+    mailboxes,
     selectSpace,
     spaceUnread,
     rowSpace,

@@ -61,6 +61,9 @@ const WorkspaceOrgChart = lazy(() =>
 const WorkspaceWalletView = lazy(() =>
   import("./WorkspaceWallet").then((module) => ({ default: module.WorkspaceWalletView })),
 );
+const WorkspaceMailView = lazy(() =>
+  import("./WorkspaceMail").then((module) => ({ default: module.WorkspaceMailView })),
+);
 const WorkspaceSecretsView = lazy(() =>
   import("./WorkspaceSecrets").then((module) => ({ default: module.WorkspaceSecretsView })),
 );
@@ -121,6 +124,11 @@ export function WorkspaceViewPane(props: { view: WorkspaceView }) {
       <Match when={props.view === "wallet"}>
         <Loading>
           <WorkspaceWalletView />
+        </Loading>
+      </Match>
+      <Match when={props.view === "mail"}>
+        <Loading>
+          <WorkspaceMailView />
         </Loading>
       </Match>
       <Match when={props.view === "reviews"}>

@@ -25,6 +25,7 @@ export const messages = {
   "workspace.routines.agent": "Agente",
   "workspace.view.agents": "Entre agentes",
   "workspace.view.secrets": "Claves y contraseñas",
+  "workspace.view.mail": "Correo",
   "workspace.view.wallet": "Billetera",
   "workspace.view.noMatch": "Sin resultados",
   "workspace.view.noMatchHint": "Prueba otra búsqueda u otro filtro.",

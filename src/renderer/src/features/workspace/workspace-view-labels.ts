@@ -36,6 +36,8 @@ export function workspaceViewLabel(view: WorkspaceView, t: TextValue["t"]): stri
       return t("workspace.view.secrets");
     case "wallet":
       return t("workspace.view.wallet");
+    case "mail":
+      return t("workspace.view.mail");
     case "reviews":
       return t("efficiency.view.title");
     case "portfolio":

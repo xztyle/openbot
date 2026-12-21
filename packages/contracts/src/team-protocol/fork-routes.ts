@@ -1,6 +1,7 @@
 import { isDynamicRecord } from "../runtime-values";
 import { AGENT_EFFICIENCY_ROUTES } from "./agent-efficiency-v1";
 import { AGENT_LEARNING_ROUTES } from "./agent-learning-v1";
+import { AGENT_MAIL_READ_ROUTES } from "./agent-mail-read-v1";
 import { AGENT_MAILBOXES_ROUTES } from "./agent-mailboxes-v1";
 import { CONNECTOR_ACCESS_ROUTES } from "./connector-access-v1";
 import { GUARDRAILS_ROUTES } from "./guardrails-v1";
@@ -29,6 +30,7 @@ export const FORK_OWNER_ROUTES: ReadonlySet<string> = new Set<string>([
   ...Object.values(OWNER_AWAY_ROUTES),
   ...Object.values(CONNECTOR_ACCESS_ROUTES),
   ...Object.values(AGENT_MAILBOXES_ROUTES),
+  ...Object.values(AGENT_MAIL_READ_ROUTES),
   ...Object.values(UNTRUSTED_AGENTS_ROUTES),
   ...Object.values(MEDIA_ALLOWANCE_ROUTES),
   ...Object.values(HANDS_FREE_ROUTES),

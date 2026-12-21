@@ -84,7 +84,7 @@ import { resolveLocale } from "@openbot/i18n";
 import { runTeamEffect } from "@openbot/team-client";
 import { channelForThread } from "@openbot/team-client/channel-notifications";
 import { hostHandsFreeCalls } from "@openbot/team-client/hands-free-port";
-import { hostNotificationModesCalls } from "@openbot/team-client/host-feature-clients";
+import { hostMailReadCalls, hostNotificationModesCalls } from "@openbot/team-client/host-feature-clients";
 import {
   cancelHostUpdate,
   checkHostForUpdate,
@@ -1603,6 +1603,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const trustCalls = hostTrustCalls(() => hostRequest());
   const handsFreeCalls = hostHandsFreeCalls(() => hostRequest());
   const walletCalls = hostWalletCalls(() => hostRequest());
+  const mailReadCalls = hostMailReadCalls(() => hostRequest());
   const storageCalls: FilesPort = {
     agent: { listAgents: () => workspace.runtime.listAgents() },
     hostAdmin: machineCalls.hostAdmin,
@@ -2700,6 +2701,10 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
     handsFree: () =>
       canAdministerServer(workspace.state.host?.role) && serverSupportsCapability(server(), FORK_HOST_CAPABILITY)
         ? handsFreeCalls
+        : undefined,
+    mailRead: () =>
+      canAdministerServer(workspace.state.host?.role) && serverSupportsCapability(server(), FORK_HOST_CAPABILITY)
+        ? mailReadCalls
         : undefined,
     wallets: () =>
       workspace.state.host?.role === "owner" && serverSupportsCapability(server(), FORK_HOST_CAPABILITY)

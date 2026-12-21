@@ -31,6 +31,13 @@ import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { AGENT_BACKUP_MODELS_ROUTES } from "@openbot/contracts/team-protocol/agent-backup-models-v1";
 import { AGENT_HOST_SETTINGS_ROUTES } from "@openbot/contracts/team-protocol/agent-host-settings-v1";
 import {
+  AGENT_MAIL_READ_ROUTES,
+  type AgentMailReadList,
+  type AgentMailReadOpen,
+  decodeAgentMailReadList,
+  decodeAgentMailReadOpen,
+} from "@openbot/contracts/team-protocol/agent-mail-read-v1";
+import {
   AGENT_MAILBOXES_ROUTES,
   type AgentMailboxesState,
   type AgentMailboxInput,
@@ -151,6 +158,24 @@ export function hostMailboxesCalls(request: () => TeamApiRequest): HostMailboxes
     setWorker: (workerUrl) =>
       request()("POST", AGENT_MAILBOXES_ROUTES.worker, decodeAgentMailboxesState, { workerUrl }),
     newSecret: () => request()("POST", AGENT_MAILBOXES_ROUTES.secret, decodeAgentMailSecret, {}),
+  };
+}
+
+/** The `agent-mail-read-v1` calls of one host: a read-only look at the agents' mail threads. */
+export interface HostMailReadCalls {
+  list(input: { mailboxId: string; query?: string; limit?: number }): Promise<AgentMailReadList>;
+  read(threadId: string): Promise<AgentMailReadOpen>;
+}
+
+export function hostMailReadCalls(request: () => TeamApiRequest): HostMailReadCalls {
+  return {
+    list: ({ mailboxId, query, limit }) =>
+      request()("POST", AGENT_MAIL_READ_ROUTES.list, decodeAgentMailReadList, {
+        mailboxId,
+        ...(query ? { query } : {}),
+        ...(limit ? { limit } : {}),
+      }),
+    read: (threadId) => request()("POST", AGENT_MAIL_READ_ROUTES.read, decodeAgentMailReadOpen, { threadId }),
   };
 }
 

@@ -12,6 +12,7 @@ import { AGENT_HOST_SETTINGS_CODECS } from "./agent-host-settings-v1";
 import { AGENT_IMPORT_CODECS } from "./agent-import-v1";
 import { AGENT_INSTALL_CODECS } from "./agent-install-v1";
 import { AGENT_LEARNING_CODECS } from "./agent-learning-v1";
+import { AGENT_MAIL_READ_CODECS } from "./agent-mail-read-v1";
 import { AGENT_MAILBOXES_CODECS } from "./agent-mailboxes-v1";
 import { AGENT_MEMORIES_CODECS } from "./agent-memories-v1";
 import { AGENT_MEMORY_LIMIT_CODECS } from "./agent-memory-limit-v1";
@@ -207,6 +208,7 @@ const CODECS: ReadonlyMap<string, OptionalRouteCodec> = new Map([
   ...OWNER_AWAY_CODECS,
   ...CONNECTOR_ACCESS_CODECS,
   ...AGENT_MAILBOXES_CODECS,
+  ...AGENT_MAIL_READ_CODECS,
   ...HOST_BACKUPS_CODECS,
   ...HOST_CLOUD_BACKUPS_CODECS,
   ...WORKSPACE_LOOPS_CODECS,

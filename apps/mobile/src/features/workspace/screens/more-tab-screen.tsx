@@ -11,6 +11,7 @@ import ClipboardCheck from "lucide-react-native/icons/clipboard-check";
 import FileStack from "lucide-react-native/icons/file-stack";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import KeyRound from "lucide-react-native/icons/key-round";
+import Mail from "lucide-react-native/icons/mail";
 import MessagesSquare from "lucide-react-native/icons/messages-square";
 import Network from "lucide-react-native/icons/network";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
@@ -27,6 +28,7 @@ import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SettingsRow, SettingsSection } from "@/features/settings/components/settings-content";
 import { SpaceHeaderBar } from "@/features/spaces/components/space-header-bar";
+import { useSpaceMailboxes } from "@/features/spaces/model/use-space-mailboxes";
 import { useSpaceWallets } from "@/features/spaces/model/use-space-wallets";
 import { selectLiveState } from "@/features/workspace/components/use-live-workspace";
 import { useServerSpaces } from "@/features/workspace/components/use-workspace-spaces";
@@ -56,6 +58,11 @@ export function MoreTabScreen() {
   const tasksSupported = canUseTasks(serverId);
   // The Wallet row shows for the owner of a space that holds a wallet.
   const spaces = useServerSpaces(serverId);
+  const mailboxes = useSpaceMailboxes(
+    serverId,
+    spaces.available ? spaces.currentSpaceId : null,
+    forkHost && online && isAdmin,
+  );
   const wallets = useSpaceWallets(
     serverId,
     spaces.available ? spaces.currentSpaceId : null,
@@ -180,6 +187,14 @@ export function MoreTabScreen() {
             >
               <Typography.Paragraph>{t("workspace.view.secrets")}</Typography.Paragraph>
             </SettingsRow>
+            {mailboxes && mailboxes.length > 0 ? (
+              <SettingsRow
+                leading={<Mail size={19} color={muted} strokeWidth={1.8} />}
+                onPress={() => openBusinessScreen({ pathname: "/business/mail", params: { serverId } })}
+              >
+                <Typography.Paragraph>{t("workspace.view.mail")}</Typography.Paragraph>
+              </SettingsRow>
+            ) : null}
             {wallets && wallets.length > 0 ? (
               <SettingsRow
                 leading={<Wallet size={19} color={muted} strokeWidth={1.8} />}

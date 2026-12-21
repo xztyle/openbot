@@ -1,4 +1,4 @@
-import type { InboundMail, MailAuthResult } from "@openbot/contracts/agent-mail";
+import type { InboundMail } from "@openbot/contracts/agent-mail";
 
 /** A mail that asks for no more mail: the first line, or the subject, says stop or unsubscribe. */
 const OPT_OUT =
@@ -25,11 +25,18 @@ export function replySubject(subject: string): string {
   return /^re\s*:/iu.test(clean) ? clean : `Re: ${clean}`;
 }
 
-function verdicts(auth: InboundMail["auth"]): { line: string; suspect: boolean } {
-  const bad = (result: MailAuthResult) => result === "fail" || result === "softfail" || result === "permerror";
+type Verdicts = { spf: string; dkim: string; dmarc: string };
+
+function verdicts(auth: Verdicts): { line: string; suspect: boolean } {
+  const bad = (result: string) => result === "fail" || result === "softfail" || result === "permerror";
   const suspect =
     auth.dmarc === "fail" || (bad(auth.spf) && auth.dkim !== "pass") || (auth.spf === "none" && auth.dkim === "none");
   return { line: `SPF ${auth.spf}, DKIM ${auth.dkim}, DMARC ${auth.dmarc}`, suspect };
+}
+
+/** Cloudflare could not confirm the sender of a received mail: it may be forged. */
+export function senderUnconfirmed(auth: Verdicts): boolean {
+  return verdicts(auth).suspect;
 }
 
 function size(bytes: number): string {

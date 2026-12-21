@@ -1,4 +1,5 @@
 import type { MessageCatalog } from "../../message";
+import { messages as agentMail } from "./agentMail";
 import { messages as agentSettings } from "./agentSettings";
 import { messages as backups } from "./backups";
 import { messages as billing } from "./billing";
@@ -56,6 +57,7 @@ export const enMobile = {
   ...storageHygiene,
   ...trust,
   ...wallets,
+  ...agentMail,
   ...uiBlock,
   ...vault,
   ...handsFree,

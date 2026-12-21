@@ -661,6 +661,9 @@ export function navigateToWorkspaceTarget(
         case "space-agents":
           openTab("/(app)/(tabs)/agents");
           return;
+        case "mail":
+          openStack(params ? { pathname: "/(app)/business/mail", params } : "/(app)/business/mail");
+          return;
         case "wallet":
           openStack(params ? { pathname: "/(app)/business/wallet", params } : "/(app)/business/wallet");
           return;

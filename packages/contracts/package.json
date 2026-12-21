@@ -225,6 +225,7 @@
     "./team-protocol/remote-stream-v1": "./src/team-protocol/remote-stream-v1.ts",
     "./team-protocol/mcp-chat-v1": "./src/team-protocol/mcp-chat-v1.ts",
     "./agent-mail": "./src/agent-mail.ts",
+    "./team-protocol/agent-mail-read-v1": "./src/team-protocol/agent-mail-read-v1.ts",
     "./team-protocol/agent-mailboxes-v1": "./src/team-protocol/agent-mailboxes-v1.ts",
     "./event-checks": "./src/event-checks.ts",
     "./team-protocol/event-checks-v1": "./src/team-protocol/event-checks-v1.ts",

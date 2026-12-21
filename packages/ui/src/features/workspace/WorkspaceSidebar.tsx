@@ -29,6 +29,7 @@ import {
   LayoutDashboard,
   ListFilter,
   Lock,
+  Mail,
   MessageSquareText,
   MessagesSquare,
   Network,
@@ -69,6 +70,8 @@ export type WorkspaceView =
   | "secrets"
   /** The wallets of the space, read only: the total, the assets and the latest transactions. */
   | "wallet"
+  /** The inboxes of the mailboxes of the space, read only. */
+  | "mail"
   /** The weekly reviews of the agents, the model policy savings and the role playbooks. */
   | "reviews"
   /** Test suites, the value per dollar, space templates and the weekly reality check of the agents. */
@@ -192,6 +195,8 @@ export interface WorkspaceSidebarProps {
   showSecrets?: boolean | undefined;
   /** The Wallet view, for the owner of a space that holds a wallet. */
   showWallet?: boolean | undefined;
+  /** The Mail view, for the owner and the admins of a space that holds a mailbox. */
+  showMail?: boolean | undefined;
   /** The Reviews view: an owner or admin of a host with agent-efficiency-v1. */
   showReviews?: boolean | undefined;
   /** The Portfolio view shows under More: a fork host's owner or admin. */
@@ -262,6 +267,7 @@ const MORE_VIEWS = [
   "storage",
   "secrets",
   "wallet",
+  "mail",
   "reviews",
   "portfolio",
   "insights",
@@ -339,17 +345,19 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): JSX.Element {
           ? Boolean(props.showSecrets)
           : view === "wallet"
             ? Boolean(props.showWallet)
-            : view === "reviews"
-              ? Boolean(props.showReviews)
-              : view === "portfolio"
-                ? Boolean(props.showPortfolio)
-                : view === "insights"
-                  ? Boolean(props.showInsights)
-                  : view === "trust"
-                    ? Boolean(props.showTrust)
-                    : view === "knowledge"
-                      ? Boolean(props.showKnowledge)
-                      : true;
+            : view === "mail"
+              ? Boolean(props.showMail)
+              : view === "reviews"
+                ? Boolean(props.showReviews)
+                : view === "portfolio"
+                  ? Boolean(props.showPortfolio)
+                  : view === "insights"
+                    ? Boolean(props.showInsights)
+                    : view === "trust"
+                      ? Boolean(props.showTrust)
+                      : view === "knowledge"
+                        ? Boolean(props.showKnowledge)
+                        : true;
   const MORE_ICON: Record<MoreView, () => JSX.Element> = {
     dms: () => <MessagesSquare aria-hidden="true" />,
     loops: () => <Kanban aria-hidden="true" />,
@@ -359,6 +367,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): JSX.Element {
     storage: () => <HardDrive aria-hidden="true" />,
     secrets: () => <KeyRound aria-hidden="true" />,
     wallet: () => <Wallet aria-hidden="true" />,
+    mail: () => <Mail aria-hidden="true" />,
     reviews: () => <Gauge aria-hidden="true" />,
     portfolio: () => <Briefcase aria-hidden="true" />,
     insights: () => <Target aria-hidden="true" />,
@@ -380,17 +389,19 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): JSX.Element {
                 ? t("storageHygiene.title")
                 : view === "wallet"
                   ? t("workspace.view.wallet")
-                  : view === "reviews"
-                    ? t("efficiency.view.title")
-                    : view === "portfolio"
-                      ? t("portfolio.title")
-                      : view === "insights"
-                        ? t("insight.title")
-                        : view === "trust"
-                          ? t("trust.title")
-                          : view === "knowledge"
-                            ? t("workspace.knowledge.title")
-                            : t("workspace.view.secrets");
+                  : view === "mail"
+                    ? t("workspace.view.mail")
+                    : view === "reviews"
+                      ? t("efficiency.view.title")
+                      : view === "portfolio"
+                        ? t("portfolio.title")
+                        : view === "insights"
+                          ? t("insight.title")
+                          : view === "trust"
+                            ? t("trust.title")
+                            : view === "knowledge"
+                              ? t("workspace.knowledge.title")
+                              : t("workspace.view.secrets");
   /** The view under More that shows now: it gets a row of its own above More while it shows. */
   const activeMore = () => MORE_VIEWS.find((view) => view === props.activeView && moreAvailable(view));
   const moreItems = (): WorkspaceMenuItem[] => [

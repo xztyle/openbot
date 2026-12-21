@@ -1,5 +1,6 @@
 import type { PartialTranslation } from "../../message";
 import type { AppMobileMessages } from "../en/mobile";
+import { messages as agentMail } from "./agentMail";
 import { messages as agentSettings } from "./agentSettings";
 import { messages as backups } from "./backups";
 import { messages as billing } from "./billing";
@@ -56,6 +57,7 @@ export const esMobile = {
   ...storageHygiene,
   ...trust,
   ...wallets,
+  ...agentMail,
   ...uiBlock,
   ...vault,
   ...handsFree,

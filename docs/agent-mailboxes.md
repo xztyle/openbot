@@ -78,8 +78,7 @@ at 390 and 800 px.
   2: no manager answers it, full access does not skip it, and each OK covers one mail. The host
   refuses the send without that OK, whatever the agent's instructions say. Use it for an inbox that
   only notifies the owner, such as `privacidad@`.
-- Each agent sends at most 20 mails an hour and 100 a day, and writes first to at most 10 new people
-  a day.
+- Each agent sends at most 20 mails an hour and 100 a day. Each address writes first to 10 new people a day in its domain's first 7 days of first contacts, 20 in days 8-14, then 50, in a rolling 24 hours; more than 3 bounces or opt-out replies, or over 5% of the week's first contacts, holds the step.
 - `email_send` works only from an address set to **May write first**. A first contact ends with an
   opt-out line (Spanish and English) and has `List-Unsubscribe`. A mail whose first line or subject
   says stop, unsubscribe or baja marks the sender as opted out, and later first mails to them are

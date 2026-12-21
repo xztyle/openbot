@@ -51,7 +51,15 @@ import {
 const logger = createOpenBotLogger("agent-mail");
 
 /** Outbound mail of one agent: a new sending domain earns its reputation slowly. */
-export const AGENT_MAIL_RATE = { perHour: 20, perDay: 100, firstContactsPerDay: 10 } as const;
+export const AGENT_MAIL_RATE = { perHour: 20, perDay: 100 } as const;
+/**
+ * First contacts per mailbox in a rolling 24 hours, by the age of the sending domain's first-contact
+ * sending: 10 in days 1-7, 20 in days 8-14, 50 after. Bounces and spam reports hold the step.
+ */
+export const FIRST_CONTACT_STEPS = [10, 20, 50] as const;
+const WARMUP_WINDOW_MS = 7 * 24 * 3_600_000;
+const BOUNCE_MAX_SHARE = 0.05;
+const BOUNCE_MAX_COUNT = 3;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const SEND_TIMEOUT_MS = 20_000;
@@ -129,6 +137,19 @@ interface StoredSend {
   result: Record<string, string>;
 }
 
+/** A sending domain's warm-up: when its first-contact sending began and the highest step it reached. */
+interface StoredWarmup {
+  domain: string;
+  startedAt: number;
+  limit: number;
+}
+
+/** A bounce or spam report on a domain's mail. */
+interface StoredBounce {
+  domain: string;
+  at: number;
+}
+
 interface StoredFile {
   version: 1;
   routeId: string;
@@ -141,6 +162,8 @@ interface StoredFile {
   contacts: StoredContact[];
   sends: StoredSend[];
   seen: string[];
+  warmups: StoredWarmup[];
+  bounces: StoredBounce[];
 }
 
 export interface AgentMailHooks {
@@ -156,6 +179,16 @@ export class AgentMailboxRejected extends Error {}
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter(isString) : []);
 const numberOrNull = (value: unknown): number | null => (isNumber(value) ? value : null);
+
+/** An automated delivery failure: from mailer-daemon or postmaster, or titled as one. */
+function isBounceMail(mail: Pick<InboundMail, "from" | "subject">): boolean {
+  return (
+    /^(mailer-daemon|postmaster)@/iu.test(mail.from.address) ||
+    /delivery status notification|undeliverable|delivery (has )?failed|mail delivery failed|returned mail/iu.test(
+      mail.subject,
+    )
+  );
+}
 
 function decodeMessages(value: unknown): StoredMessage[] {
   if (!Array.isArray(value)) return [];
@@ -312,6 +345,20 @@ function decodeFile(value: unknown): StoredFile | null {
         : [],
     ),
     seen: strings(value.seen),
+    warmups: records(value.warmups).flatMap((item) =>
+      isString(item.domain) && isNumber(item.startedAt)
+        ? [
+            {
+              domain: item.domain,
+              startedAt: item.startedAt,
+              limit: numberOrNull(item.limit) ?? FIRST_CONTACT_STEPS[0],
+            },
+          ]
+        : [],
+    ),
+    bounces: records(value.bounces).flatMap((item) =>
+      isString(item.domain) && isNumber(item.at) ? [{ domain: item.domain, at: item.at }] : [],
+    ),
   };
 }
 
@@ -645,6 +692,7 @@ export class AgentMail {
           .slice(-THREADS_LIMIT),
         now,
       ),
+      bounces: this.#noteBounce(mailbox, mail, known, optedOut, now),
       contacts: optedOut ? this.#withContact(mailbox.id, mail.from.address, { optedOutAt: now }) : this.#state.contacts,
       seen: [...this.#state.seen, deliveryId].slice(-SEEN_LIMIT),
     };
@@ -848,13 +896,18 @@ export class AgentMail {
     const firstContact =
       call.tool === "email_send" &&
       !this.#state.threads.some((item) => item.mailboxId === mailbox.id && item.peer === to);
-    if (
-      firstContact &&
-      mine.filter((send) => send.firstContact && send.at > now - DAY_MS).length >= AGENT_MAIL_RATE.firstContactsPerDay
-    )
-      return {
-        message: `You wrote first to ${AGENT_MAIL_RATE.firstContactsPerDay} new people today, the limit. Write to the rest tomorrow.`,
-      };
+    if (firstContact) {
+      const warm = this.#firstContactLimit(mailbox, now);
+      const recent = this.#state.sends
+        .filter((send) => send.firstContact && send.mailboxId === mailbox.id && send.at > now - DAY_MS)
+        .sort((a, b) => a.at - b.at);
+      if (recent.length >= warm.limit) {
+        const frees = new Date((recent[recent.length - warm.limit]?.at ?? now) + DAY_MS).toISOString();
+        return {
+          message: `You wrote first to ${recent.length} new people in the last 24 hours, the limit for ${mailbox.address} right now (${warm.limit}${warm.held ? ", held because of bounces or spam reports" : ", it grows as the address builds a good sending record"}). The window rolls: it is not reset at midnight. The next slot frees at ${frees}. Write to the rest then.`,
+        };
+      }
+    }
     // An address set to ask the owner for every mail asks for each one, a reply too, and only the
     // owner answers it. Otherwise only a first contact asks: a reply goes to someone who wrote first.
     const ownerOnly = mailbox.ownerApprovesEverySend;
@@ -865,6 +918,59 @@ export class AgentMail {
       thread,
       firstContact,
     };
+  }
+
+  /** The first contacts one mailbox may write in a rolling 24 hours, by its domain's warm-up. */
+  #firstContactLimit(mailbox: StoredMailbox, now: number): { limit: number; held: boolean; domain: string } {
+    const domain = mailbox.address.split("@")[1] ?? "";
+    const domainSends = this.#state.sends.filter(
+      (send) => send.firstContact && this.#domainOf(send.mailboxId) === domain,
+    );
+    const warm = this.#state.warmups.find((item) => item.domain === domain);
+    const started = warm?.startedAt ?? domainSends.reduce((first, send) => Math.min(first, send.at), now);
+    const days = Math.floor((now - started) / DAY_MS);
+    const steps = FIRST_CONTACT_STEPS;
+    const byAge = days < 7 ? steps[0] : days < 14 ? steps[1] : steps[2];
+    const weekAgo = now - WARMUP_WINDOW_MS;
+    const bounces = this.#state.bounces.filter((item) => item.domain === domain && item.at > weekAgo).length;
+    const contacts = domainSends.filter((send) => send.at > weekAgo).length;
+    const slow = bounces > BOUNCE_MAX_COUNT || (contacts > 0 && bounces / contacts > BOUNCE_MAX_SHARE);
+    // A slow-down holds the step already reached: it does not step up.
+    const limit = slow ? Math.min(byAge, warm?.limit ?? byAge) : byAge;
+    return { limit, held: slow && byAge > limit, domain };
+  }
+
+  #domainOf(mailboxId: string): string | undefined {
+    return this.#state.mailboxes.find((item) => item.id === mailboxId)?.address.split("@")[1];
+  }
+
+  /** Records the start of a domain's first-contact sending and the step it has reached. */
+  #withWarmup(mailbox: StoredMailbox, now: number): StoredWarmup[] {
+    const { limit, domain } = this.#firstContactLimit(mailbox, now);
+    const found = this.#state.warmups.find((item) => item.domain === domain);
+    const earliest = this.#state.sends
+      .filter((send) => send.firstContact && this.#domainOf(send.mailboxId) === domain)
+      .reduce((first, send) => Math.min(first, send.at), now);
+    const next: StoredWarmup = { domain, startedAt: found?.startedAt ?? earliest, limit };
+    return [...this.#state.warmups.filter((item) => item.domain !== domain), next];
+  }
+
+  /** The bounces list after this mail: a delivery failure of a mail Atelier sent, or an opt-out reply to one. */
+  #noteBounce(mailbox: StoredMailbox, mail: InboundMail, known: StoredThread | null, optedOut: boolean, now: number) {
+    const domain = mailbox.address.split("@")[1] ?? "";
+    const sentTo = (thread: StoredThread) =>
+      thread.mailboxId === mailbox.id &&
+      thread.messages.some((message) => message.direction === "out" && now - message.at < WARMUP_WINDOW_MS);
+    let hit = false;
+    if (optedOut && known && sentTo(known)) hit = true;
+    else if (isBounceMail(mail)) {
+      const text = `${mail.subject}\n${mail.text}`.toLowerCase();
+      hit =
+        (known !== null && sentTo(known)) ||
+        this.#state.threads.some((thread) => sentTo(thread) && text.includes(thread.peer.toLowerCase()));
+    }
+    if (!hit) return this.#state.bounces;
+    return [...this.#state.bounces.filter((item) => item.at > now - WARMUP_WINDOW_MS), { domain, at: now }];
   }
 
   async #send(
@@ -987,9 +1093,10 @@ export class AgentMail {
         [...this.#state.threads.filter((item) => item.id !== nextThread.id), nextThread].slice(-THREADS_LIMIT),
         now,
       ),
+      warmups: firstContact ? this.#withWarmup(mailbox, now) : this.#state.warmups,
       contacts: options.approved ? this.#withContact(mailbox.id, plan.to, { approvedAt: now }) : this.#state.contacts,
       sends: [
-        ...this.#state.sends.filter((send) => send.at > now - DAY_MS),
+        ...this.#state.sends.filter((send) => send.at > now - WARMUP_WINDOW_MS),
         { key: options.key, agentId, mailboxId: mailbox.id, at: now, firstContact, result },
       ],
     };
@@ -1022,6 +1129,8 @@ export class AgentMail {
       contacts: [],
       sends: [],
       seen: [],
+      warmups: [],
+      bounces: [],
     });
     try {
       return parseStoredJson(this.#file, readFileSync(this.#file, "utf8"), decodeFile) ?? fresh();

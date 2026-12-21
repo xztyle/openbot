@@ -30,6 +30,8 @@ const FETCH_COMMAND = /(^|[\s;&|(])(curl|wget|http|xh|lynx|w3m)\s/u;
 export function untrustedSourceOf(name: string, command: string | null): UntrustedSource | null {
   if (name === "WebFetch" || name === "WebSearch" || name === "webSearch" || name === "web_fetch") return "web";
   const [server = "", tool = ""] = name.includes(".") ? name.split(".", 2) : ["", name];
+  // A thread of an agent mailbox holds a stranger's text.
+  if (server === "openbot" && (tool === "email_read" || tool === "email_list")) return "email";
   if (server === "openbot_browser") return TAB_TOOLS.test(tool) ? null : "browser";
   if (server && MAIL_SERVER.test(server.toLowerCase()) && MAIL_READ.test(tool.toLowerCase())) return "email";
   if (command && FETCH_COMMAND.test(command)) return "web";

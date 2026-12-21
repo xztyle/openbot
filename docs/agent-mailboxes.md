@@ -29,6 +29,14 @@ agent: email_reply / email_send ──> host ──signed POST /send──> mail
 - An address the host does not know answers 404, and the sender gets a bounce. So does a mail while
   the host is offline: Settings show the time and status of the last mail.
 
+## Reading the mailbox
+
+`email_list` and `email_read` let the owning agent look up its threads at any time. Each thread keeps
+its last 30 messages (received and sent, 20 KB of text each, secrets redacted, attachments as names
+and sizes only), a mailbox keeps 2 MB of text, and threads untouched for 180 days are dropped. Received
+text comes back in a `<<< >>>` fence marked as a stranger's data. Threads from before this feature
+have no bodies, and the result says so. Only the agent that owns the address sees its threads.
+
 ## Formatted mail
 
 `email_reply` and `email_send` take plain text or Markdown (`format: "markdown"`, or Markdown that

@@ -23,15 +23,30 @@ import {
   type AgentMailboxMode,
 } from "@openbot/contracts/team-protocol/agent-mailboxes-v1";
 import { sourceText } from "@openbot/i18n/source";
-import { createOpenBotLogger, registerSecretValue, toLogValue } from "@openbot/logging";
+import { createOpenBotLogger, redactSecrets, registerSecretValue, toLogValue } from "@openbot/logging";
 import { Effect } from "effect";
-import type { AgentMailPort, MailCallPlan, MailToolCall } from "../../backend/agent/mail-tools";
+import type {
+  AgentMailPort,
+  EmailListCall,
+  EmailReadCall,
+  MailCallPlan,
+  MailReadResult,
+  MailToolCall,
+} from "../../backend/agent/mail-tools";
 import { parseStoredJson, writeJsonFileAtomically } from "../../backend/atomic-json-file";
 import { isMissingFileError } from "../../backend/file-errors";
 import { readBodyWithin } from "../http-body";
 import type { SecretCipher } from "../provider-credential-store";
 import { mailIsMarkdown, renderMarkdownMail } from "./agent-mail-html";
-import { asksToOptOut, inboundMailNote, looksLikeAccountMail, optOutFooter, replySubject } from "./agent-mail-text";
+import {
+  asksToOptOut,
+  fencedInboundText,
+  inboundMailNote,
+  looksLikeAccountMail,
+  optOutFooter,
+  replySubject,
+  UNTRUSTED_MAIL_NOTICE,
+} from "./agent-mail-text";
 
 const logger = createOpenBotLogger("agent-mail");
 
@@ -44,6 +59,12 @@ const THREADS_LIMIT = 2_000;
 const CONTACTS_LIMIT = 5_000;
 const SEEN_LIMIT = 1_000;
 const THREAD_IDS_LIMIT = 40;
+/** What a thread keeps of its mail, for `email_list` and `email_read`. */
+const MESSAGES_PER_THREAD = 30;
+const MESSAGE_TEXT_LIMIT = 20_000;
+/** The text a mailbox keeps in all; the oldest messages go first. */
+const MAILBOX_TEXT_LIMIT = 2_000_000;
+const THREAD_MAX_AGE_MS = 180 * DAY_MS;
 /** A mail with no matching Message-ID joins the same sender's thread of the same subject this long. */
 const SUBJECT_THREAD_MS = 30 * DAY_MS;
 
@@ -60,6 +81,19 @@ interface StoredMailbox {
   received: number;
 }
 
+interface StoredMessage {
+  direction: "in" | "out";
+  from: string;
+  to: string;
+  subject: string;
+  at: number;
+  text: string;
+  /** The text was cut at the limit, or the mail itself was cut. */
+  truncated: boolean;
+  auth: { spf: string; dkim: string; dmarc: string } | null;
+  attachments: { name: string; size: number }[];
+}
+
 interface StoredThread {
   id: string;
   mailboxId: string;
@@ -71,6 +105,12 @@ interface StoredThread {
   lastInboundId: string | null;
   references: string[];
   updatedAt: number;
+  /** Kept messages, oldest first. A thread from before bodies were kept starts empty. */
+  messages: StoredMessage[];
+  /** Older messages exist that are not kept: the thread is older than this feature, or the cap cut them. */
+  olderDropped: boolean;
+  /** When the agent last read the thread: later received messages are unread. */
+  readAt: number;
 }
 
 interface StoredContact {
@@ -117,6 +157,83 @@ export class AgentMailboxRejected extends Error {}
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter(isString) : []);
 const numberOrNull = (value: unknown): number | null => (isNumber(value) ? value : null);
 
+function decodeMessages(value: unknown): StoredMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isDynamicRecord).flatMap((item) => {
+    if (!isString(item.text) || !isNumber(item.at)) return [];
+    const auth = isDynamicRecord(item.auth)
+      ? {
+          spf: isString(item.auth.spf) ? item.auth.spf : "none",
+          dkim: isString(item.auth.dkim) ? item.auth.dkim : "none",
+          dmarc: isString(item.auth.dmarc) ? item.auth.dmarc : "none",
+        }
+      : null;
+    return [
+      {
+        direction: item.direction === "out" ? "out" : "in",
+        from: isString(item.from) ? item.from : "",
+        to: isString(item.to) ? item.to : "",
+        subject: isString(item.subject) ? item.subject : "",
+        at: item.at,
+        text: item.text,
+        truncated: item.truncated === true,
+        auth,
+        attachments: (Array.isArray(item.attachments) ? item.attachments.filter(isDynamicRecord) : []).flatMap(
+          (file) => (isString(file.name) ? [{ name: file.name, size: numberOrNull(file.size) ?? 0 }] : []),
+        ),
+      } satisfies StoredMessage,
+    ];
+  });
+}
+
+/** Keeps the newest messages within the caps; threads past the age limit go. */
+function pruneThreads(threads: StoredThread[], now: number): StoredThread[] {
+  const fresh = threads
+    .filter((thread) => now - thread.updatedAt < THREAD_MAX_AGE_MS)
+    .map((thread) =>
+      thread.messages.length > MESSAGES_PER_THREAD
+        ? { ...thread, messages: thread.messages.slice(-MESSAGES_PER_THREAD), olderDropped: true }
+        : thread,
+    );
+  const byMailbox = new Map<string, number>();
+  for (const thread of fresh)
+    byMailbox.set(thread.mailboxId, (byMailbox.get(thread.mailboxId) ?? 0) + threadTextSize(thread));
+  const over = [...byMailbox].filter(([, size]) => size > MAILBOX_TEXT_LIMIT).map(([id]) => id);
+  if (over.length === 0) return fresh;
+  let result = fresh;
+  for (const mailboxId of over) {
+    let size = byMailbox.get(mailboxId) ?? 0;
+    // Drop the oldest message of the mailbox, one at a time, until it fits.
+    while (size > MAILBOX_TEXT_LIMIT) {
+      let oldest: { thread: StoredThread; at: number } | null = null;
+      for (const thread of result) {
+        const first = thread.messages[0];
+        if (thread.mailboxId === mailboxId && first && (!oldest || first.at < oldest.at))
+          oldest = { thread, at: first.at };
+      }
+      if (!oldest) break;
+      const dropped = oldest.thread.messages[0];
+      size -= (dropped?.text.length ?? 0) + 200;
+      const target = oldest.thread;
+      result = result.map((thread) =>
+        thread === target ? { ...thread, messages: thread.messages.slice(1), olderDropped: true } : thread,
+      );
+    }
+  }
+  return result;
+}
+
+function threadTextSize(thread: StoredThread): number {
+  return thread.messages.reduce((sum, message) => sum + message.text.length + 200, 0);
+}
+
+function keptText(text: string): { text: string; truncated: boolean } {
+  const clean = redactSecrets(text);
+  return clean.length > MESSAGE_TEXT_LIMIT
+    ? { text: clean.slice(0, MESSAGE_TEXT_LIMIT), truncated: true }
+    : { text: clean, truncated: false };
+}
+
 function decodeFile(value: unknown): StoredFile | null {
   if (!isDynamicRecord(value) || !isString(value.routeId)) return null;
   const records = (list: unknown) => (Array.isArray(list) ? list.filter(isDynamicRecord) : []);
@@ -156,7 +273,11 @@ function decodeFile(value: unknown): StoredFile | null {
               lastInboundId: isString(item.lastInboundId) ? item.lastInboundId : null,
               references: strings(item.references),
               updatedAt: numberOrNull(item.updatedAt) ?? 0,
-            },
+              messages: decodeMessages(item.messages),
+              // A thread saved before bodies were kept has no `messages` at all.
+              olderDropped: Array.isArray(item.messages) ? item.olderDropped === true : true,
+              readAt: numberOrNull(item.readAt) ?? numberOrNull(item.updatedAt) ?? 0,
+            } satisfies StoredThread,
           ]
         : [],
     ),
@@ -459,6 +580,9 @@ export class AgentMail {
       lastInboundId: null,
       references: [],
       updatedAt: now,
+      messages: [],
+      olderDropped: false,
+      readAt: 0,
     };
     const optedOut = asksToOptOut(mail);
     // An out-of-office, a bounce or a newsletter is kept out of the agent's chat: answering it loops.
@@ -485,6 +609,18 @@ export class AgentMail {
         logger.warn("A mail was not filed in the customer inbox loop.", toLogValue(error));
       }
     }
+    const kept = keptText(mail.text);
+    const received: StoredMessage = {
+      direction: "in",
+      from: mail.from.name ? `${mail.from.name} <${mail.from.address}>` : mail.from.address,
+      to: mail.to,
+      subject: mail.subject,
+      at: now,
+      text: kept.text,
+      truncated: kept.truncated || mail.textTruncated,
+      auth: { spf: mail.auth.spf, dkim: mail.auth.dkim, dmarc: mail.auth.dmarc },
+      attachments: mail.attachments.map((file) => ({ name: file.filename.slice(0, 200), size: file.size })),
+    };
     const nextThread: StoredThread = {
       ...thread,
       messageIds: [...thread.messageIds.filter((id) => id !== mail.messageId), mail.messageId].slice(-THREAD_IDS_LIMIT),
@@ -493,6 +629,8 @@ export class AgentMail {
         -AGENT_MAIL_LIMITS.references,
       ),
       updatedAt: now,
+      messages: [...thread.messages, received].slice(-MESSAGES_PER_THREAD),
+      olderDropped: thread.olderDropped || thread.messages.length >= MESSAGES_PER_THREAD,
     };
     this.#state = {
       ...this.#state,
@@ -501,9 +639,12 @@ export class AgentMail {
       mailboxes: this.#state.mailboxes.map((item) =>
         item.id === mailbox.id ? { ...item, lastMailAt: now, received: item.received + 1 } : item,
       ),
-      threads: [...this.#state.threads.filter((item) => item.id !== thread.id), nextThread]
-        .sort((a, b) => a.updatedAt - b.updatedAt)
-        .slice(-THREADS_LIMIT),
+      threads: pruneThreads(
+        [...this.#state.threads.filter((item) => item.id !== thread.id), nextThread]
+          .sort((a, b) => a.updatedAt - b.updatedAt)
+          .slice(-THREADS_LIMIT),
+        now,
+      ),
       contacts: optedOut ? this.#withContact(mailbox.id, mail.from.address, { optedOutAt: now }) : this.#state.contacts,
       seen: [...this.#state.seen, deliveryId].slice(-SEEN_LIMIT),
     };
@@ -546,12 +687,113 @@ export class AgentMail {
   // --- Outbound (the tools) ---
 
   readonly port: AgentMailPort = {
+    list: (agentId, call) => this.#list(agentId, call),
+    read: (agentId, call) => this.#serialize(() => this.#readThread(agentId, call)),
     plan: (agentId, call) => {
       const resolved = this.#resolve(agentId, call);
       return "message" in resolved ? { ok: false, message: resolved.message } : { ok: true, plan: resolved.plan };
     },
     send: (agentId, call, options) => this.#serialize(() => this.#send(agentId, call, options)),
   };
+
+  #ownMailboxes(agentId: string): StoredMailbox[] {
+    // Only the owning agent, and only while it exists: a removed or hidden agent reads nothing.
+    return this.#hooks.agent(agentId) ? this.#state.mailboxes.filter((mailbox) => mailbox.agentId === agentId) : [];
+  }
+
+  #list(agentId: string, call: EmailListCall): { ok: true; result: MailReadResult } | { ok: false; message: string } {
+    const own = this.#ownMailboxes(agentId);
+    if (own.length === 0)
+      return { ok: false, message: "You have no mail address. The owner adds one in Secrets, under Agent mailboxes." };
+    const wanted = call.mailbox ? normalizeMailAddress(call.mailbox) : null;
+    if (call.mailbox && (!wanted || !own.some((mailbox) => mailbox.address === wanted)))
+      return {
+        ok: false,
+        message: `${call.mailbox} is not your address. Your addresses: ${own.map((mailbox) => mailbox.address).join(", ")}.`,
+      };
+    const ids = new Map(own.filter((mailbox) => !wanted || mailbox.address === wanted).map((m) => [m.id, m.address]));
+    const words = (call.query ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+    const matching = this.#state.threads
+      .filter((thread) => ids.has(thread.mailboxId))
+      .filter((thread) => {
+        if (words.length === 0) return true;
+        const hay =
+          `${thread.subject}\n${thread.peer}\n${thread.messages.map((message) => message.text).join("\n")}`.toLowerCase();
+        return words.every((word) => hay.includes(word));
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const threads = matching.slice(0, call.limit ?? 20).map((thread) => {
+      const last = thread.messages.at(-1);
+      return {
+        threadId: thread.id,
+        mailbox: ids.get(thread.mailboxId) ?? "",
+        peer: thread.peer,
+        subject: thread.subject,
+        lastAt: new Date(last?.at ?? thread.updatedAt).toISOString(),
+        lastDirection: last ? (last.direction === "in" ? "received" : "sent") : "unknown",
+        messages: thread.messages.length,
+        unread: thread.messages.filter((message) => message.direction === "in" && message.at > thread.readAt).length,
+        ...(thread.olderDropped ? { olderMessagesNotKept: true } : {}),
+      };
+    });
+    return { ok: true, result: { threads, total: matching.length } };
+  }
+
+  async #readThread(
+    agentId: string,
+    call: EmailReadCall,
+  ): Promise<{ ok: true; result: MailReadResult } | { ok: false; message: string }> {
+    const own = this.#ownMailboxes(agentId);
+    const thread = this.#state.threads.find((item) => item.id === call.threadId);
+    const mailbox = thread ? own.find((item) => item.id === thread.mailboxId) : undefined;
+    if (!thread || !mailbox)
+      return { ok: false, message: `No mail thread ${call.threadId} in your mailbox. List yours with email_list.` };
+    const hasInbound = thread.messages.some((message) => message.direction === "in");
+    const now = this.#now();
+    if (hasInbound && thread.readAt < now) {
+      this.#state = {
+        ...this.#state,
+        threads: this.#state.threads.map((item) => (item.id === thread.id ? { ...item, readAt: now } : item)),
+      };
+      await this.#save();
+    }
+    const messages = thread.messages.map((message) => ({
+      direction: message.direction === "in" ? "received" : "sent",
+      from: message.from,
+      to: message.to,
+      subject: message.subject,
+      date: new Date(message.at).toISOString(),
+      ...(message.auth
+        ? { senderCheck: `SPF ${message.auth.spf}, DKIM ${message.auth.dkim}, DMARC ${message.auth.dmarc}` }
+        : {}),
+      ...(message.attachments.length
+        ? { attachments: message.attachments.map((file) => `${file.name} (${file.size} bytes, not kept)`) }
+        : {}),
+      text: message.direction === "in" ? fencedInboundText(message.text, message.truncated) : message.text,
+      ...(message.direction === "out" && message.truncated ? { textCut: true } : {}),
+    }));
+    return {
+      ok: true,
+      result: {
+        threadId: thread.id,
+        mailbox: mailbox.address,
+        peer: thread.peer,
+        subject: thread.subject,
+        messages,
+        ...(thread.olderDropped ? { olderMessagesNotKept: true } : {}),
+        note: [
+          thread.olderDropped
+            ? thread.messages.length === 0
+              ? "This thread is older than the mail history: its messages were not kept."
+              : "Older messages of this thread were not kept; these are the ones that were."
+            : "",
+          UNTRUSTED_MAIL_NOTICE,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      },
+    };
+  }
 
   #resolve(
     agentId: string,
@@ -699,11 +941,25 @@ export class AgentMail {
       return { ok: false, message: `The mail was not sent: ${why}. Tell the owner.` };
     }
     const now = this.#now();
+    const sentText = keptText(outbound.text);
+    const sentMessage: StoredMessage = {
+      direction: "out",
+      from: mailbox.address,
+      to: plan.to,
+      subject: plan.subject,
+      at: now,
+      text: sentText.text,
+      truncated: sentText.truncated,
+      auth: null,
+      attachments: [],
+    };
     const nextThread: StoredThread = thread
       ? {
           ...thread,
           messageIds: messageId ? [...thread.messageIds, messageId].slice(-THREAD_IDS_LIMIT) : thread.messageIds,
           updatedAt: now,
+          messages: [...thread.messages, sentMessage].slice(-MESSAGES_PER_THREAD),
+          olderDropped: thread.olderDropped || thread.messages.length >= MESSAGES_PER_THREAD,
         }
       : {
           id: `mt_${randomBytes(9).toString("base64url")}`,
@@ -714,6 +970,9 @@ export class AgentMail {
           lastInboundId: null,
           references: [],
           updatedAt: now,
+          messages: [sentMessage],
+          olderDropped: false,
+          readAt: now,
         };
     const result: Record<string, string> = {
       status: "sent",
@@ -724,7 +983,10 @@ export class AgentMail {
     };
     this.#state = {
       ...this.#state,
-      threads: [...this.#state.threads.filter((item) => item.id !== nextThread.id), nextThread].slice(-THREADS_LIMIT),
+      threads: pruneThreads(
+        [...this.#state.threads.filter((item) => item.id !== nextThread.id), nextThread].slice(-THREADS_LIMIT),
+        now,
+      ),
       contacts: options.approved ? this.#withContact(mailbox.id, plan.to, { approvedAt: now }) : this.#state.contacts,
       sends: [
         ...this.#state.sends.filter((send) => send.at > now - DAY_MS),

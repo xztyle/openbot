@@ -166,7 +166,14 @@ import type { HostedSiteCoordinator } from "./hosted-site-coordinator";
 import { isHostedSiteMutationTool } from "./hosted-site-events";
 import type { MotionPagePreview } from "./human-view-preview";
 import { handleLoopTool } from "./loop-tools";
-import { type AgentMailPort, MAIL_TOOLS, parseMailToolCall } from "./mail-tools";
+import {
+  type AgentMailPort,
+  emailListToolSchema,
+  emailReadToolSchema,
+  MAIL_READ_TOOLS,
+  MAIL_TOOLS,
+  parseMailToolCall,
+} from "./mail-tools";
 import type { MailboxSync } from "./mailbox-sync";
 import { type AgentMcpServers, handleMcpServerTool, isMcpServerTool } from "./mcp-tools";
 import type { MentionedFiles } from "./mentioned-files";
@@ -1257,6 +1264,11 @@ export class OpenBotToolRouter {
             // A MiniMax generation costs money: the owner's card first, unless the owner asked for it.
             if (isMediaTool(toolRequest.params.tool)) {
               const result = yield* this.#mediaTool(client, toolRequest, toolRequest.params);
+              if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, result);
+              return;
+            }
+            if (MAIL_READ_TOOLS.has(toolRequest.params.tool)) {
+              const result = yield* Effect.promise(() => this.#mailReadTool(toolRequest.params));
               if (!toolRequest.signal?.aborted && client.running) client.respond(toolRequest.id, result);
               return;
             }
@@ -3108,6 +3120,32 @@ export class OpenBotToolRouter {
     return answer.ok
       ? openBotToolResult({ status: "answered", message: answer.message })
       : openBotToolFailure(answer.message);
+  }
+
+  /** `email_list` and `email_read`: the agent's own mailboxes only; nothing leaves Atelier. */
+  async #mailReadTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
+    const agentId = this.#conversation.agentForThread(params.threadId);
+    if (!agentId) return openBotToolFailure(sourceText("error.agent.toolRequestInvalid"));
+    const port = this.#mail?.() ?? null;
+    if (!port)
+      return openBotToolFailure(
+        "This server has no agent mailboxes. Tell the owner that mail needs the mail Worker and an address in Secrets, under Agent mailboxes.",
+      );
+    if (params.tool === "email_list") {
+      const parsed = emailListToolSchema.safeParse(params.arguments ?? {});
+      if (!parsed.success)
+        return openBotToolFailure(`${z.prettifyError(parsed.error)}\nCorrect the arguments and retry.`);
+      const listed = port.list(agentId, parsed.data);
+      return listed.ok ? openBotToolResult(listed.result) : openBotToolFailure(listed.message);
+    }
+    const parsed = emailReadToolSchema.safeParse(params.arguments ?? {});
+    if (!parsed.success)
+      return openBotToolFailure(`${z.prettifyError(parsed.error)}\nCorrect the arguments and retry.`);
+    const read = await port.read(agentId, parsed.data).catch(() => ({
+      ok: false as const,
+      message: "The thread could not be read. Try again later.",
+    }));
+    return read.ok ? openBotToolResult(read.result) : openBotToolFailure(read.message);
   }
 
   readonly #mailTool = Effect.fn("OpenBotToolRouter.mailTool")(function* (

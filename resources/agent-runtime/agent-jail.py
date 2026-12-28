@@ -34,6 +34,7 @@
 import ctypes
 import fcntl
 import os
+import select
 import signal
 import socket
 import stat
@@ -266,10 +267,20 @@ SIOCSIFFLAGS = 0x8914
 IFF_UP = 1
 
 
+def exit_after(process):
+    # A pidfd becomes readable when its process ends.
+    select.select([process], [], [])
+    os._exit(0)
+
+
 def die_with_parent(parent):
+    # The kernel sends the death signal in the name of the parent, which is in the jail by then, and
+    # Landlock keeps its signals inside. So a thread also waits for the parent to end.
     libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    process = os.pidfd_open(parent)
     if os.getppid() != parent:
         os._exit(1)
+    threading.Thread(target=exit_after, args=(process,), daemon=True).start()
 
 
 def pump(source, target):

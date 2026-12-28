@@ -82,11 +82,51 @@ export interface AcpConfigurationOptions {
   requestTimeoutMs: number;
   discoveryCwd?: (() => string) | undefined;
   modelSetUnsaved?: ((error: RequestError) => boolean) | undefined;
+  /** Whether the agent can resume a session but does not advertise that it can close one. */
+  keepsProbeSession(): boolean;
 }
 
 /** Owns ACP model discovery and setting translation. The client owns sessions and their state. */
 export class AcpConfiguration {
+  /**
+   * The discovery sessions of an agent that cannot close one, free for the next discovery. Gemini
+   * 1.5.2 answers `session/close` and keeps the session's process of about 50 MB, so a new session
+   * for each model list filled the server's memory.
+   */
+  #keptProbes: { connection: ClientSideConnection; sessionId: string }[] = [];
+
   constructor(private readonly options: AcpConfigurationOptions) {}
+
+  readonly #openProbe = Effect.fn("AcpConfiguration.openProbe")(function* (
+    this: AcpConfiguration,
+    connection: ClientSideConnection,
+  ): Effect.fn.Return<SessionSetupResponse & { sessionId: string }, ProviderClientOperationError> {
+    const setup = { cwd: this.options.discoveryCwd?.() ?? process.cwd(), mcpServers: [] };
+    // A session of an ended process is gone with it.
+    this.#keptProbes = this.#keptProbes.filter((kept) => kept.connection === connection);
+    const kept = this.#keptProbes.pop();
+    if (kept) {
+      const resumed = yield* providerCall(() => connection.resumeSession({ ...setup, sessionId: kept.sessionId })).pipe(
+        Effect.catch(() => Effect.succeed(null)),
+      );
+      if (resumed) return { ...resumed, sessionId: kept.sessionId };
+    }
+    return yield* providerCall(() => connection.newSession(setup));
+  });
+
+  #closeProbe(connection: ClientSideConnection, sessionId: string): Effect.Effect<void> {
+    if (this.options.keepsProbeSession()) {
+      return Effect.sync(() => {
+        this.#keptProbes.push({ connection, sessionId });
+      });
+    }
+    return Effect.forkIn(
+      providerCall(() => connection.closeSession({ sessionId })).pipe(Effect.ignore),
+      this.options.scope(),
+      { startImmediately: true },
+    ).pipe(Effect.asVoid);
+  }
+
   readonly discoverModels = Effect.fn("AcpConfiguration.discoverModels")(function* (
     this: AcpConfiguration,
     timeoutMs?: number,
@@ -99,16 +139,9 @@ export class AcpConfiguration {
     const deadline = Date.now() + requestTimeoutMs - MODEL_DISCOVERY_RETURN_MS;
     const discovery = yield* Effect.forkIn(
       Effect.acquireUseRelease(
-        providerCall(() =>
-          connection.newSession({ cwd: this.options.discoveryCwd?.() ?? process.cwd(), mcpServers: [] }),
-        ),
+        this.#openProbe(connection),
         (probe) => this.#modelReasoningEffortsEffect(connection, probe, modelsFromSessionSetup(probe), deadline),
-        (probe) =>
-          Effect.forkIn(
-            providerCall(() => connection.closeSession({ sessionId: probe.sessionId })).pipe(Effect.ignore),
-            this.options.scope(),
-            { startImmediately: true },
-          ).pipe(Effect.asVoid),
+        (probe) => this.#closeProbe(connection, probe.sessionId),
       ),
       this.options.scope(),
     );

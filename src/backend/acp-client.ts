@@ -531,6 +531,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       requestTimeoutMs,
       discoveryCwd: options.discoveryCwd,
       modelSetUnsaved: options.flavor.modelSetUnsaved,
+      keepsProbeSession: () =>
+        this.#supportsSessionResume && !this.#initialization?.agentCapabilities?.sessionCapabilities?.close,
     });
   }
 

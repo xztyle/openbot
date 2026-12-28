@@ -414,6 +414,29 @@ describe("operator routine route", () => {
   });
 });
 
+describe("operator stand-down route", () => {
+  it("stands down a known agent and answers what it took off", async () => {
+    const calls: string[] = [];
+    const { route } = createServerAgentOperations({
+      restartInterrupted: () => new Set(),
+      database: () => database().db,
+      agentIds: () => ["agent-a"],
+      send: () => Effect.die("unused"),
+      markerFile: join(mkdtempSync(join(tmpdir(), "openbot-resume-")), "resumes.json"),
+      log: () => {},
+      standDown: async (agentId) => {
+        calls.push(agentId);
+        return { checks: 1, queued: 3, turns: 1 };
+      },
+    });
+    const answer = await route("POST", "/v1/agents/agent-a/stand-down", "");
+    expect(answer).toEqual({ status: 200, lines: { event_checks: 1, queued: 3, turns: 1 } });
+    expect((await route("GET", "/v1/agents/agent-a/stand-down", ""))?.status).toBe(405);
+    expect((await route("POST", "/v1/agents/agent-x/stand-down", ""))?.status).toBe(404);
+    expect(calls).toEqual(["agent-a"]);
+  });
+});
+
 describe("operator agent creation route", () => {
   it("passes the body to the shared create and answers the new agent", async () => {
     const bodies: DynamicRecord[] = [];

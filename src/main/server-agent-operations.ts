@@ -37,6 +37,9 @@
  * - `POST /v1/agents/<agentId>/routines/<routineId>` changes a routine's `name`, `instruction` or
  *   `active` (a JSON body) through the same parse and update as the Team API routine route.
  *
+ * - `POST /v1/agents/<agentId>/stand-down` turns off the agent's event checks, cancels its queued
+ *   messages and stops its running turns (`AgentService.standDown`). It answers how many of each.
+ *
  * - `POST /v1/agents` creates an agent (a JSON body: `name`, `description`, `initialMessage`,
  *   `provider?`, `model?`, `reasoningEffort?`, `avatarSeed?`, `spaceId?`, `reportsToAgentId?`) through
  *   the same parse and create as the Team API agent route, with the signed-in owner as the sender of
@@ -155,6 +158,8 @@ export interface ServerAgentOperationsDependencies {
   resumeGuardrailPause?: (scope: "agent" | "space", id: string) => void;
   /** `parseUpdateRoutine` and the agent service's `updateRoutine`; it answers the routine's name. */
   updateRoutine?: (agentId: string, routineId: string, body: DynamicRecord) => string;
+  /** `AgentService.standDown`: event checks off, queue empty, running turns stopped. */
+  standDown?: (agentId: string) => Promise<{ checks: number; queued: number; turns: number }>;
   /**
    * `agentCreate` and the agent service's `createAgent`, as the Team API agent route, then the org
    * chart parent through `updateAgent`. It answers the new agent's id and name.
@@ -328,6 +333,11 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
       if (method !== "POST") return failure(405, "method_not_allowed");
       return updateRoutine(decodeURIComponent(routine[1]), decodeURIComponent(routine[2]), rawBody);
     }
+    const standDown = path.match(/^\/v1\/agents\/([^/]+)\/stand-down$/u);
+    if (standDown?.[1] !== undefined) {
+      if (method !== "POST") return failure(405, "method_not_allowed");
+      return standDownAgent(decodeURIComponent(standDown[1]));
+    }
     if (path === "/v1/drain" || path === "/v1/drain/cancel") {
       if (method !== "POST") return failure(405, "method_not_allowed");
       const { drain, endDrain } = dependencies;
@@ -476,6 +486,18 @@ export function createServerAgentOperations(dependencies: ServerAgentOperationsD
       return { status: 200, lines: { routine: routineId, name: updated } };
     } catch (error) {
       return failure(409, "routine_refused", errorMessage(error));
+    }
+  }
+
+  async function standDownAgent(agentId: string): Promise<ControlAnswer> {
+    if (!dependencies.standDown) return failure(404, "not_found");
+    if (!dependencies.agentIds().includes(agentId)) return failure(404, "unknown_agent");
+    try {
+      const done = await dependencies.standDown(agentId);
+      dependencies.log(`Operator stood down agent ${agentId}.`);
+      return { status: 200, lines: { event_checks: done.checks, queued: done.queued, turns: done.turns } };
+    } catch (error) {
+      return failure(409, "stand_down_failed", errorMessage(error));
     }
   }
 

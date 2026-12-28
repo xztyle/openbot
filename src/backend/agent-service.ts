@@ -7240,6 +7240,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
+   * Takes everything off an agent, for an operator: its event checks turn off, its queue empties and
+   * its running turns stop. The queue goes first, so a stopped turn does not start the next message.
+   */
+  readonly standDown = Effect.fn("AgentService.standDown")(function* (this: AgentService, agentId: string) {
+    const checks = (yield* this.eventChecks.list({ agentId })).filter((check) => check.active);
+    for (const check of checks) yield* this.eventChecks.save({ ...check, active: false }, LOCAL_USER_ACTOR);
+    const deliveries = this.listQueue(agentId).deliveries;
+    const queued = deliveries.filter((delivery) => delivery.status === "queued");
+    for (const delivery of queued) yield* this.cancelQueuedMessage(agentId, delivery.id);
+    const turns = new Set(deliveries.flatMap(({ status, turnId }) => (status === "running" && turnId ? [turnId] : [])));
+    for (const turnId of turns) yield* this.interrupt(agentId, turnId);
+    return { checks: checks.length, queued: queued.length, turns: turns.size };
+  });
+
+  /**
    * Gives a channel task that a spent plan holds back to its channel, so its assignment does not
    * reserve the host until the reset. A task of a channel routine set to skip is dropped instead.
    */

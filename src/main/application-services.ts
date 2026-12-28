@@ -4238,6 +4238,7 @@ export async function createApplicationServices({
         // The same parse and update as the Team API routine route.
         updateRoutine: (agentId, routineId, body) =>
           service.updateRoutine(parseUpdateRoutine({ ...body, agentId, routineId })).name,
+        standDown: (agentId) => runCauseEffect(service.standDown(agentId)),
         humanBackfill: motionEvents
           ? createHumanBackfill({
               human: motionEvents.human,

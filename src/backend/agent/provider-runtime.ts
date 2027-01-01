@@ -159,6 +159,8 @@ const PROVIDER_IDLE_CHECK_MS = 60_000;
 const SIGN_IN_FILE_POLL_MS = 2_000;
 /** One sign-in check per provider in this time after a turn fails for authentication. */
 const AUTH_FAILURE_RECHECK_MS = 30_000;
+/** How long a turn waits for a sign-in that is under way before it fails as signed out. */
+const SIGN_IN_WAIT_MS = 15_000;
 
 /**
  * Identifies one write of a sign-in file. The time alone is not enough: a file system with 1 s
@@ -1429,6 +1431,14 @@ export class ProviderRuntime implements ProviderPort {
     this.#lastUsed.set(provider, Date.now());
     if (this.#clients.has(provider)) return;
     const wake = this.#released.has(provider);
+    // A start takes the row out of `connecting`, which ends the sign-in that the user is in. The
+    // sign-in starts the provider itself when it ends, so a turn waits a short time for it.
+    if (!wake && this.#cliLogin.has(provider)) {
+      yield* this.#cliLogin.settled(provider).pipe(Effect.timeoutOption(SIGN_IN_WAIT_MS));
+      if (this.#clients.has(provider)) return;
+      if (this.#cliLogin.has(provider))
+        return yield* new ProviderOperationFailed({ cause: new Error(this.#signInRequiredMessage(provider)) });
+    }
     yield* this.#startProvider(provider, wake ? { notifyReady: false } : {});
     if (this.#clients.has(provider)) return;
     const status = this.#status.providers?.find((candidate) => candidate.id === provider);

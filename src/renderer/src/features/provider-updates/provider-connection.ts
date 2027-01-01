@@ -499,6 +499,9 @@ export function createProviderConnection(options: ProviderConnectionOptions): Pr
       // callback is not tracked, so a dialog that reached `waiting` after the status did would
       // never be told about it.
       if (provider === null || !isWaitingPhase(codeLoginState())) return null;
+      // A host page or a relay has its own result, which its follow loop reads. The row can leave
+      // `connecting` before that, when an agent's message checks the provider during the sign-in.
+      if (codeLoginMethod !== "code") return null;
       return options.agentStatus().providers?.find((row) => row.id === provider) ?? null;
     },
     (row) => {
